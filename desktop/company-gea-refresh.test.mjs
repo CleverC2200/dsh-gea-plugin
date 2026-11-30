@@ -1456,3 +1456,74 @@ test("a partial companion installation cannot publish a successful suite receipt
   );
   assert.equal(receipt.status, "failed");
 });
+
+test("an intact seed repairs a damaged persistent archive and retains the damaged bytes", async (t) => {
+  const f = await legacyArchives(t);
+  const first = await prepareCompanyArchives(f);
+  const path = first.packages[0];
+  const original = await readFile(path);
+  const damaged = original.subarray(0, 5);
+  await writeFile(path, damaged);
+  const repaired = await prepareCompanyArchives(f);
+  assert.deepEqual(await readFile(repaired.packages[0]), original);
+  const directory = join(path, "..");
+  const retained = await Promise.all(
+    (await readdir(directory))
+      .filter((file) => file.includes(".damaged-"))
+      .map((file) => readFile(join(directory, file))),
+  );
+  assert.ok(retained.some((bytes) => bytes.equals(damaged)));
+  assert.deepEqual(await prepareCompanyArchives(f), repaired);
+});
+
+test("concurrent archive preparation converges after a new cache or interrupted cache write", async (t) => {
+  for (const interrupted of [false, true]) {
+    const f = await legacyArchives(t);
+    const original = await readFile(f.packages[0]);
+    if (interrupted) {
+      const prior = await prepareCompanyArchives(f);
+      await writeFile(prior.packages[0], original.subarray(0, 4));
+    }
+    const results = await Promise.all(
+      Array.from({ length: 8 }, async () => {
+        const result = await prepareCompanyArchives(f);
+        assert.deepEqual(await readFile(result.packages[0]), original);
+        return result;
+      }),
+    );
+    for (const result of results) {
+      assert.deepEqual(result, results[0]);
+      assert.deepEqual(await readFile(result.packages[0]), original);
+    }
+  }
+});
+
+test("interrupted temporary archives are retained and only validated seed bytes can repair the cache", async (t) => {
+  const f = await legacyArchives(t);
+  const first = await prepareCompanyArchives(f);
+  const path = first.packages[0];
+  const original = await readFile(path);
+  const partial = Buffer.from("interrupted write");
+  const temporary = path + ".interrupted.tmp";
+  await writeFile(temporary, partial);
+  await writeFile(path, partial);
+  await writeFile(f.packages[0], "damaged seed");
+  await assert.rejects(prepareCompanyArchives(f), /GEA_SEED_ARCHIVE_CHANGED/);
+  assert.deepEqual(await readFile(path), partial);
+  await writeFile(f.packages[0], original);
+  const repaired = await prepareCompanyArchives(f);
+  assert.deepEqual(await readFile(repaired.packages[0]), original);
+  assert.deepEqual(await readFile(temporary), partial);
+});
+
+test("cache repair rejects a symlink without changing its target", async (t) => {
+  const f = await legacyArchives(t);
+  const first = await prepareCompanyArchives(f);
+  const path = first.packages[0];
+  const outside = join(f.home, "user-owned-archive");
+  await writeFile(outside, "user-owned bytes");
+  await rm(path);
+  await symlink(outside, path);
+  await assert.rejects(prepareCompanyArchives(f), /GEA_ARCHIVE_CACHE_UNSAFE/);
+  assert.equal(await readFile(outside, "utf8"), "user-owned bytes");
+});

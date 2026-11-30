@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { CompanyInstallation, openCompanyInstallation } from "./company-installation.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { prepareCompanyBoot } from "./company-bootstrap.mjs";
-import { companyUpdatePath, readCompanyUpdate } from "./company-update.mjs";
+import { companyUpdatePath, readCompanyUpdate, companyUpdateActive } from "./company-update.mjs";
 
 const core = "a".repeat(40);
 async function fixture(t) {
@@ -919,16 +919,33 @@ for (const pointer of ["valid", "corrupt", "missing", "missing-receipt"])
         ],
       }),
     );
+    const company = JSON.stringify({
+      schema: 1,
+      id: randomUUID(),
+      phase: "installing",
+      desktopVersion: "0.2.0-rc.2.20261124.1",
+      processIdentity: "previous-desktop",
+      expected: null,
+      targets: companyPackageNames.map((name, index) => ({
+        name,
+        version: ["0.1.5", "0.6.3-company.5", "0.0.5"][index],
+        sha256: "a".repeat(64),
+        supportedCores: [{ head: core, version: "0.2.0-rc.2" }],
+      })),
+    });
+    await writeFile(companyUpdatePath(f.profile), company);
     await assert.rejects(
       prepareCompanyBoot({
         home: f.home,
         root: "unused",
         support: "unused",
         seed: "unused",
+        desktopVersion: "0.2.0-rc.2.20261125.1",
         manifest: { core: { head: core }, packages: [] },
       }),
       /GEA_REFRESH_PROFILE_BUSY/,
     );
+    assert.equal(await readFile(companyUpdatePath(f.profile), "utf8"), company);
     await f.preserved();
   });
 
@@ -1054,3 +1071,67 @@ test("recovery does not resurrect a rejected trial after the fallback was confir
     install: async () => assert.fail("a rejected graph must stay rejected"),
   }), /GEA_INSTALLATION_RECOVERY_UNAVAILABLE/);
 });
+
+for (const desktopVersion of [
+  "0.2.0-rc.2.20261123.1",
+  "0.2.0-rc.2.20261124.1",
+  "0.2.0-rc.2.20261125.1",
+])
+  test(`a mounted target or successor releases an interrupted legacy install while an older desktop retains it (${desktopVersion})`, async (t) => {
+    const f = await fixture(t);
+    await mkdir(join(f.profile, "gea/plugin-updates"), { recursive: true });
+    const receipt = {
+      schema: 1,
+      id: randomUUID(),
+      phase: "installing",
+      desktopVersion: "0.2.0-rc.2.20261124.1",
+      processIdentity: "exited-desktop",
+      expected: null,
+      targets: companyPackageNames.map((name, index) => ({
+        name,
+        version: ["0.1.5", "0.6.3-company.5", "0.0.5"][index],
+        sha256: "a".repeat(64),
+        supportedCores: [{ head: core, version: "0.2.0-rc.2" }],
+      })),
+    };
+    const original = JSON.stringify(receipt);
+    await writeFile(companyUpdatePath(f.profile), original);
+    const archive = join(f.profile, "gea/plugin-updates", "company-update-" + receipt.id + ".json");
+    const interruptedArchive = desktopVersion === receipt.desktopVersion;
+    if (interruptedArchive) await writeFile(archive, "{interrupted archive");
+    const trial = desktopVersion === "0.2.0-rc.2.20261125.1";
+    if (trial) await f.installation.prepare("company-successor-trial", f.update);
+    const options = {
+      home: f.home,
+      root: "unused",
+      support: "unused",
+      seed: "unused",
+      desktopVersion,
+      manifest: { core: { head: core }, packages: [] },
+      install: async () => assert.fail("interrupted cached packages must not be consumed"),
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const boot = await prepareCompanyBoot(options);
+      assert.equal(boot.graphId, trial && attempt === 0 ? "company-successor-trial" : "baseline");
+      assert.equal(boot.trial, trial && attempt === 0);
+      const current = await readCompanyUpdate(f.profile);
+      const retired = desktopVersion !== "0.2.0-rc.2.20261123.1";
+      assert.equal(current.phase, retired ? "cancelled" : "installing");
+      assert.equal(companyUpdateActive(current), !retired);
+      if (retired) {
+        assert.equal(current.diagnostic, "PREVIOUS_INSTALLATION_INTERRUPTED");
+        if (interruptedArchive) {
+          assert.equal(await readFile(archive, "utf8"), "{interrupted archive");
+          const retained = await Promise.all(
+            (await readdir(join(f.profile, "gea/plugin-updates")))
+              .filter((file) =>
+                file.startsWith("company-update-" + receipt.id + ".json.before-recovery-"),
+              )
+              .map((file) => readFile(join(f.profile, "gea/plugin-updates", file), "utf8")),
+          );
+          assert.ok(retained.includes(original));
+        } else assert.equal(await readFile(archive, "utf8"), original);
+      } else assert.equal(await readFile(companyUpdatePath(f.profile), "utf8"), original);
+    }
+    await f.preserved();
+  });
