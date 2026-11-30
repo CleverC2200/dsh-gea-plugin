@@ -1,0 +1,89 @@
+name: GEA 0.0.392 Windows signed candidate acceptance
+on:
+  push:
+    branches: [codex/gea-0392-native-windows]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gea-0392-windows-signed-acceptance
+  cancel-in-progress: true
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Wait for the exact signed Windows build
+        run: |
+          for poll in {1..98}; do
+            snapshot="$(gh run view 46423949361 -R "$GITHUB_REPOSITORY" --json status,conclusion,headSha)"
+            echo "$snapshot" | jq -e '.headSha=="30c6a7745878f2c5b701f06c4ed06ce4c4ebda6a"' >/dev/null
+            if echo "$snapshot" | jq -e '.status=="completed"' >/dev/null; then
+              echo "$snapshot" | jq -e '.conclusion=="success"'
+              exit
+            fi
+            sleep 20
+          done
+          exit 1
+  windows-native:
+    needs: candidate
+    runs-on: windows-2025
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [first-install, overwrite, online]
+    env:
+      GEA_CASE: ${{ matrix.scenario }}
+      GEA_BASELINE_URL: https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/eea036ddb21a9cdfb8804dbb0b0d56c2cce7c9a5/desktop/Synear-GEA-0.2.0-rc.2.20261127.1-win-x64-signed.exe
+      TAR_OPTIONS: --force-local --quoting-style=literal
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.0
+      - name: Prepare dependencies for the signed file and feed checks
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/release-tools/node_modules" | Out-Null
+          $gitTools = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (!(Test-Path (Join-Path $gitTools 'tar.exe'))) { throw 'WINDOWS_GNU_TAR_REQUIRED' }
+          $gitTools | Out-File -Append -FilePath $env:GITHUB_PATH
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-0.2.0-rc.2.20261130.1-win-x64-complete
+          github-token: ${{ github.token }}
+          run-id: 46423949361
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the original signed candidate files
+        shell: pwsh
+        run: |
+          node release-support/windows-plan.mjs "$env:RUNNER_TEMP/candidate" "$env:RUNNER_TEMP/candidate-plan.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download the current released Windows baseline
+        if: matrix.scenario != 'first-install'
+        shell: pwsh
+        run: |
+          curl.exe --fail --silent --show-error --retry 4 --retry-all-errors --max-time 480 --output "$env:RUNNER_TEMP/baseline.exe" "$env:GEA_BASELINE_URL"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise signed installer and actual product startup
+        shell: pwsh
+        run: |
+          $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
+          node release-support/windows-acceptance.mjs "$env:GEA_CASE" "$env:RUNNER_TEMP/baseline.exe" "$($plan.directory)" "$env:RUNNER_TEMP/candidate-plan.json" "$env:RUNNER_TEMP/acceptance"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gea-0392-windows-${{ matrix.scenario }}-evidence
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/candidate-plan.json
+            ${{ runner.temp }}/acceptance/*.json
