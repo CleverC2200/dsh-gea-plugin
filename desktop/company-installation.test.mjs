@@ -1212,9 +1212,15 @@ test("an installed profile's explicit disabled company bundle preserves its base
 test("a transient candidate read failure preserves the queued update and starts the verified graph", async (t) => {
   const f = await fixture(t);
   await f.installation.prepare("temporarily-busy", f.update);
+  const activation = join(
+    f.installation.store.root,
+    "versions",
+    "temporarily-busy",
+    "activation.json",
+  );
   const originalRead = fs.readFile;
   fs.readFile = async (path, ...args) => {
-    if (String(path).endsWith("versions/temporarily-busy/activation.json"))
+    if (path === activation)
       throw Object.assign(Error("access temporarily blocked"), {
         code: "EACCES",
       });

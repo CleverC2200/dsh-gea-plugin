@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const companyPackageNames = Object.freeze([
   "@cleverc2200/dsh-agent-workbench",
@@ -58,8 +59,18 @@ async function cacheArchive(home, file, bytes) {
       if (!current) continue;
       if (current.equals(bytes)) return target;
       await writeArchiveFile(target + ".damaged-" + randomUUID(), current);
-      await rename(temporary, target);
-      return target;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(temporary, target);
+          return target;
+        } catch (error) {
+          if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code))
+            throw error;
+          if ((await cached())?.equals(bytes)) return target;
+          if (attempt === 20) throw error;
+          await delay(25);
+        }
+      }
     }
   } finally {
     await rm(temporary, { force: true });
