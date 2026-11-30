@@ -23,14 +23,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: CleverC2200/dsh-agent-workbench
-          ref: '60c44c76d66ce6b3ef962028156799dd30196fff'
+          ref: 'aabb04fb86867108bcf02229997f9f7e68935933'
           path: candidate/dsh-agent-workbench
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
           repository: CleverC2200/dsh-agent-manage
-          ref: '867e744006386c9a867c0143444921e47eccb32e'
+          ref: '5d1218c91065e11cc1d8575f854b99a9dc6f34a4'
           path: candidate/dsh-agent-manage
           fetch-depth: 0
           persist-credentials: false
@@ -86,7 +86,7 @@ jobs:
           if-no-files-found: error
           path: |
             outputs/source.json
-            outputs/release-main-heads.json
+            outputs/release-source-heads.json
             outputs/observed-main-heads.json
             outputs/release-suite
             outputs/official-release

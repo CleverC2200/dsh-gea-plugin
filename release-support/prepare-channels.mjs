@@ -11,7 +11,7 @@ const releases = await read(path.join(releaseDirectory, 'releases.json'));
 const baseline = await read(path.join(baselineDirectory, 'baseline.json'));
 const preflight = await read(path.join(releaseDirectory, 'preflight.json'));
 const manifest = await read(preflight.deliveryManifest);
-const expected = await read(path.join(root, 'release-main-heads.json'));
+const expected = await read(path.join(root, 'release-source-heads.json'));
 const observed = await read(path.join(root, 'observed-main-heads.json'));
 for (const entry of manifest.packages) {
   const head = baseline.sources.find(source => source.repo === entry.repo)?.head;

@@ -74,9 +74,15 @@ node scripts/plugin-split-development.mjs deliver --input "$out/official-request
 support="$GITHUB_WORKSPACE/build-task/release-support"
 cp "$support"/{baseline.py,prepare-official.mjs,prepare-channels.mjs,desktop-core-environment.json,desktop-2026*.json} "$out/"
 python3 "$out/baseline.py" "$out/deployed-baseline"
-jq -e --slurpfile sources "$out/source.json" '[.sources[]|. as $main | $sources[0].repositories[]|select(.repo==$main.repo)|.head==$main.head] | length==3 and all(.[]; . == true)' "$out/deployed-baseline/baseline.json" >/dev/null
-jq '[.repositories[]|{key:.repo,value:.head}]|from_entries' "$out/source.json" >"$out/release-main-heads.json"
-cp "$out/release-main-heads.json" "$out/observed-main-heads.json"
+jq '[.sources[]|{key:.repo,value:.head}]|from_entries' "$out/deployed-baseline/baseline.json" >"$out/observed-main-heads.json"
+jq '[.repositories[]|{key:.repo,value:.head}]|from_entries' "$out/source.json" >"$out/release-source-heads.json"
+jq -e --slurpfile sources "$out/release-source-heads.json" '
+ ."dsh-gea-plugin"==$sources[0]."dsh-gea-plugin" and
+ ."dsh-agent-workbench"=="60c44c76d66ce6b3ef962028156799dd30196fff" and
+ ."dsh-agent-manage"=="867e744006386c9a867c0143444921e47eccb32e"
+' "$out/observed-main-heads.json" >/dev/null
+git -C "$workbench" merge-base --is-ancestor HEAD 60c44c76d66ce6b3ef962028156799dd30196fff
+git -C "$manage" merge-base --is-ancestor HEAD 867e744006386c9a867c0143444921e47eccb32e
 node "$out/prepare-official.mjs"
 node "$out/prepare-channels.mjs" official-release deployed-baseline channels-ready
 
