@@ -18,7 +18,10 @@ function versionId(id) {
   return id;
 }
 async function json(path) {
-  return JSON.parse(await readFile(path, "utf8"));
+  const value = JSON.parse(await readFile(path, "utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("PLUGIN_RECORD_INVALID");
+  return value;
 }
 function compatibleReceipt(receipt, schema) {
   return receipt.layout === "layered"
@@ -47,8 +50,8 @@ export class PluginStore {
   async withLock(action, options) {
     return withPluginStoreLock(this.root, action, options);
   }
-  async withSelectionLock(action) {
-    return withPluginStoreLock(join(this.root, "selection"), action);
+  async withSelectionLock(action, options) {
+    return withPluginStoreLock(join(this.root, "selection"), action, options);
   }
   async collectGarbage() {
     if (this.maintenanceTask) return this.maintenanceTask;
@@ -96,8 +99,8 @@ export class PluginStore {
       };
     }
   }
-  async selected() {
-    const { active } = await this.status();
+  async selected(id) {
+    const active = id ?? (await this.status()).active;
     if (active === "baseline") {
       const layout = await readCoreLayout(this.baseline);
       return {
@@ -298,7 +301,8 @@ export class PluginStore {
       if ((state.dataSchema ?? 1) !== this.dataSchema) throw Error("DATA_SCHEMA_INCOMPATIBLE");
 
       if (state.booting) {
-        const fallback = state.verified ?? state.previous ?? "baseline";
+        const fallback =
+          state.verified ?? (this.companyCoreHead ? "baseline" : (state.previous ?? "baseline"));
         state = {
           ...state,
           active: fallback,
@@ -324,7 +328,7 @@ export class PluginStore {
           ...state,
           active: state.pending,
           previous: state.active,
-          verified: state.verified ?? state.active,
+          verified: state.verified ?? (this.companyCoreHead ? null : state.active),
           pending: null,
           ...(this.companyCoreHead ? { rollback: null } : {}),
         };
@@ -352,10 +356,18 @@ export class PluginStore {
       return true;
     });
   }
-  async failBoot(reason) {
+  async failBoot(reason, expectedId) {
     return this.withSelectionLock(async () => {
       const state = await this.status();
-      const fallback = state.verified ?? state.previous ?? "baseline";
+      if (
+        expectedId !== undefined &&
+        (state.active !== expectedId ||
+          state.booting !== expectedId ||
+          state.verified === expectedId)
+      )
+        return null;
+      const fallback =
+        state.verified ?? (this.companyCoreHead ? "baseline" : (state.previous ?? "baseline"));
       await writePluginStoreJson(join(this.root, "selection.json"), {
         ...state,
         active: fallback,

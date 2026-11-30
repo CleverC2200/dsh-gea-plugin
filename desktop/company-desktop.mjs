@@ -91,10 +91,12 @@ export async function startCompanyDesktop({
     if (finished) return;
     finish();
     try {
-      const result = await installation.rollback(reason);
+      const result = await installation.rollback(reason, boot.graphId);
       if (result.changed) {
         app.relaunch();
         app.quit();
+      } else if (result.status === "unavailable") {
+        throw Error(reason);
       }
     } catch (error) {
       await app.whenReady();
@@ -126,11 +128,17 @@ export async function startCompanyDesktop({
       }
     }, 250);
     app.on("browser-window-created", (_event, window) => {
+      if (
+        !window.webContents
+          .getLastWebPreferences()
+          .additionalArguments?.includes("--dsh-company-desktop")
+      )
+        return;
       window.webContents.on("did-fail-load", (_event, code, _description, _url, mainFrame) => {
         if (mainFrame && code !== -3) void fail("GEA_TRIAL_PAGE_FAILED");
       });
-      window.webContents.on("render-process-gone", () => {
-        void fail("GEA_TRIAL_RENDERER_EXITED");
+      window.webContents.on("render-process-gone", (_event, details) => {
+        if (details.reason !== "clean-exit") void fail("GEA_TRIAL_RENDERER_EXITED");
       });
     });
   }
@@ -139,8 +147,8 @@ export async function startCompanyDesktop({
   try {
     loadOfficial();
   } catch (error) {
-    await fail("GEA_TRIAL_MAIN_FAILED");
     if (!boot.trial) throw error;
+    await fail("GEA_TRIAL_MAIN_FAILED");
   }
   return { status: "started", boot };
 }

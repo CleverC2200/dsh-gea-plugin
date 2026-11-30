@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const companyPackageNames = Object.freeze([
   "@cleverc2200/dsh-agent-workbench",
@@ -11,6 +12,16 @@ export const companyPackageNames = Object.freeze([
 
 const genui = "@changfenhuang/dsh-genui";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+async function writeArchiveFile(path, bytes) {
+  const handle = await open(path, "wx", 0o600);
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
 
 async function cacheArchive(home, file, bytes) {
   let directory = home;
@@ -23,15 +34,47 @@ async function cacheArchive(home, file, bytes) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) throw Error("GEA_ARCHIVE_CACHE_UNSAFE");
   }
   const target = join(directory, file);
-  const entry = await lstat(target).catch((error) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (entry) {
-    if (!entry.isFile() || entry.isSymbolicLink() || !(await readFile(target)).equals(bytes))
-      throw Error("GEA_ARCHIVE_CACHE_CHANGED");
-  } else await writeFile(target, bytes, { flag: "wx", mode: 0o600 });
-  return target;
+  const cached = async () => {
+    try {
+      const entry = await lstat(target);
+      if (!entry.isFile() || entry.isSymbolicLink()) throw Error("GEA_ARCHIVE_CACHE_UNSAFE");
+      return await readFile(target);
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }
+  };
+  if ((await cached())?.equals(bytes)) return target;
+  const temporary = target + "." + randomUUID() + ".tmp";
+  try {
+    await writeArchiveFile(temporary, bytes);
+    for (;;) {
+      try {
+        await link(temporary, target);
+        return target;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      const current = await cached();
+      if (!current) continue;
+      if (current.equals(bytes)) return target;
+      await writeArchiveFile(target + ".damaged-" + randomUUID(), current);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(temporary, target);
+          return target;
+        } catch (error) {
+          if (process.platform !== "win32" || !["EPERM", "EBUSY", "EACCES"].includes(error.code))
+            throw error;
+          if ((await cached())?.equals(bytes)) return target;
+          if (attempt === 20) throw error;
+          await delay(25);
+        }
+      }
+    }
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 export function companyReleaseIndex(name, version) {

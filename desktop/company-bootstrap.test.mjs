@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   bootstrapCompanyProfile,
+  prepareCompanyBoot,
   readCompanySeed,
   planCompanyCoreRefresh,
   relocateCompanyLock,
@@ -21,6 +22,7 @@ import {
   installCompanyPackages,
 } from "./company-bootstrap.mjs";
 import { createHash } from "node:crypto";
+import { CompanyInstallation } from "./company-installation.mjs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -1071,4 +1073,171 @@ test("interrupted recovery retains pending updates and rejects unknown processes
     assert.equal(f.calls(), 0);
     assert.equal(await readFile(join(f.record, "receipt.json"), "utf8"), f.receipt);
   }
+});
+
+async function bootInterruptedProfile(t) {
+  const f = await interruptedProfile(t, { partial: true });
+  const manifest = await readCompanySeed(f.seed);
+  const install = async ({ profile, beforeInstall, complete, activateNewBundles = true }) => {
+    await beforeInstall?.();
+    const current = JSON.parse(await readFile(join(profile, "package.json")));
+    const added = manifest.packages.filter(({ name }) => !current.dependencies?.[name]);
+    current.dependencies ??= {};
+    if (activateNewBundles) {
+      current.dsh ??= {};
+      current.dsh.profile ??= {};
+      current.dsh.profile.bundles = [
+        ...(current.dsh.profile.bundles ?? []),
+        ...added.map(({ name }) => name),
+      ];
+    }
+    for (const row of manifest.packages) {
+      current.dependencies[row.name] = row.version;
+      const directory = join(profile, "node_modules", row.name);
+      await mkdir(directory, { recursive: true });
+      await writeFile(
+        join(directory, "package.json"),
+        JSON.stringify({
+          ...row,
+          exports: { ".": "./host.mjs", "./client": "./client.mjs" },
+        }),
+      );
+      await writeFile(join(directory, "host.mjs"), "export function apply() {}");
+      await writeFile(join(directory, "client.mjs"), "export function apply() {}");
+    }
+    await writeFile(join(profile, "package.json"), JSON.stringify(current));
+    await complete?.({ writeFileAtomic: writeFile });
+  };
+  const installation = new CompanyInstallation(f.profile, manifest.core.head);
+  const confirm = async () =>
+    installation.confirmRuntime(
+      await Promise.all(
+        manifest.packages.map(async ({ name, version }) => ({
+          name,
+          resolvedDir: join((await installation.store.selected()).path, "node_modules", name),
+          host: { kind: "active", stamp: { name, version } },
+          client: { kind: "observed", stamp: { name, version } },
+        })),
+      ),
+    );
+  return { ...f, manifest, install, installation, confirm };
+}
+
+test("startup resumes an interrupted first installation before selecting its baseline", async (t) => {
+  const f = await bootInterruptedProfile(t);
+  const boot = await prepareCompanyBoot(f);
+  assert.equal(boot.trial, true);
+  const profile = JSON.parse(await readFile(join(f.profile, "package.json")));
+  assert.deepEqual(
+    profile.dsh.profile.bundles.toSorted(),
+    f.manifest.packages.map(({ name }) => name).toSorted(),
+  );
+  assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
+  assert.equal(await f.confirm(), true);
+  assert.equal((await prepareCompanyBoot(f)).trial, false);
+  assert.equal(
+    await readFile(join(f.profile, "sessions/old.jsonl"), "utf8"),
+    "existing user history\n",
+  );
+});
+
+test("startup adopts an original profile and adds update defaults without losing its existing patch", async (t) => {
+  const f = await bootInterruptedProfile(t);
+  await rm(join(f.record, "receipt.json"));
+  await writeFile(
+    join(f.profile, "package.json"),
+    JSON.stringify({
+      dependencies: {},
+      dsh: { profile: { bundles: ["official-default"] } },
+      custom: "keep",
+    }),
+  );
+  await prepareCompanyBoot(f);
+  const patch = await readFile(join(f.profile, "cordis.patch.yml"), "utf8");
+  assert.match(patch, /preserved: true/);
+  assert.match(patch, /pluginUpdates:/);
+  const current = JSON.parse(await readFile(join(f.profile, "package.json")));
+  assert.equal(current.custom, "keep");
+  assert.equal(current.dsh.profile.bundles.includes("official-default"), true);
+  assert.equal(await f.confirm(), true);
+  await writeFile(
+    join(f.profile, "cordis.patch.yml"),
+    "- id: user-choice\n  config:\n    preserved: true\n",
+  );
+  await prepareCompanyBoot(f);
+  assert.match(await readFile(join(f.profile, "cordis.patch.yml"), "utf8"), /pluginUpdates:/);
+});
+
+test("startup repairs a previously selected first-install baseline while retaining explicit disabled bundles", async (t) => {
+  const f = await bootInterruptedProfile(t);
+  await f.install({ profile: f.profile, activateNewBundles: false });
+  await writeFile(
+    join(f.record, "before-package.json"),
+    JSON.stringify({
+      dependencies: { "dsh-agent-manage": "0.6.3-company.23" },
+      dsh: { profile: { bundles: [] } },
+    }),
+  );
+  const current = JSON.parse(await readFile(join(f.profile, "package.json")));
+  current.dsh.profile.bundles = [];
+  await writeFile(join(f.profile, "package.json"), JSON.stringify(current));
+  await f.installation.initialize();
+  await f.installation.beginBoot();
+  await f.confirm();
+  await prepareCompanyBoot({
+    ...f,
+    install: async () => assert.fail("complete baseline must not be reinstalled"),
+  });
+  const repaired = JSON.parse(await readFile(join(f.profile, "package.json")));
+  assert.deepEqual(repaired.dsh.profile.bundles.toSorted(), [
+    "@cleverc2200/dsh-agent-workbench",
+    "@cleverc2200/gea-dsh-prototype",
+  ]);
+  assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
+  assert.match(await readFile(join(f.profile, "cordis.patch.yml"), "utf8"), /pluginUpdates:/);
+});
+
+test("startup recovers a damaged first-install receipt only when its previous profile is available", async (t) => {
+  const f = await bootInterruptedProfile(t);
+  await writeFile(
+    join(f.record, "before-package.json"),
+    JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }),
+  );
+  const damaged = '{"status":"install';
+  await writeFile(join(f.record, "receipt.json"), damaged);
+  await prepareCompanyBoot(f);
+  assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
+  assert.ok((await readdir(f.record)).some((name) => name.startsWith("receipt.before-recovery-")));
+  assert.equal(await f.confirm(), true);
+});
+
+test("startup restores absent update configuration and keeps an installed user's disabled bundles and custom source", async (t) => {
+  const f = await bootInterruptedProfile(t);
+  await prepareCompanyBoot(f);
+  await f.confirm();
+  await rm(join(f.profile, "cordis.patch.yml"));
+  await prepareCompanyBoot(f);
+  const YAML = createRequire(import.meta.url)("yaml");
+  const patch = join(f.profile, "cordis.patch.yml");
+  const rows = YAML.parse(await readFile(patch, "utf8"));
+  const updates = rows.find((row) => row.id === "gea-proof").config.pluginUpdates;
+  assert.equal(updates.installationProtocol, 1);
+  updates.source = {
+    channelUrl: "https://custom.example.test/channel.json",
+    publicKey: "keep",
+  };
+  updates.checkTimeoutMs = 45000;
+  updates.pollIntervalMs = 1500;
+  await writeFile(patch, YAML.stringify(rows));
+  const current = JSON.parse(await readFile(join(f.profile, "package.json")));
+  current.dsh.profile.bundles = ["dsh-agent-manage"];
+  await writeFile(join(f.profile, "package.json"), JSON.stringify(current));
+  await prepareCompanyBoot(f);
+  const refreshed = YAML.parse(await readFile(patch, "utf8")).find((row) => row.id === "gea-proof")
+    .config.pluginUpdates;
+  assert.deepEqual(refreshed, updates);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(f.profile, "package.json"))).dsh.profile.bundles,
+    ["dsh-agent-manage"],
+  );
 });

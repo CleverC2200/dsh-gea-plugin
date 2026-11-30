@@ -151,3 +151,106 @@ test("official pre-ready registration runs before the first asynchronous turn", 
     },
   });
 });
+
+function desktopWindow(primary) {
+  return {
+    webContents: Object.assign(new EventEmitter(), {
+      getLastWebPreferences: () => ({
+        additionalArguments: primary ? ["--dsh-company-desktop"] : [],
+      }),
+    }),
+  };
+}
+
+async function confirmTrial(f) {
+  const selected = await f.installation.store.selected();
+  return f.installation.confirmRuntime(
+    companyPackageNames.map((name) => ({
+      name,
+      resolvedDir: join(selected.path, "node_modules", name),
+      host: { kind: "active", stamp: { name, version: "2.0.0" } },
+      client: { kind: "observed", stamp: { name, version: "2.0.0" } },
+    })),
+  );
+}
+
+test("auxiliary window failures do not roll back a trial and a main window failure does", async (t) => {
+  const f = await trial(t);
+  const primary = desktopWindow(true),
+    auxiliary = desktopWindow(false);
+  await startCompanyDesktop({
+    ...f.options,
+    trialTimeoutMs: 15_000,
+    loadOfficial() {
+      f.app.emit("browser-window-created", {}, auxiliary);
+      f.app.emit("browser-window-created", {}, primary);
+    },
+  });
+  auxiliary.webContents.emit(
+    "did-fail-load",
+    {},
+    -105,
+    "NAME_NOT_RESOLVED",
+    "https://example.invalid",
+    true,
+  );
+  auxiliary.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  primary.webContents.emit("render-process-gone", {}, { reason: "clean-exit" });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(f.app.relaunches, 0);
+  assert.equal((await f.installation.store.status()).active, "candidate");
+  primary.webContents.emit("did-fail-load", {}, -105, "NAME_NOT_RESOLVED", "dsh://app/", true);
+  const deadline = Date.now() + 3000;
+  while (!f.app.relaunches && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(f.app.relaunches, 1);
+  assert.equal((await f.installation.store.status()).active, "baseline");
+});
+
+test("a confirmed trial rejects a late main window failure before the coordinator polls", async (t) => {
+  const f = await trial(t);
+  const primary = desktopWindow(true);
+  await startCompanyDesktop({
+    ...f.options,
+    loadOfficial() {
+      f.app.emit("browser-window-created", {}, primary);
+    },
+  });
+  assert.equal(await confirmTrial(f), true);
+  const confirmed = await f.installation.store.status();
+  primary.webContents.emit("did-fail-load", {}, -105, "NAME_NOT_RESOLVED", "dsh://app/", true);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(f.app.relaunches, 0);
+  assert.deepEqual(await f.installation.store.status(), confirmed);
+});
+
+test("an unconfirmed baseline without an alternate graph opens startup recovery", async (t) => {
+  const f = await trial(t);
+  const installation = new CompanyInstallation(f.profile, "c".repeat(40));
+  await installation.initialize();
+  await installation.beginBoot();
+  const dialogs = [];
+  await startCompanyDesktop({
+    ...f.options,
+    dialog: {
+      showMessageBox: async (options) => {
+        dialogs.push(options);
+        return { response: 1 };
+      },
+    },
+    runBootstrap: () => ({
+      schema: 1,
+      profile: f.profile,
+      coreHead: installation.coreHead,
+      graphId: "baseline",
+      trial: true,
+    }),
+    loadOfficial() {
+      throw Error("HOST_START_FAILED");
+    },
+  });
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].title, "GEA 启动恢复");
+  assert.equal(f.app.relaunches, 0);
+  assert.equal(f.app.quits, 1);
+});

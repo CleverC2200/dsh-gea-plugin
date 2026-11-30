@@ -27,15 +27,38 @@ const graphValues = (manifest) =>
 const rolledBackSelection = (selection, id) =>
   selection.rollback?.operationId === id &&
   selection.active !== id &&
-  selection.active === selection.verified &&
   selection.pending === null &&
   (selection.booting === null || selection.booting === selection.active);
-const json = async (path) => JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
+const json = async (path) => {
+  const value = JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("GEA_INSTALLATION_RECORD_INVALID");
+  return value;
+};
 const optional = async (path) =>
   readFile(path).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
+const damagedSelection = (error) =>
+  error instanceof SyntaxError ||
+  ["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code) ||
+  [
+    "GEA_INSTALLATION_INCOMPLETE",
+    "GEA_INSTALLATION_RECORD_INVALID",
+    "PLUGIN_RECORD_INVALID",
+    "GEA_INSTALLATION_ACTIVATION_INVALID",
+    "GEA_INSTALLATION_BASE_CHANGED",
+    "GEA_INSTALLATION_CORE_MISMATCH",
+    "GEA_INSTALLATION_VERSION_REJECTED",
+    "PLUGIN_VERSION_NOT_PREPARED",
+    "DATA_SCHEMA_INCOMPATIBLE",
+    "PLUGIN_LAYER_INVALID",
+    "CORE_LAYOUT_INVALID",
+    "CORE_ID_INVALID",
+    "CORE_CACHE_INVALID",
+    "CORE_CACHE_UNSAFE",
+  ].includes(error.message);
 const inside = (root, path) => {
   const value = relative(root, path);
   return (
@@ -175,27 +198,108 @@ export class CompanyInstallation {
       return true;
     });
   }
+  async validateSelection(id) {
+    const selected = await this.store.selected(id);
+    if (id !== "baseline" && (await optional(join(selected.path, "boot-failure.json"))))
+      throw Error("GEA_INSTALLATION_VERSION_REJECTED");
+    if (id === "baseline") {
+      const baseline = await json(join(selected.path, "baseline.json"));
+      if (baseline.schema !== 1 || baseline.coreHead !== this.coreHead)
+        throw Error("GEA_INSTALLATION_CORE_MISMATCH");
+    } else if (selected.receipt.ownership?.coreHead !== this.coreHead)
+      throw Error("GEA_INSTALLATION_CORE_MISMATCH");
+    await this.validate(selected.path);
+    return selected;
+  }
+  async recoverSelection() {
+    const current = await this.store.status();
+    if ((current.dataSchema ?? 1) !== this.store.dataSchema)
+      throw Error("DATA_SCHEMA_INCOMPATIBLE");
+    if (!current.pending) {
+      try {
+        await this.validateSelection(current.active);
+        return;
+      } catch (error) {
+        if (!damagedSelection(error)) throw error;
+      }
+    }
+    return this.store.withSelectionLock(async () => {
+      let state = await this.store.status();
+      if ((state.dataSchema ?? 1) !== this.store.dataSchema)
+        throw Error("DATA_SCHEMA_INCOMPATIBLE");
+      const saveRecovery = async (next) => {
+        const path = join(this.store.root, "selection.json");
+        const original = await optional(path);
+        if (original)
+          await writeFile(path + ".before-recovery-" + randomUUID(), original, {
+            flag: "wx",
+            mode: 0o600,
+          });
+        await writePluginStoreJson(path, next);
+        state = next;
+      };
+      if (state.pending) {
+        let diagnostic;
+        try {
+          const selected = await this.validateSelection(state.pending);
+          const activation = await json(join(selected.path, "activation.json"));
+          const current = graphValues(await json(join(this.profile, "package.json")));
+          if (activation.schema !== 1 || !activation.source)
+            throw Error("GEA_INSTALLATION_ACTIVATION_INVALID");
+          if (!isDeepStrictEqual(activation.source, current))
+            throw Error("GEA_INSTALLATION_BASE_CHANGED");
+        } catch (error) {
+          if (!damagedSelection(error)) throw error;
+          diagnostic = /^[A-Z][A-Z0-9_]+$/.test(error.message)
+            ? error.message
+            : "GEA_INSTALLATION_CANDIDATE_DAMAGED";
+        }
+        if (diagnostic) {
+          const id = state.pending;
+          await saveRecovery({
+            ...state,
+            pending: null,
+            rollback: { operationId: id, diagnostic },
+            error: diagnostic,
+          });
+          await this.failOperation(id, diagnostic);
+        }
+      }
+      try {
+        await this.validateSelection(state.active);
+        return;
+      } catch (error) {
+        if (!damagedSelection(error)) throw error;
+      }
+      const damaged = state.active;
+      const candidates = [...new Set([state.verified, state.previous, "baseline"])];
+      for (const id of candidates) {
+        if (!id || id === damaged || id === state.rollback?.operationId) continue;
+        try {
+          await this.validateSelection(id);
+        } catch {
+          continue;
+        }
+        const diagnostic = "GEA_INSTALLATION_ACTIVE_DAMAGED";
+        await saveRecovery({
+          ...state,
+          active: id,
+          previous: null,
+          verified: null,
+          booting: null,
+          rollback: { operationId: damaged, diagnostic },
+          error: diagnostic,
+        });
+        await this.failOperation(damaged, diagnostic);
+        return;
+      }
+      throw Error("GEA_INSTALLATION_RECOVERY_UNAVAILABLE");
+    });
+  }
   async beginBoot({ activatePending = true } = {}) {
     await this.preparationIdle();
+    await this.recoverSelection();
     const before = await this.store.status();
-    if (before.pending) {
-      const activation = await json(
-        join(this.store.root, "versions", before.pending, "activation.json"),
-      );
-      const current = graphValues(await json(join(this.profile, "package.json")));
-      if (!isDeepStrictEqual(activation.source, current))
-        await this.store.withSelectionLock(async () => {
-          const state = await this.store.status();
-          if (state.pending === before.pending) {
-            await writePluginStoreJson(join(this.store.root, "selection.json"), {
-              ...state,
-              pending: null,
-              error: "GEA_INSTALLATION_BASE_CHANGED",
-            });
-            await this.failOperation(before.pending, "GEA_INSTALLATION_BASE_CHANGED");
-          }
-        });
-    }
     const selected = await this.store.beginBoot({ activatePending });
     if (before.booting && before.active !== selected.id)
       await this.failOperation(before.active, "PREVIOUS_BOOT_INTERRUPTED");
@@ -222,7 +326,7 @@ export class CompanyInstallation {
       });
       await writePluginStoreJson(path, {
         active: "baseline",
-        verified: "baseline",
+        verified: null,
         previous: null,
         booting: null,
         pending: null,
@@ -367,15 +471,40 @@ export class CompanyInstallation {
   collectGarbage() {
     return this.store.collectGarbage();
   }
-  async rollback(reason) {
-    const previous = (await this.store.status()).active;
-    const fallback = await this.store.failBoot(reason);
+  async rollback(reason, expectedId) {
+    const previous = expectedId ?? (await this.store.status()).active;
+    const fallback = await this.store.failBoot(reason, expectedId);
+    if (fallback === null)
+      return {
+        status: "ignored",
+        changed: false,
+        fallback: (await this.store.status()).active,
+      };
     if (fallback !== previous) await this.failOperation(previous, reason);
-    return { changed: fallback !== previous, fallback };
+    return {
+      status: fallback !== previous ? "restored" : "unavailable",
+      changed: fallback !== previous,
+      fallback,
+    };
   }
   async failOperation(id, diagnostic) {
     const runtime = join(this.profile, "gea/plugin-updates");
     try {
+      if (id !== "baseline") {
+        const directory = join(this.store.root, "versions", id);
+        const entry = await lstat(directory).catch((error) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (entry?.isDirectory())
+          await writeFile(
+            join(directory, "boot-failure.json"),
+            JSON.stringify({ id, diagnostic }) + "\n",
+            { flag: "wx", mode: 0o600 },
+          ).catch((error) => {
+            if (error.code !== "EEXIST") throw error;
+          });
+      }
       const company = await readCompanyUpdate(this.profile);
       if (company && id === "desktop-" + company.id) {
         const path = companyUpdatePath(this.profile);
@@ -385,14 +514,11 @@ export class CompanyInstallation {
         });
         await writePluginStoreJson(path, { ...company, phase: "failed", diagnostic });
       }
-      const pointer = await optional(join(runtime, "latest.json"));
-      if (!pointer) return;
-      const latest = JSON.parse(pointer.toString("utf8"));
-      if (latest.id !== id) return;
       const path = join(runtime, "operations", id, "receipt.json");
-      const original = await readFile(path);
+      const original = await optional(path);
+      if (!original) return;
       const receipt = JSON.parse(original.toString("utf8"));
-      if (receipt.installationId !== id) return;
+      if (receipt.id !== id || receipt.installationId !== id) return;
       await writeFile(
         join(runtime, "operations", id, "receipt.before-boot-failure-" + randomUUID() + ".json"),
         original,

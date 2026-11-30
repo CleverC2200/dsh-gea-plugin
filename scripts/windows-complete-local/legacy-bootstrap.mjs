@@ -235,6 +235,7 @@ assert.equal(normalized.changed, true);
 assert.deepEqual(await readFile(normalized.backup), bom);
 assert.deepEqual(await readFile(join(profile, "package.json")), plain);
 const completedReceipt = await readFile(journal);
+let configuredPatch;
 for (let attempt = 1; attempt <= 3; attempt++) {
   const restarted = spawnSync(
     process.execPath,
@@ -263,7 +264,30 @@ for (let attempt = 1; attempt <= 3; attempt++) {
   }
   assert.equal(restarted.status, 0, restarted.stdout + restarted.stderr);
   assert.deepEqual(await readFile(journal), completedReceipt);
-  assert.deepEqual(await readFile(join(profile, "cordis.patch.yml")), restoredPatch);
+  const currentPatch = await readFile(join(profile, "cordis.patch.yml"));
+  if (configuredPatch) assert.deepEqual(currentPatch, configuredPatch);
+  else {
+    const rows = fixtureYaml.parse(currentPatch.toString("utf8"));
+    const proof = rows.find((row) => row.id === "gea-proof");
+    assert.deepEqual(
+      rows.filter((row) => row !== proof),
+      fixtureYaml.parse(restoredPatch.toString("utf8")),
+    );
+    assert.deepEqual(proof?.config.pluginUpdates, {
+      source: manifest.source,
+      core: { ...manifest.core, root, kind: "desktop" },
+      checkTimeoutMs: 60000,
+      pollIntervalMs: 2000,
+      installationProtocol: 1,
+    });
+    const backup = "before-core-proof-" + createHash("sha256").update(restoredPatch).digest("hex");
+    assert.deepEqual(
+      await readFile(join(profile, "gea/bootstrap", backup + ".yml")),
+      restoredPatch,
+    );
+    assert.ok(currentPatch.includes("# restored client configuration"));
+    configuredPatch = currentPatch;
+  }
   assert.equal(
     await readFile(join(profile, "sessions/user-data.json"), "utf8"),
     '{"keep":"user draft"}',
