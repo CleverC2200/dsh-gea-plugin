@@ -46,7 +46,7 @@ export async function readCoreLayout(payload) {
     throw error;
   }
   if (
-    layout.schema !== 1 ||
+    layout?.schema !== 1 ||
     layout.runtimeVersion !== 1 ||
     layout.archive !== "node_modules.asar" ||
     !/^[a-f0-9]{64}$/.test(layout.archiveSha256) ||
@@ -176,7 +176,7 @@ export async function readCachedCore(root, id) {
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error("CORE_CACHE_UNSAFE");
   const metadata = await readJson(join(directory, "core.json"));
   if (
-    metadata.schema !== 1 ||
+    metadata?.schema !== 1 ||
     metadata.id !== id ||
     !metadata.packages ||
     !Object.keys(metadata.packages).every((name) => packageName.test(name))

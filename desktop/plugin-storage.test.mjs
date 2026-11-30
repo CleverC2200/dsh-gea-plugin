@@ -337,6 +337,29 @@ test("six successful updates retain current and previous and preserve business d
   assert.equal(await readFile(join(data, "data/session"), "utf8"), "session");
   assert.equal(await readFile(join(data, "login.encrypted"), "utf8"), "login");
 });
+test("startup waits for storage maintenance to release the selection lock", async (t) => {
+  const { store, update } = await fixture(t);
+  for (let n = 1; n <= 3; n++) await update(id(n));
+  const inspecting = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const collection = collectPluginStorage(store, {
+    canCollect: async () => {
+      inspecting.resolve();
+      await resume.promise;
+      return true;
+    },
+  });
+  await inspecting.promise;
+  const release = setTimeout(() => resume.resolve(), 250);
+  try {
+    assert.equal((await store.beginBoot()).id, id(3));
+  } finally {
+    clearTimeout(release);
+    resume.resolve();
+    assert.deepEqual((await collection).removed, [id(1)]);
+  }
+});
+
 test("pending, manual, pinned and migration references are retained", async (t) => {
   const { store, update } = await fixture(t);
   for (let n = 1; n <= 4; n++) await update(id(n));

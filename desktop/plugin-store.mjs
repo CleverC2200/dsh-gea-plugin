@@ -18,7 +18,10 @@ function versionId(id) {
   return id;
 }
 async function json(path) {
-  return JSON.parse(await readFile(path, "utf8"));
+  const value = JSON.parse(await readFile(path, "utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("PLUGIN_RECORD_INVALID");
+  return value;
 }
 function compatibleReceipt(receipt, schema) {
   return receipt.layout === "layered"
@@ -47,8 +50,8 @@ export class PluginStore {
   async withLock(action, options) {
     return withPluginStoreLock(this.root, action, options);
   }
-  async withSelectionLock(action) {
-    return withPluginStoreLock(join(this.root, "selection"), action);
+  async withSelectionLock(action, options) {
+    return withPluginStoreLock(join(this.root, "selection"), action, options);
   }
   async collectGarbage() {
     if (this.maintenanceTask) return this.maintenanceTask;

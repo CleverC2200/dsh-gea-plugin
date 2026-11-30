@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { CompanyInstallation, openCompanyInstallation } from "./company-installation.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { prepareCompanyBoot } from "./company-bootstrap.mjs";
+import { readCoreLayout, readCachedCore } from "./core-layer.mjs";
 import { companyUpdatePath, readCompanyUpdate, companyUpdateActive } from "./company-update.mjs";
 
 const core = "a".repeat(40);
@@ -990,12 +991,16 @@ test("company selection accepts legacy records and rejects malformed rollback pr
   await writeFile(path, JSON.stringify(legacy));
 });
 
-for (const damaged of [
-  "activation.json",
-  "version.json",
-  "node_modules/" + companyPackageNames[0] + "/host.mjs",
+for (const [damaged, contents] of [
+  ["activation.json"],
+  ["version.json"],
+  ["node_modules/" + companyPackageNames[0] + "/host.mjs"],
+  ["activation.json", "null"],
+  ["version.json", "null"],
+  ["package.json", "null"],
+  ["node_modules/" + companyPackageNames[0] + "/package.json", "null"],
 ])
-  test(`startup rejects a damaged queued candidate and ends its update (${damaged})`, async (t) => {
+  test(`startup rejects a damaged queued candidate and ends its update (${damaged}, ${contents ?? "missing"})`, async (t) => {
     const f = await fixture(t);
     const id = randomUUID();
     await f.installation.prepare(id, f.update);
@@ -1009,7 +1014,9 @@ for (const damaged of [
       stage: "pending-restart",
     };
     await writeFile(join(directory, "receipt.json"), JSON.stringify(receipt));
-    await rm(join(f.installation.store.root, "versions", id, damaged));
+    const damagedPath = join(f.installation.store.root, "versions", id, damaged);
+    if (contents === undefined) await rm(damagedPath);
+    else await writeFile(damagedPath, contents);
     const options = {
       home: f.home,
       root: "unused",
@@ -1271,4 +1278,15 @@ test("recovering a damaged active version closes its receipt without replacing a
   assert.equal(boot.graphId, "baseline");
   assert.equal(JSON.parse(await readFile(join(directory, "receipt.json"))).stage, "failed");
   assert.equal(await readFile(join(f.profile, "gea/plugin-updates/latest.json"), "utf8"), latest);
+});
+
+test("null Core records fail with recognized damage diagnostics", async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.installation.store.baseline, "core-layout.json"), "null");
+  await assert.rejects(readCoreLayout(f.installation.store.baseline), /CORE_LAYOUT_INVALID/);
+  const id = "a".repeat(64);
+  const directory = join(f.installation.store.root, "cores", id);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "core.json"), "null");
+  await assert.rejects(readCachedCore(f.installation.store.root, id), /CORE_CACHE_INVALID/);
 });

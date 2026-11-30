@@ -29,7 +29,12 @@ const rolledBackSelection = (selection, id) =>
   selection.active !== id &&
   selection.pending === null &&
   (selection.booting === null || selection.booting === selection.active);
-const json = async (path) => JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
+const json = async (path) => {
+  const value = JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("GEA_INSTALLATION_RECORD_INVALID");
+  return value;
+};
 const optional = async (path) =>
   readFile(path).catch((error) => {
     if (error.code === "ENOENT") return null;
@@ -40,6 +45,8 @@ const damagedSelection = (error) =>
   ["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code) ||
   [
     "GEA_INSTALLATION_INCOMPLETE",
+    "GEA_INSTALLATION_RECORD_INVALID",
+    "PLUGIN_RECORD_INVALID",
     "GEA_INSTALLATION_ACTIVATION_INVALID",
     "GEA_INSTALLATION_BASE_CHANGED",
     "GEA_INSTALLATION_CORE_MISMATCH",

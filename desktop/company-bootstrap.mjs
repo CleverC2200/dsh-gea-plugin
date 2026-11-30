@@ -976,8 +976,7 @@ async function recoverBootstrapReceipt({ root, seed, profile }) {
   const beforePath = join(record, "before-package.json");
   if (!existsSync(beforePath)) return;
   for (const file of [profile, join(profile, "gea"), record, path, beforePath])
-    if ((await lstat(file)).isSymbolicLink())
-      throw Error("GEA_COMPANY_INSTALL_UNSAFE_PATH");
+    if ((await lstat(file)).isSymbolicLink()) throw Error("GEA_COMPANY_INSTALL_UNSAFE_PATH");
   const before = await json(beforePath);
   if (!before || typeof before !== "object" || Array.isArray(before))
     throw Error("GEA_COMPANY_INSTALL_INCOMPLETE");
@@ -990,13 +989,11 @@ async function recoverBootstrapReceipt({ root, seed, profile }) {
   await withFileLock(
     join(record, "installation"),
     async () => {
-      if (!(await readFile(path)).equals(original))
-        throw Error("GEA_COMPANY_INSTALL_INCOMPLETE");
-      await cp(
-        path,
-        join(record, "receipt.before-recovery-" + randomUUID() + ".json"),
-        { errorOnExist: true, force: false },
-      );
+      if (!(await readFile(path)).equals(original)) throw Error("GEA_COMPANY_INSTALL_INCOMPLETE");
+      await cp(path, join(record, "receipt.before-recovery-" + randomUUID() + ".json"), {
+        errorOnExist: true,
+        force: false,
+      });
       await writePluginStoreJson(path, {
         status: "installing",
         packages: manifest.packages.map(({ name }) => name),
@@ -1006,12 +1003,7 @@ async function recoverBootstrapReceipt({ root, seed, profile }) {
   );
 }
 
-async function completeMountedBootstrap({
-  root,
-  profile,
-  installation,
-  manifest,
-}) {
+async function completeMountedBootstrap({ root, profile, installation, manifest }) {
   const record = join(profile, "gea/bootstrap");
   const receipt = await assertCompletedInstallation(record, profile, {
     allowInterrupted: true,
@@ -1031,12 +1023,9 @@ async function completeMountedBootstrap({
     async () => {
       const current = await json(join(profile, "package.json"));
       const packages = [];
-      for (const name of receipt.packages ??
-        manifest.packages.map(({ name }) => name)) {
+      for (const name of receipt.packages ?? manifest.packages.map(({ name }) => name)) {
         if (!current.dependencies?.[name]) continue;
-        const actual = await json(
-          join(selected.path, "node_modules", name, "package.json"),
-        );
+        const actual = await json(join(selected.path, "node_modules", name, "package.json"));
         if (actual.name !== name || typeof actual.version !== "string")
           throw Error("GEA_COMPANY_ACTIVATION_INCOMPLETE");
         packages.push({ name, version: actual.version });
@@ -1064,11 +1053,7 @@ async function completeMountedBootstrap({
       );
       await writeFileAtomic(
         join(record, "receipt.json"),
-        JSON.stringify(
-          { status: "installed", changed: true, packages },
-          null,
-          2,
-        ) + "\n",
+        JSON.stringify({ status: "installed", changed: true, packages }, null, 2) + "\n",
         { mode: 0o600 },
       );
     },

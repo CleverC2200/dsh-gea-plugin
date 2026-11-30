@@ -1078,17 +1078,10 @@ test("interrupted recovery retains pending updates and rejects unknown processes
 async function bootInterruptedProfile(t) {
   const f = await interruptedProfile(t, { partial: true });
   const manifest = await readCompanySeed(f.seed);
-  const install = async ({
-    profile,
-    beforeInstall,
-    complete,
-    activateNewBundles = true,
-  }) => {
+  const install = async ({ profile, beforeInstall, complete, activateNewBundles = true }) => {
     await beforeInstall?.();
     const current = JSON.parse(await readFile(join(profile, "package.json")));
-    const added = manifest.packages.filter(
-      ({ name }) => !current.dependencies?.[name],
-    );
+    const added = manifest.packages.filter(({ name }) => !current.dependencies?.[name]);
     current.dependencies ??= {};
     if (activateNewBundles) {
       current.dsh ??= {};
@@ -1109,14 +1102,8 @@ async function bootInterruptedProfile(t) {
           exports: { ".": "./host.mjs", "./client": "./client.mjs" },
         }),
       );
-      await writeFile(
-        join(directory, "host.mjs"),
-        "export function apply() {}",
-      );
-      await writeFile(
-        join(directory, "client.mjs"),
-        "export function apply() {}",
-      );
+      await writeFile(join(directory, "host.mjs"), "export function apply() {}");
+      await writeFile(join(directory, "client.mjs"), "export function apply() {}");
     }
     await writeFile(join(profile, "package.json"), JSON.stringify(current));
     await complete?.({ writeFileAtomic: writeFile });
@@ -1127,11 +1114,7 @@ async function bootInterruptedProfile(t) {
       await Promise.all(
         manifest.packages.map(async ({ name, version }) => ({
           name,
-          resolvedDir: join(
-            (await installation.store.selected()).path,
-            "node_modules",
-            name,
-          ),
+          resolvedDir: join((await installation.store.selected()).path, "node_modules", name),
           host: { kind: "active", stamp: { name, version } },
           client: { kind: "observed", stamp: { name, version } },
         })),
@@ -1143,15 +1126,13 @@ async function bootInterruptedProfile(t) {
 test("startup resumes an interrupted first installation before selecting its baseline", async (t) => {
   const f = await bootInterruptedProfile(t);
   const boot = await prepareCompanyBoot(f);
+  assert.equal(boot.trial, true);
   const profile = JSON.parse(await readFile(join(f.profile, "package.json")));
   assert.deepEqual(
     profile.dsh.profile.bundles.toSorted(),
     f.manifest.packages.map(({ name }) => name).toSorted(),
   );
-  assert.equal(
-    JSON.parse(await readFile(join(f.record, "receipt.json"))).status,
-    "installed",
-  );
+  assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
   assert.equal(await f.confirm(), true);
   assert.equal((await prepareCompanyBoot(f)).trial, false);
   assert.equal(
@@ -1184,10 +1165,7 @@ test("startup adopts an original profile and adds update defaults without losing
     "- id: user-choice\n  config:\n    preserved: true\n",
   );
   await prepareCompanyBoot(f);
-  assert.match(
-    await readFile(join(f.profile, "cordis.patch.yml"), "utf8"),
-    /pluginUpdates:/,
-  );
+  assert.match(await readFile(join(f.profile, "cordis.patch.yml"), "utf8"), /pluginUpdates:/);
 });
 
 test("startup repairs a previously selected first-install baseline while retaining explicit disabled bundles", async (t) => {
@@ -1208,22 +1186,15 @@ test("startup repairs a previously selected first-install baseline while retaini
   await f.confirm();
   await prepareCompanyBoot({
     ...f,
-    install: async () =>
-      assert.fail("complete baseline must not be reinstalled"),
+    install: async () => assert.fail("complete baseline must not be reinstalled"),
   });
   const repaired = JSON.parse(await readFile(join(f.profile, "package.json")));
   assert.deepEqual(repaired.dsh.profile.bundles.toSorted(), [
     "@cleverc2200/dsh-agent-workbench",
     "@cleverc2200/gea-dsh-prototype",
   ]);
-  assert.equal(
-    JSON.parse(await readFile(join(f.record, "receipt.json"))).status,
-    "installed",
-  );
-  assert.match(
-    await readFile(join(f.profile, "cordis.patch.yml"), "utf8"),
-    /pluginUpdates:/,
-  );
+  assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
+  assert.match(await readFile(join(f.profile, "cordis.patch.yml"), "utf8"), /pluginUpdates:/);
 });
 
 test("startup recovers a damaged first-install receipt only when its previous profile is available", async (t) => {
@@ -1235,15 +1206,8 @@ test("startup recovers a damaged first-install receipt only when its previous pr
   const damaged = '{"status":"install';
   await writeFile(join(f.record, "receipt.json"), damaged);
   await prepareCompanyBoot(f);
-  assert.equal(
-    JSON.parse(await readFile(join(f.record, "receipt.json"))).status,
-    "installed",
-  );
-  assert.ok(
-    (await readdir(f.record)).some((name) =>
-      name.startsWith("receipt.before-recovery-"),
-    ),
-  );
+  assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
+  assert.ok((await readdir(f.record)).some((name) => name.startsWith("receipt.before-recovery-")));
   assert.equal(await f.confirm(), true);
 });
 
@@ -1256,8 +1220,7 @@ test("startup restores absent update configuration and keeps an installed user's
   const YAML = createRequire(import.meta.url)("yaml");
   const patch = join(f.profile, "cordis.patch.yml");
   const rows = YAML.parse(await readFile(patch, "utf8"));
-  const updates = rows.find((row) => row.id === "gea-proof").config
-    .pluginUpdates;
+  const updates = rows.find((row) => row.id === "gea-proof").config.pluginUpdates;
   assert.equal(updates.installationProtocol, 1);
   updates.source = {
     channelUrl: "https://custom.example.test/channel.json",
@@ -1270,13 +1233,11 @@ test("startup restores absent update configuration and keeps an installed user's
   current.dsh.profile.bundles = ["dsh-agent-manage"];
   await writeFile(join(f.profile, "package.json"), JSON.stringify(current));
   await prepareCompanyBoot(f);
-  const refreshed = YAML.parse(await readFile(patch, "utf8")).find(
-    (row) => row.id === "gea-proof",
-  ).config.pluginUpdates;
+  const refreshed = YAML.parse(await readFile(patch, "utf8")).find((row) => row.id === "gea-proof")
+    .config.pluginUpdates;
   assert.deepEqual(refreshed, updates);
   assert.deepEqual(
-    JSON.parse(await readFile(join(f.profile, "package.json"))).dsh.profile
-      .bundles,
+    JSON.parse(await readFile(join(f.profile, "package.json"))).dsh.profile.bundles,
     ["dsh-agent-manage"],
   );
 });

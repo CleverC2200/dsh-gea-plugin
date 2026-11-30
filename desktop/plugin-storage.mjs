@@ -183,7 +183,7 @@ export async function collectPluginStorage(
     const withLock = dryRun ? async (action) => action() : store.withLock.bind(store);
     const withSelectionLock = dryRun
       ? async (action) => action()
-      : store.withSelectionLock.bind(store);
+      : (action) => store.withSelectionLock(action, { purpose: "maintenance" });
     plan = await withLock(
       async () =>
         withSelectionLock(async () => {
