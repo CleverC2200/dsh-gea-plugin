@@ -22,13 +22,15 @@ const { outputFiles } = await build({
 test("public account actions consume the same GEA Host identity and reject expired login without inventing client authentication", async () => {
   const module = { exports: {} };
   const endpoints = [];
+  const identityResponse = Promise.withResolvers();
   let authenticated = false;
   let pollStatus = "pending";
   let remoteLogout = "confirmed";
   let environment = "production";
   const fetch = async (url, options) => {
     endpoints.push([url, options]);
-    if (url === "/api/gea-html/identity")
+    if (url === "/api/gea-html/identity") {
+      await identityResponse.promise;
       return Response.json({
         scope: authenticated ? "host-owned" : null,
         status: {
@@ -43,6 +45,7 @@ test("public account actions consume the same GEA Host identity and reject expir
           user: authenticated ? { name: "真实Host投影" } : null,
         },
       });
+    }
     const endpoint = url.split("/").pop();
     let value;
     if (endpoint === "start") {
@@ -104,6 +107,9 @@ test("public account actions consume the same GEA Host identity and reject expir
   assert.equal(account.subscribe, identity.subscribe);
   const signal = new AbortController().signal;
   assert.equal((await account.startLogin(signal, "test")).loginId, "host-qr");
+  assert.equal(account.getSnapshot().state, "unknown");
+  identityResponse.resolve();
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.environment, "test");
   assert.deepEqual([...account.getSnapshot().status.environments], ["production", "test"]);
   assert.equal(await account.pollLogin("host-qr", signal), false);
@@ -113,12 +119,15 @@ test("public account actions consume the same GEA Host identity and reject expir
   assert.equal(account.getSnapshot().status.authenticated, false);
   pollStatus = "authenticated";
   assert.equal(await account.pollLogin("host-qr", signal), true);
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.authenticated, true);
   await account.logout(signal);
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.authenticated, false);
   assert.equal(account.getSnapshot().scope, null);
   const challenge = await account.preparePasswordLogin(signal, "test");
   assert.equal(challenge.challengeId, "host-captcha");
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.environment, "test");
   await account.loginWithPassword(
     {
@@ -129,12 +138,15 @@ test("public account actions consume the same GEA Host identity and reject expir
     },
     signal,
   );
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.authenticated, true);
   remoteLogout = "unconfirmed";
   await assert.rejects(account.logout(signal), { code: "GEA_LOGOUT_UNCONFIRMED" });
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.authenticated, false);
   assert.equal(account.getSnapshot().scope, null);
   await account.startLogin(signal, "production");
+  await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.environment, "production");
   assert.deepEqual(
     endpoints

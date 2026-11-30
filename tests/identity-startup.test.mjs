@@ -5,6 +5,7 @@ import { resolve, join } from "node:path";
 import { compiledSource } from "./fixtures/compiled-source.mjs";
 import { fixtureEnvironment } from "./fixtures/business-session.mjs";
 import { createBusinessIdentityReader } from "../src/business-identity-client.ts";
+import { IDENTITY_DIAGNOSTICS_PATH } from "../src/shared/identity-diagnostics.ts";
 
 test("restored identity and account routes are ready while cold business resources are still initializing", async (t) => {
   fixtureEnvironment(t, {
@@ -26,15 +27,16 @@ test("restored identity and account routes are ready while cold business resourc
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const routes = new Map(),
     cleanups = [];
-  const restored = Promise.withResolvers(),
+  const diagnosticsReady = Promise.withResolvers(),
+    restored = Promise.withResolvers(),
     resources = Promise.withResolvers(),
     entered = Promise.withResolvers();
   const boundary = Error("fixture-resource-initialization-boundary");
-  let effects = 0,
-    storageWrites = 0;
+  let storageWrites = 0;
   const ctx = {
+    get: () => undefined,
+    on: () => () => {},
     effect(setup) {
-      if (effects++ === 0) return;
       const cleanup = setup();
       if (typeof cleanup === "function") cleanups.push(cleanup);
     },
@@ -42,6 +44,7 @@ test("restored identity and account routes are ready while cold business resourc
       fetch: {
         register(route) {
           routes.set(route.path, route);
+          if (route.path === IDENTITY_DIAGNOSTICS_PATH) diagnosticsReady.resolve();
           return () => routes.delete(route.path);
         },
       },
@@ -101,7 +104,7 @@ test("restored identity and account routes are ready while cold business resourc
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
   });
-  await new Promise(setImmediate);
+  await diagnosticsReady.promise;
   assert.equal(
     routes.has("/api/gea-html/identity"),
     false,

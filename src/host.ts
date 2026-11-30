@@ -252,7 +252,6 @@ export async function apply(
   const runtimeDir = input.runtimeDir ?? resolve(ctx.profileContext.dir, "gea");
   if (!isAbsolute(runtimeDir)) throw Error("INVALID_GEA_RUNTIME_DIR: absolute directory required");
   await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
-  mountIdentityDiagnostics(ctx, runtimeDir);
   const config: Deployment = {
     ...input,
     runtimeDir,
@@ -264,6 +263,7 @@ export async function apply(
   };
   validateServiceAccounts(config.serviceAccounts);
   const business = new Business(config);
+  mountIdentityDiagnostics(ctx, runtimeDir);
   const managedSources = managedPluginReleaseSources(
     input.testPluginDistribution,
     input.pluginUpdates,
