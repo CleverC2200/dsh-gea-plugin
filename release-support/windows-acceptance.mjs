@@ -119,6 +119,23 @@ ConvertTo-Json -InputObject @($paths | Where-Object { $_.ProcessId -in $ids -or 
     ),
   );
 }
+async function handoffProcesses() {
+  return JSON.parse(
+    await powershell(
+      String.raw`param([string]$Executable,[string]$Installer)
+$paths=Get-CimInstance Win32_Process
+ConvertTo-Json -InputObject @($paths | Where-Object {
+  $_.ExecutablePath -eq $Executable -or $_.Name -eq $Installer -or
+  $_.Name -eq 'GEA Desktop.exe' -or $_.Name -eq 'elevate.exe'
+} | Select-Object ProcessId,ParentProcessId,Name,CreationDate,
+  @{Name='AtExpectedPath';Expression={$_.ExecutablePath -eq $Executable}},
+  @{Name='Updated';Expression={$_.CommandLine -match '(?:^|\s)"?--updated"?(?:\s|$)'}},
+  @{Name='ForceRun';Expression={$_.CommandLine -match '(?:^|\s)"?--force-run"?(?:\s|$)'}},
+  @{Name='WindowTitle';Expression={(Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).MainWindowTitle}}) -Compress`,
+      [executable, plan.installer.name],
+    ),
+  );
+}
 async function records() {
   const entries = await readdir(journal).catch(() => []);
   return (
@@ -426,6 +443,8 @@ async function runOnlineUpdate() {
   );
   assert.ok(requests.includes("/nightly.yml") && requests.includes("/" + plan.installer.name));
   result.productUpdateDownloadVerified = true;
+  result.handoffProcessSnapshots = [];
+  const handoffStarted = Date.now();
   await evaluate(
     dialog,
     "setTimeout(()=>document.querySelector('#actions button').click(),250); true",
@@ -434,6 +453,20 @@ async function runOnlineUpdate() {
     "native updater replaces and relaunched the application",
     async () => {
       const rows = await processRows();
+      const relevant = await handoffProcesses();
+      const last = result.handoffProcessSnapshots.at(-1);
+      if (JSON.stringify(last?.processes) !== JSON.stringify(relevant))
+        result.handoffProcessSnapshots.push({
+          elapsedMs: Date.now() - handoffStarted,
+          processes: relevant,
+          oldPids: oldRows
+            .filter((old) =>
+              rows.some(
+                (row) => old.ProcessId === row.ProcessId && old.CreationDate === row.CreationDate,
+              ),
+            )
+            .map((old) => old.ProcessId),
+        });
       if (
         oldRows.some((old) =>
           rows.some(
@@ -530,6 +563,11 @@ try {
     .split("\n")[0]
     .replaceAll(root, "<QA_ROOT>")
     .replaceAll(home, "<QA_HOME>");
+  try {
+    result.installedVersionAtFailure = readVersion();
+  } catch {
+    result.installedVersionAtFailure = null;
+  }
   result.updateEvents = (await records().catch(() => [])).map(
     ({ version, event, phase, targetVersion, failedOperation, errorCode }) => ({
       version,
