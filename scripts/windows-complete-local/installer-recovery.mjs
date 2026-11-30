@@ -8,11 +8,25 @@ function replaceOnce(source, anchor, replacement) {
 }
 
 export function recoverableDirectoryInstaller(source) {
-  const installer = replaceOnce(
+  const extractor = '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"';
+  const staged = replaceOnce(
     source.replaceAll("\r\n", "\n"),
+    extractor,
+    [
+      "  Call GeaStartDirectoryRecovery",
+      "  ${If} ${Errors}",
+      "    Call dshRollbackDirectories",
+      "    SetErrorLevel 2",
+      "    Quit",
+      "  ${EndIf}",
+      extractor,
+    ].join("\n"),
+  );
+  const installer = replaceOnce(
+    staged,
     "    Rename $dshFinalDirectory $dshOldDirectory",
     [
-      "    Call GeaWatchDirectorySwitch",
+      "    Call GeaWaitDirectoryRecovery",
       "    ${If} ${Errors}",
       "      Call dshRollbackDirectories",
       "      SetErrors",
