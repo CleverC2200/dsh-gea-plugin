@@ -36,42 +36,55 @@
 !macroend
 
 !macro GEA_INSTALLER_RECOVERY_FUNCTIONS
-Function GeaWatchDirectorySwitch
+Function GeaStartDirectoryRecovery
   Push $0
   Push $1
   StrCpy $1 1
   ${If} ${FileExists} "$dshFinalDirectory\${APP_EXECUTABLE_FILENAME}"
     StrCpy $1 0
-    File "/oname=$PLUGINSDIR\gea-installer-recovery.ps1" "${GEA_INSTALLER_RECOVERY_SCRIPT}"
-    System::Call 'kernel32::GetCurrentProcessId() i.r0'
-    SetOutPath "$TEMP"
-    ClearErrors
-    Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\gea-installer-recovery.ps1" -Target "$dshFinalDirectory" -Executable "${APP_EXECUTABLE_FILENAME}" -Backup "$dshOldDirectory" -Owner $0 -Ready "$PLUGINSDIR\gea-directory-recovery-ready"'
-    ${IfNot} ${Errors}
-      StrCpy $0 40
-      ${DoWhile} $0 > 0
-        ${If} ${FileExists} "$PLUGINSDIR\gea-directory-recovery-ready"
-          StrCpy $1 1
-          ${ExitDo}
-        ${EndIf}
-        Sleep 250
-        IntOp $0 $0 - 1
-      ${Loop}
-    ${EndIf}
     SetOutPath "$PLUGINSDIR"
-    ${If} $1 == 1
+    ClearErrors
+    File "/oname=$PLUGINSDIR\gea-installer-recovery.ps1" "${GEA_INSTALLER_RECOVERY_SCRIPT}"
+    ${IfNot} ${Errors}
+      System::Call 'kernel32::GetCurrentProcessId() i.r0'
+      SetOutPath "$TEMP"
       ClearErrors
-      WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}" "$dshOldDirectory"
-      ${If} ${Errors}
-        StrCpy $1 0
+      Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\gea-installer-recovery.ps1" -Target "$dshFinalDirectory" -Executable "${APP_EXECUTABLE_FILENAME}" -Backup "$dshOldDirectory" -Owner $0 -Ready "$PLUGINSDIR\gea-directory-recovery-ready"'
+      ${IfNot} ${Errors}
+        StrCpy $1 1
       ${EndIf}
+      SetOutPath "$PLUGINSDIR"
     ${EndIf}
   ${EndIf}
   ClearErrors
   ${If} $1 == 0
+    DetailPrint "GEA_DIRECTORY_RECOVERY_START_FAILED"
     SetErrors
   ${EndIf}
   Pop $1
+  Pop $0
+FunctionEnd
+
+Function GeaWaitDirectoryRecovery
+  Push $0
+  ClearErrors
+  ${If} ${FileExists} "$dshFinalDirectory\${APP_EXECUTABLE_FILENAME}"
+    StrCpy $0 120
+    ${DoWhile} $0 > 0
+      ${If} ${FileExists} "$PLUGINSDIR\gea-directory-recovery-ready"
+        ${ExitDo}
+      ${EndIf}
+      Sleep 250
+      IntOp $0 $0 - 1
+    ${Loop}
+    ${If} ${FileExists} "$PLUGINSDIR\gea-directory-recovery-ready"
+      ClearErrors
+      WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}" "$dshOldDirectory"
+    ${Else}
+      DetailPrint "GEA_DIRECTORY_RECOVERY_NOT_READY"
+      SetErrors
+    ${EndIf}
+  ${EndIf}
   Pop $0
 FunctionEnd
 
