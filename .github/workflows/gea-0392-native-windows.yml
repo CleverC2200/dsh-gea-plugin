@@ -35,7 +35,7 @@ jobs:
       fail-fast: false
       matrix:
         scenario: [online]
-        trial: [1, 2]
+        trial: [1, 2, 3, 4]
     env:
       GEA_CASE: ${{ matrix.scenario }}
       GEA_BASELINE_URL: https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/eea036ddb21a9cdfb8804dbb0b0d56c2cce7c9a5/desktop/Synear-GEA-0.2.0-rc.2.20261127.1-win-x64-signed.exe

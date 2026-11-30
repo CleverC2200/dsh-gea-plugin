@@ -98,6 +98,7 @@ const certificate = fileURLToPath(new URL("../desktop/build/codesign-certum.cer"
 const installer = join(targetDirectory, plan.installer.name);
 const { certumWindowsUpdateUrl } = plan;
 const installerWatchers = new Map();
+const installerExitStatuses = new Map();
 let updaterCache;
 async function powershell(source, args = [], timeout = 30000) {
   await writeFile(
@@ -167,7 +168,9 @@ function watchInstaller(pid) {
       watcher.once("error", () => done(null));
       watcher.once("close", (status) => {
         const text = Buffer.concat(chunks).toString("utf8").trim();
-        done(status === 0 && /^-?[0-9]+$/.test(text) ? { pid, status: Number(text) } : null);
+        const exit = status === 0 && /^-?[0-9]+$/.test(text) ? { pid, status: Number(text) } : null;
+        if (exit) installerExitStatuses.set(pid, exit.status);
+        done(exit);
       });
     }),
   );
@@ -558,6 +561,8 @@ async function runOnlineUpdate() {
         )
       )
         return false;
+      const failed = [...installerExitStatuses.values()].find((status) => status !== 0);
+      if (failed !== undefined) throw Error("WINDOWS_RELEASE_QA_INSTALLER_EXIT_" + failed);
       return rows.find((row) => row.ExecutablePath === executable && row.updated);
     },
     180000,
