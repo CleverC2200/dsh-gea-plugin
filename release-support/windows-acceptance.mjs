@@ -97,6 +97,8 @@ await mkdir(home);
 const certificate = fileURLToPath(new URL("../desktop/build/codesign-certum.cer", import.meta.url));
 const installer = join(targetDirectory, plan.installer.name);
 const { certumWindowsUpdateUrl } = plan;
+const installerWatchers = new Map();
+let updaterCache;
 async function powershell(source, args = [], timeout = 30000) {
   await writeFile(
     ps,
@@ -135,6 +137,50 @@ ConvertTo-Json -InputObject @($paths | Where-Object {
       [executable, plan.installer.name],
     ),
   );
+}
+function watchInstaller(pid) {
+  if (installerWatchers.has(pid)) return;
+  const watcher = spawn(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      fileURLToPath(new URL("./installer-exit.ps1", import.meta.url)),
+      String(pid),
+    ],
+    { env: environment, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const chunks = [];
+  watcher.stdout.on("data", (chunk) => chunks.push(chunk));
+  installerWatchers.set(
+    pid,
+    new Promise((done) => {
+      watcher.once("error", () => done(null));
+      watcher.once("close", (status) => {
+        const text = Buffer.concat(chunks).toString("utf8").trim();
+        done(status === 0 && /^-?[0-9]+$/.test(text) ? { pid, status: Number(text) } : null);
+      });
+    }),
+  );
+}
+async function installerDiagnostics() {
+  const dismiss = [];
+  const directory = updaterCache && join(updaterCache, "installer-logs");
+  for (const name of directory ? await readdir(directory).catch(() => []) : []) {
+    if (!name.endsWith(".log")) continue;
+    const text = await readFile(join(directory, name), "utf8");
+    dismiss.push({
+      name,
+      text: text.slice(-7000).replaceAll(root, "<QA_ROOT>").replaceAll(home, "<QA_HOME>"),
+    });
+  }
+  return {
+    reports: dismiss,
+    directories: (await readdir(root)).filter((name) => /^app(?:[.]|$)/.test(name)),
+  };
 }
 async function records() {
   const entries = await readdir(journal).catch(() => []);
@@ -399,6 +445,8 @@ async function initParser() {
   assert.equal(configuration.channel, "nightly");
   assert.equal(configuration.useMultipleRangeRequest, false);
   assert.ok(configuration.publisherName);
+  assert.match(configuration.updaterCacheDirName, /^[\w@.-]+$/);
+  updaterCache = join(environment.LOCALAPPDATA, configuration.updaterCacheDirName);
   return original;
 }
 async function runOnlineUpdate() {
@@ -454,8 +502,14 @@ async function runOnlineUpdate() {
     async () => {
       const rows = await processRows();
       const relevant = await handoffProcesses();
+      for (const row of relevant)
+        if (row.Name === plan.installer.name) watchInstaller(row.ProcessId);
       const last = result.handoffProcessSnapshots.at(-1);
-      if (JSON.stringify(last?.processes) !== JSON.stringify(relevant))
+      const directories = (await readdir(root)).filter((name) => /^app(?:[.]|$)/.test(name));
+      if (
+        JSON.stringify([last?.processes, last?.directories]) !==
+        JSON.stringify([relevant, directories])
+      )
         result.handoffProcessSnapshots.push({
           elapsedMs: Date.now() - handoffStarted,
           processes: relevant,
@@ -466,6 +520,7 @@ async function runOnlineUpdate() {
               ),
             )
             .map((old) => old.ProcessId),
+          directories,
         });
       if (
         oldRows.some((old) =>
@@ -568,6 +623,11 @@ try {
   } catch {
     result.installedVersionAtFailure = null;
   }
+  result.installerExits = await Promise.race([
+    Promise.all(installerWatchers.values()),
+    sleep(3000).then(() => []),
+  ]);
+  result.installerDiagnostics = await installerDiagnostics();
   result.updateEvents = (await records().catch(() => [])).map(
     ({ version, event, phase, targetVersion, failedOperation, errorCode }) => ({
       version,
