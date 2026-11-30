@@ -2563,3 +2563,27 @@ test("a client without managed startup cannot offer an in-place company update",
   );
   assert.equal(controller.snapshot().operation, null);
 });
+
+for (const damaged of ["activation.json", "version.json"])
+  test(`damaged queued ${damaged} leaves Host operation state failed and permits another update check`, async (t) => {
+    const { controllerFixture } = await import("./fixtures/plugin-updates/profile.mjs");
+    const f = await controllerFixture(t);
+    const saved = await historicalPluginReceipt(f, (receipt) => ({
+      ...receipt,
+      stage: "pending-restart",
+      completionProof: null,
+      completionProofs: undefined,
+    }));
+    await f.installation.prepare(saved.receipt.id, async () => {});
+    await rm(join(await f.candidateDirectory(), damaged));
+    await f.installation.beginBoot();
+    const controller = createPluginUpdateController(f.options);
+    t.after(() => controller.dispose());
+    await controller.initialize();
+    assert.equal(controller.snapshot().operation.stage, "failed");
+    assert.equal(controller.operationStatus().state, "failed");
+    await controller.check();
+    assert.equal(controller.snapshot().operation.stage, "failed");
+    assert.equal(controller.snapshot().items[2].state, "available");
+    assert.equal(await f.installation.pendingTestPluginActivation(), null);
+  });

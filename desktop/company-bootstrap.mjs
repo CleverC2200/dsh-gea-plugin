@@ -1051,15 +1051,18 @@ async function prepareCompanyBootUpdate({
     },
     { inherit },
   );
+  await installation.recoverSelection();
   if (recover) {
-    await installation.rollback("BOOTSTRAP_FAILED");
+    const state = await installation.store.status();
+    if (state.booting && state.active !== state.verified)
+      await installation.rollback("BOOTSTRAP_FAILED");
     const selected = await installation.beginBoot({ activatePending: false });
     return {
       schema: 1,
       profile,
       coreHead: installation.coreHead,
       graphId: selected.id,
-      trial: false,
+      trial: selected.id !== (await installation.store.status()).verified,
     };
   }
   const previousBoot = await installation.store.status();
@@ -1115,7 +1118,7 @@ async function prepareCompanyBootUpdate({
     profile,
     coreHead: installation.coreHead,
     graphId: selected.id,
-    trial: selected.id !== ((await installation.store.status()).verified ?? "baseline"),
+    trial: selected.id !== (await installation.store.status()).verified,
   };
 }
 
@@ -1186,7 +1189,7 @@ export async function prepareCompanyBoot(options) {
       profile: installation.profile,
       coreHead: installation.coreHead,
       graphId: fallback.id,
-      trial: false,
+      trial: fallback.id !== (await installation.store.status()).verified,
     });
   }
 }

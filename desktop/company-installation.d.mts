@@ -27,6 +27,7 @@ export class CompanyInstallation {
   hasTestPluginActivation(): Promise<boolean>;
   activationState(id: string): Promise<"pending" | "active" | "rolled-back" | "unavailable">;
   recoverRollback(id: string): Promise<boolean>;
+  recoverSelection(): Promise<void>;
   beginBoot(options?: { activatePending?: boolean }): Promise<{ id: string; path: string }>;
   restoreBaselineSelection(): Promise<{ id: string; path: string }>;
   verifiedMounted(): Promise<{ id: string; path: string } | null>;
@@ -34,6 +35,12 @@ export class CompanyInstallation {
   collectGarbage(): Promise<{ skipped?: string }>;
   failOperation(id: string, diagnostic: string): Promise<void>;
   ownsModules(path: string): Promise<boolean>;
-  rollback(reason: string): Promise<{ changed: boolean; fallback: string }>;
+  rollback(
+    reason: string,
+    expectedId?: string,
+  ): Promise<
+    | { status: "restored"; changed: true; fallback: string }
+    | { status: "ignored" | "unavailable"; changed: false; fallback: string }
+  >;
 }
 export function openCompanyInstallation(profile: string): Promise<CompanyInstallation | null>;

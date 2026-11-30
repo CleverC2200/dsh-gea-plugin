@@ -523,7 +523,7 @@ for (const failure of [
       assert.equal(await readFile(join(home, "draft.json"), "utf8"), "keep draft");
       return;
     }
-    assert.equal(boot.trial, !failure || failure === "interrupted-initialization");
+    assert.equal(boot.trial, true);
     assert.equal(
       JSON.parse(
         await readFile(
@@ -971,4 +971,86 @@ test("company selection accepts legacy records and rejects malformed rollback pr
     await assert.rejects(f.installation.store.status(), /PLUGIN_SELECTION_INVALID/);
   }
   await writeFile(path, JSON.stringify(legacy));
+});
+
+for (const damaged of ["activation.json", "version.json", "node_modules/" + companyPackageNames[0] + "/host.mjs"])
+  test(`startup rejects a damaged queued candidate and ends its update (${damaged})`, async (t) => {
+    const f = await fixture(t);
+    const id = randomUUID();
+    await f.installation.prepare(id, f.update);
+    const directory = join(f.profile, "gea/plugin-updates/operations", id);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(f.profile, "gea/plugin-updates/latest.json"), JSON.stringify({ id }));
+    const receipt = { schema: 2, id, installationId: id, stage: "pending-restart" };
+    await writeFile(join(directory, "receipt.json"), JSON.stringify(receipt));
+    await rm(join(f.installation.store.root, "versions", id, damaged));
+    const options = {
+      home: f.home,
+      root: "unused",
+      support: "unused",
+      seed: "unused",
+      manifest: { core: { head: core }, packages: companyPackageNames.map((name) => ({ name, version: "1.0.0" })) },
+      install: async () => assert.fail("the verified graph must remain usable"),
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal((await prepareCompanyBoot(options)).graphId, "baseline");
+      assert.equal((await f.installation.store.status()).pending, null);
+      assert.equal(await f.installation.activationState(id), "rolled-back");
+      assert.equal(JSON.parse(await readFile(join(directory, "receipt.json"))).stage, "failed");
+    }
+    await f.installation.prepare("next-update", f.update);
+    assert.equal(await f.installation.activationState("next-update"), "pending");
+    await f.preserved();
+  });
+
+for (const previousUsable of [true, false])
+  test(`startup recovers a damaged verified graph through a compatible ${previousUsable ? "previous version" : "baseline"} without confirming it`, async (t) => {
+    const f = await fixture(t);
+    await f.installation.prepare("older", f.update);
+    await f.installation.beginBoot();
+    await f.installation.confirmRuntime(await f.proofs());
+    await f.installation.prepare("damaged-active", f.update);
+    await f.installation.beginBoot();
+    await f.installation.confirmRuntime(await f.proofs());
+    if (!previousUsable) {
+      const path = join(f.installation.store.root, "versions/older/version.json");
+      const receipt = JSON.parse(await readFile(path));
+      await writeFile(path, JSON.stringify({ ...receipt, dataSchema: 999 }));
+    }
+    await rm(join(f.profile, "node_modules", companyPackageNames[0], "host.mjs"));
+    const before = await readFile(join(f.installation.store.root, "selection.json"), "utf8");
+    const boot = await prepareCompanyBoot({
+      home: f.home,
+      root: "unused",
+      support: "unused",
+      seed: "unused",
+      manifest: { core: { head: core }, packages: companyPackageNames.map((name) => ({ name, version: "1.0.0" })) },
+      install: async () => assert.fail("recovery must reuse an existing compatible graph"),
+    });
+    assert.equal(boot.graphId, previousUsable ? "older" : "baseline");
+    assert.equal(boot.trial, true);
+    assert.notEqual((await f.installation.store.status()).verified, boot.graphId);
+    const archives = (await readdir(f.installation.store.root)).filter((name) => name.includes("before-recovery-"));
+    assert.ok((await Promise.all(archives.map((name) => readFile(join(f.installation.store.root, name), "utf8")))).includes(before));
+    assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+    assert.equal((await f.installation.store.status()).verified, boot.graphId);
+    await f.preserved();
+  });
+
+test("recovery does not resurrect a rejected trial after the fallback was confirmed", async (t) => {
+  const f = await fixture(t);
+  await f.installation.prepare("rejected-trial", f.update);
+  await f.installation.beginBoot();
+  await f.installation.rollback("GEA_TRIAL_PAGE_FAILED");
+  await f.installation.beginBoot();
+  await f.installation.confirmRuntime(await f.proofs());
+  await rm(join(f.profile, "node_modules", companyPackageNames[0], "host.mjs"));
+  await assert.rejects(prepareCompanyBoot({
+    home: f.home,
+    root: "unused",
+    support: "unused",
+    seed: "unused",
+    manifest: { core: { head: core }, packages: companyPackageNames.map((name) => ({ name, version: "1.0.0" })) },
+    install: async () => assert.fail("a rejected graph must stay rejected"),
+  }), /GEA_INSTALLATION_RECOVERY_UNAVAILABLE/);
 });

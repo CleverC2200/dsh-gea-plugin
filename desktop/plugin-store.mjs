@@ -96,8 +96,8 @@ export class PluginStore {
       };
     }
   }
-  async selected() {
-    const { active } = await this.status();
+  async selected(id) {
+    const active = id ?? (await this.status()).active;
     if (active === "baseline") {
       const layout = await readCoreLayout(this.baseline);
       return {
@@ -324,7 +324,7 @@ export class PluginStore {
           ...state,
           active: state.pending,
           previous: state.active,
-          verified: state.verified ?? state.active,
+          verified: state.verified ?? (this.companyCoreHead ? null : state.active),
           pending: null,
           ...(this.companyCoreHead ? { rollback: null } : {}),
         };
@@ -352,9 +352,14 @@ export class PluginStore {
       return true;
     });
   }
-  async failBoot(reason) {
+  async failBoot(reason, expectedId) {
     return this.withSelectionLock(async () => {
       const state = await this.status();
+      if (
+        expectedId !== undefined &&
+        (state.active !== expectedId || state.booting !== expectedId || state.verified === expectedId)
+      )
+        return null;
       const fallback = state.verified ?? state.previous ?? "baseline";
       await writePluginStoreJson(join(this.root, "selection.json"), {
         ...state,
