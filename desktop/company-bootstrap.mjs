@@ -141,7 +141,6 @@ async function verifyCompanyCore(root, core) {
 export async function refreshCompanyCore({ root, seed, home, apply = true, installationProtocol }) {
   const profile = join(home, "profiles/desktop");
   const patch = join(profile, "cordis.patch.yml");
-  if (!existsSync(patch)) return { status: "no-update-configuration", changed: false };
   const require = createRequire(join(root, "dsh/package.json"));
   const YAML = require("yaml");
   const { withFileLock, writeFileAtomic } = await import(
@@ -150,15 +149,18 @@ export async function refreshCompanyCore({ root, seed, home, apply = true, insta
   return withFileLock(
     join(profile, "package.json"),
     async () => {
-      const original = await readFile(patch, "utf8");
+      const original = existsSync(patch) ? await readFile(patch, "utf8") : "[]\n";
       const document = YAML.parseDocument(original);
       if (document.errors.length || !Array.isArray(document.toJS()))
         throw Error("GEA_PROFILE_PATCH_INVALID");
       const rows = document.toJS();
-      const index = rows.findIndex(
+      let index = rows.findIndex(
         (row) => row?.id === "gea-proof" || row?.name === "@cleverc2200/gea-dsh-prototype",
       );
-      if (index === -1) return { status: "no-update-configuration", changed: false };
+      if (index === -1) {
+        index = rows.length;
+        document.add(document.createNode({ id: "gea-proof", config: {} }));
+      }
       const updates = rows[index]?.config?.pluginUpdates;
       const manifest = await json(join(seed, "manifest.json"));
       const core = await verifyCompanyCore(root, manifest.core);
@@ -181,7 +183,8 @@ export async function refreshCompanyCore({ root, seed, home, apply = true, insta
           mode: 0o600,
           dirMode: 0o700,
         });
-      if (updates === undefined) document.setIn([index, "config", "pluginUpdates"], next);
+      if (updates === undefined)
+        document.setIn([index, "config", "pluginUpdates"], document.createNode(next));
       else {
         document.setIn([index, "config", "pluginUpdates", "core"], next.core);
         for (const key of ["source", "checkTimeoutMs", "pollIntervalMs"])
@@ -958,6 +961,121 @@ export async function refreshCompanyStartup({ legacyData, ...options }) {
   return { refresh, cleanup };
 }
 
+async function recoverBootstrapReceipt({ root, seed, profile }) {
+  const record = join(profile, "gea/bootstrap");
+  const path = join(record, "receipt.json");
+  let original;
+  try {
+    original = await readFile(path);
+    JSON.parse(original.toString("utf8"));
+    return;
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const beforePath = join(record, "before-package.json");
+  if (!existsSync(beforePath)) return;
+  for (const file of [profile, join(profile, "gea"), record, path, beforePath])
+    if ((await lstat(file)).isSymbolicLink())
+      throw Error("GEA_COMPANY_INSTALL_UNSAFE_PATH");
+  const before = await json(beforePath);
+  if (!before || typeof before !== "object" || Array.isArray(before))
+    throw Error("GEA_COMPANY_INSTALL_INCOMPLETE");
+  const manifest = await readCompanySeed(seed);
+  await verifyCompanyCore(root, manifest.core);
+  const require = createRequire(join(root, "dsh/package.json"));
+  const { withFileLock } = await import(
+    pathToFileURL(require.resolve("@deepseek-ai/dsh-atomic-write"))
+  );
+  await withFileLock(
+    join(record, "installation"),
+    async () => {
+      if (!(await readFile(path)).equals(original))
+        throw Error("GEA_COMPANY_INSTALL_INCOMPLETE");
+      await cp(
+        path,
+        join(record, "receipt.before-recovery-" + randomUUID() + ".json"),
+        { errorOnExist: true, force: false },
+      );
+      await writePluginStoreJson(path, {
+        status: "installing",
+        packages: manifest.packages.map(({ name }) => name),
+      });
+    },
+    { waitMs: 120000 },
+  );
+}
+
+async function completeMountedBootstrap({
+  root,
+  profile,
+  installation,
+  manifest,
+}) {
+  const record = join(profile, "gea/bootstrap");
+  const receipt = await assertCompletedInstallation(record, profile, {
+    allowInterrupted: true,
+  });
+  if (!recoveringInstallation(receipt)) return;
+  const selected = await installation.store.selected();
+  await installation.validate(selected.path);
+  const before = existsSync(join(record, "before-package.json"))
+    ? await json(join(record, "before-package.json"))
+    : { dependencies: {} };
+  const require = createRequire(join(root, "dsh/package.json"));
+  const { withFileLock, writeFileAtomic } = await import(
+    pathToFileURL(require.resolve("@deepseek-ai/dsh-atomic-write"))
+  );
+  await withFileLock(
+    join(profile, "package.json"),
+    async () => {
+      const current = await json(join(profile, "package.json"));
+      const packages = [];
+      for (const name of receipt.packages ??
+        manifest.packages.map(({ name }) => name)) {
+        if (!current.dependencies?.[name]) continue;
+        const actual = await json(
+          join(selected.path, "node_modules", name, "package.json"),
+        );
+        if (actual.name !== name || typeof actual.version !== "string")
+          throw Error("GEA_COMPANY_ACTIVATION_INCOMPLETE");
+        packages.push({ name, version: actual.version });
+        if (!before.dependencies?.[name]) {
+          current.dsh ??= {};
+          current.dsh.profile ??= {};
+          current.dsh.profile.bundles = [
+            ...new Set([...(current.dsh.profile.bundles ?? []), name]),
+          ];
+        }
+      }
+      const backup = await mkdtemp(join(record, "interrupted-mounted-"));
+      await cp(join(record, "receipt.json"), join(backup, "receipt.json"), {
+        errorOnExist: true,
+        force: false,
+      });
+      await cp(join(profile, "package.json"), join(backup, "package.json"), {
+        errorOnExist: true,
+        force: false,
+      });
+      await writeFileAtomic(
+        join(profile, "package.json"),
+        JSON.stringify(current, null, 2) + "\n",
+        { mode: 0o600 },
+      );
+      await writeFileAtomic(
+        join(record, "receipt.json"),
+        JSON.stringify(
+          { status: "installed", changed: true, packages },
+          null,
+          2,
+        ) + "\n",
+        { mode: 0o600 },
+      );
+    },
+    { waitMs: 120000 },
+  );
+}
+
 async function prepareCompanyBootUpdate({
   root,
   support,
@@ -969,11 +1087,14 @@ async function prepareCompanyBootUpdate({
   recover = false,
 }) {
   const profile = join(home, "profiles/desktop");
+  await recoverBootstrapReceipt({ root, seed, profile });
   const created = !existsSync(join(profile, "package.json"));
-  if (created) await bootstrapCompanyProfile({ root, support, seed, home, install });
-  const installation = new CompanyInstallation(profile, manifest.core.head);
   const marker = await json(join(profile, "gea/installation.json")).catch(() => null);
-  const inherit = created || marker?.coreHead === manifest.core.head;
+  const bootstrap = !marker
+    ? await bootstrapCompanyProfile({ root, support, seed, home, install })
+    : null;
+  const installation = new CompanyInstallation(profile, manifest.core.head);
+  const inherit = created || bootstrap?.changed || marker?.coreHead === manifest.core.head;
   const bundled = manifest.packages.filter((row) => companyPackageNames.includes(row.name));
   const plan = async (directory) => {
     const current = JSON.parse(
@@ -1051,6 +1172,7 @@ async function prepareCompanyBootUpdate({
     },
     { inherit },
   );
+  if (marker) await completeMountedBootstrap({ root, profile, installation, manifest });
   if (recover) {
     await installation.rollback("BOOTSTRAP_FAILED");
     const selected = await installation.beginBoot({ activatePending: false });
