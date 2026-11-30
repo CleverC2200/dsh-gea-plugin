@@ -1,6 +1,11 @@
 import type { Business } from "./host/business.ts";
+import {
+  IDENTITY_DIAGNOSTICS_BATCH_LIMIT,
+  type IdentityFailureDiagnostic,
+} from "./shared/identity-diagnostics.ts";
 
 const IDENTITY_STARTUP_GRACE_MS = 20_000;
+const IDENTITY_POLL_INTERVAL_MS = 1000;
 
 type IdentityStatus = Readonly<
   Pick<
@@ -189,11 +194,30 @@ async function requestBusinessIdentityScope(signal?: AbortSignal): Promise<{
   } catch (error) {
     if (timeout.aborted && !signal?.aborted)
       throw new IdentityObservationError("IDENTITY_TIMEOUT", true, "登录状态读取超时，请重试。");
+    if (error instanceof TypeError && !signal?.aborted)
+      throw new IdentityObservationError("IDENTITY_TRANSPORT_ERROR", true, error.message);
     throw error;
   }
 }
 
-export function createBusinessIdentityReader() {
+function waitForIdentityRetry(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, IDENTITY_POLL_INTERVAL_MS);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+export function createBusinessIdentityReader(
+  persistDiagnostics?: (diagnostics: readonly IdentityFailureDiagnostic[]) => Promise<void>,
+) {
   let snapshot: IdentitySnapshot = {
     state: "unknown",
     scope: null,
@@ -201,12 +225,42 @@ export function createBusinessIdentityReader() {
     status: null,
     customerInventory: null,
   };
-  let issued = 0;
   let observed = false;
+  let accountRefreshRequired = false;
+  let consecutiveFailures = 0;
+  let lastFailureCode: string | undefined;
   let startupDeadline: number | undefined;
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  let reports: IdentityFailureDiagnostic[] = [];
+  let sendingReports = false;
+  const flushDiagnostics = () => {
+    if (!persistDiagnostics || sendingReports || reports.length === 0) return;
+    const batch = reports;
+    sendingReports = true;
+    void persistDiagnostics(batch).then(
+      () => {
+        reports = reports.filter((report) => !batch.includes(report));
+        sendingReports = false;
+        flushDiagnostics();
+      },
+      () => {
+        sendingReports = false;
+      },
+    );
+  };
+  const logFailure = (code: string, warningVisible: boolean) => {
+    const diagnostic = { code, consecutiveFailures, warningVisible };
+    console.warn(JSON.stringify({ event: "GEA_IDENTITY_READ_FAILED", ...diagnostic }));
+    if (persistDiagnostics) {
+      reports = [...reports, { ...diagnostic, observedAt: Date.now() }].slice(
+        -IDENTITY_DIAGNOSTICS_BATCH_LIMIT,
+      );
+      flushDiagnostics();
+    }
+  };
   const publishError = (message: string, code: string) => {
     if (snapshot.error === message && snapshot.errorCode === code) return;
+    logFailure(code, true);
     clearTimeout(startupTimer);
     startupTimer = undefined;
     snapshot = {
@@ -233,93 +287,132 @@ export function createBusinessIdentityReader() {
         Math.max(0, startupDeadline - Date.now()),
       );
   };
-  let initial: Promise<string | null> | undefined;
-  let initialController: AbortController | undefined;
+  let pending:
+    | { controller: AbortController; promise: Promise<string | null>; subscribers: number }
+    | undefined;
   const listeners = new Set<() => void>();
-  const read = async (signal?: AbortSignal): Promise<string | null> => {
-    signal?.throwIfAborted();
+  const read = async (signal: AbortSignal): Promise<string | null> => {
+    signal.throwIfAborted();
     beginObservation();
-    const request = ++issued;
-    try {
-      const next = await requestBusinessIdentityScope(signal);
-      signal?.throwIfAborted();
-      if (request !== issued) return snapshot.scope;
-      const previous = snapshot;
-      observed = true;
-      clearTimeout(startupTimer);
-      startupTimer = undefined;
-      snapshot = { state: "confirmed", ...next };
-      if (
-        previous.state !== "confirmed" ||
-        previous.error ||
-        previous.pagesReady !== next.pagesReady ||
-        previous.scope !== next.scope ||
-        previous.subject !== next.subject ||
-        previous.status?.authenticated !== next.status?.authenticated ||
-        previous.status?.loginState !== next.status?.loginState ||
-        previous.status?.environment !== next.status?.environment ||
-        JSON.stringify(previous.status?.environments) !==
-          JSON.stringify(next.status?.environments) ||
-        previous.status?.user?.id !== next.status?.user?.id ||
-        previous.status?.user?.tenantId !== next.status?.user?.tenantId ||
-        previous.status?.user?.username !== next.status?.user?.username ||
-        previous.status?.user?.name !== next.status?.user?.name ||
-        previous.status?.user?.avatar !== next.status?.user?.avatar ||
-        JSON.stringify(previous.customerInventory) !== JSON.stringify(next.customerInventory)
-      ) {
-        for (const listener of listeners) listener();
-        if (
-          previous.status !== null &&
-          (previous.scope !== next.scope ||
-            previous.subject !== next.subject ||
-            JSON.stringify(previous.customerInventory) !== JSON.stringify(next.customerInventory))
-        )
-          window.dispatchEvent(
-            new CustomEvent("gea-business-identity-changed", {
-              detail: {
-                scope: next.scope,
-                subject: next.subject,
-                customerInventory: next.customerInventory,
-              },
-            }),
-          );
-      }
-      return next.scope;
-    } catch (error) {
-      if (!signal?.aborted && request === issued) {
-        const recoverable =
-          error instanceof TypeError ||
-          (error instanceof IdentityObservationError && error.recoverable);
-        if (observed || !recoverable || Date.now() >= startupDeadline!) {
-          publishError(
-            error instanceof Error ? error.message : String(error),
-            error instanceof IdentityObservationError ? error.code : "IDENTITY_READ_FAILED",
-          );
+    let next;
+    for (;;) {
+      try {
+        next = await requestBusinessIdentityScope(signal);
+        signal.throwIfAborted();
+        break;
+      } catch (error) {
+        signal.throwIfAborted();
+        const recoverable = error instanceof IdentityObservationError && error.recoverable;
+        const code =
+          error instanceof IdentityObservationError ? error.code : "IDENTITY_READ_FAILED";
+        consecutiveFailures++;
+        const showWarning =
+          !recoverable || (observed ? consecutiveFailures >= 2 : Date.now() >= startupDeadline!);
+        if (showWarning) {
+          publishError(error instanceof Error ? error.message : String(error), code);
+        } else if (lastFailureCode !== code) {
+          logFailure(code, snapshot.error !== undefined);
         }
+        lastFailureCode = code;
+        if (!recoverable || !observed || consecutiveFailures !== 1) throw error;
+        await waitForIdentityRetry(signal);
       }
-      throw error;
     }
+    const previous = snapshot;
+    observed = true;
+    accountRefreshRequired = false;
+    consecutiveFailures = 0;
+    lastFailureCode = undefined;
+    clearTimeout(startupTimer);
+    startupTimer = undefined;
+    snapshot = { state: "confirmed", ...next };
+    flushDiagnostics();
+    if (
+      previous.state !== "confirmed" ||
+      previous.error ||
+      previous.pagesReady !== next.pagesReady ||
+      previous.scope !== next.scope ||
+      previous.subject !== next.subject ||
+      previous.status?.authenticated !== next.status?.authenticated ||
+      previous.status?.loginState !== next.status?.loginState ||
+      previous.status?.environment !== next.status?.environment ||
+      JSON.stringify(previous.status?.environments) !== JSON.stringify(next.status?.environments) ||
+      previous.status?.user?.id !== next.status?.user?.id ||
+      previous.status?.user?.tenantId !== next.status?.user?.tenantId ||
+      previous.status?.user?.username !== next.status?.user?.username ||
+      previous.status?.user?.name !== next.status?.user?.name ||
+      previous.status?.user?.avatar !== next.status?.user?.avatar ||
+      JSON.stringify(previous.customerInventory) !== JSON.stringify(next.customerInventory)
+    ) {
+      for (const listener of listeners) listener();
+      if (
+        previous.status !== null &&
+        (previous.scope !== next.scope ||
+          previous.subject !== next.subject ||
+          JSON.stringify(previous.customerInventory) !== JSON.stringify(next.customerInventory))
+      )
+        window.dispatchEvent(
+          new CustomEvent("gea-business-identity-changed", {
+            detail: {
+              scope: next.scope,
+              subject: next.subject,
+              customerInventory: next.customerInventory,
+            },
+          }),
+        );
+    }
+    return next.scope;
   };
-  const reader = ((signal?: AbortSignal) => {
-    if (signal?.aborted) return Promise.reject(signal.reason);
-    if (snapshot.state !== "unknown") return read(signal);
-    if (!initial) {
-      initialController = new AbortController();
-      initial = read(initialController.signal).finally(() => {
-        initial = undefined;
-        initialController = undefined;
-      });
+  const reader = (async (signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    if (!pending) {
+      const controller = new AbortController();
+      const { promise, resolve, reject } = Promise.withResolvers<string | null>();
+      pending = { controller, promise, subscribers: 0 };
+      void read(controller.signal)
+        .finally(() => {
+          if (pending?.controller === controller) pending = undefined;
+        })
+        .then(resolve, reject);
     }
-    if (!signal) return initial;
+    const observation = pending;
+    observation.subscribers++;
+    const subscription = signal
+      ? AbortSignal.any([signal, observation.controller.signal])
+      : observation.controller.signal;
     return new Promise<string | null>((resolve, reject) => {
-      const abort = () => reject(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      void initial!.then(resolve, reject).then(() => signal.removeEventListener("abort", abort));
+      let attached = true;
+      const detach = () => {
+        if (!attached) return;
+        attached = false;
+        subscription.removeEventListener("abort", abort);
+        observation.subscribers--;
+        if (observation === pending && observation.subscribers === 0) {
+          pending = undefined;
+          observation.controller.abort();
+        }
+      };
+      const abort = () => {
+        detach();
+        reject(subscription.reason);
+      };
+      subscription.addEventListener("abort", abort, { once: true });
+      void observation.promise.then(
+        (value) => {
+          detach();
+          resolve(value);
+        },
+        (error) => {
+          detach();
+          reject(error);
+        },
+      );
     });
-  }) as typeof read &
+  }) as ((signal?: AbortSignal) => Promise<string | null>) &
     BusinessIdentityProjection & {
       start(): () => void;
       refresh(signal?: AbortSignal): Promise<string | null>;
+      refreshAfterAccountChange(): Promise<string | null>;
     };
   reader.getSnapshot = () => snapshot;
   reader.subscribe = (listener) => {
@@ -328,9 +421,22 @@ export function createBusinessIdentityReader() {
   };
   reader.readScope = async (signal) => {
     signal?.throwIfAborted();
-    return snapshot.state === "confirmed" && !snapshot.error ? snapshot.scope : reader(signal);
+    return snapshot.state === "confirmed" &&
+      !snapshot.error &&
+      !accountRefreshRequired &&
+      consecutiveFailures === 0
+      ? snapshot.scope
+      : reader(signal);
   };
-  reader.refresh = read;
+  reader.refresh = reader;
+  reader.refreshAfterAccountChange = () => {
+    accountRefreshRequired = true;
+    consecutiveFailures = 0;
+    lastFailureCode = undefined;
+    pending?.controller.abort();
+    pending = undefined;
+    return reader();
+  };
   reader.start = () => {
     beginObservation();
     const controller = new AbortController();
@@ -339,12 +445,13 @@ export function createBusinessIdentityReader() {
       try {
         await reader(controller.signal);
       } catch {}
-      if (!controller.signal.aborted) timer = setTimeout(poll, 1000);
+      if (!controller.signal.aborted) timer = setTimeout(poll, IDENTITY_POLL_INTERVAL_MS);
     };
     void poll();
     return () => {
       controller.abort();
-      initialController?.abort();
+      pending?.controller.abort();
+      pending = undefined;
       clearTimeout(startupTimer);
       startupTimer = undefined;
       clearTimeout(timer);

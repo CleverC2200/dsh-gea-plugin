@@ -6,12 +6,22 @@ import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import { createBusinessIdentityReader } from "./business-identity-client.ts";
+import { IDENTITY_DIAGNOSTICS_PATH } from "./shared/identity-diagnostics.ts";
 
 export const inject = [];
 
 export function apply(ctx: Context): void {
   ctx.effect(() => mountPluginUpdatesClient(ctx));
-  const identity = createBusinessIdentityReader();
+  const identity = createBusinessIdentityReader(async (diagnostics) => {
+    const response = await fetch(IDENTITY_DIAGNOSTICS_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(diagnostics),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw Error("IDENTITY_DIAGNOSTICS_UNAVAILABLE");
+  });
+  const refreshAccount = () => void identity.refreshAfterAccountChange().catch(() => {});
   ctx.provide("geaIdentity", {
     getSnapshot: identity.getSnapshot,
     subscribe: identity.subscribe,
@@ -38,7 +48,7 @@ export function apply(ctx: Context): void {
       const challenge = await request<
         Awaited<ReturnType<Context["businessAccount"]["startLogin"]>>
       >("login/start", { environment }, AbortSignal.any([signal, AbortSignal.timeout(10000)]));
-      await identity.refresh(signal);
+      refreshAccount();
       return challenge;
     },
     pollLogin: async (loginId, signal) => {
@@ -48,7 +58,7 @@ export function apply(ctx: Context): void {
         AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       );
       if (value.status === "expired") throw Error("二维码已过期，请重新登录。");
-      if (value.status === "authenticated") await identity.refresh(signal);
+      if (value.status === "authenticated") refreshAccount();
       return value.status === "authenticated";
     },
     preparePasswordLogin: async (signal, environment) => {
@@ -59,12 +69,12 @@ export function apply(ctx: Context): void {
         { environment },
         AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       );
-      await identity.refresh(signal);
+      refreshAccount();
       return challenge;
     },
     loginWithPassword: async (input, signal) => {
       await request("login/password", input, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
-      await identity.refresh(signal);
+      refreshAccount();
     },
     logout: async (signal) => {
       const value = await request<{ authenticated: boolean; remoteLogout?: string }>(
@@ -73,7 +83,7 @@ export function apply(ctx: Context): void {
         AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       );
       if (value.authenticated !== false) throw Error("LOGOUT_FAILED");
-      await identity.refresh(signal);
+      refreshAccount();
       if (value.remoteLogout === "unconfirmed")
         throw Object.assign(Error("已退出本机，但服务端注销未确认。"), {
           code: "GEA_LOGOUT_UNCONFIRMED",

@@ -27,6 +27,7 @@ import type {} from "./shared/message-source.ts";
 import { attachDesktopLogin } from "./host/desktop-login.ts";
 import { createDesktopNavigation } from "./host/desktop-navigation.ts";
 import { attachWebLogin } from "./host/web-login.ts";
+import { mountIdentityDiagnostics } from "./host/identity-diagnostics.ts";
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -251,6 +252,7 @@ export async function apply(
   const runtimeDir = input.runtimeDir ?? resolve(ctx.profileContext.dir, "gea");
   if (!isAbsolute(runtimeDir)) throw Error("INVALID_GEA_RUNTIME_DIR: absolute directory required");
   await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+  mountIdentityDiagnostics(ctx, runtimeDir);
   const config: Deployment = {
     ...input,
     runtimeDir,
