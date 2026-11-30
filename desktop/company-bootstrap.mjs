@@ -1119,31 +1119,54 @@ async function prepareCompanyBootUpdate({
   };
 }
 
+async function archiveBootCompanyUpdate(archive, original) {
+  const temporary = archive + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(temporary, original, { flag: "wx", mode: 0o600 });
+    try {
+      await link(temporary, archive);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const entry = await lstat(archive);
+      if (entry.isFile() && !entry.isSymbolicLink() && (await readFile(archive)).equals(original))
+        return;
+      await link(temporary, archive + ".before-recovery-" + randomUUID());
+    }
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 export async function prepareCompanyBoot(options) {
   const finish = async (result) => {
     try {
       const desktopVersion = options.desktopVersion ?? process.env.GEA_DESKTOP_VERSION;
       const receipt = await readCompanyUpdate(result.profile);
       if (
-        receipt?.phase === "prepared" &&
+        ["prepared", "installing"].includes(receipt?.phase) &&
         valid(desktopVersion) &&
         gte(desktopVersion, receipt.desktopVersion)
       ) {
+        await assertProfileWritersStopped(result.profile);
         const path = companyUpdatePath(result.profile);
         const original = await readFile(path);
+        if (JSON.stringify(JSON.parse(original)) !== JSON.stringify(receipt))
+          throw Error("GEA_COMPANY_UPDATE_PLAN_CHANGED");
         const archive = join(
           result.profile,
           "gea/plugin-updates",
           "company-update-" + receipt.id + ".json",
         );
-        if (existsSync(archive)) {
-          if (!(await readFile(archive)).equals(original))
-            throw Error("GEA_COMPANY_UPDATE_ARCHIVE_CHANGED");
-        } else await cp(path, archive, { errorOnExist: true, force: false });
+        await archiveBootCompanyUpdate(archive, original);
+        if (!(await readFile(path)).equals(original))
+          throw Error("GEA_COMPANY_UPDATE_PLAN_CHANGED");
         await writePluginStoreJson(path, {
           ...receipt,
           phase: "cancelled",
-          diagnostic: "DESKTOP_SUCCESSOR_STARTED",
+          diagnostic:
+            receipt.phase === "installing"
+              ? "PREVIOUS_INSTALLATION_INTERRUPTED"
+              : "DESKTOP_SUCCESSOR_STARTED",
         });
       }
     } catch (error) {
