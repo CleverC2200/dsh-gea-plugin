@@ -1076,6 +1076,24 @@ async function completeMountedBootstrap({
   );
 }
 
+async function companyBootTrial(installation, selected) {
+  const state = await installation.store.status();
+  if (selected.id === state.verified) return false;
+  if (selected.id === "baseline" && !state.pending) {
+    const receipt = await json(join(installation.profile, "gea/bootstrap/receipt.json")).catch(
+      () => null,
+    );
+    const profile = await json(join(installation.profile, "package.json"));
+    if (
+      receipt?.status === "installed" &&
+      Array.isArray(profile.dsh?.profile?.bundles) &&
+      companyPackageNames.some((name) => !profile.dsh.profile.bundles.includes(name))
+    )
+      return false;
+  }
+  return true;
+}
+
 async function prepareCompanyBootUpdate({
   root,
   support,
@@ -1184,7 +1202,7 @@ async function prepareCompanyBootUpdate({
       profile,
       coreHead: installation.coreHead,
       graphId: selected.id,
-      trial: selected.id !== (await installation.store.status()).verified,
+      trial: await companyBootTrial(installation, selected),
     };
   }
   const previousBoot = await installation.store.status();
@@ -1240,7 +1258,7 @@ async function prepareCompanyBootUpdate({
     profile,
     coreHead: installation.coreHead,
     graphId: selected.id,
-    trial: selected.id !== (await installation.store.status()).verified,
+    trial: await companyBootTrial(installation, selected),
   };
 }
 
@@ -1334,7 +1352,7 @@ export async function prepareCompanyBoot(options) {
       profile: installation.profile,
       coreHead: installation.coreHead,
       graphId: fallback.id,
-      trial: fallback.id !== (await installation.store.status()).verified,
+      trial: await companyBootTrial(installation, fallback),
     });
   }
 }

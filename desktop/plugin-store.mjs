@@ -298,7 +298,8 @@ export class PluginStore {
       if ((state.dataSchema ?? 1) !== this.dataSchema) throw Error("DATA_SCHEMA_INCOMPATIBLE");
 
       if (state.booting) {
-        const fallback = state.verified ?? state.previous ?? "baseline";
+        const fallback =
+          state.verified ?? (this.companyCoreHead ? "baseline" : (state.previous ?? "baseline"));
         state = {
           ...state,
           active: fallback,
@@ -357,10 +358,13 @@ export class PluginStore {
       const state = await this.status();
       if (
         expectedId !== undefined &&
-        (state.active !== expectedId || state.booting !== expectedId || state.verified === expectedId)
+        (state.active !== expectedId ||
+          state.booting !== expectedId ||
+          state.verified === expectedId)
       )
         return null;
-      const fallback = state.verified ?? state.previous ?? "baseline";
+      const fallback =
+        state.verified ?? (this.companyCoreHead ? "baseline" : (state.previous ?? "baseline"));
       await writePluginStoreJson(join(this.root, "selection.json"), {
         ...state,
         active: fallback,
