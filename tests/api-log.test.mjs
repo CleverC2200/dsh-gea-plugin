@@ -379,13 +379,13 @@ test("service submission and its detail reads retain only audit metadata and can
   }
 });
 
-test("personal memory audit never stores original input or saved content and cannot replay", async () => {
+test("personal memory audit keeps the action path and omits private data and replay", async () => {
   const center = new GeaApiLogCenter(
     () => "test",
     20,
     async () => json({ success: true, result: { content: "saved-personal-content" } }),
   );
-  for (const endpoint of [
+  const endpoints = [
     "state",
     "settings",
     "list",
@@ -396,21 +396,35 @@ test("personal memory audit never stores original input or saved content and can
     "delete",
     "clear",
     "operations",
-  ]) {
-    const response = await center.fetch("https://memory.example/v1/memory/" + endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Access-Token": "memory-token" },
-      body: JSON.stringify({ text: "original-personal-input", content: "manual-edit-content" }),
-    });
+  ];
+  for (const endpoint of endpoints) {
+    const prefix = endpoint === "recall" ? "/private-routing-prefix" : "";
+    const response = await center.fetch(
+      `https://memory.example${prefix}/v1/memory/${endpoint}?query=private-query`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Access-Token": "memory-token" },
+        body: JSON.stringify({ text: "original-personal-input", content: "manual-edit-content" }),
+      },
+    );
     await response.body.cancel();
   }
   const snapshot = center.snapshot();
   const wire = JSON.stringify(snapshot);
+  assert.deepEqual(
+    snapshot.records.toReversed().map(({ request }) => [request.path, request.url, request.query]),
+    endpoints.map((endpoint) => {
+      const path = `/v1/memory/${endpoint}`;
+      return [path, path, {}];
+    }),
+  );
   for (const secret of [
     "original-personal-input",
     "saved-personal-content",
     "manual-edit-content",
     "memory-token",
+    "private-routing-prefix",
+    "private-query",
   ])
     assert.equal(wire.includes(secret), false);
   assert.ok(

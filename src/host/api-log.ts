@@ -789,9 +789,11 @@ export class GeaApiLogCenter {
     const safeUrl = sanitizeUrl(rawUrl);
     const catalog = CATALOG.find((entry) => entry.matches(method, safeUrl.path));
     const metadataOnly = forceMetadata || !!(catalog && METADATA_ONLY.has(catalog.id));
-    const loggedUrl = metadataOnly
-      ? { url: catalog?.path ?? safeUrl.path, path: catalog?.path ?? safeUrl.path, query: {} }
-      : safeUrl;
+    const auditPath =
+      catalog?.id === "memory.personal"
+        ? "/" + safeUrl.path.split("/").filter(Boolean).slice(-3).join("/")
+        : (catalog?.path ?? safeUrl.path);
+    const loggedUrl = metadataOnly ? { url: auditPath, path: auditPath, query: {} } : safeUrl;
     const started = Date.now();
     const record: PrivateRecord = {
       ...context,

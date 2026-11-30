@@ -27,6 +27,7 @@ import type {} from "./shared/message-source.ts";
 import { attachDesktopLogin } from "./host/desktop-login.ts";
 import { createDesktopNavigation } from "./host/desktop-navigation.ts";
 import { attachWebLogin } from "./host/web-login.ts";
+import { mountIdentityDiagnostics } from "./host/identity-diagnostics.ts";
 
 import { appendFile, mkdir } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -262,6 +263,7 @@ export async function apply(
   };
   validateServiceAccounts(config.serviceAccounts);
   const business = new Business(config);
+  mountIdentityDiagnostics(ctx, runtimeDir);
   const managedSources = managedPluginReleaseSources(
     input.testPluginDistribution,
     input.pluginUpdates,

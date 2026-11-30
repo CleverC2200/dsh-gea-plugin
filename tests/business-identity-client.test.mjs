@@ -87,7 +87,7 @@ test("the read-only identity route exposes configured environment choices withou
   });
 });
 
-test("page and observer reads share one identity, ignore older replies and stop after cancellation", async (t) => {
+test("page and observer share a confirmed identity read and release cancelled readers", async (t) => {
   const originalFetch = globalThis.fetch,
     originalWindow = globalThis.window;
   t.after(() => {
@@ -119,32 +119,27 @@ test("page and observer reads share one identity, ignore older replies and stop 
   );
   const older = read(),
     newer = read();
-  pending[2].resolve(
+  assert.equal(pending.length, 2);
+  pending[1].resolve(
     Response.json({
       scope: "B",
       status: { environment: "test", authenticated: true, loginState: "authenticated", user: null },
     }),
   );
   assert.equal(await newer, "B");
-  pending[1].resolve(
-    Response.json({
-      scope: "A",
-      status: { environment: "test", authenticated: true, loginState: "authenticated", user: null },
-    }),
-  );
-  assert.equal(await older, "B", "an older response cannot restore an already superseded identity");
+  assert.equal(await older, "B");
   assert.equal(changes.length, 1);
   const controller = new AbortController();
   const cancelled = read(controller.signal);
   controller.abort();
-  pending[3].resolve(Response.json({ scope: "C" }));
+  pending[2].resolve(Response.json({ scope: "C" }));
   await assert.rejects(cancelled, { name: "AbortError" });
   assert.equal(changes.length, 1, "an aborted read cannot notify mounted pages");
   await assert.rejects(read(controller.signal), { name: "AbortError" });
-  assert.equal(pending.length, 4, "an already aborted owner cannot start another request");
+  assert.equal(pending.length, 3, "an already aborted owner cannot start another request");
   const disposing = new AbortController();
   const committing = read(disposing.signal);
-  pending[4].resolve({
+  pending[3].resolve({
     ok: true,
     json: () => {
       queueMicrotask(() => queueMicrotask(() => disposing.abort()));
@@ -234,7 +229,7 @@ test("concurrent initial reads share one Host request and errors never invent a 
   unsubscribe();
 });
 
-test("a confirmed refresh wins over a late initial response", async (t) => {
+test("an account change cancels a read for the previous identity", async (t) => {
   const originalFetch = globalThis.fetch,
     originalWindow = globalThis.window;
   t.after(() => {
@@ -249,8 +244,9 @@ test("a confirmed refresh wins over a late initial response", async (t) => {
     return request.promise;
   };
   const read = createBusinessIdentityReader();
-  const initial = read();
-  const refresh = read.refresh();
+  const initial = assert.rejects(read(), { name: "AbortError" });
+  const refresh = read.refreshAfterAccountChange();
+  const scope = read.readScope();
   pending[1].resolve(
     Response.json({
       scope: null,
@@ -264,6 +260,7 @@ test("a confirmed refresh wins over a late initial response", async (t) => {
     }),
   );
   assert.equal(await refresh, null);
+  assert.equal(await scope, null);
   pending[0].resolve(
     Response.json({
       scope: "old",
@@ -276,7 +273,7 @@ test("a confirmed refresh wins over a late initial response", async (t) => {
       },
     }),
   );
-  assert.equal(await initial, null);
+  await initial;
   assert.equal(read.getSnapshot().status.authenticated, false);
   assert.equal(read.getSnapshot().status.environment, "test");
   assert.deepEqual(read.getSnapshot().status.environments, ["production", "test"]);
@@ -422,6 +419,80 @@ test("first connection failure stays unknown until Host recovery without emittin
   assert.deepEqual(events, [], "initial recovery must not invalidate restored Sessions or drafts");
 });
 
+test("confirmed identity retries one transient failure and reports consecutive failures with their code", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const originalFetch = globalThis.fetch,
+    originalWindow = globalThis.window;
+  globalThis.window = new EventTarget();
+  const identity = {
+    scope: "A",
+    status: { environment: "test", authenticated: true, loginState: "authenticated", user: null },
+  };
+  const responses = [200, 503, 200, 503, 503, 503, 200];
+  globalThis.fetch = async () => {
+    const status = responses.shift();
+    return Response.json(status === 200 ? identity : { secret: "not-for-logs" }, { status });
+  };
+  const warnings = t.mock.method(console, "warn", () => {});
+  const reader = createBusinessIdentityReader();
+  const stop = reader.start();
+  t.after(() => {
+    stop();
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  });
+  await new Promise(setImmediate);
+  assert.equal(reader.getSnapshot().status.authenticated, true);
+  const poll = async () => {
+    t.mock.timers.tick(1000);
+    await new Promise(setImmediate);
+    return reader.getSnapshot().errorCode;
+  };
+  assert.equal(await poll(), undefined, "one transient failure keeps the warning hidden");
+  assert.equal(await poll(), undefined, "the next successful read resets the failure count");
+  assert.equal(await poll(), undefined);
+  assert.equal(await poll(), "IDENTITY_HTTP_503", "two consecutive failures show the warning");
+  assert.equal(await poll(), "IDENTITY_HTTP_503");
+  assert.equal(await poll(), undefined, "recovery clears the warning");
+  assert.equal(reader.getSnapshot().status.authenticated, true);
+  assert.deepEqual(
+    warnings.mock.calls.map(({ arguments: [message] }) => JSON.parse(message)),
+    [
+      {
+        event: "GEA_IDENTITY_READ_FAILED",
+        code: "IDENTITY_HTTP_503",
+        consecutiveFailures: 1,
+        warningVisible: false,
+      },
+      {
+        event: "GEA_IDENTITY_READ_FAILED",
+        code: "IDENTITY_HTTP_503",
+        consecutiveFailures: 1,
+        warningVisible: false,
+      },
+      {
+        event: "GEA_IDENTITY_READ_FAILED",
+        code: "IDENTITY_HTTP_503",
+        consecutiveFailures: 2,
+        warningVisible: true,
+      },
+    ],
+  );
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return Response.json({}, { status: 503 });
+  };
+  const refresh = assert.rejects(reader.refresh(), { code: "IDENTITY_HTTP_503" });
+  await new Promise(setImmediate);
+  assert.equal(reader.getSnapshot().error, undefined);
+  const scope = assert.rejects(reader.readScope(), { code: "IDENTITY_HTTP_503" });
+  assert.equal(requests, 1, "the scope request shares the ongoing retry");
+  await poll();
+  await Promise.all([refresh, scope]);
+  assert.equal(requests, 2);
+});
+
 test("invalid identity and local HTTP authorization failures are visible immediately without inventing signed out", async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
@@ -439,6 +510,41 @@ test("invalid identity and local HTTP authorization failures are visible immedia
     assert.equal(reader.getSnapshot().status, null);
     assert.match(reader.getSnapshot().errorCode, /^IDENTITY_(INVALID_RESPONSE|HTTP_40[13])$/);
   }
+});
+
+test("failed diagnostic writes are retried after recovery and pending warnings report actual visibility", async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  t.mock.method(console, "warn", () => {});
+  const stored = [];
+  let acceptsReports = false;
+  const reader = createBusinessIdentityReader(async (reports) => {
+    if (!acceptsReports) throw Error("Host unavailable");
+    stored.push(...reports);
+  });
+  globalThis.fetch = async () => Response.json({}, { status: 403 });
+  await assert.rejects(reader.refresh(), { code: "IDENTITY_HTTP_403" });
+  globalThis.fetch = async () => Response.json({}, { status: 503 });
+  await assert.rejects(reader.refresh(), { code: "IDENTITY_HTTP_503" });
+  assert.equal(reader.getSnapshot().errorCode, "IDENTITY_HTTP_403");
+  acceptsReports = true;
+  globalThis.fetch = async () =>
+    Response.json({
+      scope: "A",
+      status: { environment: "test", authenticated: true, loginState: "authenticated", user: null },
+    });
+  assert.equal(await reader.refresh(), "A");
+  await new Promise(setImmediate);
+  assert.deepEqual(
+    stored.map(({ code, warningVisible }) => [code, warningVisible]),
+    [
+      ["IDENTITY_HTTP_403", true],
+      ["IDENTITY_HTTP_503", true],
+    ],
+  );
+  assert.ok(stored.every(({ observedAt }) => Number.isSafeInteger(observedAt)));
 });
 
 test("startup budget is fixed across retries and publishes failure even while a request is pending", async (t) => {
