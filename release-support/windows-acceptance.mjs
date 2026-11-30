@@ -128,11 +128,17 @@ async function handoffProcesses() {
 $paths=Get-CimInstance Win32_Process
 ConvertTo-Json -InputObject @($paths | Where-Object {
   $_.ExecutablePath -eq $Executable -or $_.Name -eq $Installer -or
-  $_.Name -eq 'GEA Desktop.exe' -or $_.Name -eq 'elevate.exe'
+  $_.Name -eq 'GEA Desktop.exe' -or $_.Name -eq 'elevate.exe' -or
+  ($_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'gea-installer-recovery[.]ps1')
 } | Select-Object ProcessId,ParentProcessId,Name,CreationDate,
   @{Name='AtExpectedPath';Expression={$_.ExecutablePath -eq $Executable}},
   @{Name='Updated';Expression={$_.CommandLine -match '(?:^|\s)"?--updated"?(?:\s|$)'}},
   @{Name='ForceRun';Expression={$_.CommandLine -match '(?:^|\s)"?--force-run"?(?:\s|$)'}},
+  @{Name='RecoveryWatch';Expression={$_.CommandLine -match 'gea-installer-recovery[.]ps1'}},
+  @{Name='RecoveryReady';Expression={
+    if ($_.CommandLine -match '(?:^|\s)-Ready\s+"([^"]+)"') { Test-Path -LiteralPath $Matches[1] }
+    else { $false }
+  }},
   @{Name='WindowTitle';Expression={(Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).MainWindowTitle}}) -Compress`,
       [executable, plan.installer.name],
     ),
@@ -177,8 +183,30 @@ async function installerDiagnostics() {
       text: text.slice(-7000).replaceAll(root, "<QA_ROOT>").replaceAll(home, "<QA_HOME>"),
     });
   }
+  const registry = JSON.parse(
+    await powershell(
+      String.raw`param([string]$Install)
+$roots = @('HKCU:\Software','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall')
+$rows = @(foreach ($root in $roots) {
+  Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
+    $item = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
+    if ($item.InstallLocation -eq $Install -or
+      ($item.GeaPendingDirectoryRollback -and $item.GeaPendingDirectoryRollback.StartsWith($Install + '.old-'))) {
+      [pscustomobject]@{
+        matchesInstall = $item.InstallLocation -eq $Install
+        hasRollback = [bool]$item.GeaPendingDirectoryRollback
+        displayVersion = $item.DisplayVersion
+      }
+    }
+  }
+})
+ConvertTo-Json -InputObject $rows -Compress`,
+      [install],
+    ),
+  );
   return {
     reports: dismiss,
+    registry,
     directories: (await readdir(root)).filter((name) => /^app(?:[.]|$)/.test(name)),
   };
 }
