@@ -16,15 +16,37 @@ const object = (value: any, keys: string[]) => {
     fail("ORDER_IMPORT_FIELDS_INVALID");
   return value;
 };
-const text = (value: unknown, max = 1600) => {
-  if (
-    typeof value !== "string" ||
-    !value.trim() ||
-    value.length > max ||
-    /<\/?[a-z][^>]*>|https?:\/\/|file:\/\//i.test(value)
-  )
-    fail("ORDER_IMPORT_TEXT_INVALID");
+const text = (value: unknown, path: string, max = 1600) => {
+  const reason =
+    typeof value !== "string"
+      ? "必须填写文本"
+      : !value.trim()
+        ? "不能为空"
+        : value.length > max
+          ? `超过 ${max} 字（当前 ${value.length} 字），请保留完整事实并拆分批次`
+          : /<\/?[a-z][^>]*>|https?:\/\/|file:\/\//i.test(value)
+            ? "不能包含 HTML 或链接，请将正文整理为纯文本"
+            : null;
+  if (reason)
+    throw Object.assign(Error(`ORDER_IMPORT_TEXT_INVALID：${path} ${reason}`), {
+      code: "ORDER_IMPORT_TEXT_INVALID",
+    });
   return (value as string).trim();
+};
+const fieldLabels: Record<string, string> = {
+  positive: "正向结论",
+  risk: "风险结论",
+  rhythm: "节奏分析",
+  dimension: "维度",
+  entity: "实体",
+  reason: "原因",
+  measure: "改善措施",
+  direction: "追进方向",
+  issue: "对应问题",
+  mechanism: "长期机制",
+  content: "机制内容",
+  goal: "目标",
+  status: "状态",
 };
 const digest = (value: unknown, encoding: "hex" | "base64url" = "hex") =>
   createHash("sha256").update(JSON.stringify(value)).digest(encoding);
@@ -57,7 +79,7 @@ export function normalizeOrderImport(input: any, period: any, scope: Identity["r
   if (!["file", "message", "example"].includes(source.kind)) fail("ORDER_IMPORT_SOURCE_INVALID");
   const normalizedSource = {
     kind: source.kind,
-    name: text(source.name, 200),
+    name: text(source.name, "source.name（来源名称）", 200),
     ...(source.kind === "file"
       ? {
           sha256: /^[a-f0-9]{64}$/.test(source.sha256)
@@ -72,24 +94,32 @@ export function normalizeOrderImport(input: any, period: any, scope: Identity["r
     const rows = value[name] ?? [];
     if (!Array.isArray(rows) || rows.length > 50) fail("ORDER_IMPORT_LIMIT_EXCEEDED");
     const keys = new Set();
-    return rows.map((candidate: any) => {
+    return rows.map((candidate: any, index: number) => {
+      const path = `${name}[${index}]`;
       const row = object(candidate, ["key", "base", "source", ...fields]);
-      const key = text(row.key, 80),
-        base = text(row.base, 50);
+      const currentScopeRow =
+        row.base === "" &&
+        ((name === "unmet" && row.dimension === "item") || name === "short" || name === "long");
+      const key = text(row.key, `${path}.key`, 80),
+        base = currentScopeRow ? "" : text(row.base, `${path}.base（基地）`, 50);
       if (keys.has(key)) fail("ORDER_IMPORT_DUPLICATE_KEY");
       keys.add(key);
-      if (!bases.includes(base)) fail("ORDER_IMPORT_SCOPE_DENIED");
+      if (!currentScopeRow && !bases.includes(base)) fail("ORDER_IMPORT_SCOPE_DENIED");
       const reference = object(row.source, ["sheet", "row"]);
       if (!Number.isSafeInteger(reference.row) || reference.row < 1)
         fail("ORDER_IMPORT_SOURCE_ROW_REQUIRED");
       const normalized: Record<string, any> = {
         key,
         base,
-        source: { sheet: text(reference.sheet, 100), row: reference.row },
+        source: {
+          sheet: text(reference.sheet, `${path}.source.sheet（工作表）`, 100),
+          row: reference.row,
+        },
       };
       for (const field of fields)
         normalized[field] = text(
           row[field],
+          `${path}.${field}（${fieldLabels[field]}）`,
           ["entity", "dimension", "status"].includes(field) ? 120 : 1600,
         );
       if (
@@ -109,7 +139,11 @@ export function normalizeOrderImport(input: any, period: any, scope: Identity["r
     batchId: value.batchId,
     period: { type: period.type, start: period.start, end: period.end },
     source: normalizedSource,
-    summary: Object.fromEntries(Object.entries(summary).map(([key, val]) => [key, text(val)])),
+    summary: Object.fromEntries(
+      Object.entries(summary)
+        .filter(([, val]) => typeof val !== "string" || val.trim())
+        .map(([key, val]) => [key, text(val, `summary.${key}（${fieldLabels[key]}）`)]),
+    ),
     unmet: normalizeRows("unmet", ["dimension", "entity", "reason", "measure"]),
     short: normalizeRows("short", ["direction", "measure", "issue"]),
     long: normalizeRows("long", ["mechanism", "content", "goal", "status"]),
