@@ -16,6 +16,47 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { downloadQualityUpstreamArchive } from "./quality-upstreams.mjs";
+
+test("upstream archive download refreshes an expired redirect without changing the artifact path", async () => {
+  const requests = [];
+  let cancelled = 0;
+  const bytes = await downloadQualityUpstreamArchive(
+    "https://example.invalid/release/package.tgz",
+    async (url, options) => {
+      requests.push({ url: new URL(url), options });
+      return requests.length === 1
+        ? { ok: false, status: 618, body: { cancel: async () => cancelled++ } }
+        : { ok: true, arrayBuffer: async () => Buffer.from("fixed archive") };
+    },
+  );
+  assert.equal(bytes.toString(), "fixed archive");
+  assert.equal(requests.length, 2);
+  assert.equal(cancelled, 1);
+  assert.equal(requests[0].url.search, "");
+  assert.ok(requests[1].url.searchParams.get("quality_retry"));
+  assert.equal(requests[1].url.origin, requests[0].url.origin);
+  assert.equal(requests[1].url.pathname, requests[0].url.pathname);
+  assert.equal(requests[1].options.headers["Cache-Control"], "no-cache");
+});
+
+test("upstream archive retries are bounded and other download failures remain errors", async () => {
+  for (const [status, expectedRequests] of [
+    [618, 3],
+    [404, 1],
+  ]) {
+    let requests = 0;
+    await assert.rejects(
+      downloadQualityUpstreamArchive("https://example.invalid/package.tgz", async () => {
+        requests++;
+        return { ok: false, status };
+      }),
+      new RegExp(`QUALITY_UPSTREAM_DOWNLOAD: ${status}`),
+    );
+    assert.equal(requests, expectedRequests);
+  }
+});
+
 test("the public upstream verifier refuses an omitted input root", () => {
   const result = spawnSync(process.execPath, ["scripts/quality-upstreams.mjs"], {
     encoding: "utf8",
