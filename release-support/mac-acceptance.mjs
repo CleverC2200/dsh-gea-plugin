@@ -219,9 +219,9 @@ function serve(plan) {
   const requests = feedRequests;
   server = createServer((req,res) => {
     const name = new URL(req.url,"http://127.0.0.1").pathname.slice(1);
+    requests.push(name);
     const payload = names.get(name);
     if (!payload) { res.writeHead(404).end(); return; }
-    requests.push(name);
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
     const start = range ? Number(range[1]) : 0;
     const stop = range && range[2] ? Number(range[2]) : payload.size - 1;
@@ -284,13 +284,17 @@ try {
       const dialog = await session(await until("product update window",()=>renderer(old.uiPort,"dsh-app://shell/update-dialog.html")));
       let clicked = false;
       await until("product updater downloaded signed candidate",async()=>{
-        const state = await dialog.evaluate("window.dshUpdateDialog.status()");
+        const state = await dialog.evaluate("window.dshUpdateDialog.status()",true);
         const button = state?.buttons?.[0] ?? "";
         updaterStates.add(JSON.stringify({ phase:state?.phase,button,
           title:typeof state?.title==="string"?state.title.slice(0,100):null }));
         if (!clicked && /download|下载/i.test(button)) {
-          clicked = true;
-          await dialog.evaluate("document.querySelector('#actions button').click(); true");
+          clicked = await dialog.evaluate(`(() => {
+            const primary = document.querySelector('#actions button');
+            if (primary?.textContent !== ${JSON.stringify(button)}) return false;
+            primary.click();
+            return true;
+          })()`);
         }
         return /restart|重启|重新启动/i.test(button);
       },210000);
