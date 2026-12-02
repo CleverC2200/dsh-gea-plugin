@@ -1,0 +1,59 @@
+name: Rehearse signed macOS updater with published builds
+on:
+  push:
+    branches: [codex/gea-mac-updater-rehearsal-20261202]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  mac-native:
+    runs-on: macos-15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: online
+            oldVersion: 0.2.0-rc.2.20261127.1
+            oldBuild: 45920262562
+            oldDigest: a4d3c377c44a7e83c3e0b5f63aee75f1bd636d925789f937b63486c32555e4f6
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.0"
+      - name: Prepare native verification dependencies and window observation
+        run: |
+          test "$(uname -m)" = arm64
+          npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          ln -s .runtime/release-tools/node_modules node_modules
+          xcrun swiftc release-support/mac-window.swift -o "$RUNNER_TEMP/mac-window"
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-mac-arm64-signed-46435580605
+          github-token: ${{ github.token }}
+          run-id: "46435580605"
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-mac-arm64-signed-${{ matrix.oldBuild }}
+          github-token: ${{ github.token }}
+          run-id: "${{ matrix.oldBuild }}"
+          path: ${{ runner.temp }}/previous
+      - name: Exercise the real macOS startup and native updater
+        env:
+          CASE: ${{ matrix.mode }}
+          OLD_VERSION: ${{ matrix.oldVersion }}
+          OLD_DIGEST: ${{ matrix.oldDigest }}
+        run: |
+          previous="$RUNNER_TEMP/previous/Synear-GEA-${OLD_VERSION}-mac-arm64-signed.dmg"
+          node release-support/mac-acceptance.mjs "$CASE" "$previous" "$OLD_VERSION" "$OLD_DIGEST" "$RUNNER_TEMP/candidate" "$PWD/release-support/desktop-input.json" "$RUNNER_TEMP/acceptance" "$RUNNER_TEMP/mac-window"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-${{ matrix.mode }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/acceptance/*.json
