@@ -864,23 +864,34 @@ test("offline repair verification leaves online preparation free to queue an upd
   await f.preserved();
 });
 
-for (const damage of ["selection", "pending", "lock-and-receipt", "transitive-file"])
-  test(`offline repair preserves the verified fallback after baseline cleanup (${damage})`, async (t) => {
+for (const damage of [
+  "selection",
+  "pending",
+  "lock-and-receipt",
+  "transitive-file",
+  "baseline-receipt",
+])
+  test(`offline repair preserves the verified fallback (${damage})`, async (t) => {
     const f = await fixture(t);
     const { installation } = f;
     const { store } = installation;
-    const current = randomUUID();
-    await installation.prepare(current, f.update);
-    assert.equal((await installation.beginBoot()).id, current);
-    assert.ok(await installation.confirmRuntime(await f.proofs()));
-    assert.ok((await store.collectGarbage(current)).removed.includes("baseline/node_modules"));
+    const baseline = damage === "baseline-receipt";
+    const current = baseline ? "baseline" : randomUUID();
+    if (!baseline) {
+      await installation.prepare(current, f.update);
+      assert.equal((await installation.beginBoot()).id, current);
+      assert.ok(await installation.confirmRuntime(await f.proofs()));
+      assert.ok((await store.collectGarbage(current)).removed.includes("baseline/node_modules"));
+    }
     const selected = await store.selected();
     const modules = join(selected.path, "node_modules");
     const saved = join(f.home, "saved-modules");
     await writeFile(join(modules, ".modules.yaml"), "{}");
     await writeFile(join(modules, "host-dependency.mjs"), "export default true;");
     await cp(modules, saved, { recursive: true });
-    const versions = Object.fromEntries(companyPackageNames.map((name) => [name, "2.0.0"]));
+    const versions = Object.fromEntries(
+      companyPackageNames.map((name) => [name, baseline ? "1.0.0" : "2.0.0"]),
+    );
     const lockPath = join(selected.path, "pnpm-lock.yaml");
     const versionPath = join(selected.path, "version.json");
     await writeFile(join(selected.path, "pnpm-workspace.yaml"), "{}");
@@ -912,21 +923,28 @@ for (const damage of ["selection", "pending", "lock-and-receipt", "transitive-fi
       await rm(lockPath);
       await writeFile(versionPath, "{interrupted-version");
     }
+    if (baseline) await rm(join(selected.path, "baseline.json"));
     if (damage === "transitive-file") await rm(join(modules, "host-dependency.mjs"));
     else if (["selection", "pending"].includes(damage)) await rm(modules, { recursive: true });
 
     assert.equal(
       await installation.repairDamaged("unused", async ({ directory, stage }) => {
+        if (baseline) assert.fail("intact modules do not need to be rebuilt");
         await cp(join(directory, "package.json"), join(stage, "package.json"));
         await cp(saved, join(stage, "node_modules"), { recursive: true });
         return { versions };
       }),
       true,
     );
-    assert.equal((await store.status()).pending, pending ? candidate : null);
+    assert.equal((await store.status()).pending ?? null, pending ? candidate : null);
     assert.equal((await store.status()).verified, current);
     assert.equal((await installation.beginBoot()).id, pending ? candidate : current);
     assert.equal((await installation.beginBoot()).id, current);
+    if (baseline)
+      assert.deepEqual(JSON.parse(await readFile(join(selected.path, "baseline.json"))), {
+        schema: 1,
+        coreHead: core,
+      });
     assert.deepEqual(await readFile(lockPath), inputs[1]);
     assert.equal(
       await readFile(join(modules, "host-dependency.mjs"), "utf8"),

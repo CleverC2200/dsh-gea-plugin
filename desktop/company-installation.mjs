@@ -657,7 +657,9 @@ export class CompanyInstallation {
       !inside(await realpath(this.directory), await realpath(directory))
     )
       return false;
-    const receiptPath = join(directory, "version.json");
+    const baseline = repair.id === "baseline";
+    const receiptPath = join(directory, baseline ? "baseline.json" : "version.json");
+    const receiptBackup = baseline ? { schema: 1, coreHead: this.coreHead } : repair.versionReceipt;
     const inputs = repair.inputs?.map((value) => Buffer.from(value, "base64"));
     const changedInputs = inputs
       ? await Promise.all(
@@ -673,10 +675,12 @@ export class CompanyInstallation {
         )
       : [];
     let restoreReceipt = false;
-    if (repair.versionReceipt) {
+    if (receiptBackup) {
       try {
-        const selected = await this.store.selected(repair.id);
-        restoreReceipt = !isDeepStrictEqual(selected.receipt, repair.versionReceipt);
+        const receipt = baseline
+          ? await json(receiptPath)
+          : (await this.store.selected(repair.id)).receipt;
+        restoreReceipt = !isDeepStrictEqual(receipt, receiptBackup);
       } catch (error) {
         if (!damagedSelection(error)) throw error;
         restoreReceipt = true;
@@ -757,13 +761,18 @@ export class CompanyInstallation {
             });
         }
         if (restoreReceipt) {
+          const receipt = await lstat(receiptPath).catch((error) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
+          if (receipt && !receipt.isFile()) throw Error("GEA_REPAIR_FILE_UNAVAILABLE");
           const original = await optional(receiptPath);
           if (original)
             await writeFile(receiptPath + ".before-recovery-" + randomUUID(), original, {
               flag: "wx",
               mode: 0o600,
             });
-          await writePluginStoreJson(receiptPath, repair.versionReceipt);
+          await writePluginStoreJson(receiptPath, receiptBackup);
         }
         if (!state) {
           const original = await optional(statePath);

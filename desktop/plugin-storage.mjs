@@ -423,10 +423,16 @@ export async function collectPluginStorage(
             companyCoreHead = baseline.coreHead;
           }
           const eligible = async (path, id, receipt) => {
-            if (receipt?.id !== id || receipt.state !== "prepared" || receipt.pinned === true)
+            if (
+              receipt?.id !== id ||
+              receipt.state !== "prepared" ||
+              receipt.pinned === true ||
+              receipt.testPlugin === true
+            )
               return false;
             if (companyCoreHead) {
               if (
+                !managedCompanyBackup(await ownedReceipt(path, "package.json")) ||
                 !companyAutomatic.test(id) ||
                 (receipt.layout === "layered"
                   ? receipt.coreDataSchema !== store.dataSchema
@@ -568,21 +574,35 @@ export async function collectPluginStorage(
             const installation = join(store.root, "..");
             const entries = await readdir(installation, { withFileTypes: true });
             const backups = new Map();
+            const legacyDirectories = entries.filter(
+              (entry) =>
+                legacyModulesName.test(entry.name) &&
+                entry.isDirectory() &&
+                !entry.isSymbolicLink(),
+            );
+            const legacyIds = new Set(
+              legacyDirectories.map((entry) => entry.name.slice("legacy-node_modules-".length)),
+            );
+            const historicalBackups = [];
             for (const { name } of entries) {
               if (!mountBackupName.test(name)) continue;
+              const id = name.slice("mount-before-".length);
               const manifest = await ownedReceipt(installation, name, "package.json").catch(
                 () => null,
               );
-              if (!managedCompanyBackup(manifest)) continue;
-              backups.set(name.slice("mount-before-".length), manifest);
+              const managed = managedCompanyBackup(manifest) ? manifest : null;
+              backups.set(id, managed);
               const marker = await ownedReceipt(installation, name, "installation.json").catch(
-                () => null,
+                () => false,
               );
-              if (priorCompanyCore(marker, companyCoreHead))
+              if (marker === null && !legacyIds.has(id)) historicalBackups.push(managed);
+              if (managed && priorCompanyCore(marker, companyCoreHead))
                 priorCores.set(marker.coreHead, marker);
             }
-            for (const { name } of entries) {
-              if (!legacyModulesName.test(name)) continue;
+            const unpaired = [...legacyIds].filter((id) => !backups.has(id));
+            if (unpaired.length === 1 && historicalBackups.length === 1)
+              backups.set(unpaired[0], historicalBackups[0]);
+            for (const { name } of legacyDirectories) {
               const source = join(installation, name);
               const backup = backups.get(name.slice("legacy-node_modules-".length));
               if (!backup || !(await companyLegacyModules(source, backup).catch(() => false)))

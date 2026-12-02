@@ -112,6 +112,32 @@ test("verified startup reclaims a migrated package tree while preserving its rec
   await installation.verifiedMounted();
 });
 
+test("a single historical first mount identifies the old package tree with a different ID", async (t) => {
+  const { profile, installation, store } = await companyFixture(t);
+  await writeFile(join(profile, "node_modules/.modules.yaml"), "nodeLinker: hoisted\n");
+  await installation.beginBoot();
+  await store.confirmBoot("baseline");
+  const legacy = (await readdir(installation.directory)).find((entry) =>
+    entry.startsWith("legacy-node_modules-"),
+  );
+  const historical = "legacy-node_modules-00000000-0000-4000-8000-000000000019";
+  await rename(join(installation.directory, legacy), join(installation.directory, historical));
+  assert.deepEqual((await store.collectGarbage("baseline")).removed, [historical]);
+});
+
+test("company cleanup keeps a previous installation explicitly marked as a test", async (t) => {
+  const { installation, store, update } = await companyFixture(t);
+  const manual = "00000000-0000-4000-8000-000000000019";
+  await installation.prepare(manual, async () => {}, undefined, { testPlugin: true });
+  await installation.beginBoot();
+  await store.confirmBoot(manual);
+  const stock = "00000000-0000-4000-8000-000000000020";
+  await update(stock);
+  const result = await store.collectGarbage(stock);
+  assert.ok(result.retained.includes(manual));
+  assert.ok(await lstat(join((await store.selected(manual)).path, "node_modules")));
+});
+
 test("verified company updates reclaim owned same-Core graphs after three updates and expose a read-only plan", async (t) => {
   const { store, update } = await companyFixture(t);
   const versions = [
