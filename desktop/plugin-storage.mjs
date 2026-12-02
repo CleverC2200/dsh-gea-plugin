@@ -4,7 +4,11 @@ import { randomUUID, createHash } from "node:crypto";
 import { physicalFs } from "./physical-fs.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { parseCompanyUpdate } from "./company-update.mjs";
-import { preparationWorkerStopped, withPluginStoreLock } from "./plugin-store-lock.mjs";
+import {
+  preparationWorkerStopped,
+  recoverPluginStoreLock,
+  withPluginStoreLock,
+} from "./plugin-store-lock.mjs";
 import { writePluginStoreJson } from "./plugin-store.mjs";
 
 const automatic = /^channel-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -169,6 +173,9 @@ async function failedCompanyMaterials(store, stage) {
   if (
     (!repairOwned && !failureOwned) ||
     writer?.stage !== stage ||
+    (repairOwned &&
+      writer.purpose === "maintenance" &&
+      (await recoverPluginStoreLock(store.root, "repair")) === "busy") ||
     !(await preparationWorkerStopped(
       store.root,
       writer,

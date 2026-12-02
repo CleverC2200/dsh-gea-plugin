@@ -23,6 +23,7 @@ import {
 } from "./company-bootstrap.mjs";
 import { createHash } from "node:crypto";
 import { CompanyInstallation } from "./company-installation.mjs";
+import { prepareCompanyArchives } from "./company-archives.mjs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -1145,7 +1146,15 @@ test("startup migrates a legacy suite with a failed Memory addition using the bu
   await f.install({ profile: f.profile });
   const current = JSON.parse(await readFile(join(f.profile, "package.json")));
   const old = { ...f.manifest.packages[0], version: "0.1.18" };
-  current.dependencies[old.name] = old.version;
+  current.dependencies[old.name] =
+    "file:" +
+    join(
+      f.home,
+      "retired-client",
+      "company-seed",
+      "archives",
+      "cleverc2200-dsh-agent-workbench-0.1.18.tgz",
+    );
   delete current.dependencies[memory];
   current.dsh.profile.bundles = [...Object.keys(current.dependencies), "user-choice"];
   const before = "\uFEFF" + JSON.stringify(current);
@@ -1183,6 +1192,7 @@ test("startup migrates a legacy suite with a failed Memory addition using the bu
         f.manifest.packages.map(({ file }) => join(f.seed, "archives", file)),
       );
       assert.equal(await readFile(join(f.profile, "package.json"), "utf8"), before);
+      assert.deepEqual((await prepareCompanyArchives(options)).replacements, []);
       await f.install(options);
     },
   });
@@ -1217,7 +1227,7 @@ test("startup migrates a legacy suite with a failed Memory addition using the bu
   assert.equal(fallback.trial, false);
   assert.equal(fallback.recovered, true);
   const restored = JSON.parse(await readFile(join(f.profile, "package.json")));
-  assert.equal(restored.dependencies[old.name], old.version);
+  assert.equal(restored.dependencies[old.name], current.dependencies[old.name]);
   assert.ok(!restored.dsh.profile.bundles.includes(memory));
   const retried = await prepareCompanyBoot({ ...f, retry: true });
   assert.notEqual(retried.graphId, boot.graphId);

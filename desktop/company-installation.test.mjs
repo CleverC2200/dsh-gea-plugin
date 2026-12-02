@@ -840,10 +840,10 @@ test("offline repair verification leaves online preparation free to queue an upd
   const verification = installation.verifyOfflineRepair(
     join(import.meta.dirname, ".."),
     async ({ stage, directory, expected }) => {
-      started.resolve();
-      await release.promise;
       await cp(join(directory, "package.json"), join(stage, "package.json"));
       await cp(join(directory, "node_modules"), join(stage, "node_modules"), { recursive: true });
+      started.resolve();
+      await release.promise;
       return {
         hashes: expected,
         versions: Object.fromEntries(companyPackageNames.map((name) => [name, "1.0.0"])),
@@ -853,6 +853,7 @@ test("offline repair verification leaves online preparation free to queue an upd
   const candidate = randomUUID();
   try {
     await Promise.race([started.promise, verification]);
+    assert.deepEqual((await installation.store.collectGarbage()).stagingRemoved, []);
     await installation.prepare(candidate, f.update);
   } finally {
     release.resolve();

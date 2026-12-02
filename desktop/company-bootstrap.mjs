@@ -1395,6 +1395,10 @@ async function prepareCompanyBootUpdate({
             });
           await writePluginStoreJson(attempt, { id, stage: "preparing" });
           if (prepareLegacy) {
+            const manifestPath = join(directory, "package.json");
+            const stagedManifest = await json(manifestPath);
+            for (const { name } of targets) delete stagedManifest.dependencies[name];
+            await writePluginStoreJson(manifestPath, stagedManifest);
             await rm(join(directory, "node_modules"), { recursive: true, force: true });
             await installOfflineSuite(directory);
           } else await installBundled(directory);
