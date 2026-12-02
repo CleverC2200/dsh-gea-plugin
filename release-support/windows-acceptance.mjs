@@ -633,14 +633,13 @@ async function reproduceFailedMemoryAddition() {
   return original;
 }
 try {
-  await powershell(
-    `param([string]$Certificate)
-& certutil.exe -user -addstore Root $Certificate | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_QA_TRUST_IMPORT_FAILED' }
-& certutil.exe -user -addstore TrustedPublisher $Certificate | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_QA_PUBLISHER_IMPORT_FAILED' }`,
-    [certificate],
-  );
+  result.stage = "trust-certificate";
+  execFileSync("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+    fileURLToPath(new URL("../desktop/build/install-certificate.ps1", import.meta.url)),
+    "-CertificatePath", certificate,
+  ], { env: environment, encoding: "utf8", timeout: 65000, windowsHide: true });
+  result.stage = "verify-installer";
   assert.equal(await digest(installer), plan.installer.sha256);
   assert.equal(await digest(join(targetDirectory, "nightly.yml")), plan.feed.sha256);
   assert.equal(
@@ -649,12 +648,15 @@ if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_QA_PUBLISHER_IMPORT_FAILED' }`,
   );
   result.installerSigner = await signature(installer, certificate);
   assert.equal(await digest(baseline), plan.baseline.sha256);
+  result.stage = "install-baseline";
   if (mode === "online") {
     await signature(baseline, certificate);
     await installPackage(baseline, plan.baseline.version);
+    result.stage = "online-update";
     await runOnlineUpdate();
   } else {
     await installPackage(baseline, plan.baseline.version, null);
+    result.stage = "open-legacy-desktop";
     await openWorkspace({ updater: false });
     await seedAndSnapshot();
     await endApplication();
@@ -664,12 +666,14 @@ if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_QA_PUBLISHER_IMPORT_FAILED' }`,
     result.before = { gea: oldPackage.version, memoryAbsent: true };
     let earlierFailure;
     if (mode === "retry") {
+      result.stage = "reproduce-failed-upgrade";
       const released = process.env.GEA_RELEASED_INSTALLER;
       assert.equal(await digest(released), plan.failedUpgrade.sha256);
       await signature(released, previousCertificate);
       await installPackage(released, plan.failedUpgrade.version, previousCertificate);
       earlierFailure = await reproduceFailedMemoryAddition();
     }
+    result.stage = "overwrite-with-candidate";
     await installPackage(installer, plan.version);
     await openWorkspace();
     await loadProof();
@@ -681,6 +685,7 @@ if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_QA_PUBLISHER_IMPORT_FAILED' }`,
       result.failureRecordPreserved = true;
     }
   }
+  result.stage = "completed";
   result.status = "passed";
 } catch (error) {
   result.failure = String(error.message)
