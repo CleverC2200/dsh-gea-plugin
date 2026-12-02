@@ -15,8 +15,8 @@ jobs:
       - name: Wait for the fixed Windows installer build
         run: |
           for poll in {1..150}; do
-            snapshot="$(gh run view 46863759451 -R "$GITHUB_REPOSITORY" --json status,conclusion,headSha)"
-            echo "$snapshot" | jq -e '.headSha=="53c04ddd2dfb907254e8f20dafa6ecb9c8764537"' >/dev/null
+            snapshot="$(gh run view 46864150775 -R "$GITHUB_REPOSITORY" --json status,conclusion,headSha)"
+            echo "$snapshot" | jq -e '.headSha=="f0c1f8e79daf7bbe692a058bd98f972738269f54"' >/dev/null
             if echo "$snapshot" | jq -e '.status=="completed"' >/dev/null; then
               echo "$snapshot" | jq -e '.conclusion=="success"'
               exit
@@ -56,9 +56,9 @@ jobs:
           $gitTools | Out-File -Append -FilePath $env:GITHUB_PATH
       - uses: actions/download-artifact@v8
         with:
-          name: Synear-GEA-0.2.0-rc.2.20261202.9005-win-x64-complete
+          name: Synear-GEA-0.2.0-rc.2.20261202.9006-win-x64-complete
           github-token: ${{ github.token }}
-          run-id: "46863759451"
+          run-id: "46864150775"
           path: ${{ runner.temp }}/candidate
       - name: Verify candidate and retrieve published installers
         shell: pwsh
@@ -99,9 +99,9 @@ jobs:
           node-version: "24.22.0"
       - uses: actions/download-artifact@v8
         with:
-          name: Synear-GEA-0.2.0-rc.2.20261202.9005-win-x64-complete
+          name: Synear-GEA-0.2.0-rc.2.20261202.9006-win-x64-complete
           github-token: ${{ github.token }}
-          run-id: "46863759451"
+          run-id: "46864150775"
           path: ${{ runner.temp }}/candidate
       - name: Validate source storage regression tests
         shell: pwsh

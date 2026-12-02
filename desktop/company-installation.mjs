@@ -14,7 +14,7 @@ import {
   installCompanyRepair,
   installedRepairFiles,
 } from "./company-repair.mjs";
-import { collectPluginStorage } from "./plugin-storage.mjs";
+import { collectPluginStorage, preserveBootFailure } from "./plugin-storage.mjs";
 
 const graphFields = [
   "dependencies",
@@ -841,7 +841,7 @@ export class CompanyInstallation {
           if (error.code === "ENOENT") return null;
           throw error;
         });
-        if (entry?.isDirectory())
+        if (entry?.isDirectory()) {
           await writeFile(
             join(directory, "boot-failure.json"),
             JSON.stringify({ id, diagnostic }) + "\n",
@@ -849,6 +849,8 @@ export class CompanyInstallation {
           ).catch((error) => {
             if (error.code !== "EEXIST") throw error;
           });
+          await preserveBootFailure(this.store, directory, id);
+        }
       }
       const company = await readCompanyUpdate(this.profile);
       if (company && id === "desktop-" + company.id) {
