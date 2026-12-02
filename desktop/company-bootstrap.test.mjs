@@ -1075,8 +1075,9 @@ test("interrupted recovery retains pending updates and rejects unknown processes
   }
 });
 
-async function bootInterruptedProfile(t) {
+async function bootInterruptedProfile(t, configureSeed = async () => {}) {
   const f = await interruptedProfile(t, { partial: true });
+  await configureSeed(f.seed);
   const manifest = await readCompanySeed(f.seed);
   const install = async ({ profile, beforeInstall, complete, activateNewBundles = true }) => {
     await beforeInstall?.();
@@ -1122,6 +1123,90 @@ async function bootInterruptedProfile(t) {
     );
   return { ...f, manifest, install, installation, confirm };
 }
+
+test("startup migrates a legacy suite with a failed Memory addition using the bundled dependency lock", async (t) => {
+  const memory = "@cleverc2200/dsh-personal-memory";
+  const f = await bootInterruptedProfile(t, async (seed) => {
+    const path = join(seed, "manifest.json");
+    const manifest = JSON.parse(await readFile(path));
+    const bytes = Buffer.from(memory);
+    manifest.packages.push({
+      name: memory,
+      version: "0.1.3",
+      file: "memory.tgz",
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    const lock = "seed dependency lock";
+    manifest.dependencyLockSha256 = createHash("sha256").update(lock).digest("hex");
+    await writeFile(join(seed, "archives/memory.tgz"), bytes);
+    await writeFile(join(seed, "dependency-lock.yaml"), lock);
+    await writeFile(path, JSON.stringify(manifest));
+  });
+  await f.install({ profile: f.profile });
+  const current = JSON.parse(await readFile(join(f.profile, "package.json")));
+  const old = { ...f.manifest.packages[0], version: "0.1.18" };
+  current.dependencies[old.name] = old.version;
+  delete current.dependencies[memory];
+  current.dsh.profile.bundles = [...Object.keys(current.dependencies), "user-choice"];
+  const before = JSON.stringify(current);
+  await writeFile(join(f.profile, "package.json"), before);
+  await writeFile(join(f.record, "before-package.json"), before);
+  await writeFile(
+    join(f.profile, "node_modules", old.name, "package.json"),
+    JSON.stringify({ ...old, exports: { ".": "./host.mjs", "./client": "./client.mjs" } }),
+  );
+  const log = join(f.profile, ".plugin-manager/logs/operation-old/pnpm.log");
+  await mkdir(join(log, ".."), { recursive: true });
+  const ageCheck = "[ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION] 1 lockfile entry failed\n";
+  await writeFile(log, ageCheck + "  dependency@1.0.0 does not meet the release age requirement\n");
+  const oldReceipt = JSON.stringify({
+    status: "failed",
+    diagnostic: "GEA_COMPANY_INSTALL_FAILED: " + log,
+  });
+  await writeFile(join(f.record, "receipt.json"), oldReceipt);
+  await assert.rejects(prepareCompanyBoot(f), /GEA_COMPANY_INSTALL_INCOMPLETE/);
+  assert.equal(await readFile(join(f.record, "receipt.json"), "utf8"), oldReceipt);
+  await writeFile(
+    log,
+    ageCheck +
+      "  dependency@1.0.0 could not be checked against minimumReleaseAge (GET https://registry.npmjs.org/dependency: fetch failed)\n",
+  );
+
+  const boot = await prepareCompanyBoot({
+    ...f,
+    install: async (options) => {
+      assert.notEqual(options.profile, f.profile);
+      assert.equal(options.requireOffline, true);
+      assert.deepEqual(
+        options.packages,
+        f.manifest.packages.map(({ file }) => join(f.seed, "archives", file)),
+      );
+      assert.equal(await readFile(join(f.profile, "package.json"), "utf8"), before);
+      await f.install(options);
+    },
+  });
+  assert.equal(boot.trial, true);
+  const migrated = JSON.parse(await readFile(join(f.profile, "package.json")));
+  assert.equal(migrated.dependencies[old.name], f.manifest.packages[0].version);
+  assert.ok(migrated.dsh.profile.bundles.includes("user-choice"));
+  assert.ok(migrated.dsh.profile.bundles.includes(memory));
+  assert.match(await readFile(join(f.profile, "cordis.patch.yml"), "utf8"), /preserved: true/);
+  assert.match(
+    await readFile(join(f.profile, "cordis.patch.yml"), "utf8"),
+    /installationProtocol: 1/,
+  );
+  assert.equal(
+    await readFile(join(f.profile, "sessions/old.jsonl"), "utf8"),
+    "existing user history\n",
+  );
+  const backup = (await readdir(f.record)).find((name) =>
+    name.startsWith("receipt.before-recovery-"),
+  );
+  assert.ok(backup);
+  assert.equal(await readFile(join(f.record, backup), "utf8"), oldReceipt);
+  assert.equal(await f.confirm(), true);
+  assert.equal((await prepareCompanyBoot(f)).trial, false);
+});
 
 test("startup resumes an interrupted first installation before selecting its baseline", async (t) => {
   const f = await bootInterruptedProfile(t);
