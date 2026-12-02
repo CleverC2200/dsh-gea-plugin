@@ -45,8 +45,10 @@ const getVersion = () => command("/usr/bin/plutil", [
 ]);
 const processRows = () => command("/bin/ps", ["-axo", "pid=,command="]).split("\n").flatMap(row => {
   const match = /^\s*(\d+)\s+(.*)$/.exec(row);
-  return match && (match[2] === executable || match[2].startsWith(executable + " "))
-    ? [{ pid: Number(match[1]), flags: match[2].slice(executable.length).trim() }]
+  const path = match?.[2].replace(/^\/private(?=\/var\/)/, "");
+  const expected = executable.replace(/^\/private(?=\/var\/)/, "");
+  return match && (path === expected || path.startsWith(expected + " "))
+    ? [{ pid: Number(match[1]), flags: path.slice(expected.length).trim() }]
     : [];
 });
 const json = async file => JSON.parse(await readFile(file, "utf8"));
@@ -57,6 +59,7 @@ const shaStream = async path => {
 };
 let server;
 const sockets = [];
+const children = new Set();
 const stages = [];
 const report = name => { result.stage = name; stages.push(name); };
 async function until(label, probe, timeout = 75000) {
@@ -147,6 +150,7 @@ async function launch(stagedConfig) {
     "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=" + uiPort,
   ], { env, stdio: ["ignore",log.fd,log.fd] });
+  children.add(child);
   await log.close();
   const main = await session(await until("packaged Electron inspector", async () =>
     (await endpoints(debugPort))[0]?.webSocketDebuggerUrl));
@@ -181,9 +185,13 @@ async function launch(stagedConfig) {
   return { child, main, page, uiPort };
 }
 async function end() {
+  const alive = () => [...children].filter(child => child.exitCode === null && child.signalCode === null);
+  for (const child of alive()) child.kill("SIGTERM");
   for (const { pid } of processRows()) {
     try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
   }
+  await sleep(1200);
+  for (const child of alive()) child.kill("SIGKILL");
   await until("isolated client stopped", () => processRows().length === 0, 15000);
 }
 async function pluginProof(input) {
@@ -316,4 +324,5 @@ try {
   server?.closeAllConnections();
   server?.close();
   await end().catch(()=>{});
+  process.exit(process.exitCode ?? 0);
 }
