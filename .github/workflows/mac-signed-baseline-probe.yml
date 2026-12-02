@@ -1,0 +1,30 @@
+name: macOS signed baseline GUI probe
+on:
+  push:
+    branches: [codex/gea-0399-mac-gui-probe-20261202]
+permissions:
+  contents: read
+jobs:
+  mac-window:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.0"
+      - name: Open the previous signed app in the isolated runner
+        run: |
+          test "$(uname -m)" = arm64
+          npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          ln -s .runtime/release-tools/node_modules node_modules
+          curl --fail --silent --show-error --retry 3 --max-time 240 -o "$RUNNER_TEMP/previous.dmg" 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-0.2.0-rc.2.20261130.2-mac-arm64-signed.dmg'
+          node release-support/mac-acceptance.mjs smoke "$RUNNER_TEMP/previous.dmg" 0.2.0-rc.2.20261130.2 765f5389067d2f32601af1d881a4800c5f21ae6dae8db5b11638e206a9b20d28 unused unused "$RUNNER_TEMP/acceptance"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mac-gui-probe
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/acceptance/*.json
