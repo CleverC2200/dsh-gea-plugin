@@ -6,29 +6,48 @@ permissions:
   contents: read
   actions: read
 jobs:
-  candidates:
+  candidate-windows:
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:
       GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: "46889786314"
+      SOURCE_SHA: "1b64181cc10ef072c0e774c91f960b7f94e4857a"
     steps:
-      - name: Wait for the exact Windows and macOS signing builds
+      - name: Wait for the exact signed build
         shell: bash
         run: |
           for poll in {1..222}; do
-            win="$(gh run view 46889786314 -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
-            mac="$(gh run view 46889785962 -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
-            for run in "$win" "$mac"; do
-              jq -e '.headSha=="1b64181cc10ef072c0e774c91f960b7f94e4857a" and (.status!="completed" or .conclusion=="success")' <<< "$run" >/dev/null
-            done
-            if jq -e '.conclusion=="success"' <<< "$win" >/dev/null && jq -e '.conclusion=="success"' <<< "$mac" >/dev/null; then
+            build="$(gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
+            jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha and (.status!="completed" or .conclusion=="success")' <<< "$build" >/dev/null
+            if jq -e '.conclusion=="success"' <<< "$build" >/dev/null; then
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
+  candidate-mac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: "46889785962"
+      SOURCE_SHA: "1b64181cc10ef072c0e774c91f960b7f94e4857a"
+    steps:
+      - name: Wait for the exact signed build
+        shell: bash
+        run: |
+          for poll in {1..222}; do
+            build="$(gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
+            jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha and (.status!="completed" or .conclusion=="success")' <<< "$build" >/dev/null
+            if jq -e '.conclusion=="success"' <<< "$build" >/dev/null; then
               exit 0
             fi
             sleep 20
           done
           exit 1
   windows-native:
-    needs: candidates
+    needs: candidate-windows
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -97,7 +116,7 @@ jobs:
           if-no-files-found: warn
           path: ${{ runner.temp }}/acceptance/*.json
   mac-native:
-    needs: candidates
+    needs: candidate-mac
     runs-on: macos-15
     timeout-minutes: 35
     strategy:
