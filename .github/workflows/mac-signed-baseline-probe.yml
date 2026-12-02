@@ -15,13 +15,20 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24.22.0"
+      - uses: actions/download-artifact@v8
+        with:
+          name: GEA-Desktop-mac-arm64-signed-42632548693
+          github-token: ${{ github.token }}
+          run-id: "42632548693"
+          path: ${{ runner.temp }}/previous
       - name: Open the previous signed app in the isolated runner
         run: |
           test "$(uname -m)" = arm64
           npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
           ln -s .runtime/release-tools/node_modules node_modules
-          curl --fail --silent --show-error --retry 3 --max-time 240 -o "$RUNNER_TEMP/previous.dmg" 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/16a45578a2a52dba3404a805d3f6579a106bfccc/desktop/Synear-GEA-0.2.0-rc.2.20261109.2-mac-arm64-signed.dmg'
-          node release-support/mac-acceptance.mjs smoke "$RUNNER_TEMP/previous.dmg" 0.2.0-rc.2.20261109.2 7659e93be7ad995dc3eee0800ebd8ca8401b9905440e239653e599a3fc7f5e18 unused unused "$RUNNER_TEMP/acceptance"
+          previous="$(find "$RUNNER_TEMP/previous" -name '*.dmg' -type f)"
+          test -f "$previous"
+          node release-support/mac-acceptance.mjs smoke "$previous" 0.2.0-rc.2.20261109.2 7659e93be7ad995dc3eee0800ebd8ca8401b9905440e239653e599a3fc7f5e18 unused unused "$RUNNER_TEMP/acceptance"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
