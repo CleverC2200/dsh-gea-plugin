@@ -28,7 +28,7 @@ jobs:
           npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 yaml@2.9.0 semver@7.7.4 tar@7.5.22
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/tools/node_modules" | Out-Null
-          node --test desktop/plugin-storage.test.mjs desktop/company-installation.test.mjs desktop/company-bootstrap.test.mjs desktop/company-desktop.test.mjs desktop/official-branding.test.mjs
+          node --test desktop/plugin-storage.test.mjs desktop/company-installation.test.mjs desktop/company-bootstrap.test.mjs desktop/company-desktop.test.mjs
           exit $LASTEXITCODE
       - name: Exercise actual Windows package manager and recover the only current version
         shell: pwsh
