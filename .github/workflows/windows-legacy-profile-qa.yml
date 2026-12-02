@@ -1,0 +1,88 @@
+name: GEA Windows legacy profile acceptance
+on:
+  push:
+    branches: [codex/gea-legacy-windows-qa-20261202]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Wait for the fixed Windows installer build
+        run: |
+          for poll in {1..150}; do
+            snapshot="$(gh run view 46815042632 -R "$GITHUB_REPOSITORY" --json status,conclusion,headSha)"
+            echo "$snapshot" | jq -e '.headSha=="3c34a369fdb5ec62762be219da6cf2cc8ebad858"' >/dev/null
+            if echo "$snapshot" | jq -e '.status=="completed"' >/dev/null; then
+              echo "$snapshot" | jq -e '.conclusion=="success"'
+              exit
+            fi
+            sleep 20
+          done
+          exit 1
+  native:
+    needs: candidate
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [overwrite, retry, online]
+    env:
+      GEA_CASE: ${{ matrix.scenario }}
+      GEA_LEGACY_URL: https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/8a14fd8a4261a8896bbea07a6d5e9e84b8f11596/desktop/GEA-Desktop-0.2.0-rc.2.20261028.1-win-x64-complete-local-unsigned.exe
+      GEA_ONLINE_URL: https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/1492d73ee280859acf370f93d5bd5da995e44339/desktop/Synear-GEA-0.2.0-rc.2.20261120.1-win-x64-signed.exe
+      GEA_RELEASED_URL: https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-0.2.0-rc.2.20261130.2-win-x64-signed.exe
+      TAR_OPTIONS: --force-local --quoting-style=literal
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.0"
+      - name: Prepare isolated Windows verification tools
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/release-tools/node_modules" | Out-Null
+          $gitTools = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (!(Test-Path (Join-Path $gitTools 'tar.exe'))) { throw 'WINDOWS_GNU_TAR_REQUIRED' }
+          $gitTools | Out-File -Append -FilePath $env:GITHUB_PATH
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-0.2.0-rc.2.20261202.9001-win-x64-complete
+          github-token: ${{ github.token }}
+          run-id: "46815042632"
+          path: ${{ runner.temp }}/candidate
+      - name: Verify candidate and retrieve published installers
+        shell: pwsh
+        run: |
+          node release-support/windows-plan.mjs "$env:RUNNER_TEMP/candidate" "$env:RUNNER_TEMP/candidate-plan.json" "$env:GEA_CASE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $baseline = if ($env:GEA_CASE -eq 'online') { $env:GEA_ONLINE_URL } else { $env:GEA_LEGACY_URL }
+          curl.exe --fail --silent --show-error --retry 4 --retry-all-errors --max-time 360 --output "$env:RUNNER_TEMP/baseline.exe" "$baseline"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GEA_CASE -eq 'retry') {
+            curl.exe --fail --silent --show-error --retry 4 --retry-all-errors --max-time 360 --output "$env:RUNNER_TEMP/released.exe" "$env:GEA_RELEASED_URL"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Exercise the installed Windows app with its old profile
+        shell: pwsh
+        run: |
+          $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
+          $env:GEA_RELEASED_INSTALLER = "$env:RUNNER_TEMP/released.exe"
+          node release-support/windows-acceptance.mjs "$env:GEA_CASE" "$env:RUNNER_TEMP/baseline.exe" "$($plan.directory)" "$env:RUNNER_TEMP/candidate-plan.json" "$env:RUNNER_TEMP/acceptance"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-legacy-profile-${{ matrix.scenario }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/acceptance/*.json
