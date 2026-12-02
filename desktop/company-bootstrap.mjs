@@ -1219,6 +1219,7 @@ async function prepareCompanyBootUpdate({
   recover = false,
 }) {
   const profile = join(home, "profiles/desktop");
+  const legacySnapshot = join(profile, "gea/bootstrap", legacyProfileSnapshot);
   await recoverBootstrapReceipt({ root, seed, profile });
   const created = !existsSync(join(profile, "package.json"));
   const marker = await json(join(profile, "gea/installation.json")).catch(() => null);
@@ -1247,7 +1248,7 @@ async function prepareCompanyBootUpdate({
   const retainedLegacy =
     marker?.coreHead === manifest.core.head &&
     marker.graphId === "baseline" &&
-    existsSync(join(profile, "gea/bootstrap", legacyProfileSnapshot));
+    existsSync(legacySnapshot);
   const migrateLegacy =
     (!marker || retainedLegacy) &&
     !created &&
@@ -1263,7 +1264,7 @@ async function prepareCompanyBootUpdate({
     !marker && !migrateLegacy
       ? await bootstrapCompanyProfile({ root, support, seed, home, install })
       : null;
-  const legacyFallback =
+  let legacyFallback =
     migrateLegacy &&
     (retainedLegacy ||
       (await installation.validate(profile).then(
@@ -1340,11 +1341,11 @@ async function prepareCompanyBootUpdate({
   await installation.recoverSelection();
   if (marker) await completeMountedBootstrap({ root, profile, installation, manifest });
   const finishBoot = async (selected) => {
-    if (migrateLegacy || existsSync(join(profile, "gea/bootstrap", legacyProfileSnapshot)))
+    if (migrateLegacy || existsSync(legacySnapshot))
       await completeMountedBootstrap({ root, profile, installation, manifest });
     const legacyFallbackBoot =
       selected.id === "baseline" &&
-      (legacyFallback || existsSync(join(profile, "gea/bootstrap", legacyProfileSnapshot))) &&
+      (legacyFallback || existsSync(legacySnapshot)) &&
       !(await json(join(profile, "package.json"))).dependencies?.[memory];
     if (!recover || migrateLegacy)
       await refreshCompanyCore({ root, seed, home, installationProtocol: 1 }).catch((error) => {
@@ -1366,8 +1367,24 @@ async function prepareCompanyBootUpdate({
     return finishBoot(await installation.beginBoot({ activatePending: false }));
   }
   const previousBoot = await installation.store.status();
-  if (previousBoot.booting && previousBoot.active !== previousBoot.verified)
-    await installation.beginBoot({ activatePending: false });
+  if (previousBoot.booting && previousBoot.active !== previousBoot.verified) {
+    const fallback = await installation.beginBoot({ activatePending: false });
+    if (
+      fallback.id === "baseline" &&
+      fallback.id !== previousBoot.active &&
+      existsSync(legacySnapshot)
+    ) {
+      if (!retry) return finishBoot(fallback);
+      legacyFallback = await prepareLegacyCompanyMigration({
+        root,
+        profile,
+        manifest,
+        installation,
+        plan,
+        retained: true,
+      });
+    }
+  }
   const company = await readCompanyUpdate(profile).catch(() => null);
   const selection = await installation.store.status();
   if (

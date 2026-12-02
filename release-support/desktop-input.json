@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "desktopVersion": "0.2.0-rc.2.20261202.9003",
-  "geaSourceSha": "8a973dab9aee00dd44d5c6fd4b3269f1bf18fae4",
+  "desktopVersion": "0.2.0-rc.2.20261202.9004",
+  "geaSourceSha": "3ea3829b901d2111320d71f34536bdb3e0c73105",
   "seed": {
     "core": {
       "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",

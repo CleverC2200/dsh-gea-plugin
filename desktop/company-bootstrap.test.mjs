@@ -1233,6 +1233,26 @@ test("startup migrates a legacy suite with a failed Memory addition using the bu
   assert.notEqual(retried.graphId, boot.graphId);
   assert.notEqual(retried.graphId, "baseline");
   assert.ok(retried.trial);
+  let automaticRetries = 0;
+  const afterExit = await prepareCompanyBoot({
+    ...f,
+    install: async (options) => {
+      automaticRetries++;
+      await f.install(options);
+    },
+  });
+  assert.equal(automaticRetries, 0);
+  assert.equal(afterExit.graphId, "baseline");
+  assert.equal(afterExit.recovered, true);
+  const last = await prepareCompanyBoot({ ...f, retry: true });
+  assert.notEqual(last.graphId, "baseline");
+  assert.notEqual(last.graphId, retried.graphId);
+  assert.ok(last.trial);
+  assert.ok(
+    JSON.parse(await readFile(join(f.profile, "package.json"))).dsh.profile.bundles.includes(
+      memory,
+    ),
+  );
   assert.equal(await f.confirm(), true);
   assert.equal((await prepareCompanyBoot(f)).trial, false);
 });
