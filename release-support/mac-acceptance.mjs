@@ -208,7 +208,8 @@ async function launch(stagedConfig, { updater = true } = {}) {
       : "Boolean(document.body?.children.length)"
   ));
   assert.equal(native,true);
-  return { child, main, page, uiPort };
+  main.socket.close();
+  return { child, page, uiPort };
 }
 async function end() {
   const alive = () => [...children].filter(child => child.exitCode === null && child.signalCode === null);
@@ -316,6 +317,10 @@ try {
       const successor=await launch();
       result.successorWindow=(await successor.page.evaluate("Boolean(document.body)"))===true;
     } else {
+      report("verify-old-workspace-interactive");
+      await until("normal workspace prompt fully rendered", async () => old.page.evaluate(
+        "Array.from(document.querySelectorAll('textarea,[role=textbox],[contenteditable=true]')).some(x=>x.getBoundingClientRect().width>80)"
+      ),75000);
       report("request-update-in-product");
       await old.page.evaluate("window.dshDesktop.updates.open().catch(()=>{}); true");
       let dialog;
@@ -354,11 +359,12 @@ try {
         return dialog.evaluate(`(() => {
           const primary = document.querySelector('#actions button');
           if (primary?.textContent !== ${JSON.stringify(opened)}) return false;
-          setTimeout(() => primary.click(), 50);
+          primary.click();
           return true;
         })()`);
       },15000);
-      const successor = await until("macOS native replacement and relaunch",()=>{
+      const successor = await until("macOS native replacement and relaunch",async()=>{
+        if (!result.restartDialogDismissed && await renderer(old.uiPort,"dsh-app://shell/update-dialog.html").catch(()=>null)===undefined) result.restartDialogDismissed=true;
         if (getVersion() !== plan.version) return false;
         const rows=processRows();
         if (rows.some(row=>row.pid===old.child.pid)) return false;
@@ -401,10 +407,12 @@ try {
   result.updaterStates=[...updaterStates].slice(0,20).map(JSON.parse);
   result.requestedFiles=[...new Set(feedRequests)].slice(0,12);
   result.bundleIdentifier=(()=>{try{return command("/usr/bin/plutil",["-extract","CFBundleIdentifier","raw","-o","-",join(contents,"Info.plist")]);}catch{return null;}})();
-  result.updaterMessages=(await Promise.all(appLogs.map(path=>readFile(path,"utf8").catch(()=>""))))
-    .join("\n").split("\n").filter(line=>/update|ShipIt|signature|notariz|fatal|Error:|failed|code=|web-boot/i.test(line))
-    .filter(line=>!/token|authorization|cookie|Debugger|commit|staging user/i.test(line))
-    .map(line=>line.slice(0,250).replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>")).slice(-20);
+  const lines=(await Promise.all(appLogs.map(path=>readFile(path,"utf8").catch(()=>""))))
+    .join("\n").split("\n").filter(line=>!/token|authorization|cookie|Debugger|commit|staging user/i.test(line));
+  const safeLine = line => line.slice(0,630).replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
+  result.updaterMessages=lines.filter(line=>/update|ShipIt|signature|notariz|fatal|Error:|web-boot/i.test(line))
+    .filter(line=>!/import failed: client-modules/.test(line)).slice(-24).map(safeLine);
+  result.clientDependencyFailure=lines.filter(line=>line.includes("could not load") && !line.includes("not loaded because dependency")).slice(0,6).map(safeLine);
   process.exitCode=1;
 } finally {
   result.stages=stages;
