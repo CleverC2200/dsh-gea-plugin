@@ -637,7 +637,7 @@ try {
   execFileSync("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
     fileURLToPath(new URL("../desktop/build/install-certificate.ps1", import.meta.url)),
-    "-CertificatePath", certificate,
+    "-CertificatePath", certificate, "-StoreLocation", "LocalMachine",
   ], { env: environment, encoding: "utf8", timeout: 65000, windowsHide: true });
   result.stage = "verify-installer";
   assert.equal(await digest(installer), plan.installer.sha256);
