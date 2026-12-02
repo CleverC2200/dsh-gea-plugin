@@ -135,6 +135,10 @@ test("failed installation and an interrupted trial both retain a complete usable
   await f.installation.prepare("bad-boot", f.update);
   assert.equal((await f.installation.beginBoot()).id, "bad-boot");
   assert.equal((await f.installation.beginBoot()).id, "baseline");
+  const failure = JSON.parse(
+    await readFile(join(f.installation.store.root, "boot-failures", "bad-boot.json")),
+  );
+  assert.equal(failure.diagnostic, "PREVIOUS_BOOT_INTERRUPTED");
   assert.equal(
     JSON.parse(
       await readFile(join(f.profile, "node_modules", companyPackageNames[0], "package.json")),

@@ -340,7 +340,7 @@ async function supersededCoreModules(installation, marker, action, dryRun) {
   );
 }
 
-async function preserveBootFailure(store, path, id) {
+export async function preserveBootFailure(store, path, id) {
   const diagnostic = join(path, "boot-failure.json");
   const entry = await lstat(diagnostic).catch((error) => {
     if (error.code === "ENOENT") return null;
