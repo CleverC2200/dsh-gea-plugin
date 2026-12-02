@@ -13,6 +13,13 @@ export const companyPackageNames = Object.freeze([
 const genui = "@changfenhuang/dsh-genui";
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+export function relocateCompanyLock(lock, replacements) {
+  let text = JSON.stringify(lock);
+  for (const [before, after] of replacements)
+    text = text.replaceAll(JSON.stringify(before).slice(1, -1), JSON.stringify(after).slice(1, -1));
+  return JSON.parse(text);
+}
+
 async function writeArchiveFile(path, bytes) {
   const handle = await open(path, "wx", 0o600);
   try {

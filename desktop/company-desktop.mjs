@@ -87,6 +87,11 @@ export async function startCompanyDesktop({
     finished = true;
     clearInterval(timer);
   };
+  const reclaim = () => {
+    void installation.collectGarbage({ repairRoot: root }).catch((error) => {
+      console.error("GEA_STORAGE_MAINTENANCE_DEFERRED", error.code ?? error.message);
+    });
+  };
   const fail = async (reason) => {
     if (finished) return;
     finish();
@@ -118,9 +123,10 @@ export async function startCompanyDesktop({
       polling = true;
       try {
         const state = await installation.store.status();
-        if (state.active === boot.graphId && state.verified === boot.graphId && !state.booting)
+        if (state.active === boot.graphId && state.verified === boot.graphId && !state.booting) {
           finish();
-        else if (Date.now() >= deadline) await fail("GEA_TRIAL_STARTUP_TIMEOUT");
+          reclaim();
+        } else if (Date.now() >= deadline) await fail("GEA_TRIAL_STARTUP_TIMEOUT");
       } catch {
         await fail("GEA_TRIAL_STATE_UNREADABLE");
       } finally {
@@ -146,6 +152,10 @@ export async function startCompanyDesktop({
   process.env.GEA_COMPANY_CLIENT = "1";
   try {
     loadOfficial();
+    if (!boot.trial)
+      void app.whenReady().then(() => {
+        if (!finished) reclaim();
+      });
   } catch (error) {
     if (!boot.trial) throw error;
     await fail("GEA_TRIAL_MAIN_FAILED");

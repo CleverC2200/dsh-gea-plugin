@@ -1,16 +1,20 @@
-import { lstat, readFile, readdir, mkdir, writeFile, rename, rm } from "node:fs/promises";
+import { lstat, readFile, readdir, mkdir, writeFile, rename, rm, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { physicalFs } from "./physical-fs.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { parseCompanyUpdate } from "./company-update.mjs";
-import { preparationWorkerStopped } from "./plugin-store-lock.mjs";
+import { preparationWorkerStopped, withPluginStoreLock } from "./plugin-store-lock.mjs";
+import { writePluginStoreJson } from "./plugin-store.mjs";
 
 const automatic = /^channel-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const companyAutomatic =
   /^(?:desktop-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$|^bundled-[a-f0-9]{32}(?:-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?$/i;
 const trashName = /^gc-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const stageName = /^staging-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const legacyModulesName = /^legacy-node_modules-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const mountBackupName = /^mount-before-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const managedCompanyNames = new Set([...companyPackageNames, "@cleverc2200/dsh-personal-memory"]);
 const preparationEntries = new Set([
   "node_modules",
   "packages",
@@ -23,6 +27,7 @@ const preparationEntries = new Set([
   "preparation-failure.json",
   ".plugin-manager",
 ]);
+const stagingPayloads = ["node_modules", "packages", "before-node_modules"];
 const optional = async (file) => {
   try {
     return JSON.parse(await readFile(file, "utf8"));
@@ -148,22 +153,35 @@ async function failedCompanyMaterials(store, stage) {
   await directory(path);
   const failurePath = join(path, "preparation-failure.json");
   const failure = await receiptFile(failurePath);
+  const repairPath = join(path, "repair-attempt.json");
+  const repair = await receiptFile(repairPath);
+  const repairOwned = repair?.schema === 1 && repair.coreHead === store.companyCoreHead;
+  const failureOwned =
+    failure?.state === "failed" &&
+    companyAutomatic.test(failure.id) &&
+    failure.ownership?.schema === 1 &&
+    failure.ownership.kind === "company-update" &&
+    failure.ownership.coreHead === store.companyCoreHead;
+  const writer = repairOwned ? repair.writer : failure?.writer;
   if (
-    failure?.state !== "failed" ||
-    !companyAutomatic.test(failure.id) ||
-    failure.ownership?.schema !== 1 ||
-    failure.ownership.kind !== "company-update" ||
-    failure.ownership.coreHead !== store.companyCoreHead ||
-    failure.writer?.stage !== stage ||
+    (!repairOwned && !failureOwned) ||
+    writer?.stage !== stage ||
     !(await preparationWorkerStopped(
       store.root,
-      failure.writer,
-      (await lstat(failurePath)).mtimeMs,
+      writer,
+      (await lstat(repairOwned ? repairPath : failurePath)).mtimeMs,
     ))
   )
     return null;
   const contents = await readdir(path, { withFileTypes: true });
-  if (contents.some((item) => !preparationEntries.has(item.name) || item.isSymbolicLink()))
+  if (
+    contents.some(
+      (item) =>
+        item.isSymbolicLink() ||
+        (!preparationEntries.has(item.name) &&
+          !(repairOwned && ["repair-attempt.json", "before-node_modules"].includes(item.name))),
+    )
+  )
     return null;
   return contents;
 }
@@ -174,9 +192,121 @@ function protect(state, ids, depth = 0) {
   protect(state.upgradedFrom, ids, depth + 1);
 }
 
+async function mountedCompanyVersion(store, selected) {
+  const marker = await ownedReceipt(store.companyProfile, "gea", "installation.json");
+  return (
+    marker?.schema === 1 &&
+    marker.coreHead === store.companyCoreHead &&
+    marker.graphId === selected.id &&
+    (await realpath(join(store.companyProfile, "node_modules"))) ===
+      (await realpath(join(selected.path, "node_modules")))
+  );
+}
+
+function managedCompanyBackup(manifest) {
+  return (
+    companyPackageNames.every((name) => typeof manifest?.dependencies?.[name] === "string") &&
+    Object.keys(manifest.dependencies).every((name) => managedCompanyNames.has(name)) &&
+    ["devDependencies", "optionalDependencies", "peerDependencies"].every(
+      (key) => !Object.keys(manifest[key] ?? {}).length,
+    )
+  );
+}
+
+async function companyLegacyModules(path, backups) {
+  await directory(path);
+  if (!(await lstat(join(path, ".modules.yaml"))).isFile()) return false;
+  const installed = new Map(
+    await Promise.all(
+      Array.from(managedCompanyNames, async (name) => [
+        name,
+        await ownedReceipt(path, ...name.split("/"), "package.json"),
+      ]),
+    ),
+  );
+  return backups.some(({ dependencies }) =>
+    Array.from(installed).every(([name, pkg]) => {
+      const spec = dependencies[name];
+      if (!spec) return pkg === null;
+      return (
+        pkg?.name === name &&
+        typeof pkg.version === "string" &&
+        (spec === pkg.version ||
+          (spec.startsWith("file:") && spec.endsWith("-" + pkg.version + ".tgz")))
+      );
+    }),
+  );
+}
+
+async function supersededCoreModules(installation, marker, action, dryRun) {
+  const { coreHead, graphId } = marker;
+  const old = join(installation, "..", coreHead);
+  const plugins = join(old, "plugins");
+  await directory(old);
+  await directory(plugins);
+  const lock = dryRun
+    ? async (_path, operation) => operation()
+    : (path, operation) => withPluginStoreLock(path, operation, { purpose: "maintenance" });
+  return lock(plugins, () =>
+    lock(join(plugins, "selection"), async () => {
+      const state = await receiptFile(join(plugins, "selection.json"));
+      if (
+        state?.active !== graphId ||
+        state.verified !== graphId ||
+        state.pending ||
+        state.booting ||
+        state.error ||
+        state.rollback ||
+        state.referencesUncertain
+      )
+        return;
+      const baseline = await ownedReceipt(old, "baseline", "baseline.json");
+      if (baseline?.schema !== 1 || baseline.coreHead !== coreHead) return;
+      const graphs = [["baseline", join(old, "baseline")]];
+      const versions = join(plugins, "versions");
+      try {
+        await directory(versions);
+        for (const { name } of await readdir(versions, { withFileTypes: true })) {
+          if (!companyAutomatic.test(name)) continue;
+          const receipt = await ownedReceipt(versions, name, "version.json").catch(() => null);
+          if (
+            receipt?.id === name &&
+            receipt.state === "prepared" &&
+            receipt.pinned !== true &&
+            receipt.testPlugin !== true &&
+            receipt.ownership?.schema === 1 &&
+            receipt.ownership.kind === "company-update" &&
+            receipt.ownership.coreHead === coreHead
+          )
+            graphs.push([name, join(versions, name)]);
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT") return;
+      }
+      if (!graphs.some(([id]) => id === graphId)) return;
+      for (const [id, path] of graphs) {
+        if (!managedCompanyBackup(await ownedReceipt(path, "package.json").catch(() => null)))
+          continue;
+        const modules = join(path, "node_modules");
+        const entry = await lstat(modules).catch((error) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+        if (entry?.isDirectory() && !entry.isSymbolicLink())
+          await action(modules, coreHead + "/" + id + "/node_modules", "old-core");
+      }
+    }),
+  );
+}
+
 export async function collectPluginStorage(
   store,
-  { canCollect = async () => true, collectCores = !store.companyCoreHead, dryRun = false } = {},
+  {
+    canCollect = async () => true,
+    collectCores = !store.companyCoreHead,
+    dryRun = false,
+    repairId,
+  } = {},
 ) {
   let plan;
   try {
@@ -197,7 +327,7 @@ export async function collectPluginStorage(
           )
             return { skipped: "boot-not-verified" };
 
-          await store.selected();
+          const selected = await store.selected();
           let companyCoreHead;
           if (store.companyCoreHead) {
             await directory(store.baseline);
@@ -251,17 +381,31 @@ export async function collectPluginStorage(
           const update = await optional(join(store.root, "update-state.json"));
           if (["downloading", "installing", "restarting"].includes(update?.phase))
             return { skipped: "update-in-progress" };
+          const mounted =
+            companyCoreHead &&
+            !state.pending &&
+            (await mountedCompanyVersion(store, selected).catch(() => false));
+          const onlyCurrent =
+            mounted &&
+            repairId === state.active &&
+            !state.rollback &&
+            !selected.receipt?.testPlugin;
+          const retainedState = onlyCurrent ? { ...state, previous: null } : state;
+          if (!dryRun && onlyCurrent && state.previous != null)
+            await writePluginStoreJson(join(store.root, "selection.json"), retainedState);
           const ids = new Set(["baseline"]);
-          protect(state, ids);
+          protect(retainedState, ids);
           if (typeof update?.pending === "string" && update.phase === "pending")
             ids.add(update.pending);
           const versions = join(store.root, "versions"),
             trash = join(store.root, "trash");
+          let versionEntries;
           try {
             await directory(versions);
+            versionEntries = await readdir(versions, { withFileTypes: true });
           } catch (error) {
-            if (error.code === "ENOENT") return { skipped: "no-versions" };
-            throw error;
+            if (error.code !== "ENOENT") throw error;
+            versionEntries = [];
           }
           if (!dryRun) {
             await mkdir(trash, { recursive: true, mode: 0o700 });
@@ -269,7 +413,7 @@ export async function collectPluginStorage(
           }
           const candidates = [];
           const retained = [];
-          for (const entry of await readdir(versions, { withFileTypes: true })) {
+          for (const entry of versionEntries) {
             const id = entry.name;
             if (ids.has(id) || !entry.isDirectory() || entry.isSymbolicLink()) {
               retained.push(id);
@@ -306,6 +450,67 @@ export async function collectPluginStorage(
               retained.push(id);
             }
           }
+          const retire = async (source, id, kind) => {
+            if (dryRun) {
+              candidates.push({ id, kind });
+              return;
+            }
+            const token = randomUUID();
+            const path = join(trash, "gc-" + token);
+            const marker = path + ".json";
+            await writeFile(
+              marker,
+              JSON.stringify({ schema: 1, kind, id, token, coreHead: companyCoreHead }),
+              { flag: "wx", mode: 0o600 },
+            );
+            try {
+              await rename(source, path);
+              candidates.push({ id, kind, path, marker });
+            } catch {
+              await rm(marker, { force: true });
+            }
+          };
+          if (onlyCurrent && state.active !== "baseline") {
+            const modules = join(store.baseline, "node_modules");
+            const physical = await lstat(modules).catch((error) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            });
+            if (physical?.isDirectory() && !physical.isSymbolicLink())
+              await retire(modules, "baseline/node_modules", "baseline");
+          }
+          const priorCores = new Map();
+          if (mounted) {
+            const installation = join(store.root, "..");
+            const entries = await readdir(installation, { withFileTypes: true });
+            const backups = [];
+            for (const { name } of entries) {
+              if (!mountBackupName.test(name)) continue;
+              const manifest = await ownedReceipt(installation, name, "package.json").catch(
+                () => null,
+              );
+              if (managedCompanyBackup(manifest)) backups.push(manifest);
+              if (!onlyCurrent || !managedCompanyBackup(manifest)) continue;
+              const marker = await ownedReceipt(installation, name, "installation.json").catch(
+                () => null,
+              );
+              if (
+                marker?.schema === 1 &&
+                marker.coreHead !== companyCoreHead &&
+                /^[a-f0-9]{40}$/.test(marker.coreHead) &&
+                (marker.graphId === "baseline" || companyAutomatic.test(marker.graphId))
+              )
+                priorCores.set(marker.coreHead, marker);
+            }
+            for (const { name } of entries) {
+              if (!legacyModulesName.test(name)) continue;
+              const source = join(installation, name);
+              if (!(await companyLegacyModules(source, backups).catch(() => false))) continue;
+              await retire(source, name, "legacy");
+            }
+            for (const marker of priorCores.values())
+              await supersededCoreModules(installation, marker, retire, dryRun).catch(() => {});
+          }
           if (companyCoreHead)
             for (const entry of await readdir(store.root, { withFileTypes: true })) {
               if (!stageName.test(entry.name) || !entry.isDirectory() || entry.isSymbolicLink())
@@ -319,7 +524,7 @@ export async function collectPluginStorage(
                 }
                 for (const item of contents) {
                   if (
-                    !["node_modules", "packages"].includes(item.name) ||
+                    !stagingPayloads.includes(item.name) ||
                     !item.isDirectory() ||
                     item.isSymbolicLink()
                   )
@@ -445,11 +650,36 @@ export async function collectPluginStorage(
                   owner.coreHead === companyCoreHead &&
                   typeof owner.id === "string" &&
                   stageName.test(owner.id.split("/")[0]) &&
-                  ["node_modules", "packages"].includes(owner.id.split("/")[1]) &&
+                  stagingPayloads.includes(owner.id.split("/")[1]) &&
                   owner.id.split("/").length === 2 &&
                   (await failedCompanyMaterials(store, owner.id.split("/")[0]))
                 )
                   candidates.push({ id: owner.id, kind: "staging", path, marker });
+                else if (
+                  owner.kind === "baseline" &&
+                  onlyCurrent &&
+                  state.active !== "baseline" &&
+                  owner.coreHead === companyCoreHead &&
+                  owner.id === "baseline/node_modules"
+                )
+                  candidates.push({ id: owner.id, kind: "baseline", path, marker });
+                else if (
+                  owner.kind === "old-core" &&
+                  onlyCurrent &&
+                  owner.coreHead === companyCoreHead &&
+                  typeof owner.id === "string" &&
+                  /^([a-f0-9]{40})\/([\w-]+)\/node_modules$/.test(owner.id) &&
+                  priorCores.has(owner.id.split("/")[0])
+                )
+                  candidates.push({ id: owner.id, kind: "old-core", path, marker });
+                else if (
+                  owner.kind === "legacy" &&
+                  mounted &&
+                  owner.coreHead === companyCoreHead &&
+                  typeof owner.id === "string" &&
+                  legacyModulesName.test(owner.id)
+                )
+                  candidates.push({ id: owner.id, kind: "legacy", path, marker });
                 else if (
                   owner.kind === undefined &&
                   !ids.has(owner.id) &&

@@ -35,6 +35,7 @@ import {
   prepareCompanyArchives,
   repointCompanyArchives,
   companyPackageNames,
+  relocateCompanyLock,
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
@@ -332,12 +333,7 @@ export async function readCompanySeed(seed) {
   return manifest;
 }
 
-export function relocateCompanyLock(lock, replacements) {
-  let text = JSON.stringify(lock);
-  for (const [before, after] of replacements)
-    text = text.replaceAll(JSON.stringify(before).slice(1, -1), JSON.stringify(after).slice(1, -1));
-  return JSON.parse(text);
-}
+export { relocateCompanyLock };
 
 export async function writeCompanySeedLock({ root, seed, profile }) {
   const require = createRequire(join(root, "dsh/package.json"));
@@ -1199,6 +1195,10 @@ async function prepareCompanyBootUpdate({
   const created = !existsSync(join(profile, "package.json"));
   const marker = await json(join(profile, "gea/installation.json")).catch(() => null);
   const installation = new CompanyInstallation(profile, manifest.core.head);
+  if (marker?.coreHead === manifest.core.head)
+    await installation.repairDamaged(root).catch((error) => {
+      console.error("GEA_BOOT_REPAIR_DEFERRED", error.code ?? error.message);
+    });
   const bundled = manifest.packages.filter((row) => companyPackageNames.includes(row.name));
   const plan = async (directory) => {
     const current = JSON.parse(

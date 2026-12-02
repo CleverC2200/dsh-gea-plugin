@@ -8,6 +8,7 @@ import { materializeGraph } from "./core-layer.mjs";
 import { relocateVirtualStore } from "./copy-graph.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { companyUpdatePath, readCompanyUpdate } from "./company-update.mjs";
+import { companyRepairFiles, installCompanyRepair } from "./company-repair.mjs";
 
 const graphFields = [
   "dependencies",
@@ -468,8 +469,210 @@ export class CompanyInstallation {
     if (state.booting === selected.id) return this.store.confirmBoot(selected.id);
     return state.verified === selected.id && !state.booting;
   }
-  collectGarbage() {
-    return this.store.collectGarbage();
+  async readRepair() {
+    const path = join(this.directory, "repair.json");
+    const entry = await lstat(path).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!entry?.isFile()) return null;
+    const repair = await json(path);
+    if (
+      repair.schema !== 1 ||
+      repair.coreHead !== this.coreHead ||
+      typeof repair.id !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(repair.id) ||
+      typeof repair.store !== "string" ||
+      !isAbsolute(repair.store) ||
+      !Array.isArray(repair.hashes) ||
+      repair.hashes.length !== 3 ||
+      !repair.hashes.every((value) => /^[a-f0-9]{64}$/.test(value)) ||
+      !companyPackageNames.every((name) => typeof repair.versions?.[name] === "string") ||
+      Object.keys(repair.versions).some(
+        (name) =>
+          !companyPackageNames.includes(name) && name !== "@cleverc2200/dsh-personal-memory",
+      )
+    )
+      throw Error("GEA_REPAIR_RECORD_INVALID");
+    return repair;
+  }
+  async withRepairStage(operation, { purpose = "write" } = {}) {
+    return this.store.withLock(
+      async (owner, lockPath) => {
+        const stageName = "staging-" + randomUUID();
+        const stage = join(this.store.root, stageName);
+        const writer = { ...owner, stage: stageName };
+        await writePluginStoreJson(lockPath, writer);
+        await mkdir(stage, { mode: 0o700 });
+        await writePluginStoreJson(join(stage, "repair-attempt.json"), {
+          schema: 1,
+          coreHead: this.coreHead,
+          writer,
+        });
+        try {
+          return await operation(stage);
+        } finally {
+          await rm(stage, { recursive: true, force: true });
+        }
+      },
+      { purpose },
+    );
+  }
+  async verifyOfflineRepair(root, install = installCompanyRepair) {
+    const selected = await this.verifiedMounted();
+    const state = await this.store.status();
+    if (
+      !selected ||
+      state.pending ||
+      state.booting ||
+      state.error ||
+      state.referencesUncertain ||
+      state.rollback ||
+      selected.core ||
+      selected.receipt?.testPlugin
+    )
+      return null;
+    const files = await companyRepairFiles(this.profile, selected.path);
+    const old = await this.readRepair();
+    if (old?.id === selected.id && isDeepStrictEqual(old.hashes, files.hashes)) return old;
+    const require = createRequire(join(root, "dsh/package.json"));
+    const store = require("yaml").parse(
+      await readFile(join(selected.path, "node_modules/.modules.yaml"), "utf8"),
+    ).storeDir;
+    if (typeof store !== "string" || !isAbsolute(store)) return null;
+    return this.withRepairStage(
+      async (stage) => {
+        const { hashes, versions } = await install({
+          root,
+          profile: this.profile,
+          directory: selected.path,
+          stage,
+          store,
+          expected: files.hashes,
+        });
+        await this.validate(stage);
+        const current = Object.fromEntries(
+          await Promise.all(
+            Object.keys(files.dependencies).map(async (name) => [
+              name,
+              (await json(join(selected.path, "node_modules", name, "package.json"))).version,
+            ]),
+          ),
+        );
+        if (!isDeepStrictEqual(current, versions)) throw Error("GEA_REPAIR_VERSION_CHANGED");
+        return this.store.withSelectionLock(async () => {
+          if (!isDeepStrictEqual(state, await this.store.status())) return null;
+          const repair = {
+            schema: 1,
+            coreHead: this.coreHead,
+            id: selected.id,
+            store,
+            hashes,
+            versions,
+          };
+          await writePluginStoreJson(join(this.directory, "repair.json"), repair);
+          return repair;
+        });
+      },
+      { purpose: "maintenance" },
+    );
+  }
+  async repairDamaged(root, install = installCompanyRepair) {
+    const repair = await this.readRepair();
+    if (!repair) return false;
+    const statePath = join(this.store.root, "selection.json");
+    const readSelection = async () =>
+      (await optional(statePath))
+        ? this.store.status().catch((error) => {
+            if (error.message === "PLUGIN_SELECTION_INVALID") return null;
+            throw error;
+          })
+        : null;
+    const state = await readSelection();
+    const marker = await json(join(this.profile, "gea/installation.json"));
+    if (
+      marker.schema !== 1 ||
+      marker.coreHead !== this.coreHead ||
+      marker.graphId !== repair.id ||
+      (state &&
+        (state.pending ||
+          state.booting ||
+          state.active !== repair.id ||
+          state.verified !== repair.id))
+    )
+      return false;
+    const selected = await this.store.selected(repair.id);
+    let damaged;
+    try {
+      await this.validateSelection(repair.id);
+      await readFile(join(selected.path, "node_modules/.modules.yaml"));
+      for (const [name, version] of Object.entries(repair.versions)) {
+        const pkg = await json(join(selected.path, "node_modules", name, "package.json"));
+        if (pkg.name !== name || pkg.version !== version)
+          throw Error("GEA_INSTALLATION_INCOMPLETE");
+      }
+    } catch (error) {
+      if (!damagedSelection(error)) throw error;
+      damaged = error;
+    }
+    if (!damaged && state) return false;
+    return this.withRepairStage(async (stage) => {
+      if (damaged) {
+        const { versions } = await install({
+          root,
+          profile: this.profile,
+          directory: selected.path,
+          stage,
+          store: repair.store,
+          expected: repair.hashes,
+        });
+        if (!isDeepStrictEqual(repair.versions, versions))
+          throw Error("GEA_REPAIR_VERSION_CHANGED");
+        await this.validate(stage);
+      }
+      return this.store.withSelectionLock(async () => {
+        const current = await readSelection();
+        if (!isDeepStrictEqual(state, current)) return false;
+        if (damaged) {
+          const modules = join(selected.path, "node_modules");
+          const before = join(stage, "before-node_modules");
+          const hasModules = await lstat(modules).catch((error) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
+          if (hasModules && (!hasModules.isDirectory() || hasModules.isSymbolicLink()))
+            throw Error("GEA_REPAIR_MODULES_UNSAFE");
+          if (hasModules) await rename(modules, before);
+          try {
+            await rename(join(stage, "node_modules"), modules);
+          } catch (error) {
+            if (hasModules) await rename(before, modules);
+            throw error;
+          }
+        }
+        if (!state) {
+          const original = await optional(statePath);
+          if (original)
+            await writeFile(statePath + ".before-recovery-" + randomUUID(), original, {
+              flag: "wx",
+              mode: 0o600,
+            });
+        }
+        await writePluginStoreJson(statePath, {
+          ...state,
+          active: repair.id,
+          verified: null,
+          booting: null,
+          previous: null,
+          error: null,
+        });
+        return true;
+      });
+    });
+  }
+  async collectGarbage({ repairRoot } = {}) {
+    const repair = repairRoot ? await this.verifyOfflineRepair(repairRoot).catch(() => null) : null;
+    return this.store.collectGarbage(repair?.id);
   }
   async rollback(reason, expectedId) {
     const previous = expectedId ?? (await this.store.status()).active;
