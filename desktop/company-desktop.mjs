@@ -57,11 +57,13 @@ export async function startCompanyDesktop({
       return boot;
     });
   let boot;
+  let recovered = false;
   try {
     boot = bootstrap(false);
   } catch (error) {
     try {
       boot = bootstrap(true);
+      recovered = true;
     } catch {
       await app.whenReady();
       const result = await dialog.showMessageBox({
@@ -88,6 +90,7 @@ export async function startCompanyDesktop({
     clearInterval(timer);
   };
   const reclaim = () => {
+    if (recovered || root !== join(resources, "app.asar")) return;
     void installation.collectGarbage({ repairRoot: root }).catch((error) => {
       console.error("GEA_STORAGE_MAINTENANCE_DEFERRED", error.code ?? error.message);
     });

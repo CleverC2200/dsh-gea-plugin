@@ -157,6 +157,8 @@ test("a verified repair permits retiring the previous installation while keeping
   const next = "00000000-0000-4000-8000-000000000063";
   await update(previous);
   await update(current);
+  const failure = JSON.stringify({ id: previous, diagnostic: "PRESERVE_ORIGINAL_FAILURE" });
+  await writeFile(join(store.root, "versions", previous, "boot-failure.json"), failure);
   await store.collectGarbage();
   assert.equal((await store.status()).previous, previous);
   await installation.prepare(next, async () => {});
@@ -171,6 +173,10 @@ test("a verified repair permits retiring the previous installation while keeping
     [previous, current, "baseline/node_modules"].toSorted(),
   );
   assert.deepEqual(await readdir(join(store.root, "versions")), [next]);
+  assert.equal(
+    await readFile(join(store.root, "boot-failures", previous + ".json"), "utf8"),
+    failure,
+  );
   assert.equal((await store.status()).previous, null);
   assert.equal(
     JSON.parse(await readFile(join(store.baseline, "baseline.json"))).coreHead,

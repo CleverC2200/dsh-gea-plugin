@@ -299,6 +299,31 @@ async function supersededCoreModules(installation, marker, action, dryRun) {
   );
 }
 
+async function preserveBootFailure(store, path, id) {
+  const diagnostic = join(path, "boot-failure.json");
+  const entry = await lstat(diagnostic).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!entry) return;
+  if (!entry.isFile()) throw Error("PLUGIN_STORAGE_UNSAFE_PATH");
+  const history = join(store.root, "boot-failures");
+  await mkdir(history, { recursive: true, mode: 0o700 });
+  await directory(history);
+  const original = await readFile(diagnostic);
+  const target = join(history, id + ".json");
+  try {
+    await writeFile(target, original, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error.code !== "EEXIST" || !(await lstat(target)).isFile()) throw error;
+    if (!(await readFile(target)).equals(original))
+      await writeFile(join(history, id + "." + randomUUID() + ".json"), original, {
+        flag: "wx",
+        mode: 0o600,
+      });
+  }
+}
+
 export async function collectPluginStorage(
   store,
   {
@@ -432,6 +457,7 @@ export async function collectPluginStorage(
                 candidates.push({ id });
                 continue;
               }
+              if (companyCoreHead) await preserveBootFailure(store, path, id);
               const token = randomUUID(),
                 target = join(trash, "gc-" + token),
                 marker = target + ".json";
@@ -684,8 +710,10 @@ export async function collectPluginStorage(
                   owner.kind === undefined &&
                   !ids.has(owner.id) &&
                   (await eligible(path, owner.id, await receiptFile(join(path, "version.json"))))
-                )
+                ) {
+                  if (companyCoreHead) await preserveBootFailure(store, path, owner.id);
                   candidates.push({ id: owner.id, path, marker });
+                }
               }
             } catch {}
           }
