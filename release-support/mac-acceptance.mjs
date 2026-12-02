@@ -26,6 +26,7 @@ const executable = join(contents, "MacOS", "Synear GEA");
 const resources = join(contents, "Resources");
 const appRoot = join(resources, "app.asar");
 const snapshot = join(root, "session-snapshot.private.json");
+const journal = join(root,"update-journal");
 const draft = join(home, "qa-desktop-draft.txt");
 const dataTool = fileURLToPath(new URL("../scripts/desktop-update-data.mjs", import.meta.url));
 const seeder = fileURLToPath(new URL("./windows-base.mjs", import.meta.url));
@@ -35,6 +36,7 @@ const command = (file, args, options = {}) => execFileSync(file, args, {
 }).trim();
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/KEY|SECRET|TOKEN|PASSWORD|^NODE_OPTIONS$|^ELECTRON_RUN_AS_NODE$/iu.test(name)));
+env.DSH_DESKTOP_UPDATE_JOURNAL_DIR = journal;
 if (runner) delete env.DSH_HOME;
 else env.DSH_HOME = home;
 const bundled = args => command(executable, ["--expose-internals", ...args], {
@@ -281,13 +283,19 @@ try {
     } else {
       report("request-update-in-product");
       await old.page.evaluate("window.dshDesktop.updates.open().catch(()=>{}); true");
-      const dialog = await session(await until("product update window",()=>renderer(old.uiPort,"dsh-app://shell/update-dialog.html")));
+      let dialog;
+      let dialogUrl;
       let clicked = false;
-      await until("product updater downloaded signed candidate",async()=>{
-        const state = await dialog.evaluate("window.dshUpdateDialog.status()",true);
-        const button = state?.buttons?.[0] ?? "";
-        updaterStates.add(JSON.stringify({ phase:state?.phase,button,
-          title:typeof state?.title==="string"?state.title.slice(0,100):null }));
+      const opened = await until("product updater downloaded signed candidate",async()=>{
+        const endpoint = await renderer(old.uiPort,"dsh-app://shell/update-dialog.html");
+        if (!endpoint) return false;
+        if (dialogUrl!==endpoint) {
+          dialog = await session(endpoint);
+          dialogUrl = endpoint;
+        }
+        const status = await dialog.evaluate("window.dshUpdateDialog.status()",true);
+        const button = status?.buttons?.[0] ?? "";
+        updaterStates.add(JSON.stringify({button,title:status?.title,message:status?.message}));
         if (!clicked && /download|下载/i.test(button)) {
           clicked = await dialog.evaluate(`(() => {
             const primary = document.querySelector('#actions button');
@@ -296,12 +304,25 @@ try {
             return true;
           })()`);
         }
-        return /restart|重启|重新启动/i.test(button);
+        return /restart|重启|重新启动/i.test(button) ? button : false;
       },210000);
       assert.ok(requests.includes(plan.feed) && requests.includes(zip.name));
       result.productUpdateDownloadVerified=true;
       report("native-install-and-restart");
-      await dialog.evaluate("setTimeout(()=>document.querySelector('#actions button').click(),200); true");
+      await until("actual restart confirmation click",async()=>{
+        const endpoint = await renderer(old.uiPort,"dsh-app://shell/update-dialog.html");
+        if (!endpoint) return false;
+        if (dialogUrl!==endpoint) {
+          dialog = await session(endpoint);
+          dialogUrl = endpoint;
+        }
+        return dialog.evaluate(`(() => {
+          const primary = document.querySelector('#actions button');
+          if (primary?.textContent !== ${JSON.stringify(opened)}) return false;
+          setTimeout(() => primary.click(), 50);
+          return true;
+        })()`);
+      },15000);
       const successor = await until("macOS native replacement and relaunch",()=>{
         if (getVersion() !== plan.version) return false;
         const rows=processRows();
@@ -328,10 +349,25 @@ try {
 } catch (error) {
   result.failure=String(error.message).split("\n")[0].replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
   if (typeof error.cause === "string") result.detail=error.cause.split("\n")[0].replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
+  result.installedVersionAtFailure=(()=>{try{return getVersion();}catch{return null;}})();
+  result.oldExitStatuses=[...children].map(child=>({pid:child.pid,code:child.exitCode,signal:child.signalCode}));
+  result.isolatedProcesses=processRows().map(({pid})=>pid);
+  result.updateJournal=(await Promise.all((await readdir(journal).catch(()=>[])).map(async file=>
+    (await readFile(join(journal,file),"utf8")).trim().split("\n").filter(Boolean).map(line=>{
+      const {version,event,phase,targetVersion,failedOperation,errorCode}=JSON.parse(line);
+      return {version,event,phase,targetVersion,failedOperation,errorCode};
+    })
+  ))).flat();
+  result.nativeUpdaterLogs=(await Promise.all(["ShipIt_stderr.log","ShipIt_stdout.log"].flatMap(file=>
+    ["com.deepseek.dsh-desktop.ShipIt","ai.deepseek.dsh-desktop.ShipIt","com.deepseek.dsh.ShipIt"].map(dir=>
+      readFile(join(homedir(),"Library/Caches",dir,file),"utf8").catch(()=>"")
+    )
+  ))).flatMap(log=>log.split("\n").filter(Boolean)).slice(-20).map(line=>line.slice(0,280).replaceAll(root,"<QA_ROOT>"));
   result.updaterStates=[...updaterStates].slice(0,20).map(JSON.parse);
   result.requestedFiles=[...new Set(feedRequests)].slice(0,12);
+  result.bundleIdentifier=(()=>{try{return command("/usr/bin/plutil",["-extract","CFBundleIdentifier","raw","-o","-",join(contents,"Info.plist")]);}catch{return null;}})();
   result.updaterMessages=(await Promise.all(appLogs.map(path=>readFile(path,"utf8").catch(()=>""))))
-    .join("\n").split("\n").filter(line=>/update|ShipIt|signature|notariz/i.test(line))
+    .join("\n").split("\n").filter(line=>/update|ShipIt|signature|notariz|fatal|Error:|failed|code=|web-boot/i.test(line))
     .filter(line=>!/token|authorization|cookie|Debugger|commit|staging user/i.test(line))
     .map(line=>line.slice(0,250).replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>")).slice(-20);
   process.exitCode=1;
