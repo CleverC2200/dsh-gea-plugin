@@ -60,6 +60,9 @@ const shaStream = async path => {
 let server;
 const sockets = [];
 const children = new Set();
+const appLogs = [];
+const updaterStates = new Set();
+let feedRequests = [];
 const stages = [];
 const report = name => { result.stage = name; stages.push(name); };
 async function until(label, probe, timeout = 75000) {
@@ -144,7 +147,9 @@ async function copyDmg(image) {
 async function launch(stagedConfig) {
   const debugPort = await port();
   const uiPort = await port();
-  const log = await open(join(root, "app-" + randomUUID() + ".log"), "w");
+  const logPath = join(root, "app-" + randomUUID() + ".log");
+  appLogs.push(logPath);
+  const log = await open(logPath, "w");
   const child = spawn(executable, [
     "--inspect-brk=127.0.0.1:" + debugPort,
     "--remote-debugging-address=127.0.0.1",
@@ -211,7 +216,7 @@ async function pluginProof(input) {
 }
 function serve(plan) {
   const names = new Map(plan.files.map(file=>[file.name,file]));
-  const requests = [];
+  const requests = feedRequests;
   server = createServer((req,res) => {
     const name = new URL(req.url,"http://127.0.0.1").pathname.slice(1);
     const payload = names.get(name);
@@ -277,10 +282,14 @@ try {
       report("request-update-in-product");
       await old.page.evaluate("window.dshDesktop.updates.open().catch(()=>{}); true");
       const dialog = await session(await until("product update window",()=>renderer(old.uiPort,"dsh-app://shell/update-dialog.html")));
+      let clicked = false;
       await until("product updater downloaded signed candidate",async()=>{
         const state = await dialog.evaluate("window.dshUpdateDialog.status()");
         const button = state?.buttons?.[0] ?? "";
-        if (/download|下载/i.test(button)) {
+        updaterStates.add(JSON.stringify({ phase:state?.phase,button,
+          title:typeof state?.title==="string"?state.title.slice(0,100):null }));
+        if (!clicked && /download|下载/i.test(button)) {
+          clicked = true;
           await dialog.evaluate("document.querySelector('#actions button').click(); true");
         }
         return /restart|重启|重新启动/i.test(button);
@@ -315,6 +324,12 @@ try {
 } catch (error) {
   result.failure=String(error.message).split("\n")[0].replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
   if (typeof error.cause === "string") result.detail=error.cause.split("\n")[0].replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
+  result.updaterStates=[...updaterStates].slice(0,20).map(JSON.parse);
+  result.requestedFiles=[...new Set(feedRequests)].slice(0,12);
+  result.updaterMessages=(await Promise.all(appLogs.map(path=>readFile(path,"utf8").catch(()=>""))))
+    .join("\n").split("\n").filter(line=>/update|ShipIt|signature|notariz/i.test(line))
+    .filter(line=>!/token|authorization|cookie|Debugger|commit|staging user/i.test(line))
+    .map(line=>line.slice(0,250).replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>")).slice(-20);
   process.exitCode=1;
 } finally {
   result.stages=stages;
