@@ -1,0 +1,64 @@
+name: Windows managed plugin storage acceptance
+on:
+  push:
+    branches: [codex/gea-plugin-storage-cleanup-runner-20261202]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-storage:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.0"
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-0.2.0-rc.2.20261202.9001-win-x64-complete
+          github-token: ${{ github.token }}
+          run-id: "46815042632"
+          path: ${{ runner.temp }}/candidate
+      - name: Validate source storage regression tests
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 yaml@2.9.0 semver@7.7.4 tar@7.5.22
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/tools/node_modules" | Out-Null
+          node --test desktop/plugin-storage.test.mjs desktop/company-installation.test.mjs desktop/company-bootstrap.test.mjs desktop/company-desktop.test.mjs desktop/official-branding.test.mjs
+          exit $LASTEXITCODE
+      - name: Exercise actual Windows package manager and recover the only current version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = @(Get-ChildItem "$env:RUNNER_TEMP/candidate" -Recurse -File -Filter '*-win-x64-signed.exe')
+          if ($candidate.Count -ne 1 -or (Get-FileHash -LiteralPath $candidate[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne '46d5e05ddc858bddf62db418d8c2038d59a22625ac0f2eebddea791da3fd408e') { throw 'STORAGE_TEST_INSTALLER_MISMATCH' }
+          ./desktop/build/install-certificate.ps1 -CertificatePath "$PWD/desktop/build/codesign.cer" -StoreLocation LocalMachine
+          $signature = Get-AuthenticodeSignature -LiteralPath $candidate[0].FullName
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2') { throw 'STORAGE_TEST_SIGNATURE_MISMATCH' }
+          $installed = Join-Path $env:RUNNER_TEMP 'storage-app'
+          $process = Start-Process -FilePath $candidate[0].FullName -ArgumentList '/S',"/D=$installed" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "STORAGE_TEST_INSTALL_FAILED $($process.ExitCode)" }
+          $env:DSH_HOME = Join-Path $env:RUNNER_TEMP 'storage-home'
+          $env:ELECTRON_RUN_AS_NODE = '1'
+          $resources = Join-Path $installed 'resources'
+          $app = Join-Path $installed 'GEA Desktop.exe'
+          $result = Start-Process -FilePath $app -ArgumentList '--expose-internals',"$PWD/desktop/company-bootstrap.mjs","$resources/app.asar","$resources/runtime","$resources/company-seed" -RedirectStandardOutput "$env:RUNNER_TEMP/storage-boot.stdout" -RedirectStandardError "$env:RUNNER_TEMP/storage-boot.stderr" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP/storage-boot.stderr"; throw 'STORAGE_TEST_BOOTSTRAP_FAILED' }
+          $env:HTTPS_PROXY = 'http://127.0.0.1:1'
+          $env:HTTP_PROXY = $env:HTTPS_PROXY
+          $env:NO_PROXY = ''
+          $env:NODE_USE_ENV_PROXY = '1'
+          $result = Start-Process -FilePath $app -ArgumentList '--expose-internals',"$PWD/release-support/windows-storage-probe.mjs","$PWD",$resources,$env:DSH_HOME,"$env:RUNNER_TEMP/windows-storage-result.json" -RedirectStandardOutput "$env:RUNNER_TEMP/storage-probe.stdout" -RedirectStandardError "$env:RUNNER_TEMP/storage-probe.stderr" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP/storage-probe.stdout"
+          if ($result.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP/storage-probe.stderr"; throw 'STORAGE_TEST_RECOVERY_FAILED' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-storage-recovery
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/windows-storage-result.json
