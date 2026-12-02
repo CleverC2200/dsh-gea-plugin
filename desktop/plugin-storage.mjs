@@ -12,6 +12,7 @@ const companyAutomatic =
   /^(?:desktop-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$|^bundled-[a-f0-9]{32}(?:-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?$/i;
 const trashName = /^gc-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const stageName = /^staging-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const baselineStageName = /^baseline-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const legacyModulesName = /^legacy-node_modules-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const mountBackupName = /^mount-before-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const managedCompanyNames = new Set([...companyPackageNames, "@cleverc2200/dsh-personal-memory"]);
@@ -149,11 +150,13 @@ async function legacyCompanyOwned(store, path, id, receipt) {
   );
 }
 async function failedCompanyMaterials(store, stage) {
-  const path = join(store.root, stage);
+  const baseline = baselineStageName.test(stage);
+  const path = baseline ? join(store.root, "..", stage) : join(store.root, stage);
   await directory(path);
   const failurePath = join(path, "preparation-failure.json");
   const failure = await receiptFile(failurePath);
-  const repairPath = join(path, "repair-attempt.json");
+  const repairRecord = baseline ? "initialization-attempt.json" : "repair-attempt.json";
+  const repairPath = join(path, repairRecord);
   const repair = await receiptFile(repairPath);
   const repairOwned = repair?.schema === 1 && repair.coreHead === store.companyCoreHead;
   const failureOwned =
@@ -179,7 +182,17 @@ async function failedCompanyMaterials(store, stage) {
       (item) =>
         item.isSymbolicLink() ||
         (!preparationEntries.has(item.name) &&
-          !(repairOwned && ["repair-attempt.json", "before-node_modules"].includes(item.name))),
+          !(
+            repairOwned &&
+            [
+              repairRecord,
+              "baseline.json",
+              "before-node_modules",
+              "restored-package.json",
+              "restored-pnpm-lock.yaml",
+              "restored-pnpm-workspace.yaml",
+            ].includes(item.name)
+          )),
     )
   )
     return null;
@@ -207,13 +220,18 @@ function managedCompanyBackup(manifest) {
   return (
     companyPackageNames.every((name) => typeof manifest?.dependencies?.[name] === "string") &&
     Object.keys(manifest.dependencies).every((name) => managedCompanyNames.has(name)) &&
-    ["devDependencies", "optionalDependencies", "peerDependencies"].every(
-      (key) => !Object.keys(manifest[key] ?? {}).length,
-    )
+    [
+      "devDependencies",
+      "optionalDependencies",
+      "peerDependencies",
+      "pnpm",
+      "overrides",
+      "resolutions",
+    ].every((key) => !Object.keys(manifest[key] ?? {}).length)
   );
 }
 
-async function companyLegacyModules(path, backups) {
+async function companyLegacyModules(path, { dependencies }) {
   await directory(path);
   if (!(await lstat(join(path, ".modules.yaml"))).isFile()) return false;
   const installed = new Map(
@@ -224,17 +242,24 @@ async function companyLegacyModules(path, backups) {
       ]),
     ),
   );
-  return backups.some(({ dependencies }) =>
-    Array.from(installed).every(([name, pkg]) => {
-      const spec = dependencies[name];
-      if (!spec) return pkg === null;
-      return (
-        pkg?.name === name &&
-        typeof pkg.version === "string" &&
-        (spec === pkg.version ||
-          (spec.startsWith("file:") && spec.endsWith("-" + pkg.version + ".tgz")))
-      );
-    }),
+  return Array.from(installed).every(([name, pkg]) => {
+    const spec = dependencies[name];
+    if (!spec) return pkg === null;
+    return (
+      pkg?.name === name &&
+      typeof pkg.version === "string" &&
+      (spec === pkg.version ||
+        (spec.startsWith("file:") && spec.endsWith("-" + pkg.version + ".tgz")))
+    );
+  });
+}
+
+function priorCompanyCore(marker, activeCore) {
+  return (
+    marker?.schema === 1 &&
+    marker.coreHead !== activeCore &&
+    /^[a-f0-9]{40}$/.test(marker.coreHead) &&
+    (marker.graphId === "baseline" || companyAutomatic.test(marker.graphId))
   );
 }
 
@@ -295,6 +320,15 @@ async function supersededCoreModules(installation, marker, action, dryRun) {
         if (entry?.isDirectory() && !entry.isSymbolicLink())
           await action(modules, coreHead + "/" + id + "/node_modules", "old-core");
       }
+      const predecessors = [];
+      for (const { name } of await readdir(old, { withFileTypes: true })) {
+        if (!mountBackupName.test(name)) continue;
+        const manifest = await ownedReceipt(old, name, "package.json").catch(() => null);
+        if (!managedCompanyBackup(manifest)) continue;
+        const marker = await ownedReceipt(old, name, "installation.json").catch(() => null);
+        if (priorCompanyCore(marker, coreHead)) predecessors.push(marker);
+      }
+      return predecessors;
     }),
   );
 }
@@ -461,10 +495,21 @@ export async function collectPluginStorage(
               const token = randomUUID(),
                 target = join(trash, "gc-" + token),
                 marker = target + ".json";
-              await writeFile(marker, JSON.stringify({ schema: 1, id, token }), {
-                flag: "wx",
-                mode: 0o600,
-              });
+              await writeFile(
+                marker,
+                JSON.stringify({
+                  schema: 1,
+                  id,
+                  token,
+                  ...(companyCoreHead
+                    ? { kind: "company-version", coreHead: companyCoreHead }
+                    : {}),
+                }),
+                {
+                  flag: "wx",
+                  mode: 0o600,
+                },
+              );
               try {
                 await rename(path, target);
                 candidates.push({ id, path: target, marker });
@@ -496,7 +541,13 @@ export async function collectPluginStorage(
               await rm(marker, { force: true });
             }
           };
-          if (onlyCurrent && state.active !== "baseline") {
+          if (
+            onlyCurrent &&
+            state.active !== "baseline" &&
+            managedCompanyBackup(
+              await ownedReceipt(store.baseline, "package.json").catch(() => null),
+            )
+          ) {
             const modules = join(store.baseline, "node_modules");
             const physical = await lstat(modules).catch((error) => {
               if (error.code === "ENOENT") return null;
@@ -506,42 +557,56 @@ export async function collectPluginStorage(
               await retire(modules, "baseline/node_modules", "baseline");
           }
           const priorCores = new Map();
-          if (mounted) {
+          if (onlyCurrent) {
             const installation = join(store.root, "..");
             const entries = await readdir(installation, { withFileTypes: true });
-            const backups = [];
+            const backups = new Map();
             for (const { name } of entries) {
               if (!mountBackupName.test(name)) continue;
               const manifest = await ownedReceipt(installation, name, "package.json").catch(
                 () => null,
               );
-              if (managedCompanyBackup(manifest)) backups.push(manifest);
-              if (!onlyCurrent || !managedCompanyBackup(manifest)) continue;
+              if (!managedCompanyBackup(manifest)) continue;
+              backups.set(name.slice("mount-before-".length), manifest);
               const marker = await ownedReceipt(installation, name, "installation.json").catch(
                 () => null,
               );
-              if (
-                marker?.schema === 1 &&
-                marker.coreHead !== companyCoreHead &&
-                /^[a-f0-9]{40}$/.test(marker.coreHead) &&
-                (marker.graphId === "baseline" || companyAutomatic.test(marker.graphId))
-              )
+              if (priorCompanyCore(marker, companyCoreHead))
                 priorCores.set(marker.coreHead, marker);
             }
             for (const { name } of entries) {
               if (!legacyModulesName.test(name)) continue;
               const source = join(installation, name);
-              if (!(await companyLegacyModules(source, backups).catch(() => false))) continue;
+              const backup = backups.get(name.slice("legacy-node_modules-".length));
+              if (!backup || !(await companyLegacyModules(source, backup).catch(() => false)))
+                continue;
               await retire(source, name, "legacy");
             }
-            for (const marker of priorCores.values())
-              await supersededCoreModules(installation, marker, retire, dryRun).catch(() => {});
+            for (const marker of priorCores.values()) {
+              const ancestors = await supersededCoreModules(
+                installation,
+                marker,
+                retire,
+                dryRun,
+              ).catch(() => []);
+              for (const ancestor of ancestors ?? [])
+                if (ancestor.coreHead !== companyCoreHead && !priorCores.has(ancestor.coreHead))
+                  priorCores.set(ancestor.coreHead, ancestor);
+            }
           }
           if (companyCoreHead)
-            for (const entry of await readdir(store.root, { withFileTypes: true })) {
-              if (!stageName.test(entry.name) || !entry.isDirectory() || entry.isSymbolicLink())
-                continue;
-              const path = join(store.root, entry.name);
+            for (const entry of [
+              ...(await readdir(store.root, { withFileTypes: true })).filter((item) =>
+                stageName.test(item.name),
+              ),
+              ...(await readdir(join(store.root, ".."), { withFileTypes: true })).filter((item) =>
+                baselineStageName.test(item.name),
+              ),
+            ]) {
+              if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+              const path = baselineStageName.test(entry.name)
+                ? join(store.root, "..", entry.name)
+                : join(store.root, entry.name);
               try {
                 const contents = await failedCompanyMaterials(store, entry.name);
                 if (!contents) {
@@ -675,7 +740,8 @@ export async function collectPluginStorage(
                   companyCoreHead &&
                   owner.coreHead === companyCoreHead &&
                   typeof owner.id === "string" &&
-                  stageName.test(owner.id.split("/")[0]) &&
+                  (stageName.test(owner.id.split("/")[0]) ||
+                    baselineStageName.test(owner.id.split("/")[0])) &&
                   stagingPayloads.includes(owner.id.split("/")[1]) &&
                   owner.id.split("/").length === 2 &&
                   (await failedCompanyMaterials(store, owner.id.split("/")[0]))
@@ -700,12 +766,20 @@ export async function collectPluginStorage(
                   candidates.push({ id: owner.id, kind: "old-core", path, marker });
                 else if (
                   owner.kind === "legacy" &&
-                  mounted &&
+                  onlyCurrent &&
                   owner.coreHead === companyCoreHead &&
                   typeof owner.id === "string" &&
                   legacyModulesName.test(owner.id)
                 )
                   candidates.push({ id: owner.id, kind: "legacy", path, marker });
+                else if (
+                  owner.kind === "company-version" &&
+                  companyCoreHead &&
+                  owner.coreHead === companyCoreHead &&
+                  companyAutomatic.test(owner.id) &&
+                  !ids.has(owner.id)
+                )
+                  candidates.push({ id: owner.id, path, marker });
                 else if (
                   owner.kind === undefined &&
                   !ids.has(owner.id) &&

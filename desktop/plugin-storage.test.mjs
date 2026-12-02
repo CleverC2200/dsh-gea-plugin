@@ -98,9 +98,14 @@ test("verified startup reclaims a migrated package tree while preserving its rec
   const before = await readFile(join(installation.directory, backup, "package.json"));
   assert.equal((await store.collectGarbage()).skipped, "boot-not-verified");
   await store.confirmBoot("baseline");
-  assert.deepEqual((await collectPluginStorage(store, { dryRun: true })).candidates, [legacy]);
-  assert.deepEqual((await store.collectGarbage()).removed, [legacy]);
   assert.deepEqual((await store.collectGarbage()).removed, []);
+  assert.ok((await lstat(join(installation.directory, legacy))).isDirectory());
+  assert.deepEqual(
+    (await collectPluginStorage(store, { dryRun: true, repairId: "baseline" })).candidates,
+    [legacy],
+  );
+  assert.deepEqual((await store.collectGarbage("baseline")).removed, [legacy]);
+  assert.deepEqual((await store.collectGarbage("baseline")).removed, []);
   await assert.rejects(lstat(join(installation.directory, legacy)), { code: "ENOENT" });
   assert.equal(await readFile(join(unrelated, "keep"), "utf8"), "user data");
   assert.deepEqual(await readFile(join(installation.directory, backup, "package.json")), before);

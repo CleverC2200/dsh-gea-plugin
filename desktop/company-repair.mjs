@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,6 +8,7 @@ import { relocateVirtualStore } from "./copy-graph.mjs";
 
 const managed = new Set([...companyPackageNames, "@cleverc2200/dsh-personal-memory"]);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+export const companyRepairInputs = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"];
 const normalized = (path) => path.replaceAll("\\", "/");
 const within = (root, path) => {
   const value = normalized(relative(root, path));
@@ -19,11 +20,21 @@ async function physicalFile(path) {
   return readFile(path);
 }
 
-export async function companyRepairFiles(profile, directory) {
+export async function installedRepairFiles(directory) {
+  const modules = join(directory, "node_modules");
+  const entries = await readdir(modules, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+    .map((entry) => normalized(relative(modules, join(entry.parentPath, entry.name))))
+    .sort();
+}
+
+export async function companyRepairFiles(profile, directory, saved) {
   const home = resolve(profile, "../..");
-  const manifest = await physicalFile(join(directory, "package.json"));
-  const lock = await physicalFile(join(directory, "pnpm-lock.yaml"));
-  const workspace = await physicalFile(join(directory, "pnpm-workspace.yaml"));
+  const inputs =
+    saved ??
+    (await Promise.all(companyRepairInputs.map((name) => physicalFile(join(directory, name)))));
+  const [manifest, lock, workspace] = inputs;
   const current = JSON.parse(manifest);
   const dependencies = current.dependencies;
   if (
@@ -60,12 +71,20 @@ export async function companyRepairFiles(profile, directory) {
     lock,
     workspace,
     dependencies,
-    hashes: [manifest, lock, workspace].map(sha),
+    hashes: inputs.map(sha),
   };
 }
 
-export async function installCompanyRepair({ root, profile, directory, stage, expected, store }) {
-  const files = await companyRepairFiles(profile, directory);
+export async function installCompanyRepair({
+  root,
+  profile,
+  directory,
+  stage,
+  expected,
+  store,
+  inputs,
+}) {
+  const files = await companyRepairFiles(profile, directory, inputs);
   if (expected && files.hashes.some((hash, index) => hash !== expected[index]))
     throw Error("GEA_REPAIR_INPUT_CHANGED");
   const anchor = join(root, "dsh/node_modules/@deepseek-ai/dsh/package.json");

@@ -1148,9 +1148,10 @@ test("startup migrates a legacy suite with a failed Memory addition using the bu
   current.dependencies[old.name] = old.version;
   delete current.dependencies[memory];
   current.dsh.profile.bundles = [...Object.keys(current.dependencies), "user-choice"];
-  const before = JSON.stringify(current);
+  const before = "\uFEFF" + JSON.stringify(current);
+  const beforeFirstInstall = '{"dependencies":{}}';
   await writeFile(join(f.profile, "package.json"), before);
-  await writeFile(join(f.record, "before-package.json"), before);
+  await writeFile(join(f.record, "before-package.json"), beforeFirstInstall);
   await writeFile(
     join(f.profile, "node_modules", old.name, "package.json"),
     JSON.stringify({ ...old, exports: { ".": "./host.mjs", "./client": "./client.mjs" } }),
@@ -1204,6 +1205,24 @@ test("startup migrates a legacy suite with a failed Memory addition using the bu
   );
   assert.ok(backup);
   assert.equal(await readFile(join(f.record, backup), "utf8"), oldReceipt);
+  assert.equal(await readFile(join(f.record, "before-package.json"), "utf8"), beforeFirstInstall);
+  assert.equal(await readFile(join(f.record, "before-legacy-package.json"), "utf8"), before);
+  assert.notEqual(boot.graphId, "baseline");
+  assert.equal(
+    (await f.installation.rollback("LEGACY_TRIAL_INTERRUPTED", boot.graphId)).fallback,
+    "baseline",
+  );
+  const fallback = await prepareCompanyBoot({ ...f, recover: true });
+  assert.equal(fallback.graphId, "baseline");
+  assert.equal(fallback.trial, false);
+  assert.equal(fallback.recovered, true);
+  const restored = JSON.parse(await readFile(join(f.profile, "package.json")));
+  assert.equal(restored.dependencies[old.name], old.version);
+  assert.ok(!restored.dsh.profile.bundles.includes(memory));
+  const retried = await prepareCompanyBoot({ ...f, retry: true });
+  assert.notEqual(retried.graphId, boot.graphId);
+  assert.notEqual(retried.graphId, "baseline");
+  assert.ok(retried.trial);
   assert.equal(await f.confirm(), true);
   assert.equal((await prepareCompanyBoot(f)).trial, false);
 });
