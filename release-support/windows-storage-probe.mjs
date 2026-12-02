@@ -43,6 +43,8 @@ const cleanup = await installation.collectGarbage({ repairRoot: appRoot });
 console.log(JSON.stringify(cleanup));
 assert.ok(cleanup.removed.includes("baseline/node_modules"));
 assert.ok(cleanup.removed.includes(first));
+const failure = JSON.parse(await readFile(join(installation.store.root, "boot-failures", second + ".json")));
+assert.equal(failure.diagnostic, "RUNNER_PROBE_INTERRUPTED");
 assert.deepEqual(await readdir(join(installation.store.root, "versions")), [last]);
 await assert.rejects(lstat(join(installation.store.baseline, "node_modules")), { code: "ENOENT" });
 const active = await installation.store.selected();
