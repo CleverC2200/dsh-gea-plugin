@@ -115,6 +115,8 @@ test("verified startup reclaims a migrated package tree while preserving its rec
 test("a single historical first mount identifies the old package tree with a different ID", async (t) => {
   const { profile, installation, store } = await companyFixture(t);
   await writeFile(join(profile, "node_modules/.modules.yaml"), "nodeLinker: hoisted\n");
+  const manifest = join(profile, "package.json");
+  await writeFile(manifest, "\uFEFF" + (await readFile(manifest, "utf8")));
   await installation.beginBoot();
   await store.confirmBoot("baseline");
   const legacy = (await readdir(installation.directory)).find((entry) =>

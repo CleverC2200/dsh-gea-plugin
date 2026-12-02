@@ -35,7 +35,7 @@ const preparationEntries = new Set([
 const stagingPayloads = ["node_modules", "packages", "before-node_modules"];
 const optional = async (file) => {
   try {
-    return JSON.parse(await readFile(file, "utf8"));
+    return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
