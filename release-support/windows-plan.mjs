@@ -22,8 +22,8 @@ const current = {
   sha256: "5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819",
   source: "4e362d85b47641f3390490a2adec20895f132173",
 };
-current.url = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/" + baseline.source
-  + "/desktop/Synear-GEA-" + baseline.version + "-win-x64-signed.exe";
+current.url = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/" + current.source
+  + "/desktop/Synear-GEA-" + current.version + "-win-x64-signed.exe";
 const baseline = baselineKind === "legacy" ? legacy : current;
 await writeFile(
   output,
