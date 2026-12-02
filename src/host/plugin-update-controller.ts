@@ -503,6 +503,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       !closed &&
       !active &&
       !journalBroken &&
+      process.env.GEA_COMPANY_RECOVERY !== "1" &&
       !blocking(state.operation) &&
       !storageMaintenance
     ) {

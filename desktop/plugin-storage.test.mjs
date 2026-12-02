@@ -75,6 +75,71 @@ async function companyFixture(
   };
   return { root, profile, installation, store, update };
 }
+test("verified startup reclaims a migrated package tree while preserving its recovery files", async (t) => {
+  const { profile, installation, store, root } = await companyFixture(t);
+  const modules = join(profile, "node_modules");
+  await writeFile(join(modules, ".modules.yaml"), "nodeLinker: hoisted\n");
+  const unrelated = join(root, "unrelated");
+  await mkdir(unrelated);
+  await writeFile(join(unrelated, "keep"), "user data");
+  const foreign = "legacy-node_modules-00000000-0000-4000-8000-000000000004";
+  await symlink(
+    unrelated,
+    join(installation.directory, foreign),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await installation.beginBoot();
+  const entries = await readdir(installation.directory);
+  const legacy = entries.find(
+    (name) => name.startsWith("legacy-node_modules-") && name !== foreign,
+  );
+  const backup = entries.find((name) => name.startsWith("mount-before-"));
+  assert.ok(legacy && backup);
+  const before = await readFile(join(installation.directory, backup, "package.json"));
+  assert.equal((await store.collectGarbage()).skipped, "boot-not-verified");
+  await store.confirmBoot("baseline");
+  assert.deepEqual((await store.collectGarbage()).removed, []);
+  assert.ok((await lstat(join(installation.directory, legacy))).isDirectory());
+  assert.deepEqual(
+    (await collectPluginStorage(store, { dryRun: true, repairId: "baseline" })).candidates,
+    [legacy],
+  );
+  assert.deepEqual((await store.collectGarbage("baseline")).removed, [legacy]);
+  assert.deepEqual((await store.collectGarbage("baseline")).removed, []);
+  await assert.rejects(lstat(join(installation.directory, legacy)), { code: "ENOENT" });
+  assert.equal(await readFile(join(unrelated, "keep"), "utf8"), "user data");
+  assert.deepEqual(await readFile(join(installation.directory, backup, "package.json")), before);
+  await installation.verifiedMounted();
+});
+
+test("a single historical first mount identifies the old package tree with a different ID", async (t) => {
+  const { profile, installation, store } = await companyFixture(t);
+  await writeFile(join(profile, "node_modules/.modules.yaml"), "nodeLinker: hoisted\n");
+  const manifest = join(profile, "package.json");
+  await writeFile(manifest, "\uFEFF" + (await readFile(manifest, "utf8")));
+  await installation.beginBoot();
+  await store.confirmBoot("baseline");
+  const legacy = (await readdir(installation.directory)).find((entry) =>
+    entry.startsWith("legacy-node_modules-"),
+  );
+  const historical = "legacy-node_modules-00000000-0000-4000-8000-000000000019";
+  await rename(join(installation.directory, legacy), join(installation.directory, historical));
+  assert.deepEqual((await store.collectGarbage("baseline")).removed, [historical]);
+});
+
+test("company cleanup keeps a previous installation explicitly marked as a test", async (t) => {
+  const { installation, store, update } = await companyFixture(t);
+  const manual = "00000000-0000-4000-8000-000000000019";
+  await installation.prepare(manual, async () => {}, undefined, { testPlugin: true });
+  await installation.beginBoot();
+  await store.confirmBoot(manual);
+  const stock = "00000000-0000-4000-8000-000000000020";
+  await update(stock);
+  const result = await store.collectGarbage(stock);
+  assert.ok(result.retained.includes(manual));
+  assert.ok(await lstat(join((await store.selected(manual)).path, "node_modules")));
+});
+
 test("verified company updates reclaim owned same-Core graphs after three updates and expose a read-only plan", async (t) => {
   const { store, update } = await companyFixture(t);
   const versions = [
@@ -116,6 +181,96 @@ test("storage inventory preserves dead locks and every directory byte", async (t
   const plan = await collectPluginStorage(store, { dryRun: true });
   assert.deepEqual(plan.candidates, [versions[0]]);
   assert.deepEqual(await inventory(), before);
+});
+
+test("a verified repair permits retiring the previous installation while keeping the current and queued graphs", async (t) => {
+  const { store, update, installation } = await companyFixture(t);
+  const previous = "00000000-0000-4000-8000-000000000061";
+  const current = "00000000-0000-4000-8000-000000000062";
+  const next = "00000000-0000-4000-8000-000000000063";
+  await update(previous);
+  await update(current);
+  const failure = JSON.stringify({ id: previous, diagnostic: "PRESERVE_ORIGINAL_FAILURE" });
+  await writeFile(join(store.root, "versions", previous, "boot-failure.json"), failure);
+  await store.collectGarbage();
+  assert.equal((await store.status()).previous, previous);
+  await installation.prepare(next, async () => {});
+  assert.deepEqual((await store.collectGarbage(current)).removed, []);
+  assert.equal((await store.status()).pending, next);
+  assert.equal((await store.status()).previous, previous);
+  await installation.beginBoot();
+  assert.equal((await store.collectGarbage(next)).skipped, "boot-not-verified");
+  await store.confirmBoot(next);
+  assert.deepEqual(
+    (await store.collectGarbage(next)).removed.toSorted(),
+    [previous, current, "baseline/node_modules"].toSorted(),
+  );
+  assert.deepEqual(await readdir(join(store.root, "versions")), [next]);
+  assert.equal(
+    await readFile(join(store.root, "boot-failures", previous + ".json"), "utf8"),
+    failure,
+  );
+  assert.equal((await store.status()).previous, null);
+  assert.equal(
+    JSON.parse(await readFile(join(store.baseline, "baseline.json"))).coreHead,
+    installation.coreHead,
+  );
+  assert.equal((await installation.verifiedMounted()).id, next);
+  await installation.prepare("00000000-0000-4000-8000-000000000064", async () => {});
+});
+
+test("a confirmed cross-Core migration releases proved old Core payloads and keeps their records", async (t) => {
+  const { root, profile, installation: old } = await companyFixture(t);
+  await old.beginBoot();
+  await old.store.confirmBoot("baseline");
+  const next = new CompanyInstallation(profile, "b".repeat(40));
+  await next.initialize();
+  await next.beginBoot();
+  assert.equal((await next.store.collectGarbage("baseline")).skipped, "boot-not-verified");
+  await next.store.confirmBoot("baseline");
+  const unrelated = join(root, "unrelated");
+  await mkdir(unrelated);
+  await writeFile(join(unrelated, "protected"), "keep");
+  const unknown = join(next.directory, "..", "c".repeat(40));
+  await symlink(unrelated, unknown, process.platform === "win32" ? "junction" : "dir");
+  const oldModules = join(old.store.baseline, "node_modules");
+  await old.store.withLock(async () => {
+    await next.store.collectGarbage("baseline");
+    assert.ok((await lstat(oldModules)).isDirectory());
+  });
+  const result = await next.store.collectGarbage("baseline");
+  assert.ok(result.removed.includes(old.coreHead + "/baseline/node_modules"));
+  await assert.rejects(lstat(oldModules), { code: "ENOENT" });
+  assert.equal(
+    JSON.parse(await readFile(join(old.store.baseline, "baseline.json"))).coreHead,
+    old.coreHead,
+  );
+  assert.equal((await next.verifiedMounted()).id, "baseline");
+  assert.equal(await readFile(join(unknown, "protected"), "utf8"), "keep");
+});
+
+test("storage reclaims a stopped repair staging payload and retains the repair attempt record", async (t) => {
+  const { installation, store } = await companyFixture(t);
+  await installation.beginBoot();
+  await store.confirmBoot("baseline");
+  const stage = "staging-00000000-0000-4000-8000-000000000069";
+  const path = join(store.root, stage);
+  await mkdir(join(path, "before-node_modules"), { recursive: true });
+  const deadPid = Number(
+    execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }).trim(),
+  );
+  await writeFile(
+    join(path, "repair-attempt.json"),
+    JSON.stringify({
+      schema: 1,
+      coreHead: installation.coreHead,
+      writer: { pid: deadPid, purpose: "write", token: stage.slice(8), stage },
+    }),
+  );
+  assert.deepEqual((await store.collectGarbage("baseline")).stagingRemoved, [
+    stage + "/before-node_modules",
+  ]);
+  assert.ok((await lstat(join(path, "repair-attempt.json"))).isFile());
 });
 
 test("legacy company graphs require a matching preparation record and intact activation and lock receipts", async (t) => {

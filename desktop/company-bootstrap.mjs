@@ -35,12 +35,14 @@ import {
   prepareCompanyArchives,
   repointCompanyArchives,
   companyPackageNames,
+  relocateCompanyLock,
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { gte, valid } from "semver";
 
 const memory = "@cleverc2200/dsh-personal-memory";
+const legacyProfileSnapshot = "before-legacy-package.json";
 const names = [...companyPackageNames, "@changfenhuang/dsh-genui", memory];
 const json = async (path) => JSON.parse(await readFile(path, "utf8"));
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -207,7 +209,11 @@ export async function refreshCompanyCore({ root, seed, home, apply = true, insta
   );
 }
 
-async function assertCompletedInstallation(record, profile, { allowInterrupted = false } = {}) {
+async function assertCompletedInstallation(
+  record,
+  profile,
+  { allowInterrupted = false, allowLegacyDependencyRetry = false } = {},
+) {
   let receipt;
   try {
     receipt = await json(join(record, "receipt.json"));
@@ -255,6 +261,14 @@ async function assertCompletedInstallation(record, profile, { allowInterrupted =
     ])
       if ((await lstat(path)).isSymbolicLink()) throw Error("NOT_RECOVERABLE");
     const output = await readFile(log, "utf8");
+    if (
+      allowLegacyDependencyRetry &&
+      /^\[ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION\]/m.test(output) &&
+      /could not be checked against minimumReleaseAge \(GET https:\/\/registry\.npmjs\.org\/[^\n]+: fetch failed\)/.test(
+        output,
+      )
+    )
+      return { ...receipt, recovery: "offline-dependency" };
     if (allowInterrupted && /^\[ERR_PNPM_NO_OFFLINE_TARBALL\](?: |$)/m.test(output))
       return { ...receipt, recovery: "offline-dependency" };
     if (
@@ -320,12 +334,7 @@ export async function readCompanySeed(seed) {
   return manifest;
 }
 
-export function relocateCompanyLock(lock, replacements) {
-  let text = JSON.stringify(lock);
-  for (const [before, after] of replacements)
-    text = text.replaceAll(JSON.stringify(before).slice(1, -1), JSON.stringify(after).slice(1, -1));
-  return JSON.parse(text);
-}
+export { relocateCompanyLock };
 
 export async function writeCompanySeedLock({ root, seed, profile }) {
   const require = createRequire(join(root, "dsh/package.json"));
@@ -1008,11 +1017,15 @@ async function completeMountedBootstrap({ root, profile, installation, manifest 
   const receipt = await assertCompletedInstallation(record, profile, {
     allowInterrupted: true,
   });
-  if (!recoveringInstallation(receipt)) return;
+  const snapshot = join(record, legacyProfileSnapshot);
+  const legacy = existsSync(snapshot);
+  if (!recoveringInstallation(receipt) && !legacy) return;
+  if (legacy && !(await lstat(snapshot)).isFile()) throw Error("GEA_COMPANY_INSTALL_UNSAFE_PATH");
   const selected = await installation.store.selected();
   await installation.validate(selected.path);
-  const before = existsSync(join(record, "before-package.json"))
-    ? await json(join(record, "before-package.json"))
+  const saved = join(record, legacy ? legacyProfileSnapshot : "before-package.json");
+  const before = existsSync(saved)
+    ? JSON.parse((await readFile(saved, "utf8")).replace(/^\uFEFF/, ""))
     : { dependencies: {} };
   const require = createRequire(join(root, "dsh/package.json"));
   const { withFileLock, writeFileAtomic } = await import(
@@ -1022,6 +1035,25 @@ async function completeMountedBootstrap({ root, profile, installation, manifest 
     join(profile, "package.json"),
     async () => {
       const current = await json(join(profile, "package.json"));
+      if (legacy && selected.id === "baseline" && !current.dependencies?.[memory]) {
+        if (
+          !before.dsh?.profile?.bundles?.includes(memory) &&
+          current.dsh?.profile?.bundles?.includes(memory)
+        ) {
+          current.dsh.profile.bundles = current.dsh.profile.bundles.filter(
+            (name) => name !== memory,
+          );
+          await writeFileAtomic(
+            join(profile, "package.json"),
+            JSON.stringify(current, null, 2) + "\n",
+            {
+              mode: 0o600,
+            },
+          );
+        }
+        return;
+      }
+      if (!recoveringInstallation(receipt)) return;
       const packages = [];
       for (const name of receipt.packages ?? manifest.packages.map(({ name }) => name)) {
         if (!current.dependencies?.[name]) continue;
@@ -1079,6 +1111,103 @@ async function companyBootTrial(installation, selected) {
   return true;
 }
 
+async function prepareLegacyCompanyMigration({
+  root,
+  profile,
+  manifest,
+  installation,
+  plan,
+  retained,
+}) {
+  if (
+    !manifest.dependencyLockSha256 ||
+    manifest.packages.length !== companyPackageNames.length + 1 ||
+    !manifest.packages.some((row) => row.name === memory)
+  )
+    return false;
+  const current = await readFile(join(profile, "package.json"), "utf8");
+  const { dependencies, ...packageJson } = JSON.parse(current.replace(/^\uFEFF/, ""));
+  if (
+    !companyPackageNames.every((name) => dependencies?.[name]) ||
+    Object.keys(dependencies).some((name) => ![...companyPackageNames, memory].includes(name)) ||
+    [
+      "devDependencies",
+      "optionalDependencies",
+      "peerDependencies",
+      "overrides",
+      "resolutions",
+      "pnpm",
+    ].some((key) => Object.keys(packageJson[key] ?? {}).length)
+  )
+    return false;
+  const record = join(profile, "gea/bootstrap");
+  const snapshot = join(record, legacyProfileSnapshot);
+  const path = join(record, "receipt.json");
+  const readReceipt = () =>
+    readFile(path, "utf8").catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+  const original = await readReceipt();
+  const saved = JSON.parse(original);
+  const memoryOnly =
+    saved?.status === "installing" && saved.packages?.length === 1 && saved.packages[0] === memory;
+  const staged = memoryOnly && existsSync(join(installation.directory, "baseline/baseline.json"));
+  if (
+    (dependencies[memory] && !staged) ||
+    (saved?.status === "installing" && !memoryOnly) ||
+    (!retained &&
+      saved?.status === "installed" &&
+      saved.packages?.some((row) => row.name === memory))
+  )
+    return false;
+  if (!staged) {
+    const { status, targets } = await plan(profile);
+    if (!targets && status !== "current-company-suite-preserved") return false;
+  }
+  for (const file of [
+    profile,
+    join(profile, "package.json"),
+    join(profile, "gea"),
+    record,
+    path,
+    snapshot,
+  ]) {
+    const entry = await lstat(file).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (entry?.isSymbolicLink()) throw Error("GEA_COMPANY_INSTALL_UNSAFE_PATH");
+  }
+  const require = createRequire(join(root, "dsh/package.json"));
+  const { withFileLock } = await import(
+    pathToFileURL(require.resolve("@deepseek-ai/dsh-atomic-write"))
+  );
+  await mkdir(record, { recursive: true, mode: 0o700 });
+  return withFileLock(join(record, "installation"), async () => {
+    const receipt = await assertCompletedInstallation(record, profile, {
+      allowInterrupted: true,
+      allowLegacyDependencyRetry: true,
+    });
+    if (
+      original !== (await readReceipt()) ||
+      current !== (await readFile(join(profile, "package.json"), "utf8"))
+    )
+      throw Error("GEA_COMPANY_INSTALL_INCOMPLETE");
+    if (!existsSync(snapshot)) await writeFile(snapshot, current, { flag: "wx", mode: 0o600 });
+    if (memoryOnly) return true;
+    if (saved?.status === "failed" && !recoveringInstallation(receipt)) return false;
+    if (saved)
+      await copyFile(
+        path,
+        join(record, "receipt.before-recovery-" + randomUUID() + ".json"),
+        constants.COPYFILE_EXCL,
+      );
+    await writePluginStoreJson(path, { status: "installing", packages: [memory] });
+    return true;
+  });
+}
+
 async function prepareCompanyBootUpdate({
   root,
   support,
@@ -1090,14 +1219,15 @@ async function prepareCompanyBootUpdate({
   recover = false,
 }) {
   const profile = join(home, "profiles/desktop");
+  const legacySnapshot = join(profile, "gea/bootstrap", legacyProfileSnapshot);
   await recoverBootstrapReceipt({ root, seed, profile });
   const created = !existsSync(join(profile, "package.json"));
   const marker = await json(join(profile, "gea/installation.json")).catch(() => null);
-  const bootstrap = !marker
-    ? await bootstrapCompanyProfile({ root, support, seed, home, install })
-    : null;
   const installation = new CompanyInstallation(profile, manifest.core.head);
-  const inherit = created || bootstrap?.changed || marker?.coreHead === manifest.core.head;
+  if (marker?.coreHead === manifest.core.head)
+    await installation.repairDamaged(root).catch((error) => {
+      console.error("GEA_BOOT_REPAIR_DEFERRED", error.code ?? error.message);
+    });
   const bundled = manifest.packages.filter((row) => companyPackageNames.includes(row.name));
   const plan = async (directory) => {
     const current = JSON.parse(
@@ -1115,6 +1245,39 @@ async function prepareCompanyBootUpdate({
       ? planBundledCompanyRefresh(current, installed, bundled)
       : { status: "ready" };
   };
+  const retainedLegacy =
+    marker?.coreHead === manifest.core.head &&
+    marker.graphId === "baseline" &&
+    existsSync(legacySnapshot);
+  const migrateLegacy =
+    (!marker || retainedLegacy) &&
+    !created &&
+    (await prepareLegacyCompanyMigration({
+      root,
+      profile,
+      manifest,
+      installation,
+      plan,
+      retained: retainedLegacy,
+    }));
+  const bootstrap =
+    !marker && !migrateLegacy
+      ? await bootstrapCompanyProfile({ root, support, seed, home, install })
+      : null;
+  let legacyFallback =
+    migrateLegacy &&
+    (retainedLegacy ||
+      (await installation.validate(profile).then(
+        () => true,
+        (error) => {
+          if (error.code === "ENOENT" || error.message === "GEA_INSTALLATION_INCOMPLETE")
+            return false;
+          throw error;
+        },
+      )));
+  const inherit = migrateLegacy
+    ? legacyFallback
+    : created || bootstrap?.changed || marker?.coreHead === manifest.core.head;
   const installBundled = async (directory) =>
     install({
       root,
@@ -1128,44 +1291,44 @@ async function prepareCompanyBootUpdate({
       strictPeers: true,
       activateNewBundles: false,
     });
+  const installOfflineSuite = async (directory) => {
+    const store = await prepareCompanySeedStore(seed, home, manifest);
+    const options = {
+      root,
+      support,
+      seed,
+      home,
+      profile: directory,
+      packages: manifest.packages.map((row) => join(seed, "archives", row.file)),
+      store,
+      offline: true,
+      requireOffline: true,
+      activateNewBundles: false,
+    };
+    try {
+      await install(options);
+    } catch (error) {
+      const prefix = "GEA_COMPANY_INSTALL_FAILED: ";
+      if (
+        !error.message.startsWith(prefix) ||
+        !/\bERR_PNPM_NO_OFFLINE_(?:TARBALL|META)\b/.test(
+          await readFile(error.message.slice(prefix.length), "utf8"),
+        )
+      )
+        throw error;
+      const require = createRequire(join(root, "dsh/package.json"));
+      const modules = require("yaml").parse(
+        await readFile(join(profile, "node_modules/.modules.yaml"), "utf8"),
+      );
+      if (typeof modules?.storeDir !== "string" || !isAbsolute(modules.storeDir)) throw error;
+      const recovered = await recoverCompanySeedStore(store, modules.storeDir, home);
+      await rm(join(directory, "node_modules"), { recursive: true, force: true });
+      await install({ ...options, store: recovered });
+    }
+  };
   await installation.initialize(
     async (directory) => {
-      if (!inherit) {
-        const store = await prepareCompanySeedStore(seed, home, manifest);
-        const options = {
-          root,
-          support,
-          seed,
-          home,
-          profile: directory,
-          packages: manifest.packages.map((row) => join(seed, "archives", row.file)),
-          store,
-          offline: true,
-          requireOffline: true,
-          activateNewBundles: false,
-        };
-        try {
-          await install(options);
-        } catch (error) {
-          const prefix = "GEA_COMPANY_INSTALL_FAILED: ";
-          if (
-            !error.message.startsWith(prefix) ||
-            !/\bERR_PNPM_NO_OFFLINE_(?:TARBALL|META)\b/.test(
-              await readFile(error.message.slice(prefix.length), "utf8"),
-            )
-          )
-            throw error;
-          const require = createRequire(join(root, "dsh/package.json"));
-          const modules = require("yaml").parse(
-            await readFile(join(profile, "node_modules/.modules.yaml"), "utf8"),
-          );
-          if (typeof modules?.storeDir !== "string" || !isAbsolute(modules.storeDir)) throw error;
-          const recovered = await recoverCompanySeedStore(store, modules.storeDir, home);
-          await rm(join(directory, "node_modules"), { recursive: true, force: true });
-          await install({ ...options, store: recovered });
-        }
-        return;
-      }
+      if (!inherit) return installOfflineSuite(directory);
       try {
         await installation.validate(directory);
       } catch (error) {
@@ -1177,22 +1340,51 @@ async function prepareCompanyBootUpdate({
   );
   await installation.recoverSelection();
   if (marker) await completeMountedBootstrap({ root, profile, installation, manifest });
-  if (recover) {
-    const state = await installation.store.status();
-    if (state.booting && state.active !== state.verified)
-      await installation.rollback("BOOTSTRAP_FAILED");
-    const selected = await installation.beginBoot({ activatePending: false });
+  const finishBoot = async (selected) => {
+    if (migrateLegacy || existsSync(legacySnapshot))
+      await completeMountedBootstrap({ root, profile, installation, manifest });
+    const legacyFallbackBoot =
+      selected.id === "baseline" &&
+      (legacyFallback || existsSync(legacySnapshot)) &&
+      !(await json(join(profile, "package.json"))).dependencies?.[memory];
+    if (!recover || migrateLegacy)
+      await refreshCompanyCore({ root, seed, home, installationProtocol: 1 }).catch((error) => {
+        console.error("GEA_BOOT_CORE_PROOF_DEFERRED", error.message);
+      });
     return {
       schema: 1,
       profile,
       coreHead: installation.coreHead,
       graphId: selected.id,
-      trial: await companyBootTrial(installation, selected),
+      trial: !legacyFallbackBoot && (await companyBootTrial(installation, selected)),
+      ...(legacyFallbackBoot ? { recovered: true } : {}),
     };
+  };
+  if (recover) {
+    const state = await installation.store.status();
+    if (state.booting && state.active !== state.verified)
+      await installation.rollback("BOOTSTRAP_FAILED");
+    return finishBoot(await installation.beginBoot({ activatePending: false }));
   }
   const previousBoot = await installation.store.status();
-  if (previousBoot.booting && previousBoot.active !== previousBoot.verified)
-    await installation.beginBoot({ activatePending: false });
+  if (previousBoot.booting && previousBoot.active !== previousBoot.verified) {
+    const fallback = await installation.beginBoot({ activatePending: false });
+    if (
+      fallback.id === "baseline" &&
+      fallback.id !== previousBoot.active &&
+      existsSync(legacySnapshot)
+    ) {
+      if (!retry) return finishBoot(fallback);
+      legacyFallback = await prepareLegacyCompanyMigration({
+        root,
+        profile,
+        manifest,
+        installation,
+        plan,
+        retained: true,
+      });
+    }
+  }
   const company = await readCompanyUpdate(profile).catch(() => null);
   const selection = await installation.store.status();
   if (
@@ -1200,11 +1392,14 @@ async function prepareCompanyBootUpdate({
     ![selection.active, selection.pending].includes("desktop-" + company.id)
   )
     await installation.failOperation("desktop-" + company.id, "PREVIOUS_PREPARATION_INTERRUPTED");
+  const selected = await installation.store.selected();
+  const prepareLegacy = legacyFallback && selected.id === "baseline";
   if (
     !(await installation.store.status()).pending &&
-    (await plan((await installation.store.selected()).path)).status === "ready"
+    (prepareLegacy || (await plan(selected.path)).status === "ready")
   ) {
-    const bundle = "bundled-" + digest(Buffer.from(JSON.stringify(bundled))).slice(0, 32);
+    const targets = prepareLegacy ? manifest.packages : bundled;
+    const bundle = "bundled-" + digest(Buffer.from(JSON.stringify(targets))).slice(0, 32);
     const id = retry ? bundle + "-" + randomUUID() : bundle;
     const attempt = join(installation.directory, bundle + ".json");
     if (retry || !existsSync(attempt)) {
@@ -1216,7 +1411,14 @@ async function prepareCompanyBootUpdate({
               errorOnExist: true,
             });
           await writePluginStoreJson(attempt, { id, stage: "preparing" });
-          await installBundled(directory);
+          if (prepareLegacy) {
+            const manifestPath = join(directory, "package.json");
+            const stagedManifest = await json(manifestPath);
+            for (const { name } of targets) delete stagedManifest.dependencies[name];
+            await writePluginStoreJson(manifestPath, stagedManifest);
+            await rm(join(directory, "node_modules"), { recursive: true, force: true });
+            await installOfflineSuite(directory);
+          } else await installBundled(directory);
         });
         await writePluginStoreJson(attempt, { id, stage: "prepared" });
       } catch (error) {
@@ -1234,17 +1436,7 @@ async function prepareCompanyBootUpdate({
   await assertProfileWritersStopped(profile);
   const mounted =
     !(await installation.store.status()).pending && (await installation.verifiedMounted());
-  const selected = mounted || (await installation.beginBoot());
-  await refreshCompanyCore({ root, seed, home, installationProtocol: 1 }).catch((error) => {
-    console.error("GEA_BOOT_CORE_PROOF_DEFERRED", error.message);
-  });
-  return {
-    schema: 1,
-    profile,
-    coreHead: installation.coreHead,
-    graphId: selected.id,
-    trial: await companyBootTrial(installation, selected),
-  };
+  return finishBoot(mounted || (await installation.beginBoot()));
 }
 
 async function archiveBootCompanyUpdate(archive, original) {
@@ -1338,6 +1530,7 @@ export async function prepareCompanyBoot(options) {
       coreHead: installation.coreHead,
       graphId: fallback.id,
       trial: await companyBootTrial(installation, fallback),
+      recovered: true,
     });
   }
 }

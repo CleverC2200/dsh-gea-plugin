@@ -53,9 +53,9 @@ export class PluginStore {
   async withSelectionLock(action, options) {
     return withPluginStoreLock(join(this.root, "selection"), action, options);
   }
-  async collectGarbage() {
+  async collectGarbage(repairId) {
     if (this.maintenanceTask) return this.maintenanceTask;
-    const task = collectPluginStorage(this);
+    const task = collectPluginStorage(this, { repairId });
     this.maintenanceTask = task;
     try {
       return await task;

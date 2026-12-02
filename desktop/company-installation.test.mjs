@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import fs, { mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import fs, { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -135,6 +135,10 @@ test("failed installation and an interrupted trial both retain a complete usable
   await f.installation.prepare("bad-boot", f.update);
   assert.equal((await f.installation.beginBoot()).id, "bad-boot");
   assert.equal((await f.installation.beginBoot()).id, "baseline");
+  const failure = JSON.parse(
+    await readFile(join(f.installation.store.root, "boot-failures", "bad-boot.json")),
+  );
+  assert.equal(failure.diagnostic, "PREVIOUS_BOOT_INTERRUPTED");
   assert.equal(
     JSON.parse(
       await readFile(join(f.profile, "node_modules", companyPackageNames[0], "package.json")),
@@ -813,6 +817,158 @@ test("bootstrap recovery starts the verified graph without activating a queued c
   await f.preserved();
 });
 
+test("offline repair verification leaves online preparation free to queue an update", async (t) => {
+  const f = await fixture(t);
+  const { installation, profile, home } = f;
+  const selected = await installation.store.selected();
+  const archives = join(home, "desktop-company-cache", "archives");
+  await mkdir(archives, { recursive: true });
+  const dependencies = {};
+  for (const [index, name] of companyPackageNames.entries()) {
+    const archive = join(archives, `${index}.tgz`);
+    await writeFile(archive, "");
+    dependencies[name] = "file:" + archive;
+  }
+  for (const dir of [profile, selected.path]) {
+    const path = join(dir, "package.json");
+    const pkg = JSON.parse(await readFile(path));
+    await writeFile(path, JSON.stringify({ ...pkg, dependencies }));
+  }
+  await writeFile(join(selected.path, "pnpm-workspace.yaml"), "{}");
+  await writeFile(
+    join(selected.path, "node_modules/.modules.yaml"),
+    "storeDir: " + JSON.stringify(join(home, "v11")),
+  );
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const verification = installation.verifyOfflineRepair(
+    join(import.meta.dirname, ".."),
+    async ({ stage, directory, expected }) => {
+      await cp(join(directory, "package.json"), join(stage, "package.json"));
+      await cp(join(directory, "node_modules"), join(stage, "node_modules"), { recursive: true });
+      started.resolve();
+      await release.promise;
+      return {
+        hashes: expected,
+        versions: Object.fromEntries(companyPackageNames.map((name) => [name, "1.0.0"])),
+      };
+    },
+  );
+  const candidate = randomUUID();
+  try {
+    await Promise.race([started.promise, verification]);
+    assert.deepEqual((await installation.store.collectGarbage()).stagingRemoved, []);
+    await installation.prepare(candidate, f.update);
+  } finally {
+    release.resolve();
+    await verification;
+  }
+  assert.equal(await verification, null);
+  assert.equal((await installation.store.status()).pending, candidate);
+  await f.preserved();
+});
+
+for (const damage of [
+  "selection",
+  "pending",
+  "lock-and-receipt",
+  "transitive-file",
+  "baseline-receipt",
+])
+  test(`offline repair preserves the verified fallback (${damage})`, async (t) => {
+    const f = await fixture(t);
+    const { installation } = f;
+    const { store } = installation;
+    const baseline = damage === "baseline-receipt";
+    const current = baseline ? "baseline" : randomUUID();
+    if (!baseline) {
+      await installation.prepare(current, f.update);
+      assert.equal((await installation.beginBoot()).id, current);
+      assert.ok(await installation.confirmRuntime(await f.proofs()));
+      assert.ok((await store.collectGarbage(current)).removed.includes("baseline/node_modules"));
+    }
+    const selected = await store.selected();
+    const modules = join(selected.path, "node_modules");
+    const saved = join(f.home, "saved-modules");
+    await writeFile(join(modules, ".modules.yaml"), "{}");
+    await writeFile(join(modules, "host-dependency.mjs"), "export default true;");
+    await cp(modules, saved, { recursive: true });
+    const versions = Object.fromEntries(
+      companyPackageNames.map((name) => [name, baseline ? "1.0.0" : "2.0.0"]),
+    );
+    const lockPath = join(selected.path, "pnpm-lock.yaml");
+    const versionPath = join(selected.path, "version.json");
+    await writeFile(join(selected.path, "pnpm-workspace.yaml"), "{}");
+    const inputs = await Promise.all(
+      ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"].map((name) =>
+        readFile(join(selected.path, name)),
+      ),
+    );
+    await writeFile(
+      join(installation.directory, "repair.json"),
+      JSON.stringify({
+        schema: 1,
+        coreHead: core,
+        id: current,
+        store: f.home,
+        hashes: inputs.map((value) => createHash("sha256").update(value).digest("hex")),
+        inputs: inputs.map((value) => value.toString("base64")),
+        files: ["host-dependency.mjs"],
+        versionReceipt: selected.receipt,
+        versions,
+      }),
+    );
+    const selection = join(store.root, "selection.json");
+    const candidate = randomUUID();
+    const pending = damage === "pending";
+    if (pending) await installation.prepare(candidate, f.update);
+    if (damage === "selection") await writeFile(selection, "{interrupted-selection");
+    if (damage === "lock-and-receipt") {
+      await rm(lockPath);
+      await writeFile(versionPath, "{interrupted-version");
+    }
+    if (baseline) await rm(join(selected.path, "baseline.json"));
+    if (damage === "transitive-file") await rm(join(modules, "host-dependency.mjs"));
+    else if (["selection", "pending"].includes(damage)) await rm(modules, { recursive: true });
+
+    assert.equal(
+      await installation.repairDamaged("unused", async ({ directory, stage }) => {
+        if (baseline) assert.fail("intact modules do not need to be rebuilt");
+        await cp(join(directory, "package.json"), join(stage, "package.json"));
+        await cp(saved, join(stage, "node_modules"), { recursive: true });
+        return { versions };
+      }),
+      true,
+    );
+    assert.equal((await store.status()).pending ?? null, pending ? candidate : null);
+    assert.equal((await store.status()).verified, current);
+    assert.equal((await installation.beginBoot()).id, pending ? candidate : current);
+    assert.equal((await installation.beginBoot()).id, current);
+    if (baseline)
+      assert.deepEqual(JSON.parse(await readFile(join(selected.path, "baseline.json"))), {
+        schema: 1,
+        coreHead: core,
+      });
+    assert.deepEqual(await readFile(lockPath), inputs[1]);
+    assert.equal(
+      await readFile(join(modules, "host-dependency.mjs"), "utf8"),
+      "export default true;",
+    );
+    if (damage === "selection") {
+      const backup = (await readdir(store.root)).find((name) =>
+        name.startsWith("selection.json.before-recovery-"),
+      );
+      assert.equal(await readFile(join(store.root, backup), "utf8"), "{interrupted-selection");
+    }
+    if (damage === "lock-and-receipt") {
+      const backup = (await readdir(selected.path)).find((name) =>
+        name.startsWith("version.json.before-recovery-"),
+      );
+      assert.equal(await readFile(join(selected.path, backup), "utf8"), "{interrupted-version");
+    }
+    await f.preserved();
+  });
+
 for (const broken of ["{interrupted-selection", "{}"])
   test(`a damaged selection recovers the current Core baseline and preserves the original record (${broken})`, async (t) => {
     const f = await fixture(t);
@@ -889,6 +1045,26 @@ test("a corrupt old update receipt does not hide a usable verified graph", async
   assert.equal(result.graphId, "baseline");
   assert.equal(result.trial, false);
   assert.equal(await readFile(receipt, "utf8"), damaged);
+  await f.preserved();
+});
+
+test("an internal bootstrap fallback identifies a recovered launch", async (t) => {
+  const f = await fixture(t);
+  const record = join(f.profile, "gea/bootstrap");
+  await mkdir(record, { recursive: true });
+  const damaged = "{interrupted-bootstrap";
+  await writeFile(join(record, "receipt.json"), damaged);
+  const result = await prepareCompanyBoot({
+    home: f.home,
+    root: "unused",
+    support: "unused",
+    seed: "unused",
+    manifest: { core: { head: core }, packages: [] },
+  });
+  assert.equal(result.graphId, "baseline");
+  assert.equal(result.trial, false);
+  assert.equal(result.recovered, true);
+  assert.equal(await readFile(join(record, "receipt.json"), "utf8"), damaged);
   await f.preserved();
 });
 

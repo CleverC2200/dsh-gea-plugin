@@ -57,11 +57,13 @@ export async function startCompanyDesktop({
       return boot;
     });
   let boot;
+  let recovered = false;
   try {
     boot = bootstrap(false);
   } catch (error) {
     try {
       boot = bootstrap(true);
+      recovered = true;
     } catch {
       await app.whenReady();
       const result = await dialog.showMessageBox({
@@ -86,6 +88,12 @@ export async function startCompanyDesktop({
   const finish = () => {
     finished = true;
     clearInterval(timer);
+  };
+  const reclaim = () => {
+    if (recovered || boot.recovered || root !== join(resources, "app.asar")) return;
+    void installation.collectGarbage({ repairRoot: root }).catch((error) => {
+      console.error("GEA_STORAGE_MAINTENANCE_DEFERRED", error.code ?? error.message);
+    });
   };
   const fail = async (reason) => {
     if (finished) return;
@@ -118,9 +126,10 @@ export async function startCompanyDesktop({
       polling = true;
       try {
         const state = await installation.store.status();
-        if (state.active === boot.graphId && state.verified === boot.graphId && !state.booting)
+        if (state.active === boot.graphId && state.verified === boot.graphId && !state.booting) {
           finish();
-        else if (Date.now() >= deadline) await fail("GEA_TRIAL_STARTUP_TIMEOUT");
+          reclaim();
+        } else if (Date.now() >= deadline) await fail("GEA_TRIAL_STARTUP_TIMEOUT");
       } catch {
         await fail("GEA_TRIAL_STATE_UNREADABLE");
       } finally {
@@ -144,8 +153,14 @@ export async function startCompanyDesktop({
   }
   app.on("before-quit", finish);
   process.env.GEA_COMPANY_CLIENT = "1";
+  if (recovered || boot.recovered) process.env.GEA_COMPANY_RECOVERY = "1";
+  else delete process.env.GEA_COMPANY_RECOVERY;
   try {
     loadOfficial();
+    if (!boot.trial)
+      void app.whenReady().then(() => {
+        if (!finished) reclaim();
+      });
   } catch (error) {
     if (!boot.trial) throw error;
     await fail("GEA_TRIAL_MAIN_FAILED");

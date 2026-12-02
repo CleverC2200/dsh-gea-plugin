@@ -65,6 +65,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "official-main.cjs",
                 "company-desktop.mjs",
                 "company-installation.mjs",
+                "company-repair.mjs",
                 "company-pnpm.mjs",
                 "windows-job.mjs",
                 "company-bootstrap.mjs",

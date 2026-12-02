@@ -138,6 +138,25 @@ test("bootstrap failure starts a verified graph through the recovery entry witho
   assert.equal((await f.installation.store.status()).active, "baseline");
 });
 
+test("a verified fallback returned on the first bootstrap skips desktop maintenance", async (t) => {
+  const f = await trial(t);
+  await f.installation.store.confirmBoot("candidate");
+  const maintenance = t.mock.method(
+    CompanyInstallation.prototype,
+    "collectGarbage",
+    async () => {},
+  );
+  for (const recovered of [true, false]) {
+    await startCompanyDesktop({
+      ...f.options,
+      root: join(f.options.resources, "app.asar"),
+      runBootstrap: () => ({ ...f.options.runBootstrap(), trial: false, recovered }),
+    });
+    await f.app.whenReady();
+    assert.equal(maintenance.mock.callCount(), recovered ? 0 : 1);
+  }
+});
+
 test("official pre-ready registration runs before the first asynchronous turn", async (t) => {
   const f = await trial(t);
   let yielded = false;

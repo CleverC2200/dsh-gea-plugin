@@ -103,8 +103,8 @@ export async function preparationWorkerStopped(root, owner, mtimeMs) {
   );
 }
 
-export async function recoverPluginStoreLock(root) {
-  const path = join(root, "prepare.lock");
+export async function recoverPluginStoreLock(root, lockName = "prepare") {
+  const path = join(root, lockName + ".lock");
   const record = await readRecord(path);
   if (!record) return "idle";
   if (!lockOwner(record.owner) || !(await preparationStopped(root, record))) return "busy";
@@ -145,10 +145,14 @@ export async function recoverPluginStoreLock(root) {
   }
 }
 
-export async function withPluginStoreLock(root, operation, { purpose = "write" } = {}) {
+export async function withPluginStoreLock(
+  root,
+  operation,
+  { purpose = "write", lockName = "prepare" } = {},
+) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const owner = { pid: process.pid, token: randomUUID(), purpose };
-  const path = join(root, "prepare.lock"),
+  const path = join(root, lockName + ".lock"),
     claim = join(root, "claim-" + owner.token);
   await writeFile(claim, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
   try {
@@ -158,7 +162,7 @@ export async function withPluginStoreLock(root, operation, { purpose = "write" }
         break;
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
-        const recovery = await recoverPluginStoreLock(root);
+        const recovery = await recoverPluginStoreLock(root, lockName);
         if (recovery !== "busy") continue;
         const holder = await readRecord(path);
         if (!holder) continue;
