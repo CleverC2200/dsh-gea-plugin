@@ -9,6 +9,7 @@ import {
 import { MemorySessionLedger } from "./host/memory-session-ledger.ts";
 import { createGeaMemoryService } from "./host/memory-service.ts";
 import { validateServiceAccounts } from "./shared/service-accounts.js";
+import { AiObservation, observeConversationEvents } from "./host/ai-observation.ts";
 import {
   GeaModelAdapter,
   geaKeptReasoningEffort,
@@ -505,13 +506,23 @@ export async function apply(
     );
   if (config.analysisMode === "model" && config.analysisSource === "gea")
     ctx.effect(() => {
+      const observation = new AiObservation((count) =>
+        ctx.logger.warn("GEA_AI_OBSERVATION_DROPPED %d", count),
+      );
+      const stopObservation = observeConversationEvents(ctx, observation);
+      observation.setScope(business.aiObservationScope());
       const registration = ctx.llm.registerAdapter(
         ["gea-analysis"],
-        new GeaModelAdapter(business, htmlPlugins.modelAccessForSession, (ref, signal) => {
-          const attachments = ctx.get("attachments");
-          if (!attachments) throw Error("GEA_IMAGE_STORAGE_UNAVAILABLE");
-          return attachments.readImage(ref, signal);
-        }),
+        new GeaModelAdapter(
+          business,
+          htmlPlugins.modelAccessForSession,
+          (ref, signal) => {
+            const attachments = ctx.get("attachments");
+            if (!attachments) throw Error("GEA_IMAGE_STORAGE_UNAVAILABLE");
+            return attachments.readImage(ref, signal);
+          },
+          observation,
+        ),
       );
       let identity = business.identitySignal();
       let authenticated = business.status().authenticated;
@@ -550,9 +561,11 @@ export async function apply(
         if (identity === nextIdentity && authenticated === nextAuthenticated) return;
         identity = nextIdentity;
         authenticated = nextAuthenticated;
+        observation.setScope(business.aiObservationScope());
         updateRegistration();
       });
       return () => {
+        stopObservation();
         unwatch();
         lifetime.abort();
         registration();
