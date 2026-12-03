@@ -3403,6 +3403,8 @@ export class Business {
               ? await createGeaSqlDatabase(() => delegation.delegationToken, {
                   ...transport,
                   signal: readSignal,
+                  onConnectionRetry:
+                    consumerCode === "full-chain-inventory" ? () => http.retry() : undefined,
                 }).queryConfigured!({
                   sql: query.sql,
                   parameters: query.parameters,

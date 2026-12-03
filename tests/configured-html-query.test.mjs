@@ -409,7 +409,11 @@ test("base warehouse templates fit the FC registry and preserve stock recovery a
   const business = {
     pluginSql: async (request, _signal, configured, _write, recover) => {
       calls.push({ request, configured, recover });
-      return { rows: [{ day: "2026-11-17" }], returnedColumns: ["day"], rejectedColumns: [] };
+      return {
+        rows: [{ day: "2026-11-17" }],
+        returnedColumns: ["day"],
+        rejectedColumns: [],
+      };
     },
   };
   const result = await readConfiguredHtmlQuery(
@@ -458,5 +462,53 @@ test("FC registry has a bounded nine MB budget while other agents retain five MB
     );
     assert.equal(result.success, false);
     assert.match(result.message, /SQL_CONFIG_TOO_LARGE/);
+  }
+});
+
+test("only an explicitly retryable pre-execution pool wait gets one same-session read", async () => {
+  for (const [stage, reasonCode, retryable, expectedReads] of [
+    ["DATASOURCE", "DATABASE_UNAVAILABLE", true, 2],
+    ["DATASOURCE", "DATABASE_QUERY_REJECTED", false, 1],
+    ["QUERY", "DATABASE_UNAVAILABLE", true, 1],
+    ["AUTHORIZATION_REWRITE", "ROW_SCOPE_DENIED", false, 1],
+  ]) {
+    const requests = [];
+    let retries = 0;
+    const denied = reasonCode === "ROW_SCOPE_DENIED";
+    const db = createGeaSqlDatabase(() => "fixture-token", {
+      endpoint: "https://fixture.invalid/sql",
+      signal: signal(),
+      onConnectionRetry() {
+        retries++;
+      },
+      fetch: async (_url, init) => {
+        requests.push([new Headers(init.headers).get("X-Delegation-Token"), init.body]);
+        return Response.json({
+          success: false,
+          errorCode: denied
+            ? "AI_GATEWAY_DATA_PERMISSION_DENIED"
+            : "AI_GATEWAY_SQL_EXECUTION_FAILED",
+          result: {
+            failure: {
+              stage: denied ? "AUTHORIZE" : "EXECUTE",
+              reasonCode,
+              retryable,
+            },
+          },
+          details: { stage, errorType: "GetConnectionTimeoutException" },
+        });
+      },
+    });
+    await assert.rejects(
+      db.queryConfigured({
+        sql: "SELECT 1 AS qty",
+        parameters: {},
+        includeTotal: false,
+      }),
+      (e) => e.code === (stage === "DATASOURCE" ? "GEA_SQL_CONNECTION_BUSY" : reasonCode),
+    );
+    assert.equal(requests.length, expectedReads);
+    assert.equal(retries, expectedReads - 1);
+    if (expectedReads === 2) assert.deepEqual(requests[0], requests[1]);
   }
 });
