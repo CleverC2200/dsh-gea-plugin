@@ -27,14 +27,15 @@ if (process.env.GEA_WINDOWS_RESTART_UPDATE)
       const { DesktopRestartUpdate } = await import(
         pathToFileURL(process.env.GEA_WINDOWS_RESTART_UPDATE)
       );
+      let controller;
+      t.after(() => controller?.dispose());
       const f = await controllerFixture(t, { sourceFailure: "network" });
       const runtimeDirectory = join(f.dir, "gea/plugin-updates");
       if (journal === "corrupt") {
         await mkdir(runtimeDirectory, { recursive: true });
         await writeFile(join(runtimeDirectory, "latest.json"), "{");
       }
-      const controller = createPluginUpdateController({ ...f.options, runtimeDirectory });
-      t.after(() => controller.dispose());
+      controller = createPluginUpdateController({ ...f.options, runtimeDirectory });
       await controller.initialize();
       let route;
       const unmount = mountDesktopUpdateOperations(
