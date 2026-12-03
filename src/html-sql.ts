@@ -1,11 +1,19 @@
 import { GeaResponseError } from "./shared/gea-error.js";
 
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 type Scalar = string | number | boolean | null;
 type Row = Record<string, unknown>;
-type ColumnMetadata = { returnedColumns?: unknown[]; rejectedColumns?: unknown[] };
-type SqlRows = ColumnMetadata & { rows: Row[]; total?: number | null; hasMore?: boolean };
+type ColumnMetadata = {
+  returnedColumns?: unknown[];
+  rejectedColumns?: unknown[];
+};
+type SqlRows = ColumnMetadata & {
+  rows: Row[];
+  total?: number | null;
+  hasMore?: boolean;
+};
 export type ConfiguredSqlRequest = {
   sql: string;
   parameters: Record<string, unknown>;
@@ -18,7 +26,11 @@ type QueryOptions = {
   configured?: ConfiguredSqlRequest;
 };
 
-export type SqlReadLimit = { maxRows: number; maxPages: number; beforeRequest(): void };
+export type SqlReadLimit = {
+  maxRows: number;
+  maxPages: number;
+  beforeRequest(): void;
+};
 export type RowPacking = {
   keys: string[];
   order: string[];
@@ -259,7 +271,13 @@ function failureFrom(payload: unknown): Row | undefined {
 
 export function createGeaSqlDatabase(
   delegationToken: () => string,
-  transport: { endpoint: string; signal: AbortSignal; fetch?: typeof fetch; limit?: SqlReadLimit },
+  transport: {
+    endpoint: string;
+    signal: AbortSignal;
+    fetch?: typeof fetch;
+    limit?: SqlReadLimit;
+    onConnectionRetry?: () => void;
+  },
 ): BusinessDatabase {
   async function execute(
     sql: string,
@@ -329,6 +347,23 @@ export function createGeaSqlDatabase(
         ) {
           const safeDiagnostic = new GeaResponseError(response.status, body, [token]);
           const reasonCode = failureFrom(body)?.reasonCode;
+          const details = record(body) && record(body.details) ? body.details : undefined;
+          const poolWait =
+            response.ok &&
+            record(body) &&
+            body.errorCode === "AI_GATEWAY_SQL_EXECUTION_FAILED" &&
+            failureFrom(body)?.stage === "EXECUTE" &&
+            details?.stage === "DATASOURCE" &&
+            details?.errorType === "GetConnectionTimeoutException" &&
+            (reasonCode === "DATABASE_QUERY_REJECTED" || reasonCode === "DATABASE_UNAVAILABLE");
+          if (poolWait) {
+            throw new GeaSqlError(
+              "GEA_SQL_CONNECTION_BUSY",
+              "数据连接暂时繁忙，请稍后刷新（GEA_SQL_CONNECTION_BUSY）",
+              503,
+              reasonCode === "DATABASE_UNAVAILABLE" && failureFrom(body)?.retryable === true,
+            );
+          }
           const upstreamCode = record(body)
             ? [
                 reasonCode === "AUTHENTICATION_FAILED" ? undefined : reasonCode,
@@ -458,8 +493,22 @@ export function createGeaSqlDatabase(
       };
     };
     if (options.configured) {
-      const result = await fetchPage(1, false);
-      return result;
+      try {
+        return await fetchPage(1, false);
+      } catch (error) {
+        if (
+          !(error instanceof GeaSqlError) ||
+          error.code !== "GEA_SQL_CONNECTION_BUSY" ||
+          !error.retryable ||
+          !transport.onConnectionRetry
+        )
+          throw error;
+        await delay(400 + Math.floor(Math.random() * 250), undefined, {
+          signal: transport.signal,
+        });
+        transport.onConnectionRetry();
+        return fetchPage(1, false);
+      }
     }
     if (options.pageNo !== undefined)
       return fetchPage(options.pageNo, options.includeTotal !== false);
@@ -535,7 +584,11 @@ export function createGeaSqlDatabase(
   return {
     query,
     queryConfigured: (request) =>
-      execute(request.sql, [], { pageSize: 200, pageNo: 1, configured: request }),
+      execute(request.sql, [], {
+        pageSize: 200,
+        pageNo: 1,
+        configured: request,
+      }),
     queryWithOptions: query,
     queryPackedRows,
     queryPage: (sql, values, pageNo, pageSize, options) =>
