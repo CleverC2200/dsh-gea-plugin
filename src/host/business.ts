@@ -1,4 +1,5 @@
 import { warningStorage } from "./warning-storage.ts";
+import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
 import { readAnnouncements } from "./announcements.ts";
 import { retryingFetch } from "./http-attempt.ts";
@@ -798,6 +799,29 @@ export class Business {
 
   identitySignal(): AbortSignal {
     return this.epoch.signal;
+  }
+
+  aiObservationScope(): ObservationScope | undefined {
+    const auth = this.auth;
+    if (!auth || this.salesReadonly) return;
+    const base = this.base;
+    const signal = this.epoch.signal;
+    return {
+      signal,
+      redact: (text) => redactObservationText(text, auth.token),
+      request: (path, caller, body) =>
+        this.transport.fetch(base + path, {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            Accept: "application/json",
+            "X-Access-Token": auth.token,
+            "X-Tenant-Id": auth.tenantId,
+            ...(body !== undefined && { "Content-Type": "application/json" }),
+          },
+          body,
+          signal: AbortSignal.any([signal, caller, AbortSignal.timeout(3000)]),
+        }),
+    };
   }
 
   async assertManagedPluginIdentity(

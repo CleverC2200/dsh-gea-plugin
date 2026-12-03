@@ -3,8 +3,10 @@ import { GeaRequestCapture } from "./helpers/feedback-capture.mjs";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
+import { setImmediate } from "node:timers/promises";
 import { Context } from "@deepseek-ai/cordis";
 import { LlmRuntime } from "@deepseek-ai/dsh-llm";
+import { AiObservation } from "../src/host/ai-observation.ts";
 
 const compiled = await build({
   entryPoints: ["src/host/gea-model.ts"],
@@ -123,6 +125,108 @@ test("the default catalog, model metadata and inference use workbench while scop
   ]);
   assert.deepEqual(authorized, ["workbench", "sales_forecast", "branch-inventory"]);
   assert.deepEqual(transported, authorized);
+});
+
+test("the actual GEA adapter sends the execution association and streams while the receipt is stalled", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const ctx = new Context();
+  const runtime = new LlmRuntime(ctx);
+  const identity = new AbortController();
+  const observation = new AiObservation(() => {});
+  t.after(() => {
+    observation.dispose();
+    ctx.fiber.dispose();
+  });
+  let stalledReceipt;
+  observation.setScope({
+    signal: identity.signal,
+    redact: (value) => value,
+    request: async (path, signal) => {
+      if (path.endsWith("/capture-policy")) {
+        return Response.json({
+          success: true,
+          result: {
+            enabled: true,
+            contentEnabled: false,
+            executionReceiptsEnabled: true,
+            maxTextBytes: 0,
+          },
+        });
+      }
+      stalledReceipt = signal;
+      return new Promise((_, reject) => signal.addEventListener("abort", reject, { once: true }));
+    },
+  });
+  await setImmediate();
+  const dispatch = new AbortController();
+  const submission = {
+    id: "message-1",
+    source: { kind: "user" },
+    content: [{ type: "text", text: "question" }],
+  };
+  observation.sessionEvent("session-1", {
+    type: "agent/inbox/spliced",
+    time: Date.now(),
+    data: { inserted: [submission] },
+  });
+  observation.sessionEvent("session-1", { type: "turn/start", data: { turn: 1 } });
+  observation.claim("session-1", 1, submission.id);
+  observation.bindRequest("session-1", 1, dispatch.signal);
+  const sent = [];
+  const business = {
+    capture: new GeaRequestCapture(
+      "",
+      () => undefined,
+      () => "https://fixture.invalid",
+    ),
+    config: { modelRequestTimeoutMs: 1000 },
+    identitySignal: () => identity.signal,
+    assertExecutionAllowed() {},
+    modelRoute: async (_signal, agentCode) => ({
+      agentCode,
+      models: ["fixture"],
+      names: { fixture: "Fixture" },
+      baseUrl: "https://fixture.invalid",
+      secret: "fixture-only",
+    }),
+    fetchExternal: async (_url, init) => {
+      sent.push({
+        agentCode: new Headers(init.headers).get("X-GEA-Agent-Code"),
+        body: JSON.parse(init.body),
+      });
+      return new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    },
+  };
+  runtime.registerAdapter(
+    ["gea-analysis"],
+    new GeaModelAdapter(business, undefined, undefined, observation),
+  );
+  for (const purpose of [undefined, undefined, "session-title"]) {
+    const chunks = [];
+    for await (const chunk of runtime.stream({
+      purpose,
+      provider: "gea-analysis",
+      model: "fixture",
+      messages: [],
+      sessionId: "session-1",
+      signal: dispatch.signal,
+    }))
+      chunks.push(chunk);
+    assert.equal(chunks.at(-1).reason.kind, "stop");
+    await setImmediate();
+  }
+  assert.equal(stalledReceipt?.aborted, false);
+  assert.deepEqual(
+    sent.map(({ agentCode }) => agentCode),
+    ["workbench", "workbench", "workbench"],
+  );
+  assert.equal(sent[0].body.gea_context.conversation_id, "session-1");
+  assert.equal(sent[0].body.gea_context.turn_id, "1");
+  assert.deepEqual(sent[0].body.gea_context, sent[1].body.gea_context);
+  assert.equal("gea_context" in sent[2].body, false);
 });
 
 test("GEA sends image-only and mixed history as ordered image_url blocks on every attempt", async (t) => {

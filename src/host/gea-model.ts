@@ -28,6 +28,7 @@ import {
 import { transportSignal } from "../shared/transport-signal.ts";
 import { geaTextStream, UnofferedToolCall } from "../shared/gea-stream.ts";
 import { WORKBENCH_AGENT_CODE } from "./shared-agent.ts";
+import type { AiObservation } from "./ai-observation.ts";
 
 const GEA_REASONING_EFFORTS: readonly LlmReasoningEffortInfo[] = [
   {
@@ -169,6 +170,7 @@ export class GeaModelAdapter extends LlmAdapter {
       signal?: AbortSignal,
     ) => Promise<{ consumerCode: string; signal: AbortSignal } | undefined> = async () => undefined,
     private readonly readImage?: ReadImage,
+    private readonly observation?: Pick<AiObservation, "modelRequest">,
   ) {
     super();
   }
@@ -298,6 +300,7 @@ export class GeaModelAdapter extends LlmAdapter {
     const htmlAccess = this.htmlAccess;
     const readImage = this.readImage;
     const requestOwners = this.requestOwners;
+    const observation = this.observation;
     const request = async function* (): AsyncGenerator<StreamChunk> {
       const access = await htmlAccess(options.sessionId, signal);
       if (access) {
@@ -348,6 +351,15 @@ export class GeaModelAdapter extends LlmAdapter {
         requestBody.messages,
       );
       modelSecret = route.secret;
+      const context =
+        options.purpose === undefined && options.sessionId && options.signal
+          ? observation?.modelRequest(
+              options.sessionId,
+              options.signal,
+              route.agentCode,
+              route.secret,
+            )
+          : undefined;
       const response = await business.capture.observe(
         () =>
           business.fetchExternal(route.baseUrl + "/chat/completions", {
@@ -359,7 +371,7 @@ export class GeaModelAdapter extends LlmAdapter {
               Authorization: "Bearer " + route.secret,
               "X-GEA-Agent-Code": route.agentCode,
             },
-            body: JSON.stringify(requestBody),
+            body: JSON.stringify(context ? { ...requestBody, gea_context: context } : requestBody),
             redirect: "error",
             signal,
           }),
