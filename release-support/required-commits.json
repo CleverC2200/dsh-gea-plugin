@@ -1,0 +1,14 @@
+{
+  "dsh-agent-workbench": [
+    "90b5425bd6ab62aa5ae9a5f1b7f9e8951a0d7d18",
+    "4155f9ef573babcddbed8d7052c13017a743b428"
+  ],
+  "dsh-agent-manage": [
+    "23866b4ff4c27b574700765e3e7b0a9674debf61"
+  ],
+  "dsh-gea-plugin": [
+    "b41c8592607d71baa80a40ab62d855019e98230a",
+    "40829ca07f962ce47ab2c95947637f526eef9872",
+    "a8363523b9e281e007b0e94e2e3d5037c285c378"
+  ]
+}

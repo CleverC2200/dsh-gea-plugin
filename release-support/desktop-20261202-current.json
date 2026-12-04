@@ -1,0 +1,32 @@
+{
+  "core": {
+    "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",
+    "version": "0.2.0-rc.2"
+  },
+  "packages": [
+    {
+      "name": "@cleverc2200/dsh-agent-workbench",
+      "version": "0.1.202",
+      "sha256": "f9f1761776226e4eaa7c89f142d2579e8cf8e4c9fa1ecdaee2b6cf9c25cd89d3",
+      "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/f9f1761776226e4eaa7c89f142d2579e8cf8e4c9fa1ecdaee2b6cf9c25cd89d3/cleverc2200-dsh-agent-workbench-0.1.202.tgz"
+    },
+    {
+      "name": "dsh-agent-manage",
+      "version": "0.6.3-company.98",
+      "sha256": "221ccaf054e8593ef198cd0199265eb0e576e4648a3a77226c80dc03261d3ade",
+      "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/221ccaf054e8593ef198cd0199265eb0e576e4648a3a77226c80dc03261d3ade/dsh-agent-manage-0.6.3-company.98.tgz"
+    },
+    {
+      "name": "@cleverc2200/gea-dsh-prototype",
+      "version": "0.0.399",
+      "sha256": "b0c54f6b403f7708894eaf28d551d7668dfe27c3d227615bb3125e21b0a2929e",
+      "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/b0c54f6b403f7708894eaf28d551d7668dfe27c3d227615bb3125e21b0a2929e/cleverc2200-gea-dsh-prototype-0.0.399.tgz"
+    },
+    {
+      "name": "@cleverc2200/dsh-personal-memory",
+      "version": "0.1.3",
+      "sha256": "059325a6e40e0388ddf20579bf79cce699078311cb9f3c61e8e1b25b7290af86",
+      "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/059325a6e40e0388ddf20579bf79cce699078311cb9f3c61e8e1b25b7290af86/cleverc2200-dsh-personal-memory-0.1.3.tgz"
+    }
+  ]
+}
