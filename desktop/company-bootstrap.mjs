@@ -38,6 +38,7 @@ import {
   relocateCompanyLock,
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
+import { migrateCompanyHome } from "./company-home-migration.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { gte, valid } from "semver";
 
@@ -1544,6 +1545,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const home = resolveDshHome();
   const manifest = await readCompanySeed(seed);
   await verifyCompanyCore(root, manifest.core);
+  const legacyHomeIndex = process.argv.indexOf("--legacy-home", 5);
+  if (legacyHomeIndex !== -1) {
+    const migration = await migrateCompanyHome({
+      legacyHome: resolveDshHome(process.argv[legacyHomeIndex + 1]),
+      home,
+      YAML: require("yaml"),
+    });
+    console.log("GEA_HOME_MIGRATION", migration);
+  }
   const boot = await prepareCompanyBoot({
     root,
     support,

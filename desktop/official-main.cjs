@@ -14,6 +14,8 @@ app.on("browser-window-created", (_event, window) => {
 });
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  const legacyHome = process.env.DSH_HOME?.trim() || join(app.getPath("home"), ".dsh");
+  process.env.DSH_HOME = join(app.getPath("appData"), "Synear GEA", "DSH");
   process.env.GEA_DESKTOP_VERSION = app.getVersion();
   const { startCompanyDesktop } = require("./company-desktop.mjs");
   void startCompanyDesktop({
@@ -21,6 +23,7 @@ else {
     dialog,
     root: __dirname,
     resources: process.resourcesPath,
+    legacyHome,
     loadOfficial: () => require("./lib/main.js"),
   }).catch((error) => {
     console.error("GEA_COMPANY_STARTUP_FAILED", error.stack);

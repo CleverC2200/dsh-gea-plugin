@@ -37,6 +37,8 @@ function start(ownsLock) {
           async startCompanyDesktop(options) {
             assert.equal(options.root, "/app");
             assert.equal(options.resources, "/resources");
+            assert.equal(options.legacyHome, "/user/AppData/Roaming/.dsh");
+            assert.equal(env.DSH_HOME, "/user/AppData/Roaming/Synear GEA/DSH");
             events.push(["bootstrap", options.app.getPath("appData") + "/dsh-gea-desktop"]);
             env.GEA_COMPANY_CLIENT = "1";
             options.loadOfficial();
@@ -92,6 +94,7 @@ test("the company desktop packages every module used by cleanup and refresh", as
     "company-pnpm.mjs",
     "windows-job.mjs",
     "company-bootstrap.mjs",
+    "company-home-migration.mjs",
     "company-gea-refresh.mjs",
     "company-update.mjs",
     "company-archives.mjs",

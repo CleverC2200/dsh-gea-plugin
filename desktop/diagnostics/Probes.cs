@@ -23,6 +23,7 @@ namespace GeaDiagnostics {
             string configured = Environment.GetEnvironmentVariable("DSH_HOME");
             if (!String.IsNullOrWhiteSpace(configured) && Path.IsPathRooted(configured)) homes.Insert(0, configured);
             string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            homes.Insert(0, Path.Combine(roaming, "Synear GEA", "DSH"));
             var appRoots = new List<string> { Path.Combine(roaming, "GEA Desktop"), Path.Combine(roaming, "Synear GEA"), Path.Combine(roaming, "dsh-gea-desktop"), Path.Combine(roaming, "DeepSeek Harness"), Path.Combine(roaming, "deepseek-harness") };
             foreach (string key in new [] { "DSH_GEA_DESKTOP_DATA", "DSH_DESKTOP_USER_DATA_DIR" }) {
                 string path = Environment.GetEnvironmentVariable(key); if (!String.IsNullOrWhiteSpace(path) && Path.IsPathRooted(path) && !path.StartsWith(@"\\", StringComparison.Ordinal)) appRoots.Insert(0, path);

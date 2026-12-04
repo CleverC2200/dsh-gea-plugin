@@ -69,6 +69,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "company-pnpm.mjs",
                 "windows-job.mjs",
                 "company-bootstrap.mjs",
+                "company-home-migration.mjs",
                 "company-gea-refresh.mjs",
                 "company-update.mjs",
                 "company-archives.mjs",
