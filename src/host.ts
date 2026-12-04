@@ -669,6 +669,12 @@ export async function apply(
     "status",
     "notifications",
     "announcements",
+    "tasks/list",
+    "tasks/pending-count",
+    "tasks/detail",
+    "tasks/assignees",
+    "tasks/action",
+    "tasks/dispatch",
     "workflow/config",
 
     "approval/roles",
@@ -926,6 +932,14 @@ export async function apply(
                     break;
                   case "announcements":
                     value = await business.announcements(payload, request.signal);
+                    break;
+                  case "tasks/list":
+                  case "tasks/pending-count":
+                  case "tasks/detail":
+                  case "tasks/assignees":
+                  case "tasks/action":
+                  case "tasks/dispatch":
+                    value = await business.agedTasks(endpoint, payload, request.signal);
                     break;
                   case "status":
                     if (!business.status().readonlyValidation) {
