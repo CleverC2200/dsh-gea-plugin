@@ -24,7 +24,7 @@ export async function controllerFixture(
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "plugin-update-real-profile-")));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
   const dir = join(root, "profile"),
     anchor = join(root, "anchor");
   const evidence = join(root, "observations");
