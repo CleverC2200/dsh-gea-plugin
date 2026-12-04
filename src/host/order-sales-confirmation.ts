@@ -72,8 +72,16 @@ export async function orderSalesConfirmation(
     if (savingSettings) {
       settings = { ...object(input.settings) };
       if (
-        Object.keys(settings).sort().join(",") !==
-          "reminderEnabled,reminderHours,thresholdEnabled,thresholdPercent" ||
+        Object.keys(settings).some(
+          (key) =>
+            ![
+              "reminderEnabled",
+              "reminderHours",
+              "thresholdEnabled",
+              "thresholdPercent",
+              "updateIntervalMinutes",
+            ].includes(key),
+        ) ||
         typeof settings.thresholdEnabled !== "boolean" ||
         typeof settings.reminderEnabled !== "boolean" ||
         typeof settings.thresholdPercent !== "number" ||
@@ -82,6 +90,10 @@ export async function orderSalesConfirmation(
         settings.thresholdPercent > 100 ||
         Math.abs(settings.thresholdPercent * 100 - Math.round(settings.thresholdPercent * 100)) >
           1e-7 ||
+        (settings.updateIntervalMinutes !== undefined &&
+          (!Number.isInteger(settings.updateIntervalMinutes) ||
+            Number(settings.updateIntervalMinutes) < 0 ||
+            Number(settings.updateIntervalMinutes) > 1440)) ||
         !Number.isInteger(settings.reminderHours) ||
         Number(settings.reminderHours) < 1 ||
         Number(settings.reminderHours) > 168 ||
