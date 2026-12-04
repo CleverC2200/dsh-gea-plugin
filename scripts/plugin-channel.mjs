@@ -3,14 +3,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import {
-  parsePluginChannel,
-  mergePluginChannelRelease,
-} from "../src/shared/plugin-release.mjs";
-import {
-  readReleaseDesktopCore,
-  runPluginReleasePreflight,
-} from "./plugin-release-preflight.mjs";
+import { parsePluginChannel, mergePluginChannelRelease } from "../src/shared/plugin-release.mjs";
+import { readReleaseDesktopCore, runPluginReleasePreflight } from "./plugin-release-preflight.mjs";
 import { verifyPluginPublication } from "./plugin-publication.mjs";
 export { mergePluginChannelRelease };
 export async function createPluginSuiteChannel(input, github) {
@@ -32,8 +26,7 @@ async function preparePluginSuiteChannel(
   github,
 ) {
   const prior = parsePluginChannel(previous);
-  if (channel !== prior.channel)
-    throw Error("PLUGIN_PUBLICATION_CHANNEL_MISMATCH");
+  if (channel !== prior.channel) throw Error("PLUGIN_PUBLICATION_CHANNEL_MISMATCH");
   const checked = await runPluginReleasePreflight(preflightInput, {
     desktopCore,
   });
@@ -47,20 +40,13 @@ async function preparePluginSuiteChannel(
     throw Error("CHANNEL_SUITE_UPDATER_REQUIRED");
   if (!Number.isSafeInteger(revision) || revision <= prior.revision)
     throw Error("CHANNEL_REVISION_REQUIRED");
-  if (
-    !Array.isArray(references) ||
-    references.length !== checked.targets.length
-  )
+  if (!Array.isArray(references) || references.length !== checked.targets.length)
     throw Error("CHANNEL_SUITE_TARGET_MISMATCH");
   for (const { release } of checked.targets) {
     const hash = createHash("sha256")
       .update(JSON.stringify(release, null, 2) + "\n")
       .digest("hex");
-    if (
-      references.filter(
-        (row) => row.name === release.name && row.sha256 === hash,
-      ).length !== 1
-    )
+    if (references.filter((row) => row.name === release.name && row.sha256 === hash).length !== 1)
       throw Error("CHANNEL_SUITE_TARGET_MISMATCH");
   }
   const payload = parsePluginChannel({
@@ -70,18 +56,10 @@ async function preparePluginSuiteChannel(
     revision,
     issuedAt,
     expiresAt,
-    releases: references.filter(
-      (row) => row.name === "@cleverc2200/gea-dsh-prototype",
-    ),
-    companionReleases: references.filter(
-      (row) => row.name !== "@cleverc2200/gea-dsh-prototype",
-    ),
-    ...(prior.optionalReleases
-      ? { optionalReleases: prior.optionalReleases }
-      : {}),
-    ...(prior.managedReleases
-      ? { managedReleases: prior.managedReleases }
-      : {}),
+    releases: references.filter((row) => row.name === "@cleverc2200/gea-dsh-prototype"),
+    companionReleases: references.filter((row) => row.name !== "@cleverc2200/gea-dsh-prototype"),
+    ...(prior.optionalReleases ? { optionalReleases: prior.optionalReleases } : {}),
+    ...(prior.managedReleases ? { managedReleases: prior.managedReleases } : {}),
   });
   const sources = await verifyPluginPublication(
     { channel, pullRequests, sources: checked.sources },
@@ -110,10 +88,7 @@ export function encodePluginChannel({ payload }) {
   };
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({
     options: {
       input: { type: "string" },
@@ -126,14 +101,10 @@ if (
     throw Error("RELEASE_ABSOLUTE_INPUTS_REQUIRED");
   const read = async (path) => JSON.parse(await readFile(path, "utf8"));
   const request = await read(values.input);
-  if (!absolute(request.previousChannel))
-    throw Error("RELEASE_ABSOLUTE_INPUTS_REQUIRED");
-  if (typeof request.channel !== "string")
-    throw Error("PLUGIN_PUBLICATION_TARGET_INVALID");
+  if (!absolute(request.previousChannel)) throw Error("RELEASE_ABSOLUTE_INPUTS_REQUIRED");
+  if (typeof request.channel !== "string") throw Error("PLUGIN_PUBLICATION_TARGET_INVALID");
   const envelope = await read(request.previousChannel);
-  const previous = JSON.parse(
-    Buffer.from(envelope.payloadBase64, "base64").toString("utf8"),
-  );
+  const previous = JSON.parse(Buffer.from(envelope.payloadBase64, "base64").toString("utf8"));
   const result = await preparePluginSuiteChannel({
     ...request,
     previous,

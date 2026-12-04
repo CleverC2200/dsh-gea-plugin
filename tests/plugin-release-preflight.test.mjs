@@ -9,11 +9,9 @@ import { companyPackageNames, testPluginChannel } from "../src/shared/plugin-rel
 const [, M, G] = companyPackageNames;
 import { createReleasePreflightFixture as fixture } from "./fixtures/plugin-release-preflight.mjs";
 
-const repositories = [
-  "dsh-agent-workbench",
-  "dsh-agent-manage",
-  "dsh-gea-plugin",
-].map((name) => "CleverC2200/" + name);
+const repositories = ["dsh-agent-workbench", "dsh-agent-manage", "dsh-gea-plugin"].map(
+  (name) => "CleverC2200/" + name,
+);
 
 function githubFixture(
   sources,
@@ -56,9 +54,7 @@ function githubFixture(
     conclusion,
     check_suite: { id: 12 },
   };
-  responses[
-    `${path}/commits/${head}/check-runs?per_page=100&filter=all&page=1`
-  ] = {
+  responses[`${path}/commits/${head}/check-runs?per_page=100&filter=all&page=1`] = {
     total_count: 1,
     check_runs: [check],
   };
@@ -182,14 +178,9 @@ test("old updaters bootstrap GEA then atomically install mutually dependent comp
   assert.match((await f.run(missingBootstrap)).stderr, /RELEASE_LEGACY_BRIDGE_REQUIRED/);
 });
 test("suite channel replaces all references only after validating the bound archives and the current environment", async (t) => {
-  const {
-    createPluginSuiteChannel,
-    encodePluginChannel,
-    mergePluginChannelRelease,
-  } = await import("../scripts/plugin-channel.mjs");
-  const { parsePluginChannel } = await import(
-    "../src/shared/plugin-release.mjs"
-  );
+  const { createPluginSuiteChannel, encodePluginChannel, mergePluginChannelRelease } =
+    await import("../scripts/plugin-channel.mjs");
+  const { parsePluginChannel } = await import("../src/shared/plugin-release.mjs");
   const f = await fixture(t);
   const result = await f.run();
   assert.equal(result.status, 0, result.stderr);
@@ -211,9 +202,7 @@ test("suite channel replaces all references only after validating the bound arch
     issuedAt: "2026-10-21T00:00:00.000Z",
     expiresAt: "2026-10-22T00:00:00.000Z",
     releases: references,
-    optionalReleases: [
-      { ...references[0], name: "@cleverc2200/dsh-personal-memory" },
-    ],
+    optionalReleases: [{ ...references[0], name: "@cleverc2200/dsh-personal-memory" }],
   };
   const input = {
     previous,
@@ -247,9 +236,7 @@ test("suite channel replaces all references only after validating the bound arch
     payload: channel,
   });
   assert.deepEqual(
-    parsePluginChannel(
-      JSON.parse(Buffer.from(envelope.payloadBase64, "base64")),
-    ),
+    parsePluginChannel(JSON.parse(Buffer.from(envelope.payloadBase64, "base64"))),
     channel,
   );
   assert.throws(
@@ -262,19 +249,14 @@ test("suite channel replaces all references only after validating the bound arch
     /CHANNEL_SUITE_REPLACEMENT_REQUIRED/,
   );
   await assert.rejects(
-    createPluginSuiteChannel(
-      { ...input, references: references.slice(1) },
-      github,
-    ),
+    createPluginSuiteChannel({ ...input, references: references.slice(1) }, github),
     /CHANNEL_SUITE_TARGET_MISMATCH/,
   );
   await assert.rejects(
     createPluginSuiteChannel(
       {
         ...input,
-        references: references.map((row, i) =>
-          i ? row : { ...row, sha256: "f".repeat(64) },
-        ),
+        references: references.map((row, i) => (i ? row : { ...row, sha256: "f".repeat(64) })),
       },
       github,
     ),
@@ -304,10 +286,7 @@ test("suite channel replaces all references only after validating the bound arch
     { workflowEvent: "workflow_dispatch" },
   ])
     await assert.rejects(
-      createPluginSuiteChannel(
-        input,
-        readGitHubFixture(githubFixture(preflight.sources, checks)),
-      ),
+      createPluginSuiteChannel(input, readGitHubFixture(githubFixture(preflight.sources, checks))),
       /PLUGIN_PUBLICATION_CI_REQUIRED/,
     );
   let pullReads = 0;
@@ -357,10 +336,7 @@ require("node:module").syncBuiltinESMExports();
   const previousChannel = join(f.root, "previous.json");
   const request = join(f.root, "publication.json");
   const destination = join(f.root, "prepared");
-  await writeFile(
-    previousChannel,
-    JSON.stringify(encodePluginChannel({ payload: previous })),
-  );
+  await writeFile(previousChannel, JSON.stringify(encodePluginChannel({ payload: previous })));
   await writeFile(request, JSON.stringify({ ...input, previousChannel }));
   const runChannel = () =>
     spawnSync(
@@ -386,42 +362,26 @@ require("node:module").syncBuiltinESMExports();
   assert.match(runChannel().stderr, /PLUGIN_PUBLICATION_CI_REQUIRED/);
   for (const file of ["receipt.json", "plugin-detail-test.json"])
     await assert.rejects(readFile(join(destination, file)), { code: "ENOENT" });
-  await writeFile(
-    responseFile,
-    JSON.stringify(githubFixture(preflight.sources)),
-  );
+  await writeFile(responseFile, JSON.stringify(githubFixture(preflight.sources)));
   const prepared = runChannel();
   assert.equal(prepared.status, 0, prepared.stderr);
-  const receipt = JSON.parse(
-    await readFile(join(destination, "receipt.json"), "utf8"),
-  );
+  const receipt = JSON.parse(await readFile(join(destination, "receipt.json"), "utf8"));
   assert.equal(receipt.filename, "plugin-detail-test.json");
   assert.equal(receipt.published, false);
   assert.deepEqual(receipt.deliveryCore, f.delivery.core);
-  assert.deepEqual(
-    receipt.targetCombination.core,
-    preflight.targetCombination.core,
-  );
+  assert.deepEqual(receipt.targetCombination.core, preflight.targetCombination.core);
   assert.deepEqual(
     receipt.sources.map(({ head }) => head),
     preflight.sources.map(({ head }) => head),
   );
   assert.equal(receipt.sources.find(({ name }) => name === G).checks[0].id, 13);
-  const preparedChannel = await readFile(
-    join(destination, receipt.filename),
-    "utf8",
-  );
-  assert.equal(
-    receipt.channelSha256,
-    createHash("sha256").update(preparedChannel).digest("hex"),
-  );
+  const preparedChannel = await readFile(join(destination, receipt.filename), "utf8");
+  assert.equal(receipt.channelSha256, createHash("sha256").update(preparedChannel).digest("hex"));
   assert.deepEqual(JSON.parse(preparedChannel), envelope);
 
   const ancestors = githubFixture(preflight.sources);
   const source = preflight.sources.find(({ name }) => name === G);
-  ancestors[
-    `repos/${repositories[2]}/compare/${source.head}...${"d".repeat(40)}?per_page=1`
-  ] = {
+  ancestors[`repos/${repositories[2]}/compare/${source.head}...${"d".repeat(40)}?per_page=1`] = {
     status: "ahead",
     merge_base_commit: { sha: source.head },
   };
@@ -431,10 +391,7 @@ require("node:module").syncBuiltinESMExports();
   );
   assert.equal(formalChannel.channel, "stable");
   await writeFile(join(f.input.sources[0].path, "uncommitted.mjs"), "changed");
-  await assert.rejects(
-    createPluginSuiteChannel(input, github),
-    /RELEASE_SOURCE_DIRTY/,
-  );
+  await assert.rejects(createPluginSuiteChannel(input, github), /RELEASE_SOURCE_DIRTY/);
 });
 
 test("public preflight validates only the complete target combination without historical paths", async (t) => {

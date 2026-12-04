@@ -2,18 +2,14 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isManagedPluginChannel } from "../src/shared/plugin-release.mjs";
 import policy from "./serial-merge-policy.json" with { type: "json" };
-import {
-  createGitHubReader,
-  readSerialMergeChecks,
-} from "./serial-merge-controller.mjs";
+import { createGitHubReader, readSerialMergeChecks } from "./serial-merge-controller.mjs";
 
 const repositories = new Map([
   ["@cleverc2200/dsh-agent-workbench", "CleverC2200/dsh-agent-workbench"],
   ["dsh-agent-manage", "CleverC2200/dsh-agent-manage"],
   ["@cleverc2200/gea-dsh-prototype", policy.repository],
 ]);
-const sha = (value) =>
-  typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+const sha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const run = promisify(execFile);
 
 async function readGitHub(path) {
@@ -58,8 +54,7 @@ export async function verifyPluginPublication(
     typeof pullRequests !== "object" ||
     Array.isArray(pullRequests) ||
     Object.entries(pullRequests).some(
-      ([name, pr]) =>
-        !repositories.has(name) || !Number.isSafeInteger(pr) || pr < 1,
+      ([name, pr]) => !repositories.has(name) || !Number.isSafeInteger(pr) || pr < 1,
     ) ||
     (channel === "stable" && Object.keys(pullRequests).length)
   )
@@ -80,19 +75,11 @@ export async function verifyPluginPublication(
       const pr = pullRequests[name];
       if (pr === undefined) {
         const main = (await github(`${path}/git/ref/heads/main`))?.object?.sha;
-        if (!sha(main))
-          throw Error(`PLUGIN_PUBLICATION_MAIN_UNVERIFIED: ${repository}`);
+        if (!sha(main)) throw Error(`PLUGIN_PUBLICATION_MAIN_UNVERIFIED: ${repository}`);
         if (head !== main) {
-          const comparison = await github(
-            `${path}/compare/${head}...${main}?per_page=1`,
-          );
-          if (
-            comparison?.status !== "ahead" ||
-            comparison.merge_base_commit?.sha !== head
-          )
-            throw Error(
-              `PLUGIN_PUBLICATION_NOT_ON_MAIN: ${repository}@${head}`,
-            );
+          const comparison = await github(`${path}/compare/${head}...${main}?per_page=1`);
+          if (comparison?.status !== "ahead" || comparison.merge_base_commit?.sha !== head)
+            throw Error(`PLUGIN_PUBLICATION_NOT_ON_MAIN: ${repository}@${head}`);
         }
         return { name, repository, head, main };
       }
@@ -100,13 +87,8 @@ export async function verifyPluginPublication(
       const request = { repository, pr, base: "main" };
       const pull = await api.readPullRequest(request);
       request.sourceBranch = candidatePull(pull, repository, head);
-      const workflow = await github(
-        `${path}/actions/workflows/source-quality.yml`,
-      );
-      if (
-        workflow?.path !== policy.sourceWorkflowPath ||
-        !Number.isSafeInteger(workflow.id)
-      )
+      const workflow = await github(`${path}/actions/workflows/source-quality.yml`);
+      if (workflow?.path !== policy.sourceWorkflowPath || !Number.isSafeInteger(workflow.id))
         throw Error(`PLUGIN_PUBLICATION_WORKFLOW_UNVERIFIED: ${repository}`);
       const checked = await readSerialMergeChecks(request, api, head, {
         repositoryId: pull.base.repo.id,
@@ -116,18 +98,10 @@ export async function verifyPluginPublication(
         requiredCheckAppId: policy.requiredCheckAppId,
       });
       if (checked.status !== "passed")
-        throw Error(
-          `PLUGIN_PUBLICATION_CI_REQUIRED: ${repository}#${pr} ${checked.status}`,
-        );
-      const latestBranch = candidatePull(
-        await api.readPullRequest(request),
-        repository,
-        head,
-      );
+        throw Error(`PLUGIN_PUBLICATION_CI_REQUIRED: ${repository}#${pr} ${checked.status}`);
+      const latestBranch = candidatePull(await api.readPullRequest(request), repository, head);
       if (latestBranch !== request.sourceBranch)
-        throw Error(
-          `PLUGIN_PUBLICATION_PR_HEAD_MISMATCH: ${repository}@${head}`,
-        );
+        throw Error(`PLUGIN_PUBLICATION_PR_HEAD_MISMATCH: ${repository}@${head}`);
       return {
         name,
         repository,
