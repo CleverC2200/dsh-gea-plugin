@@ -719,6 +719,11 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/plugin-(?:channel|publication)\\.mjs$",
+      "tests": ["tests/plugin-release-preflight.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^scripts/(?:windows-complete-local/(?:(?:build|compile|prepare|shared-cache|cache-report|input|run-bundle|legacy-bootstrap|core-cache|installer-recovery)\\.mjs|(?:input|core-cache|installer-recovery)\\.test\\.mjs|released-input\\.fixture\\.json)|mac-complete-local/(?:build|baseline|full-source|ad-hoc(?:\\.test)?)\\.mjs)$",
       "tests": [
         "scripts/windows-complete-local/core-cache.test.mjs",

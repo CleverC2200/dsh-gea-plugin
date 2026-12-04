@@ -43,6 +43,7 @@
     "test:package": "node --test scripts/package-smoke.test.mjs",
     "presets:sync": "node scripts/sync-default-preset.mjs",
     "release:preflight": "node scripts/release-preflight.mjs",
+    "release:channel": "node scripts/plugin-channel.mjs",
     "desktop:dev": "node scripts/desktop-dev.mjs",
     "test:desktop:dev": "node --test scripts/desktop-dev.test.mjs",
     "test:isolated-validation": "node --test scripts/isolated-validation.test.mjs scripts/session-log.test.mjs",
