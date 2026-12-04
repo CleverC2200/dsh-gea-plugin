@@ -2194,7 +2194,7 @@ export class Business {
       if (typeof payload.id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(payload.id))
         throw Error("AGED_TASK_HTTP_400");
       route += "/" + payload.id;
-      const { id, ...fields } = payload;
+      const { id: _id, ...fields } = payload;
       body = fields;
     }
     url.pathname = url.pathname.replace(/\/$/, "") + "/api/" + route;
