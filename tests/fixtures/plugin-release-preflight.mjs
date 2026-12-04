@@ -55,7 +55,12 @@ export async function createReleasePreflightFixture(t, options = {}) {
     manifests[1].peerDependencies = { [W]: manifests[0].version };
   }
   await mkdir(join(root, "packages"));
-  const delivery = { stage: "ordinary-three-package-delivery", status: "packaged", packages: [] };
+  const delivery = {
+    stage: "ordinary-three-package-delivery",
+    status: "packaged",
+    core: { head: core.head, version: core.version },
+    packages: [],
+  };
   const input = {
     deliveryManifest: join(root, "manifest.json"),
     schemaVersion: 1,
