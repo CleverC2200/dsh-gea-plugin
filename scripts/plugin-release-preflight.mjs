@@ -11,6 +11,7 @@ import {
   planPluginSuiteUpdate,
   planPluginUpdate,
   comparePluginVersions,
+  isManagedPluginChannel,
   parsePluginManifest,
   parseInstalledPluginManifest,
 } from "../src/shared/plugin-release.mjs";
@@ -66,7 +67,10 @@ function validateCore(core) {
   }
 }
 
-export async function runPluginReleasePreflight(inputPath, { desktopCore } = {}) {
+export async function runPluginReleasePreflight(
+  inputPath,
+  { desktopCore, publicationChannel } = {},
+) {
   const inputBytes = await readFile(absolute(inputPath));
   const input = JSON.parse(inputBytes);
   if (
@@ -76,6 +80,22 @@ export async function runPluginReleasePreflight(inputPath, { desktopCore } = {})
     !input.environment
   )
     fail("RELEASE_PREFLIGHT_INPUT_REQUIRED");
+  const { channel, deployed, environment } = input;
+  if (channel !== undefined && !isManagedPluginChannel(channel)) fail("RELEASE_CHANNEL_INVALID");
+  if (publicationChannel !== undefined && channel !== publicationChannel)
+    fail("RELEASE_PREFLIGHT_CHANNEL_MISMATCH");
+  if (!Array.isArray(deployed) || !deployed.length) fail("RELEASE_DEPLOYED_INPUT_REQUIRED");
+  const deployedChannels = new Set();
+  for (const snapshot of deployed) {
+    if (typeof snapshot?.id !== "string" || !snapshot.id) fail("RELEASE_SNAPSHOT_ID_REQUIRED");
+    if (snapshot.channel === undefined) continue;
+    if (!isManagedPluginChannel(snapshot.channel))
+      fail("RELEASE_DEPLOYED_CHANNEL_INVALID", snapshot.id);
+    deployedChannels.add(snapshot.channel);
+  }
+  if (channel === undefined && deployedChannels.size) fail("RELEASE_CHANNEL_REQUIRED");
+  if (channel !== undefined && deployedChannels.size !== 2)
+    fail("RELEASE_DEPLOYED_CHANNELS_REQUIRED");
   if (
     !Array.isArray(input.sources) ||
     input.sources.length !== 3 ||
@@ -165,18 +185,16 @@ export async function runPluginReleasePreflight(inputPath, { desktopCore } = {})
     )
       fail("RELEASE_DELIVERY_SOURCE_MISMATCH", release.name);
     if (delivered.source.kind === "immutable-published-archive") {
-      const deployed =
-        Array.isArray(input.deployed) &&
-        input.deployed.some(
-          (snapshot) =>
-            Array.isArray(snapshot?.installed) &&
-            snapshot.installed.some(
-              (installed) =>
-                installed.name === release.name &&
-                installed.version === release.version &&
-                installed.artifactSha256 === release.artifact.sha256,
-            ),
-        );
+      const published = deployed.some(
+        (snapshot) =>
+          Array.isArray(snapshot.installed) &&
+          snapshot.installed.some(
+            (installed) =>
+              installed.name === release.name &&
+              installed.version === release.version &&
+              installed.artifactSha256 === release.artifact.sha256,
+          ),
+      );
       const tag = spawnSync(
         "git",
         ["-C", source.path, "rev-parse", `v${release.version}^{commit}`],
@@ -184,7 +202,7 @@ export async function runPluginReleasePreflight(inputPath, { desktopCore } = {})
       );
       if (
         release.name === companyPackageNames[2] ||
-        !deployed ||
+        !published ||
         tag.status !== 0 ||
         tag.stdout.trim() !== source.head
       )
@@ -226,15 +244,13 @@ export async function runPluginReleasePreflight(inputPath, { desktopCore } = {})
   }
   if (new Set(targets.map(({ release }) => release.name)).size !== 3)
     fail("RELEASE_TARGET_GRAPH_INCOMPLETE");
-  if (!Array.isArray(input.deployed) || !input.deployed.length)
-    fail("RELEASE_DEPLOYED_INPUT_REQUIRED");
-  for (const snapshot of [...input.deployed, { id: "current-environment", ...input.environment }]) {
-    if (typeof snapshot.id !== "string" || !snapshot.id) fail("RELEASE_SNAPSHOT_ID_REQUIRED");
+  for (const snapshot of [...deployed, { ...environment, id: "current-environment", channel }]) {
     validateGraph(snapshot.installed);
+    const appliesVersionFloor = snapshot.channel === undefined || snapshot.channel === channel;
     for (const { release } of targets) {
       const installed = snapshot.installed.find((manifest) => manifest.name === release.name);
       const comparison = comparePluginVersions(release.version, installed.version);
-      if (comparison < 0)
+      if (appliesVersionFloor && comparison < 0)
         fail(
           "RELEASE_VERSION_BELOW_DEPLOYED_HIGH_WATER",
           `${snapshot.id}:${release.name}@${installed.version}`,
@@ -273,6 +289,7 @@ export async function runPluginReleasePreflight(inputPath, { desktopCore } = {})
 
   return {
     status: "release-preflight-passed",
+    ...(channel !== undefined ? { channel } : {}),
     inputSha256: digest(inputBytes),
     deliveryManifestSha256: digest(deliveryBytes),
     deliveryCore: coreIdentity(deliveryCore),
