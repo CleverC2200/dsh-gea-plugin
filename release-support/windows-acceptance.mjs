@@ -333,17 +333,47 @@ async function target(port, prefix) {
     .catch(() => []);
   return all.find((entry) => entry.type === "page" && entry.url.startsWith(prefix));
 }
-async function openWorkspace({ updater = true, workspace = "production" } = {}) {
+async function launchShortcut(name, args) {
+  return JSON.parse(await powershell(
+    String.raw`param([string]$Executable,[string]$ShortcutPath,[string]$Arguments)
+$shell=New-Object -ComObject WScript.Shell
+$directories=@(
+  [Environment]::GetFolderPath('Desktop'),
+  [Environment]::GetFolderPath('CommonDesktopDirectory'),
+  [Environment]::GetFolderPath('Programs'),
+  [Environment]::GetFolderPath('CommonPrograms')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+$installed=@($directories | Select-Object -Unique | ForEach-Object {
+  Get-ChildItem -LiteralPath $_ -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue
+} | Where-Object { $shell.CreateShortcut($_.FullName).TargetPath -eq $Executable }) | Select-Object -First 1
+if ($installed) { Copy-Item -LiteralPath $installed.FullName -Destination $ShortcutPath }
+$shortcut=$shell.CreateShortcut($ShortcutPath)
+$shortcut.TargetPath=$Executable
+$shortcut.WorkingDirectory=Split-Path -Parent $Executable
+$shortcut.Arguments=$Arguments
+$shortcut.Save()
+$verified=$shell.CreateShortcut($ShortcutPath)
+if ($verified.TargetPath -ne $Executable -or $verified.Arguments -cne $Arguments) { throw 'GEA_SHORTCUT_SAVE_MISMATCH' }
+$client=Start-Process -FilePath $ShortcutPath -PassThru
+if (-not $client.Id) { throw 'GEA_SHORTCUT_NO_PROCESS' }
+ConvertTo-Json -Compress @{pid=$client.Id;arguments=$verified.Arguments;copiedInstalledShortcut=($null -ne $installed)}
+`,
+    [executable, join(root, name + ".lnk"), args.join(" ")],
+  ));
+}
+async function openWorkspace({ updater = true, workspace = "production", shortcut = false } = {}) {
   const port = await freePort();
-  const child = spawn(
-    executable,
-    [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", ...(workspace === "test" ? ["--gea-workspace=test"] : [])],
-    { env: environment, stdio: "ignore" },
-  );
+  const args = [
+    ...(workspace === "test" ? ["--gea-workspace=test"] : []),
+    `--remote-debugging-port=${port}`,
+    "--remote-debugging-address=127.0.0.1",
+  ];
+  const launch = shortcut ? await launchShortcut("Synear GEA Test renderer", args) : undefined;
+  const child = launch ?? spawn(executable, args, { env: environment, stdio: "ignore" });
   await until(
     "workspace or welcome available",
     async () => {
-      if (child.exitCode !== null) throw Error(`WINDOWS_RELEASE_QA_DESKTOP_EXIT_${child.exitCode}`);
+      if (child.exitCode != null) throw Error(`WINDOWS_RELEASE_QA_DESKTOP_EXIT_${child.exitCode}`);
       const welcome = await target(port, "file:");
       if (welcome?.url.includes("welcome"))
         await evaluate(welcome, `document.getElementById('company-login')?.click()`).catch(
@@ -366,7 +396,7 @@ async function openWorkspace({ updater = true, workspace = "production" } = {}) 
   await until("started real desktop host", async () =>
     (await processRows()).some((row) => row.host && row.ParentProcessId === child.pid),
   );
-  return { port, page };
+  return { port, page, launch };
 }
 const serve = new Map();
 const requests = [];
@@ -602,7 +632,42 @@ async function runOnlineUpdate() {
   await loadProof();
   await dataProof();
   const testHome = join(process.env.APPDATA, "Synear GEA Test", "DSH");
-  await openWorkspace({ updater: false, workspace: "test" });
+  const directArgs = ["--gea-workspace=test"];
+  const exact = await launchShortcut("Synear GEA Test", directArgs);
+  result.shortcut = { exactArgs: exact.arguments, copiedInstalledShortcut: exact.copiedInstalledShortcut };
+  const actual = await until("the exact Windows shortcut passed test mode and opened a window", async () => {
+    const found = await powershell(
+      String.raw`param([int]$ClientPid,[string]$Executable)
+$application=Get-Process -Id $ClientPid -ErrorAction SilentlyContinue
+$row=Get-CimInstance Win32_Process -Filter "ProcessId=$ClientPid"
+if ($application -and $application.MainWindowHandle -ne 0 -and $row.ExecutablePath -eq $Executable) {
+  ConvertTo-Json -Compress @{ forwarded=($row.CommandLine -match '(?:^|\s)"?--gea-workspace=test"?(?:\s|$)');title=$application.MainWindowTitle }
+}
+`,
+      [String(exact.pid), executable],
+    );
+    return found && JSON.parse(found);
+  }, 65000);
+  Object.assign(result.shortcut, actual, { formalWindowStaysOpen: (await processRows()).some(
+    row => row.ProcessId === successor.ProcessId,
+  ) });
+  assert.equal(actual.forwarded, true, "WINDOWS_SHORTCUT_TEST_ARGUMENT_NOT_FORWARDED");
+  assert.equal(result.shortcut.formalWindowStaysOpen, true);
+  await powershell("param([int]$ClientPid); Stop-Process -Id $ClientPid", [String(exact.pid)]);
+  await until("unmodified shortcut probe stopped", async () =>
+    !(await processRows()).some(row => row.ProcessId === exact.pid),
+  );
+  const testWindow = await openWorkspace({ updater: false, workspace: "test", shortcut: true });
+  result.shortcut.renderer = await until("the test login receives the actual GEA environment", async () =>
+    evaluate(testWindow.page, `(async () => {
+      const response = await fetch('/api/gea-proof/status', {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'});
+      const result = await response.json();
+      const value = result.value;
+      return result.ok && { environment: value.environment, environments: value.environments, authenticated: value.authenticated };
+    })()`).catch(() => false),
+  );
+  assert.equal(result.shortcut.renderer.environment, "test");
+  assert.deepEqual(result.shortcut.renderer.environments, ["test"]);
   await until("test workspace verifies its loaded plugins", async () => {
     const evidence = await runtimeProfileEvidence(testHome, plan.packages, plan.coreSha);
     const state = evidence.selection;
@@ -746,6 +811,19 @@ try {
     .split("\n")[0]
     .replaceAll(root, "<QA_ROOT>")
     .replaceAll(home, "<QA_HOME>");
+  if (result.successorWindow) {
+    try {
+      const parsed = JSON.parse(await powershell(
+        String.raw`param([string]$Executable)
+ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -eq $Executable} | ForEach-Object {
+  @{ testArgument=($_.CommandLine -match '(?:^|\s)"?--gea-workspace=test"?(?:\s|$)');title=(Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).MainWindowTitle }
+})
+`,
+        [executable],
+      ));
+      result.shortcutFailureWindows = parsed.filter(row => row.title);
+    } catch {}
+  }
   try {
     result.installedVersionAtFailure = readVersion();
   } catch {
