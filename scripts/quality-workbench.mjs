@@ -68,6 +68,20 @@ process.stdout.write(JSON.stringify(orderWorkbenchSourceConfig(JSON.parse(readFi
   );
 }
 
+async function mpsSqlBytes(source, head) {
+  const [base, inventory] = await Promise.all([
+    frozenFileBytes(source, head, "static/mps/sql.config.json"),
+    frozenFileBytes(source, head, "business/inventory-apsplan/sql.config.json"),
+  ]);
+  if (!base || !inventory) return;
+  const mps = JSON.parse(base);
+  const aps = JSON.parse(inventory);
+  if (!aps.queries?.["page.budget-performance"] || !aps.missingValuePolicy) return;
+  mps.queries["page.budget-performance"] = aps.queries["page.budget-performance"];
+  mps.budgetMissingValuePolicy = aps.missingValuePolicy;
+  return Buffer.from(JSON.stringify(mps, null, 2) + "\n");
+}
+
 export async function prepareWorkbenchGeaAuthority({ workbench, gea }) {
   const target = await realpath(gea),
     sibling = resolve(dirname(workbench), "dsh-gea-plugin");
@@ -154,6 +168,10 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
           .digest("hex");
         if (entry.split("\t")[0].endsWith(" " + blob) && bytes.equals(await readFile(output)))
           continue;
+        if (file === "lib/static/mps/sql.config.json") {
+          const expected = await mpsSqlBytes(source, head);
+          if (expected?.equals(await readFile(output))) continue;
+        }
       }
     }
     if (

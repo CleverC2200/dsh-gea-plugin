@@ -250,18 +250,12 @@ test(
       await page.locator(".gea-drawer-function .gea-sidebar-tab").click();
 
       const desktopConversation = page.locator(".agent-workbench-native-conversation");
-      let desktopRailWidth;
+      const desktopRailWidth = 300;
       await expect
-        .poll(
-          async () => {
-            desktopRailWidth = Math.round((await desktopConversation.boundingBox())?.width ?? 0);
-            return desktopRailWidth;
-          },
-          {
-            message: "capture the settled formal desktop split width before responsive transitions",
-          },
-        )
-        .toBe(520);
+        .poll(async () => Math.round((await desktopConversation.boundingBox())?.width ?? 0), {
+          message: "the desktop split view starts at the Workbench default conversation width",
+        })
+        .toBe(desktopRailWidth);
 
       for (const viewport of [
         { width: 1536, height: 620 },

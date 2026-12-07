@@ -354,8 +354,7 @@ const exactNumber = /Id$|Code$|Qty$|Amount$|^(id|qty|price|amt|amtBase|qtyDelta|
 function parseJson(text: string, salesDimensions = false): unknown {
   return JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) => {
     if (salesDimensions && key === "cust_code" && value !== null) {
-      if (typeof value !== "number" || !context?.source) throw new Error("GEA_INVALID_CUSTOMER");
-      return salesPlanCustomer(context.source);
+      return salesPlanCustomer(typeof value === "number" ? context?.source : value);
     }
     if (typeof value === "number" && exactNumber.test(key)) {
       if (!context?.source) throw new Error("EXACT_JSON_RUNTIME_REQUIRED");

@@ -86,12 +86,14 @@ test("period discovery uses visible plans after the period dependency was remove
                   periodId: "17",
                   planTypeCode: "Y",
                   orderType: "M",
+                  cust_code: "9223372036854775807",
                 },
                 {
                   planId: "p-jxs-2026-10-00002",
                   periodId: "20261002",
                   planTypeCode: "DC",
                   orderType: "M",
+                  cust_code: JSON.rawJSON("9007199254740993"),
                 },
               ]
             : [
