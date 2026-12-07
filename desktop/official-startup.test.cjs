@@ -3,9 +3,10 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { runInNewContext } = require("node:vm");
 
-function start(ownsLock, workspace = "production") {
+function start(ownsLock, workspace = "production", warningHome) {
   const events = [];
   const env = { DSH_HOME: "/other-shared-home" };
+  if (warningHome) env.GEA_WARNING_HOME = warningHome;
   const testing = workspace === "test";
   const electron = testing ? "GEA Desktop Test" : "GEA Desktop";
   const company = testing ? "Synear GEA Test" : "Synear GEA";
@@ -55,6 +56,7 @@ function start(ownsLock, workspace = "production") {
             assert.equal(options.workspace, workspace);
             assert.equal(options.legacyHome, testing ? undefined : "/user/AppData/Roaming/.dsh");
             assert.equal(env.DSH_HOME, "/user/AppData/Roaming/" + company + "/DSH");
+            assert.equal(env.GEA_WARNING_HOME, warningHome ?? env.DSH_HOME + "/warning");
             events.push(["bootstrap", options.app.getPath("appData") + "/dsh-gea-desktop"]);
             env.GEA_COMPANY_CLIENT = "1";
             options.loadOfficial();
@@ -83,6 +85,10 @@ test("the shipped company entry delegates preparation and rollback before loadin
 
 test("the test workspace uses its own Electron and company data without migrating from .dsh", () => {
   assert.equal(start(true, "test").at(-1), "official-main");
+});
+
+test("the company workspace preserves an explicitly configured warning service directory", () => {
+  assert.equal(start(true, "test", "/configured-warning-service").at(-1), "official-main");
 });
 
 test("the bundled model picker policy applies only in the company client", () => {
