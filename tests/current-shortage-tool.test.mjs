@@ -63,6 +63,7 @@ const summarySnapshot = {
       stock_date: "2026-10-22",
       target_month: "2026-10-01",
       default_inventory_version: "月初",
+      plan_scope_locked: 0,
     },
   ],
   returnedColumns: [
@@ -71,6 +72,7 @@ const summarySnapshot = {
     "stock_date",
     "target_month",
     "default_inventory_version",
+    "plan_scope_locked",
   ],
   rejectedColumns: [],
 };

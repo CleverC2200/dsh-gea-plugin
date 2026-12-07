@@ -21,6 +21,7 @@ app.on("browser-window-created", (_event, window) => {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   process.env.DSH_HOME = join(appData, testing ? "Synear GEA Test" : "Synear GEA", "DSH");
+  process.env.GEA_WARNING_HOME ||= join(process.env.DSH_HOME, "warning");
   process.env.GEA_DESKTOP_VERSION = app.getVersion();
   const { startCompanyDesktop } = require("./company-desktop.mjs");
   void startCompanyDesktop({

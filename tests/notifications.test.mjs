@@ -153,6 +153,7 @@ test(
         ".agent-workbench-document:has(.gea-inbox) .agent-workbench-native-conversation [data-conversation-session]",
       );
       await expect(conversation).toHaveAttribute("data-conversation-session", /^session-/);
+      await ui.getByRole("tab", { name: "业务提醒", exact: true }).click();
       const sessionId = await conversation.getAttribute("data-conversation-session");
       const association = await nativeAssociation(ui, "gea-inbox");
       assert.equal(association.sessionId, sessionId);

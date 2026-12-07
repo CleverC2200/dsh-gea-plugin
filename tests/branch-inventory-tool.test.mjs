@@ -7,8 +7,7 @@ import { allowedTools, PROFILES } from "../src/host/prompt-policy.ts";
 
 const directory = resolve("../dsh-agent-workbench/business/inventory-fc");
 const config = JSON.parse(await readFile(resolve(directory, "sql.config.json"), "utf8"));
-const snapshotId =
-  config.dailySummary?.bundle?.bootstrapQueryId ?? config.dailySummary?.snapshotQueryId;
+const snapshotId = config.dailySummary.snapshotQueryId;
 const fixture = (execute, readySummary = false) => {
   let tool,
     preset = "gea-html-inventory-fc",
@@ -48,11 +47,8 @@ const fixture = (execute, readySummary = false) => {
       const id = Object.keys(config.queries).find(
         (id) => config.queries[id].request.sql === request.sql,
       );
-      if (id === config.dailySummary?.snapshotQueryId)
-        return { rows: [], returnedColumns: config.queries[id].resultColumns, rejectedColumns: [] };
       calls.push({ id, request, configured });
-      if (readySummary && (id === snapshotId || id === config.dailySummary?.bundle?.queryId))
-        return summaryData(id);
+      if (readySummary && id === snapshotId) return summaryData(id);
       return execute(id, request, signal);
     },
     moduleMcp: async () => {
@@ -144,30 +140,23 @@ function data(id) {
     rejectedColumns: [],
   };
 }
-function summaryData(queryId = snapshotId) {
-  const parts = new Map();
-  for (const member of config.dailySummary.bundle.members) {
-    const row = parts.get(member.part) ?? {
-      bundle_part: member.part,
-      bundle_total: 1,
-      bundle_present: 1,
-      batch_id: "20261023080000000000",
-      business_date: "2026-10-23",
-      stock_date: "2026-10-22",
-      target_month: "2026-10-01",
-    };
-    const values = data(member.queryId).rows[0];
-    for (const [name, column] of Object.entries(member.columns)) row[column] = values[name];
-    parts.set(member.part, row);
-  }
+function summaryData(id) {
   return {
-    rows: [...parts.values()].map((row) => ({ ...row, bundle_scope_total: parts.size })),
-    returnedColumns: config.queries[queryId].resultColumns,
+    rows: [
+      {
+        batch_id: "20261023080000000000",
+        business_date: "2026-10-23",
+        stock_date: "2026-10-22",
+        target_month: "2026-10-01",
+      },
+    ],
+    returnedColumns: config.queries[id].resultColumns,
     rejectedColumns: [],
   };
 }
 test("combined review turnover adds the three configured base warehouses to the branch scope", async () => {
   const f = fixture(async (id) => {
+    if (!id.startsWith("base-warehouse.")) return data(id);
     const q = config.queries[id];
     const rows =
       id === "base-warehouse.summary.snapshot"
@@ -306,20 +295,15 @@ test("branch summary and follow-up suggestions use installed page calculations a
   assert.deepEqual(
     f.calls.filter((c) => c.id !== snapshotId).map((c) => c.id),
     [
+      "snapshot.source.branch-stock-date",
       "snapshot.replenishment.overview",
-      config.dailySummary.bundle.queryId,
+      "snapshot.source.branch-stock-date",
       "snapshot.replenishment-suggestions.detail.atomic",
     ],
   );
-  const bundleCall = f.calls.find((call) => call.id === config.dailySummary.bundle.queryId);
-  assert.ok(bundleCall, "stock-date read uses the selected-warehouse bundle");
-  for (const member of config.dailySummary.bundle.members) {
-    for (const [parameter, name] of Object.entries(member.bindings)) {
-      if (name === "warehouse_code") assert.equal(bundleCall.request.parameters[parameter], "W1");
-      if (name === "warehouse_code_mode")
-        assert.equal(bundleCall.request.parameters[parameter], "equal");
-    }
-  }
+  const stockDates = f.calls.filter((call) => call.id === "snapshot.source.branch-stock-date");
+  assert.equal(stockDates[0].request.parameters.gea_p2, null);
+  assert.equal(stockDates[1].request.parameters.gea_p2, "W1");
   const last = f.calls.at(-1).request.parameters;
   assert.equal(last.gea_p2, "W1");
   assert.equal(last.gea_p2200, "2026-10-22");
@@ -448,8 +432,12 @@ test("operations share WMS movement dates and exact warehouse scope with the pag
   assert.equal(result.cost.summary.fc_act_dl_qty, 2829);
   assert.equal(result.cost.summary.ccfje, 0);
   assert.equal(result.units.inbound, "件");
-  assert.equal(f.calls.length, 2);
-  for (const call of f.calls) {
+  const scopedCalls = f.calls.filter((call) => call.id !== snapshotId);
+  assert.deepEqual(scopedCalls.map((call) => call.id).sort(), [
+    "branch-operations.summary",
+    "warehouse-outbound.summary",
+  ]);
+  for (const call of scopedCalls) {
     const [key] = Object.entries(config.queries[call.id].parameterSpec).find(([, spec]) =>
       ["warehouse_code", "warehouse_id"].includes(spec.name),
     );
