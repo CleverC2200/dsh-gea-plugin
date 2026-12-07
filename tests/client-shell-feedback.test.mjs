@@ -252,12 +252,9 @@ test(
       const desktopConversation = page.locator(".agent-workbench-native-conversation");
       const desktopRailWidth = 300;
       await expect
-        .poll(
-          async () => Math.round((await desktopConversation.boundingBox())?.width ?? 0),
-          {
-            message: "the desktop split view starts at the Workbench default conversation width",
-          },
-        )
+        .poll(async () => Math.round((await desktopConversation.boundingBox())?.width ?? 0), {
+          message: "the desktop split view starts at the Workbench default conversation width",
+        })
         .toBe(desktopRailWidth);
 
       for (const viewport of [
