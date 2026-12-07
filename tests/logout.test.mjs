@@ -136,7 +136,11 @@ test(
     await page.getByRole("button", { name: "账户菜单", exact: true }).focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("menuitem", { name: "设置", exact: true })).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(page.getByRole("menuitem", { name: "退出登录", exact: true })).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "设置", exact: true })).toBeFocused();
+    await page.keyboard.press("End");
     await expect(page.getByRole("menuitem", { name: "退出登录", exact: true })).toBeFocused();
     await expect(page.getByRole("menuitem", { name: "退出登录", exact: true })).toBeVisible();
     await page.route("**/api/gea-proof/logout", (route) =>

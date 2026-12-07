@@ -477,7 +477,7 @@ test("received MPS package registers the live mps Consumer and permits only name
   assert.equal(grant.allowsEffect("view"), true);
   assert.equal(grant.allowsEffect("approve"), false);
   const result = await grant.readSql(
-    { queryId: "products.detail", parameters: { page_size: 25, offset: 0 } },
+    { queryId: "products.detail", parameters: { page_size: 25, offset: 0, month: "2026-10" } },
     new AbortController().signal,
   );
   assert.deepEqual(result.rows, [{ qty: 42 }]);

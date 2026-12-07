@@ -57,7 +57,7 @@ test(
       .click();
     const prototype = htmlFrameElement(page, "plan-category-production").contentFrame();
     await expect(prototype.getByRole("heading", { name: "需求确认", exact: true })).toBeVisible();
-    for (const name of ["计划提报数据", "模型双期预测", "历史同期发货"]) {
+    for (const name of ["销售提报", "模型预测", "历史同期发货"]) {
       await expect(prototype.getByRole("region", { name, exact: true })).toBeVisible();
     }
 
