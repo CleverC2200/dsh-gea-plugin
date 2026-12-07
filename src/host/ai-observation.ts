@@ -2,6 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionEvent } from "@deepseek-ai/dsh-session/types";
+import {
+  readNativeAnswerFeedback,
+  type AiAnswerFeedback,
+  type AnswerFeedbackScope,
+} from "./ai-answer-feedback.ts";
 
 const endpoint = "/ai/ops/self/conversations";
 const limit = 128;
@@ -14,6 +19,7 @@ export type ObservationScope = {
   signal: AbortSignal;
   request(path: string, signal: AbortSignal, body?: string): Promise<Response>;
   redact(text: string): string;
+  feedback?: AnswerFeedbackScope;
 };
 
 type Policy = {
@@ -56,7 +62,8 @@ type Turn = {
   toolCalls: Set<string>;
   sequence: number;
 };
-type Job = { kind: "events" | "execution-receipts"; body: object };
+type AnswerSource = { conversation_id: string; eventId: string; messageId: string };
+type Job = { kind: "events" | "execution-receipts"; body: object; answer?: AnswerSource };
 type Epoch = {
   scope: ObservationScope;
   lifetime: AbortController;
@@ -164,9 +171,11 @@ export class AiObservation {
   private dropped = 0;
 
   private readonly reportDropped: (count: number) => void;
+  private readonly feedback?: AiAnswerFeedback;
 
-  constructor(reportDropped: (count: number) => void) {
+  constructor(reportDropped: (count: number) => void, feedback?: AiAnswerFeedback) {
     this.reportDropped = reportDropped;
+    this.feedback = feedback;
   }
 
   setScope(scope: ObservationScope | undefined): void {
@@ -185,6 +194,7 @@ export class AiObservation {
       draining: false,
     };
     this.epoch = epoch;
+    this.feedback?.setScope(scope.feedback && { ...scope.feedback, signal: epoch.signal });
     this.refreshPolicy(epoch);
   }
 
@@ -198,6 +208,7 @@ export class AiObservation {
     this.epoch = undefined;
     if (!epoch) return;
     epoch.lifetime.abort();
+    this.feedback?.setScope(undefined);
     epoch.pending.clear();
     epoch.turns.clear();
     epoch.jobs.length = 0;
@@ -418,14 +429,22 @@ export class AiObservation {
 
   private event(epoch: Epoch, turn: Turn, event: Event): void {
     const sequence = ++turn.sequence;
-    this.enqueue(epoch, "events", {
-      context: turn.context,
-      agentCode: turn.agentCode,
-      eventId: turn.context.execution_id + "." + sequence,
-      sequence,
-      revision: 0,
-      ...event,
-    });
+    const eventId = turn.context.execution_id + "." + sequence;
+    this.enqueue(
+      epoch,
+      "events",
+      {
+        context: turn.context,
+        agentCode: turn.agentCode,
+        eventId,
+        sequence,
+        revision: 0,
+        ...event,
+      },
+      event.type === "SESSION_OUTPUT" && epoch.scope.feedback && this.feedback
+        ? { conversation_id: turn.context.conversation_id, eventId, messageId: event.messageId }
+        : undefined,
+    );
   }
 
   private receipt(epoch: Epoch, turn: Turn, status?: Terminal): void {
@@ -438,13 +457,17 @@ export class AiObservation {
     });
   }
 
-  private enqueue(epoch: Epoch, kind: Job["kind"], body: object): void {
+  private enqueue(epoch: Epoch, kind: Job["kind"], body: object, answer?: AnswerSource): void {
     if (epoch.signal.aborted) return;
     if (epoch.jobs.length >= limit) {
       this.drop();
       return;
     }
-    epoch.jobs.push({ kind, body });
+    if (answer) {
+      const { messageId, ...locator } = answer;
+      this.feedback?.track(locator, messageId);
+    }
+    epoch.jobs.push({ kind, body, answer });
     if (epoch.draining) return;
     epoch.draining = true;
     setImmediate(() => void this.drain(epoch));
@@ -475,7 +498,13 @@ export class AiObservation {
         const result = envelope(await response.json().catch(() => undefined));
         if (job.kind === "execution-receipts") return result.recorded === true;
         if (response.status !== 202 || result.durability !== "VOLATILE") return false;
-        if (result.accepted === true) return true;
+        if (result.accepted === true) {
+          if (job.answer && !epoch.signal.aborted) {
+            const { messageId, ...locator } = job.answer;
+            this.feedback?.receipt(locator, messageId, result.answerReceipt);
+          }
+          return true;
+        }
         if (result.accepted !== false) return false;
         continue;
       }
@@ -494,12 +523,43 @@ export class AiObservation {
       if (!this.disposed) this.reportDropped(count);
     });
   }
+
+  nativeFeedback(sessionId: string, event: SessionEvent): void {
+    if (!this.feedback || !event.type.startsWith("feedback/message-")) return;
+    const feedback = readNativeAnswerFeedback(event);
+    if (feedback?.sessionId === sessionId)
+      this.feedback.rate(wireId(sessionId), wireId(feedback.messageId), feedback.rating, {
+        sessionId,
+        messageId: feedback.messageId,
+      });
+  }
+
+  retryFeedback(sessionId: string, messageId: string): boolean {
+    return (
+      this.feedback?.retry(sessionId, messageId, wireId(sessionId), wireId(messageId)) ?? false
+    );
+  }
+}
+
+declare module "@deepseek-ai/cordis" {
+  interface Events {
+    "feedback/committed"(inspection: {
+      meta: { id: string };
+      events: readonly SessionEvent[];
+    }): void;
+  }
 }
 
 export function observeConversationEvents(ctx: Context, observation: AiObservation): () => void {
   const off = [
     ctx.on("session/event", (session, event) => {
-      if (session.header.origin !== "subagent") observation.sessionEvent(session.id, event);
+      if (session.header.origin === "subagent") return;
+      if (event.type.startsWith("feedback/message-")) observation.nativeFeedback(session.id, event);
+      else observation.sessionEvent(session.id, event);
+    }),
+    ctx.on("feedback/committed", ({ meta, events }) => {
+      const event = events.at(-1);
+      if (event) observation.nativeFeedback(meta.id, event);
     }),
     ctx.on("session/disposed", (session) => observation.closeSession(session.id)),
     ctx.on("agent/inbox/claimed", ({ agent, message, turn }) => {

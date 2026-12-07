@@ -1,6 +1,6 @@
 {
   "name": "@cleverc2200/gea-dsh-prototype",
-  "version": "0.0.428",
+  "version": "0.0.429",
   "private": true,
   "geaPluginUpdateStrategy": "managed-suite",
   "packageManager": "pnpm@11.27.0",
@@ -130,6 +130,7 @@
     "@deepseek-ai/dsh-client-locale": "link:../../official-latest-standard/packages/client/locale",
     "@deepseek-ai/dsh-client-modules": "link:../../official-latest-standard/packages/client/modules",
     "@deepseek-ai/dsh-client-store": "link:../../official-latest-standard/packages/client/store",
+    "@deepseek-ai/dsh-client-ui-chat": "link:../../official-latest-standard/packages/client/ui-chat",
     "@deepseek-ai/dsh-client-ui-layout": "link:../../official-latest-standard/packages/client/ui-layout",
     "@deepseek-ai/dsh-client-ui-plugin-manager": "link:../../official-latest-standard/packages/client/ui-plugin-manager",
     "@deepseek-ai/dsh-client-ui-primitives": "link:../../official-latest-standard/packages/client/ui-primitives",

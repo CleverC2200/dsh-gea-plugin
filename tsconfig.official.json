@@ -1292,6 +1292,9 @@
       "@deepseek-ai/dsh-client-ui-session/client": [
         "../../official-latest-standard/packages/client/ui-session/lib/types/client/index.d.ts"
       ],
+      "@deepseek-ai/dsh-client-ui-chat/client": [
+        "../../official-latest-standard/packages/client/ui-chat/lib/types/client/index.d.ts"
+      ],
       "@deepseek-ai/dsh-client-ui-schedule": [
         "../../official-latest-standard/packages/client/ui-schedule/lib/types/index.d.ts"
       ],
