@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -79,8 +71,7 @@ async function fixture(t, { company = true } = {}) {
     home,
     legacyHome,
     save,
-    migrate: (source = legacyHome) =>
-      migrateCompanyHome({ legacyHome: source, home, YAML }),
+    migrate: (source = legacyHome) => migrateCompanyHome({ legacyHome: source, home, YAML }),
   };
 }
 
@@ -92,21 +83,14 @@ test("copies saved data once and leaves the old home and executable graph alone"
   ]);
   for (const [path, text] of Object.entries(contents)) {
     assert.equal(await readFile(join(legacyHome, path), "utf8"), text);
-    if (
-      /session\.lock|web-login|pnpm-lock|node_modules|profiles[/\\]full|\.credentials/.test(
-        path,
-      )
-    )
+    if (/session\.lock|web-login|pnpm-lock|node_modules|profiles[/\\]full|\.credentials/.test(path))
       await assert.rejects(readFile(join(home, path)), { code: "ENOENT" });
     else assert.equal(await readFile(join(home, path), "utf8"), text);
   }
   await writeFile(join(home, "settings.yaml"), "locale: en\n");
   assert.equal(await migrate(), "existing");
   assert.equal(await migrate(home), "existing");
-  assert.equal(
-    await readFile(join(home, "settings.yaml"), "utf8"),
-    "locale: en\n",
-  );
+  assert.equal(await readFile(join(home, "settings.yaml"), "utf8"), "locale: en\n");
 });
 
 test("a home with only official DSH data starts fresh", async (t) => {
@@ -117,14 +101,8 @@ test("a home with only official DSH data starts fresh", async (t) => {
 
 test("a configuration pointing back to the old home leaves the new home absent", async (t) => {
   const { home, legacyHome, migrate, save } = await fixture(t);
-  await save(
-    "settings.yaml",
-    YAML.stringify({ storage: join(legacyHome, "storage") }),
-  );
-  await assert.rejects(
-    migrate(),
-    /GEA_HOME_MIGRATION_CONFIG_REFERENCES_LEGACY_HOME/,
-  );
+  await save("settings.yaml", YAML.stringify({ storage: join(legacyHome, "storage") }));
+  await assert.rejects(migrate(), /GEA_HOME_MIGRATION_CONFIG_REFERENCES_LEGACY_HOME/);
   await assert.rejects(realpath(home), { code: "ENOENT" });
   await save("settings.yaml", "locale: en\n");
   assert.equal(await migrate(), "migrated");

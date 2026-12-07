@@ -36,13 +36,9 @@ const stat = (file) =>
   });
 const inside = (root, path) => {
   const part = relative(root, path);
-  return (
-    part === "" ||
-    (!isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep))
-  );
+  return part === "" || (!isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep));
 };
-const readJson = async (file) =>
-  JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
+const readJson = async (file) => JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
 
 async function physical(root, path) {
   const canonical = await realpath(path);
@@ -54,11 +50,7 @@ async function companyInstallation(legacyHome) {
   const directory = join(legacyHome, profile);
   const marker = join(directory, "gea/installation.json");
   const receipt = join(directory, "gea/bootstrap/receipt.json");
-  const proof = (await stat(marker))
-    ? marker
-    : (await stat(receipt))
-      ? receipt
-      : null;
+  const proof = (await stat(marker)) ? marker : (await stat(receipt)) ? receipt : null;
   if (!proof) return false;
   await physical(legacyHome, proof);
   const record = await readJson(proof);
@@ -73,9 +65,7 @@ async function companyInstallation(legacyHome) {
   const manifest = join(directory, "package.json");
   await physical(legacyHome, manifest);
   const { dependencies } = await readJson(manifest);
-  return companyPackageNames.every((name) =>
-    Object.hasOwn(dependencies ?? {}, name),
-  );
+  return companyPackageNames.every((name) => Object.hasOwn(dependencies ?? {}, name));
 }
 
 async function inventory(legacyHome) {
@@ -88,8 +78,7 @@ async function inventory(legacyHome) {
     if (info.isDirectory()) {
       entries.push({ path, directory: true });
       for (const child of (await readdir(source)).sort()) {
-        if (child !== "session.lock" && !child.endsWith(".tmp"))
-          await scan(join(path, child));
+        if (child !== "session.lock" && !child.endsWith(".tmp")) await scan(join(path, child));
       }
     } else {
       if (!info.isFile()) throw Error("GEA_HOME_MIGRATION_PATH_UNSAFE");
@@ -114,10 +103,7 @@ function relocatedPatch(text, YAML, legacyHome) {
     throw Error("GEA_HOME_MIGRATION_CONFIG_INVALID");
   for (const row of document.contents.items) {
     if (!YAML.isMap(row)) throw Error("GEA_HOME_MIGRATION_CONFIG_INVALID");
-    if (
-      row.get("id") !== "gea-proof" &&
-      row.get("name") !== "@cleverc2200/gea-dsh-prototype"
-    )
+    if (row.get("id") !== "gea-proof" && row.get("name") !== "@cleverc2200/gea-dsh-prototype")
       continue;
     row.get("config", true)?.delete("pluginUpdates");
     row.get("config", true)?.delete("testPluginDistribution");
@@ -134,12 +120,10 @@ function assertPortableConfig(text, legacyHome) {
 }
 
 export async function migrateCompanyHome({ legacyHome, home, YAML }) {
-  if (![legacyHome, home].every(isAbsolute))
-    throw Error("GEA_HOME_MIGRATION_PATH_UNSAFE");
+  if (![legacyHome, home].every(isAbsolute)) throw Error("GEA_HOME_MIGRATION_PATH_UNSAFE");
   const destination = await stat(home);
   if (destination) {
-    if (!destination.isDirectory())
-      throw Error("GEA_HOME_MIGRATION_PATH_UNSAFE");
+    if (!destination.isDirectory()) throw Error("GEA_HOME_MIGRATION_PATH_UNSAFE");
     await physical(resolve(home), home);
     return "existing";
   }
@@ -158,25 +142,16 @@ export async function migrateCompanyHome({ legacyHome, home, YAML }) {
       const source = join(legacyHome, entry.path);
       const target = join(stage, entry.path);
       await physical(legacyHome, source);
-      if (entry.directory)
-        await mkdir(target, { recursive: true, mode: 0o700 });
+      if (entry.directory) await mkdir(target, { recursive: true, mode: 0o700 });
       else {
         await mkdir(dirname(target), { recursive: true, mode: 0o700 });
         if (entry.path === patch) {
-          const text = relocatedPatch(
-            await readFile(source, "utf8"),
-            YAML,
-            legacyHome,
-          );
+          const text = relocatedPatch(await readFile(source, "utf8"), YAML, legacyHome);
           await writeFile(target, text, { flag: "wx", mode: 0o600 });
         } else {
           if (entry.path === "settings.yaml")
             assertPortableConfig(await readFile(source, "utf8"), legacyHome);
-          await copyFile(
-            source,
-            target,
-            constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
-          );
+          await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
         }
       }
     }

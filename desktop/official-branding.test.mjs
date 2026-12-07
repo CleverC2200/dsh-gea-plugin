@@ -26,6 +26,7 @@ test("GEA branding changes bundle identity and both icon locations while retaini
   assert.equal(result.productName, "Synear GEA");
   assert.equal(result.win?.executableName ?? result.productName, "GEA Desktop");
   assert.equal(result.extraMetadata.productName, "Synear GEA");
+  assert.equal(result.extraMetadata.name, "synear-gea-desktop");
   assert.equal(result.appId, "com.cleverc2200.gea.desktop");
   assert.match(result.mac.icon, /desktop\/build\/icon.png$/);
   assert.equal(result.extraResources[1].from, result.mac.icon);
@@ -43,17 +44,20 @@ test("company packaging brands native copy without changing the Core build or ru
   t.after(() => rm(desktop, { recursive: true, force: true }));
   await mkdir(join(desktop, "lib"));
   const source =
-    'globalThis.copy = { about: "About DeepSeek Harness", quit: "退出 DeepSeek Harness", id: "@deepseek-ai/dsh-desktop", scheme: "dsh" };';
+    'globalThis.copy = { about: "About DeepSeek Harness", quit: "退出 DeepSeek Harness", id: "@deepseek-ai/dsh-desktop", scheme: "dsh", link: "dsh://open" }; app.setAsDefaultProtocolClient("dsh");';
   await writeFile(join(desktop, "lib/main.js"), source);
   const brandedMain = await prepareOfficialGeaMain(desktop, desktop);
   assert.equal(basename(brandedMain), "main.js");
   assert.equal(dirname(brandedMain), join(desktop, "company-main"));
-  const runtime = {};
+  let protocol;
+  const runtime = { app: { setAsDefaultProtocolClient: (value) => (protocol = value) } };
   runInNewContext(await readFile(brandedMain, "utf8"), runtime);
   assert.equal(runtime.copy.about, "About Synear GEA");
   assert.equal(runtime.copy.quit, "退出 Synear GEA");
   assert.equal(runtime.copy.id, "@deepseek-ai/dsh-desktop");
   assert.equal(runtime.copy.scheme, "dsh");
+  assert.equal(runtime.copy.link, "synear-gea://open");
+  assert.equal(protocol, "synear-gea");
   assert.equal(await readFile(join(desktop, "lib/main.js"), "utf8"), source);
   const config = officialGeaBranding(
     {
@@ -73,7 +77,7 @@ test("company packaging brands native copy without changing the Core build or ru
       filter: ["main.js"],
     },
   );
-  assert.deepEqual(config.protocols, [{ name: "Synear GEA", schemes: ["dsh"] }]);
+  assert.deepEqual(config.protocols, [{ name: "Synear GEA", schemes: ["synear-gea"] }]);
   await writeFile(join(desktop, "lib/main.js"), "unknown Core build");
   await assert.rejects(prepareOfficialGeaMain(desktop, desktop), /BRANDING_DRIFT/);
 });
@@ -93,6 +97,7 @@ test("company launcher retains Electron settings and brands page titles without 
     quit: () => {},
   };
   runInNewContext(readFileSync(new URL("./official-main.cjs", import.meta.url), "utf8"), {
+    process: { argv: ["/app/GEA"] },
     require: (name) => {
       if (name === "electron") return { app };
       if (name === "node:path") return { join };
