@@ -303,6 +303,75 @@ test("a failed sync can retry its latest rating and clears the bubble status on 
   assert.equal(feedback.retry(...params), false);
 });
 
+test("a slow login capture policy can recover the first answer and its early rating", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "gea-cold-answer-feedback-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const feedback = new AiAnswerFeedback(directory, () => {});
+  const { observation, scope, question, answer, end } = harness(t, feedback);
+  let allowPolicy;
+  let submittedAnswer;
+  const writes = [];
+  const answerId = "1".repeat(64);
+  const { requests } = scope(
+    (operation, payload) => {
+      if (operation === "capture-policy") return new Promise((resolve) => (allowPolicy = resolve));
+      if (operation === "events" && payload.type === "SESSION_OUTPUT") {
+        submittedAnswer = payload;
+        return reply(
+          { accepted: true, durability: "VOLATILE", answerReceipt: "cold-receipt" },
+          202,
+        );
+      }
+    },
+    policy,
+    {
+      owner: "test-owner",
+      request: async (path, method, signal, body) => {
+        signal.throwIfAborted();
+        const value = body === undefined ? undefined : JSON.parse(body);
+        if (path.endsWith("/resolve")) {
+          assert.equal(value.eventId, submittedAnswer?.eventId);
+          return reply({ state: "RESOLVED", answerEventId: answerId });
+        }
+        assert.ok(path.includes(answerId));
+        writes.push(method === "DELETE" ? null : value.kind);
+        return reply({ id: "rating-receipt" });
+      },
+    },
+  );
+  await setImmediate();
+  const first = question("first-reply");
+  assert.equal(first.modelContext(), undefined);
+  answer("first-reply", 1, "首条答复");
+  end("first-reply", 1);
+  const rating = (value) => ({
+    type: "feedback/message-put",
+    data: { sessionId: "first-reply", item: { messageId: "first-reply-answer-1", rating: value } },
+  });
+  observation.nativeFeedback("first-reply", rating("positive"));
+  assert.equal(requests.length, 1);
+  assert.deepEqual(writes, []);
+
+  allowPolicy(reply(policy));
+  await eventually(() => writes.length === 1);
+  assert.equal(submittedAnswer.text, "首条答复");
+  assert.equal(submittedAnswer.context.turn_id, "1");
+  await eventually(
+    async () => (await feedback.status(-1, AbortSignal.timeout(3000))).entries.length === 0,
+  );
+  observation.nativeFeedback("first-reply", rating("negative"));
+  await eventually(() => writes.length === 2);
+  await eventually(
+    async () => (await feedback.status(-1, AbortSignal.timeout(3000))).entries.length === 0,
+  );
+  observation.nativeFeedback("first-reply", {
+    type: "feedback/message-delete",
+    data: { sessionId: "first-reply", messageId: "first-reply-answer-1" },
+  });
+  await eventually(() => writes.length === 3);
+  assert.deepEqual(writes, ["HELPFUL", "UNHELPFUL", null]);
+});
+
 test("unavailable policy and stalled uploads do not delay model dispatch", async (t) => {
   const { scope, question, answer, end } = harness(t);
   let resolvePolicy;
@@ -329,8 +398,43 @@ test("unavailable policy and stalled uploads do not delay model dispatch", async
   await setImmediate();
   assert.ok(releaseUpload);
   releaseUpload(reply({ recorded: true }));
-  await eventually(() => requests.some((item) => item.payload?.terminalState === "SUCCEEDED"));
-  assert.ok(requests.every(({ payload }) => payload?.context.conversation_id !== "before-policy"));
+  await eventually(() =>
+    requests.some(
+      ({ payload }) =>
+        payload?.context.conversation_id === "after-policy" &&
+        payload.terminalState === "SUCCEEDED",
+    ),
+  );
+});
+
+test("turns waiting for their first policy are discarded on denial or identity change", async (t) => {
+  const { scope, question, answer, end } = harness(t);
+  const finishPolicy = [];
+  const coldScope = () =>
+    scope((operation) => {
+      if (operation === "capture-policy")
+        return new Promise((resolve) => finishPolicy.push(resolve));
+    });
+  const denied = coldScope();
+  await setImmediate();
+  assert.equal(question("denied").modelContext(), undefined);
+  answer("denied", 1, "未授权的答复");
+  end("denied", 1);
+  finishPolicy.shift()(reply({ ...policy, enabled: false }));
+  await setImmediate();
+  assert.equal(denied.requests.length, 1);
+
+  const old = coldScope();
+  await setImmediate();
+  assert.equal(question("old-pending").modelContext(), undefined);
+  answer("old-pending", 1, "上个账号的答复");
+  end("old-pending", 1);
+  const next = scope();
+  finishPolicy.shift()(reply(policy));
+  await setImmediate();
+  assert.equal(old.requests[0].signal.aborted, true);
+  assert.equal(old.requests.length, 1);
+  assert.equal(next.requests.length, 1);
 });
 
 test("identity changes abort old requests and prevent late output or steering from crossing scopes", async (t) => {

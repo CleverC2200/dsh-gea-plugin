@@ -58,6 +58,7 @@ type Turn = {
   agentCode?: string;
   modelSecret?: string;
   requestSignal?: AbortSignal;
+  gatewayUnlinked?: boolean;
   finalMessage?: string;
   toolCalls: Set<string>;
   sequence: number;
@@ -69,6 +70,7 @@ type Epoch = {
   lifetime: AbortController;
   signal: AbortSignal;
   policy?: Policy;
+  initialPolicy?: { events: (() => void)[]; answers: Set<string> };
   refreshAt: number;
   pending: Map<string, Submission>;
   turns: Map<string, Turn>;
@@ -84,6 +86,19 @@ function wireId(value: string): string {
 
 function key(sessionId: string, messageId: string): string {
   return sessionId + "\0" + messageId;
+}
+
+type AssistantEvent = Extract<SessionEvent, { type: "assistant/message" }>;
+
+function isPublicAnswer(event: AssistantEvent): boolean {
+  const { message } = event.data;
+  return (
+    event.surfaceOp === "append" &&
+    message.source.provider === "gea-analysis" &&
+    message.content.some(
+      (block) => (block.type === "text" && block.text.trim()) || block.type === "image",
+    )
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -187,6 +202,7 @@ export class AiObservation {
       scope,
       lifetime,
       signal: AbortSignal.any([scope.signal, lifetime.signal]),
+      initialPolicy: { events: [], answers: new Set() },
       refreshAt: 0,
       pending: new Map(),
       turns: new Map(),
@@ -208,6 +224,7 @@ export class AiObservation {
     this.epoch = undefined;
     if (!epoch) return;
     epoch.lifetime.abort();
+    epoch.initialPolicy = undefined;
     this.feedback?.setScope(undefined);
     epoch.pending.clear();
     epoch.turns.clear();
@@ -231,6 +248,9 @@ export class AiObservation {
       } catch {
         epoch.policy = undefined;
       }
+      const initial = epoch.initialPolicy;
+      epoch.initialPolicy = undefined;
+      if (epoch.signal.aborted) return;
       epoch.refreshAt = Date.now() + (epoch.policy ? policyLifetimeMs : policyRetryMs);
       if (
         !epoch.policy?.enabled ||
@@ -242,12 +262,50 @@ export class AiObservation {
         epoch.turns.clear();
         epoch.jobs.length = 0;
       }
+      if (epoch.policy?.enabled) {
+        for (const replay of initial?.events ?? []) replay();
+      }
     });
+  }
+
+  private deferUntilInitialPolicy(epoch: Epoch, replay: () => void, answer?: string): void {
+    const initial = epoch.initialPolicy;
+    if (!initial) return;
+    if (initial.events.length >= limit) {
+      epoch.initialPolicy = undefined;
+      this.drop();
+      return;
+    }
+    initial.events.push(replay);
+    if (answer !== undefined) initial.answers.add(answer);
   }
 
   sessionEvent(sessionId: string, event: SessionEvent): void {
     const epoch = this.epoch;
     if (!epoch || epoch.signal.aborted) return;
+    if (epoch.initialPolicy) {
+      switch (event.type) {
+        case "agent/inbox/spliced":
+          if (!event.data.inserted.some((message) => message.source.kind === "user")) return;
+          break;
+        case "assistant/message":
+          if (!isPublicAnswer(event)) return;
+          break;
+        case "turn/start":
+        case "turn/end":
+        case "step/start":
+        case "tool/call":
+          break;
+        default:
+          return;
+      }
+      this.deferUntilInitialPolicy(
+        epoch,
+        () => this.sessionEvent(sessionId, event),
+        event.type === "assistant/message" ? key(sessionId, event.data.message.id) : undefined,
+      );
+      return;
+    }
     if (event.type === "agent/inbox/spliced" && event.data.inserted.length > 0) {
       this.refreshPolicy(epoch);
       const policy = epoch.policy;
@@ -305,11 +363,7 @@ export class AiObservation {
     }
     if (event.type !== "assistant/message" || event.data.turn !== turn.turn) return;
     const { message, interrupted } = event.data;
-    if (event.surfaceOp !== "append" || message.source.provider !== "gea-analysis") return;
-    const visible = message.content.some(
-      (block) => (block.type === "text" && block.text.trim()) || block.type === "image",
-    );
-    if (!visible) return;
+    if (!isPublicAnswer(event)) return;
     const messageId = wireId(message.id);
     this.event(epoch, turn, {
       type: "SESSION_OUTPUT",
@@ -323,6 +377,10 @@ export class AiObservation {
   claim(sessionId: string, turnNumber: number, messageId: string): void {
     const epoch = this.epoch;
     if (!epoch || epoch.signal.aborted) return;
+    if (epoch.initialPolicy) {
+      this.deferUntilInitialPolicy(epoch, () => this.claim(sessionId, turnNumber, messageId));
+      return;
+    }
     const id = key(sessionId, messageId);
     const submission = epoch.pending.get(id);
     epoch.pending.delete(id);
@@ -335,12 +393,21 @@ export class AiObservation {
   }
 
   discard(sessionId: string, messageId: string): void {
-    this.epoch?.pending.delete(key(sessionId, messageId));
+    const epoch = this.epoch;
+    if (epoch?.initialPolicy && !epoch.signal.aborted) {
+      this.deferUntilInitialPolicy(epoch, () => this.discard(sessionId, messageId));
+      return;
+    }
+    epoch?.pending.delete(key(sessionId, messageId));
   }
 
   closeSession(sessionId: string): void {
     const epoch = this.epoch;
     if (!epoch) return;
+    if (epoch.initialPolicy && !epoch.signal.aborted) {
+      this.deferUntilInitialPolicy(epoch, () => this.closeSession(sessionId));
+      return;
+    }
     epoch.turns.delete(sessionId);
     for (const id of epoch.pending.keys()) {
       if (id.startsWith(sessionId + "\0")) epoch.pending.delete(id);
@@ -348,7 +415,12 @@ export class AiObservation {
   }
 
   bindRequest(sessionId: string, turnNumber: number, signal: AbortSignal): void {
-    const turn = this.epoch?.turns.get(sessionId);
+    const epoch = this.epoch;
+    if (epoch?.initialPolicy && !epoch.signal.aborted) {
+      this.deferUntilInitialPolicy(epoch, () => this.bindRequest(sessionId, turnNumber, signal));
+      return;
+    }
+    const turn = epoch?.turns.get(sessionId);
     if (turn?.turn === turnNumber) turn.requestSignal = signal;
   }
 
@@ -359,14 +431,32 @@ export class AiObservation {
     secret: string,
   ): ObservationContext | undefined {
     const epoch = this.epoch;
-    if (!epoch || epoch.signal.aborted || signal.aborted) return;
-    const turn = epoch.turns.get(sessionId);
     if (
-      !turn?.submittedAt ||
-      turn.requestSignal !== signal ||
+      !epoch ||
+      epoch.signal.aborted ||
+      signal.aborted ||
       !/^[A-Za-z0-9._:@-]{1,128}$/.test(agentCode)
     )
       return;
+    if (epoch.initialPolicy) {
+      this.deferUntilInitialPolicy(epoch, () =>
+        this.recordModelRequest(epoch, sessionId, signal, agentCode, secret, true),
+      );
+      return;
+    }
+    return this.recordModelRequest(epoch, sessionId, signal, agentCode, secret, false);
+  }
+
+  private recordModelRequest(
+    epoch: Epoch,
+    sessionId: string,
+    signal: AbortSignal,
+    agentCode: string,
+    secret: string,
+    gatewayUnlinked: boolean,
+  ): ObservationContext | undefined {
+    const turn = epoch.turns.get(sessionId);
+    if (!turn?.submittedAt || turn.requestSignal !== signal) return;
     if (turn.agentCode && turn.agentCode !== agentCode) {
       this.closeTurn(epoch, sessionId, turn);
       return;
@@ -374,11 +464,12 @@ export class AiObservation {
     turn.modelSecret = secret;
     if (!turn.agentCode) {
       turn.agentCode = agentCode;
+      turn.gatewayUnlinked = gatewayUnlinked;
       this.receipt(epoch, turn);
       for (const submission of turn.submissions) this.userInput(epoch, turn, submission);
       turn.submissions.length = 0;
     }
-    return turn.context;
+    return turn.gatewayUnlinked ? undefined : turn.context;
   }
 
   private closeTurn(epoch: Epoch, sessionId: string, turn: Turn): void {
@@ -527,11 +618,19 @@ export class AiObservation {
   nativeFeedback(sessionId: string, event: SessionEvent): void {
     if (!this.feedback || !event.type.startsWith("feedback/message-")) return;
     const feedback = readNativeAnswerFeedback(event);
-    if (feedback?.sessionId === sessionId)
-      this.feedback.rate(wireId(sessionId), wireId(feedback.messageId), feedback.rating, {
-        sessionId,
-        messageId: feedback.messageId,
-      });
+    if (feedback?.sessionId !== sessionId) return;
+    const epoch = this.epoch;
+    if (
+      epoch?.initialPolicy?.answers.has(key(sessionId, feedback.messageId)) &&
+      !epoch.signal.aborted
+    ) {
+      this.deferUntilInitialPolicy(epoch, () => this.nativeFeedback(sessionId, event));
+      return;
+    }
+    this.feedback.rate(wireId(sessionId), wireId(feedback.messageId), feedback.rating, {
+      sessionId,
+      messageId: feedback.messageId,
+    });
   }
 
   retryFeedback(sessionId: string, messageId: string): boolean {
