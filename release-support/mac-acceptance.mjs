@@ -30,7 +30,8 @@ const snapshot = join(root, "session-snapshot.private.json");
 const journal = join(root,"update-journal");
 const companyHome = join(await realpath(homedir()), "Library/Application Support/Synear GEA/DSH");
 const draftPath = "profiles/desktop/gea/approval-drafts/qa-desktop-draft.txt";
-const draft = join(home, draftPath);
+const baselineHome = oldVersion === "0.2.0-rc.2.20261207.2" ? companyHome : home;
+const draft = join(baselineHome, draftPath);
 const dataTool = fileURLToPath(new URL("../scripts/desktop-update-data.mjs", import.meta.url));
 const seeder = fileURLToPath(new URL("./seed-history.mjs", import.meta.url));
 const result = { status: "failed", mode, fromVersion: oldVersion };
@@ -40,6 +41,7 @@ const command = (file, args, options = {}) => execFileSync(file, args, {
 const env = Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => !/KEY|SECRET|TOKEN|PASSWORD|^NODE_OPTIONS$|^ELECTRON_RUN_AS_NODE$/iu.test(name)));
 env.DSH_DESKTOP_UPDATE_JOURNAL_DIR = journal;
+delete env.GEA_WARNING_HOME;
 if (runner) delete env.DSH_HOME;
 else env.DSH_HOME = home;
 const bundled = args => command(executable, ["--expose-internals", ...args], {
@@ -149,7 +151,7 @@ async function copyDmg(image) {
   command("/usr/bin/codesign", ["--verify","--deep","--strict",app]);
   command("/usr/sbin/spctl", ["--assess","--type","execute",app], { timeout: 120000 });
 }
-async function launch(stagedConfig, { updater = true } = {}) {
+async function launch(stagedConfig, { updater = true, workspace = "production" } = {}) {
   const debugPort = await port();
   const uiPort = await port();
   const logPath = join(root, "app-" + randomUUID() + ".log");
@@ -159,6 +161,7 @@ async function launch(stagedConfig, { updater = true } = {}) {
     "--inspect-brk=127.0.0.1:" + debugPort,
     "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=" + uiPort,
+    ...(workspace === "test" ? ["--gea-workspace=test"] : []),
   ], { env, stdio: ["ignore",log.fd,log.fd] });
   children.add(child);
   await log.close();
@@ -224,8 +227,8 @@ async function end() {
   for (const child of alive()) child.kill("SIGKILL");
   await until("isolated client stopped", () => processRows().length === 0, 15000);
 }
-async function pluginProof(input) {
-  const profile = join(companyHome, "profiles","desktop");
+async function pluginProof(input, homeDirectory = companyHome) {
+  const profile = join(homeDirectory, "profiles","desktop");
   const selection = join(profile, "gea","installations",input.seed.core.head,"plugins","selection.json");
   return until("actual Host and renderer confirmed signed plugin suite", async () => {
     const state = await json(selection);
@@ -298,20 +301,20 @@ try {
     }
     report("open-old-client-and-capture-history");
     const old = await launch(staged,{ updater: mode === "online" });
-    const oldPlugin = join(home,"profiles","desktop","node_modules","@cleverc2200","gea-dsh-prototype","package.json");
+    const oldPlugin = join(baselineHome,"profiles","desktop","node_modules","@cleverc2200","gea-dsh-prototype","package.json");
     const baselinePlugin = await until("old client selected the older company plugin",async () => {
       const identity=await json(oldPlugin);
       return identity.name==="@cleverc2200/gea-dsh-prototype" && identity.version;
     });
-    const expectedBaseline = "0.0.399";
+    const expectedBaseline = oldVersion === "0.2.0-rc.2.20261207.2" ? "0.0.426" : "0.0.399";
     assert.equal(baselinePlugin,expectedBaseline);
     result.baselinePluginVersion=baselinePlugin;
     const seedId = "session-" + randomUUID();
-    bundled([seeder,"--seed-session",appRoot,home,root,seedId]);
-    const before = JSON.parse(bundled([dataTool,"--home",home,"--capture",snapshot]));
+    bundled([seeder,"--seed-session",appRoot,baselineHome,root,seedId]);
+    const before = JSON.parse(bundled([dataTool,"--home",baselineHome,"--capture",snapshot]));
     assert.equal(before.version,oldVersion);
     assert.ok(before.sessions > 0 && before.events >= 3);
-    await mkdir(join(home,"profiles/desktop/gea/approval-drafts"),{recursive:true});
+    await mkdir(join(baselineHome,"profiles/desktop/gea/approval-drafts"),{recursive:true});
     await writeFile(draft,"macOS QA draft\n",{flag:"wx",mode:0o600});
     if (mode === "overwrite") {
       report("overwrite-with-signed-candidate");
@@ -390,6 +393,15 @@ try {
     assert.equal(await readFile(draft,"utf8"),"macOS QA draft\n");
     assert.equal(await readFile(join(companyHome,draftPath),"utf8"),"macOS QA draft\n");
     result.draftPreserved=true;
+    report("verify-both-workspace-warning-directories");
+    const testHome = join(companyHome, "../../Synear GEA Test/DSH");
+    const testWorkspace = await launch(undefined, { updater: false, workspace: "test" });
+    assert.ok(await testWorkspace.page.evaluate("Boolean(document.body?.children.length)"));
+    await pluginProof(input, testHome);
+    assert.ok((await stat(join(companyHome, "warning"))).isDirectory());
+    assert.ok((await stat(join(testHome, "warning"))).isDirectory());
+    assert.notEqual(await realpath(join(companyHome, "warning")), await realpath(join(testHome, "warning")));
+    result.warningDirectoriesVerified = true;
     result.status="passed";
   }
 } catch (error) {

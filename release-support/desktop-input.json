@@ -1,7 +1,6 @@
 {
   "schemaVersion": 1,
-  "desktopVersion": "0.2.0-rc.2.20261207.2",
-  "geaSourceSha": "2c11f81fcd7949abfdc36975e60ff97bf128f089",
+  "desktopVersion": "0.2.0-rc.2.20261207.3",
   "seed": {
     "core": {
       "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",
@@ -108,5 +107,6 @@
       }
     ]
   },
-  "pluginSourceSha": "d7374ccb9d9bf5ef2a40e21c7fbc5d6fa6792aa2"
+  "pluginSourceSha": "d7374ccb9d9bf5ef2a40e21c7fbc5d6fa6792aa2",
+  "geaSourceSha": "255eaa9294db7c6375c56660f95cc900cf94c2f9"
 }

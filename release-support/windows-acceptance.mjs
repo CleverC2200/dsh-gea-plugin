@@ -79,6 +79,7 @@ const ps = join(root, "probe.ps1");
 const session = "session-" + randomUUID();
 const plan = JSON.parse(await readFile(inputPath, "utf8"));
 assert.notEqual(plan.version, plan.baseline.version);
+const baselineHome = plan.baseline.version === "0.2.0-rc.2.20261207.2" ? companyHome : home;
 const result = {
   mode,
   status: "failed",
@@ -95,6 +96,7 @@ const environment = Object.fromEntries(
 );
 Object.assign(environment, { DSH_DESKTOP_UPDATE_JOURNAL_DIR: journal, TEMP: root, TMP: root });
 delete environment.DSH_HOME;
+delete environment.GEA_WARNING_HOME;
 await mkdir(output, { recursive: true });
 await mkdir(home);
 const certificate = fileURLToPath(new URL("../desktop/build/codesign-certum.cer", import.meta.url));
@@ -331,11 +333,11 @@ async function target(port, prefix) {
     .catch(() => []);
   return all.find((entry) => entry.type === "page" && entry.url.startsWith(prefix));
 }
-async function openWorkspace({ updater = true } = {}) {
+async function openWorkspace({ updater = true, workspace = "production" } = {}) {
   const port = await freePort();
   const child = spawn(
     executable,
-    [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1"],
+    [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", ...(workspace === "test" ? ["--gea-workspace=test"] : [])],
     { env: environment, stdio: "ignore" },
   );
   await until(
@@ -458,19 +460,19 @@ async function loadProof() {
   return observed;
 }
 async function seedAndSnapshot() {
-  bundled([me, "--seed-session", appRoot, home, root, session]);
-  const before = JSON.parse(bundled([dataTool, "--home", home, "--capture", snapshot]));
+  bundled([me, "--seed-session", appRoot, baselineHome, root, session]);
+  const before = JSON.parse(bundled([dataTool, "--home", baselineHome, "--capture", snapshot]));
   assert.equal(before.version, plan.baseline.version);
   assert.ok(before.sessions > 0 && before.events >= 3);
-  await mkdir(join(home, "profiles/desktop/gea/approval-drafts"), { recursive: true });
-  await writeFile(join(home, draftPath), "isolated update draft\n", { flag: "wx" });
+  await mkdir(join(baselineHome, "profiles/desktop/gea/approval-drafts"), { recursive: true });
+  await writeFile(join(baselineHome, draftPath), "isolated update draft\n", { flag: "wx" });
 }
 async function dataProof() {
   const path = join(output, mode + "-data.json");
   bundled([dataTool, "--home", companyHome, "--before", snapshot, "--output", path]);
   result.data = await json(path);
   assert.equal(result.data.toVersion, plan.version);
-  assert.equal(await readFile(join(home, draftPath), "utf8"), "isolated update draft\n");
+  assert.equal(await readFile(join(baselineHome, draftPath), "utf8"), "isolated update draft\n");
   assert.equal(await readFile(join(companyHome, draftPath), "utf8"), "isolated update draft\n");
   result.draftPreserved = true;
 }
@@ -599,6 +601,18 @@ async function runOnlineUpdate() {
   await initParser();
   await loadProof();
   await dataProof();
+  const testHome = join(process.env.APPDATA, "Synear GEA Test", "DSH");
+  await openWorkspace({ updater: false, workspace: "test" });
+  await until("test workspace verifies its loaded plugins", async () => {
+    const evidence = await runtimeProfileEvidence(testHome, plan.packages, plan.coreSha);
+    const state = evidence.selection;
+    return state.verified && state.active === state.verified &&
+      evidence.installed.every(({ expected, observed }) => expected === observed);
+  });
+  assert.ok((await stat(join(companyHome, "warning"))).isDirectory());
+  assert.ok((await stat(join(testHome, "warning"))).isDirectory());
+  assert.notEqual(await realpath(join(companyHome, "warning")), await realpath(join(testHome, "warning")));
+  result.warningDirectoriesVerified = true;
 }
 async function reproduceFailedMemoryAddition() {
   const unavailable = "http://127.0.0.1:1";
