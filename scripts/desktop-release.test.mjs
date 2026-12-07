@@ -141,6 +141,65 @@ test("Certum publishing preserves the old updater feed until the bridge can reac
   assert.equal(f.writes.at(-1), legacyFeed);
 });
 
+test("desktop data comparison verifies the new managed bindings and checks remaining user data", () => {
+  const installedCore = { head: source };
+  const home = join(tmpdir(), "Synear GEA", "DSH");
+  const workspace = {
+    environment: "production",
+    runtimeDir: join(home, "profiles/desktop/gea"),
+    geaBaseUrl: "https://gea.synear.cn/gea-boot/",
+    source: { channel: "stable" },
+  };
+  const before = {
+    version: "0.2.0-rc.2.20261104.1",
+    home: join(tmpdir(), ".dsh"),
+    patch: [
+      {
+        id: "gea-proof",
+        config: {
+          pageSize: 17,
+          pluginUpdates: { checkTimeoutMs: 4000 },
+          testPluginDistribution: {},
+        },
+      },
+    ],
+    sessions: [{ header: { id: "old-chat" }, events: [{ type: "user", text: "message" }] }],
+  };
+  const after = structuredClone(before);
+  after.version = version;
+  after.home = home;
+  after.workspace = workspace;
+  const { source: releaseSource, ...bindings } = workspace;
+  after.patch[0].config = {
+    ...bindings,
+    pageSize: 17,
+    pluginUpdates: {
+      source: releaseSource,
+      core: installedCore,
+      installationProtocol: 1,
+      checkTimeoutMs: 4000,
+      pollIntervalMs: 2000,
+    },
+  };
+  assert.equal(
+    compareDesktopUpdateData(before, after, installedCore).configuration
+      .onlyExpectedWorkspaceBindingsAndCoreProofChanged,
+    true,
+  );
+  const wrongPath = structuredClone(after);
+  wrongPath.patch[0].config.runtimeDir = before.home;
+  assert.throws(
+    () => compareDesktopUpdateData(before, wrongPath, installedCore),
+    /WORKSPACE_BINDING_CHANGED/,
+  );
+  const wrongSetting = structuredClone(after);
+  wrongSetting.patch[0].config.pageSize = 20;
+  assert.throws(
+    () => compareDesktopUpdateData(before, wrongSetting, installedCore),
+    /USER_CONFIGURATION_CHANGED/,
+  );
+});
+
 for (const mac of [true, false])
   test(`${mac ? "Mac missing feed" : "Windows stale feed"} publishes the complete updater and verifies anonymous bytes before the feed`, async (t) => {
     const f = await fixture(t, mac),

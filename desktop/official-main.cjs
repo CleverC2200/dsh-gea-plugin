@@ -1,19 +1,26 @@
 const { join } = require("node:path");
 const { mkdirSync } = require("node:fs");
 const { app, dialog } = require("electron");
-const userData = join(app.getPath("appData"), "GEA Desktop");
+const workspace = process.argv.includes("--gea-workspace=test") ? "test" : "production";
+const testing = workspace === "test";
+const appData = app.getPath("appData");
+const userData = join(appData, testing ? "GEA Desktop Test" : "GEA Desktop");
 mkdirSync(userData, { recursive: true });
 app.setPath("userData", userData);
+app.setPath("sessionData", userData);
 app.on("browser-window-created", (_event, window) => {
   window.on("page-title-updated", (event, title) => {
     if (title === "DeepSeek Harness" || title.endsWith(" — DeepSeek Harness")) {
       event.preventDefault();
-      window.setTitle(title.slice(0, -"DeepSeek Harness".length) + "Synear GEA");
+      window.setTitle(
+        title.slice(0, -"DeepSeek Harness".length) + (testing ? "Synear GEA 测试" : "Synear GEA"),
+      );
     }
   });
 });
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  process.env.DSH_HOME = join(appData, testing ? "Synear GEA Test" : "Synear GEA", "DSH");
   process.env.GEA_DESKTOP_VERSION = app.getVersion();
   const { startCompanyDesktop } = require("./company-desktop.mjs");
   void startCompanyDesktop({
@@ -21,6 +28,8 @@ else {
     dialog,
     root: __dirname,
     resources: process.resourcesPath,
+    workspace,
+    legacyHome: testing ? undefined : join(app.getPath("home"), ".dsh"),
     loadOfficial: () => require("./lib/main.js"),
   }).catch((error) => {
     console.error("GEA_COMPANY_STARTUP_FAILED", error.stack);

@@ -38,6 +38,8 @@ import {
   relocateCompanyLock,
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
+import { migrateCompanyHome } from "./company-home-migration.mjs";
+import { companyWorkspaceConfig, previousWorkspaceBindings } from "./company-workspace.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { gte, valid } from "semver";
 
@@ -140,7 +142,14 @@ async function verifyCompanyCore(root, core) {
   return { ...core, root, kind: "desktop" };
 }
 
-export async function refreshCompanyCore({ root, seed, home, apply = true, installationProtocol }) {
+export async function refreshCompanyCore({
+  root,
+  seed,
+  home,
+  apply = true,
+  installationProtocol,
+  workspace,
+}) {
   const profile = join(home, "profiles/desktop");
   const patch = join(profile, "cordis.patch.yml");
   const require = createRequire(join(root, "dsh/package.json"));
@@ -163,16 +172,40 @@ export async function refreshCompanyCore({ root, seed, home, apply = true, insta
         index = rows.length;
         document.add(document.createNode({ id: "gea-proof", config: {} }));
       }
-      const updates = rows[index]?.config?.pluginUpdates;
+      const config = rows[index]?.config;
+      const updates = config?.pluginUpdates;
       const manifest = await json(join(seed, "manifest.json"));
       const core = await verifyCompanyCore(root, manifest.core);
       if (updates?.source === undefined && manifest.source === undefined)
         throw Error("GEA_SEED_UPDATE_SOURCE_MISSING");
       const next = {
-        ...planCompanyCoreRefresh(updates, core, manifest.source),
+        ...planCompanyCoreRefresh(
+          workspace && updates && !updates.core ? { ...updates, core } : updates,
+          core,
+          manifest.source,
+        ),
         ...(installationProtocol === undefined ? {} : { installationProtocol }),
       };
-      if (JSON.stringify(next) === JSON.stringify(updates))
+      let workspaceChanged = false;
+      if (workspace) {
+        const company = await json(join(root, "company.config.json"));
+        const { source, ...settings } = companyWorkspaceConfig(
+          workspace,
+          profile,
+          manifest.source,
+          company.geaEnvironments,
+        );
+        next.source = source;
+        for (const [key, value] of Object.entries(settings)) {
+          if (config?.[key] === value) continue;
+          document.setIn([index, "config", key], value);
+          workspaceChanged = true;
+        }
+        for (const key of previousWorkspaceBindings) {
+          if (document.deleteIn([index, "config", key])) workspaceChanged = true;
+        }
+      }
+      if (!workspaceChanged && JSON.stringify(next) === JSON.stringify(updates))
         return { status: "current-core-proof", changed: false };
       if (!apply) return { status: "ready", changed: false };
       const backup = join(
@@ -190,7 +223,7 @@ export async function refreshCompanyCore({ root, seed, home, apply = true, insta
       else {
         document.setIn([index, "config", "pluginUpdates", "core"], next.core);
         for (const key of ["source", "checkTimeoutMs", "pollIntervalMs"])
-          if (updates[key] === undefined)
+          if (updates[key] === undefined || (workspace && key === "source"))
             document.setIn([index, "config", "pluginUpdates", key], next[key]);
       }
       if (installationProtocol !== undefined)
@@ -1213,6 +1246,7 @@ async function prepareCompanyBootUpdate({
   support,
   seed,
   home,
+  workspace,
   manifest,
   install = installCompanyPackages,
   retry = false,
@@ -1347,7 +1381,7 @@ async function prepareCompanyBootUpdate({
       selected.id === "baseline" &&
       (legacyFallback || existsSync(legacySnapshot)) &&
       !(await json(join(profile, "package.json"))).dependencies?.[memory];
-    if (!recover || migrateLegacy)
+    if (!workspace && (!recover || migrateLegacy))
       await refreshCompanyCore({ root, seed, home, installationProtocol: 1 }).catch((error) => {
         console.error("GEA_BOOT_CORE_PROOF_DEFERRED", error.message);
       });
@@ -1459,6 +1493,7 @@ async function archiveBootCompanyUpdate(archive, original) {
 
 export async function prepareCompanyBoot(options) {
   const finish = async (result) => {
+    if (options.workspace) await refreshCompanyCore({ ...options, installationProtocol: 1 });
     try {
       const desktopVersion = options.desktopVersion ?? process.env.GEA_DESKTOP_VERSION;
       const receipt = await readCompanyUpdate(result.profile);
@@ -1542,14 +1577,28 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     pathToFileURL(require.resolve("@deepseek-ai/dsh-home-paths"))
   );
   const home = resolveDshHome();
+  const workspace = process.argv
+    .slice(5)
+    .find((arg) => arg.startsWith("--workspace="))
+    ?.slice(12);
   const manifest = await readCompanySeed(seed);
   await verifyCompanyCore(root, manifest.core);
+  const legacyHomeIndex = process.argv.indexOf("--legacy-home", 5);
+  if (legacyHomeIndex !== -1) {
+    const migration = await migrateCompanyHome({
+      legacyHome: resolveDshHome(process.argv[legacyHomeIndex + 1]),
+      home,
+      YAML: require("yaml"),
+    });
+    console.log("GEA_HOME_MIGRATION", migration);
+  }
   const boot = await prepareCompanyBoot({
     root,
     support,
     seed,
     home,
     manifest,
+    workspace,
     recover: process.argv.includes("--recover-installation"),
     retry: process.argv.includes("--retry-installation"),
   });

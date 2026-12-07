@@ -3,24 +3,39 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { runInNewContext } = require("node:vm");
 
-function start(ownsLock) {
+function start(ownsLock, workspace = "production") {
   const events = [];
-  const env = {};
+  const env = { DSH_HOME: "/other-shared-home" };
+  const testing = workspace === "test";
+  const electron = testing ? "GEA Desktop Test" : "GEA Desktop";
+  const company = testing ? "Synear GEA Test" : "Synear GEA";
+  const paths = {};
   runInNewContext(readFileSync(__dirname + "/official-main.cjs", "utf8"), {
     __dirname: "/app",
-    process: { execPath: "/app/GEA", resourcesPath: "/resources", env },
+    process: {
+      argv: ["/app/GEA", ...(testing ? ["--gea-workspace=test"] : [])],
+      execPath: "/app/GEA",
+      resourcesPath: "/resources",
+      env,
+    },
     require(name) {
       if (name === "node:path") return require(name);
       if (name === "node:fs") return { mkdirSync() {} };
       if (name === "electron")
         return {
           app: {
-            setPath() {},
+            setPath(key, value) {
+              paths[key] = value;
+            },
             on() {},
             getVersion() {
               return "0.2.0-rc.2.20261104.1";
             },
             requestSingleInstanceLock() {
+              assert.deepEqual(paths, {
+                userData: "/user/AppData/Roaming/" + electron,
+                sessionData: "/user/AppData/Roaming/" + electron,
+              });
               events.push("lock");
               return ownsLock;
             },
@@ -37,6 +52,9 @@ function start(ownsLock) {
           async startCompanyDesktop(options) {
             assert.equal(options.root, "/app");
             assert.equal(options.resources, "/resources");
+            assert.equal(options.workspace, workspace);
+            assert.equal(options.legacyHome, testing ? undefined : "/user/AppData/Roaming/.dsh");
+            assert.equal(env.DSH_HOME, "/user/AppData/Roaming/" + company + "/DSH");
             events.push(["bootstrap", options.app.getPath("appData") + "/dsh-gea-desktop"]);
             env.GEA_COMPANY_CLIENT = "1";
             options.loadOfficial();
@@ -61,6 +79,10 @@ test("the shipped company entry delegates preparation and rollback before loadin
   assert.equal(events[1][0], "bootstrap");
   assert.equal(events[1].at(-1), "/user/AppData/Roaming/dsh-gea-desktop");
   assert.equal(events[2], "official-main");
+});
+
+test("the test workspace uses its own Electron and company data without migrating from .dsh", () => {
+  assert.equal(start(true, "test").at(-1), "official-main");
 });
 
 test("the bundled model picker policy applies only in the company client", () => {
@@ -92,6 +114,9 @@ test("the company desktop packages every module used by cleanup and refresh", as
     "company-pnpm.mjs",
     "windows-job.mjs",
     "company-bootstrap.mjs",
+    "company.config.json",
+    "company-home-migration.mjs",
+    "company-workspace.mjs",
     "company-gea-refresh.mjs",
     "company-update.mjs",
     "company-archives.mjs",

@@ -257,11 +257,10 @@ export function verifyDesktopUpdateRegression(plans, receipt) {
         data.fromVersion === row.fromVersion &&
         data.toVersion === plan.version &&
         data.configuration?.status === "passed" &&
-        [
-          "allUserPatchValuesPreserved",
-          "onlyExpectedCoreProofRefreshed",
-          "coreProofMatchesVerifiedInstalledSeed",
-        ].every((key) => data.configuration[key] === true) &&
+        data.configuration.allUserPatchValuesPreserved === true &&
+        (data.configuration.onlyExpectedCoreProofRefreshed === true ||
+          data.configuration.onlyExpectedWorkspaceBindingsAndCoreProofChanged === true) &&
+        data.configuration.coreProofMatchesVerifiedInstalledSeed === true &&
         data.history?.status === "passed" &&
         Number.isSafeInteger(data.history.historicalSessions) &&
         data.history.historicalSessions > 0 &&

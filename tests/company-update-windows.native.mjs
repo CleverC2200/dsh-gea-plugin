@@ -4,6 +4,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile, mkdtemp, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { chromium } from "@playwright/test";
@@ -70,17 +71,23 @@ if (process.argv[2] === "initialize-worker") {
     "released Windows desktop entry survives killed preparation, killed trial and automatic boot rollback without changing user data",
     { timeout: 330000 },
     async (t) => {
-      const home = await mkdtemp(join(evidence, "company-home-"));
+      const fixture = await mkdtemp(join(await realpath(tmpdir()), "gh-"));
+      const appData = join(fixture, "appData");
+      const osHome = join(fixture, "osHome");
+      const home = join(appData, "Synear GEA", "DSH");
       const profile = join(home, "profiles/desktop");
       const env = {
         ...process.env,
         DSH_HOME: home,
-        APPDATA: join(home, "appData"),
-        LOCALAPPDATA: join(home, "localAppData"),
+        APPDATA: appData,
+        LOCALAPPDATA: join(fixture, "localAppData"),
+        GEA_WINDOWS_FIXTURE_APP_DATA: appData,
+        GEA_WINDOWS_FIXTURE_OS_HOME: osHome,
       };
       delete env.ELECTRON_RUN_AS_NODE;
       await mkdir(env.APPDATA, { recursive: true });
       await mkdir(env.LOCALAPPDATA, { recursive: true });
+      await mkdir(osHome);
       const installation = new CompanyInstallation(profile, windowsCompanyInput.coreHead);
       const initialLock = join(installation.store.root, "prepare.lock");
       const load = createRequire(join(process.env.GEA_WINDOWS_RUNTIME, "dsh/package.json"));
@@ -165,6 +172,7 @@ if (process.argv[2] === "initialize-worker") {
           root,
           join(app, "resources/runtime"),
           join(app, "resources/company-seed"),
+          "--workspace=production",
         ],
         {
           env: { ...env, ELECTRON_RUN_AS_NODE: "1" },

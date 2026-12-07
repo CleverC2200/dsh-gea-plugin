@@ -12,7 +12,13 @@ export async function prepareOfficialGeaMain(desktop, output) {
   const directory = join(output, "company-main");
   await mkdir(directory, { recursive: true });
   const main = join(directory, "main.js");
-  await writeFile(main, source.replaceAll("DeepSeek Harness", "Synear GEA"));
+  await writeFile(
+    main,
+    source
+      .replaceAll("DeepSeek Harness", "Synear GEA")
+      .replaceAll(/(setAsDefaultProtocolClient\(\s*["'])dsh(["']\s*\))/g, "$1synear-gea$2")
+      .replaceAll("dsh://open", "synear-gea://open"),
+  );
   return main;
 }
 
@@ -26,6 +32,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     artifactName: "Synear-GEA-${version}-mac-${arch}-local.${ext}",
     extraMetadata: {
       ...config.extraMetadata,
+      name: "synear-gea-desktop",
       productName: "Synear GEA",
       dshDesktopAppId: "com.cleverc2200.gea.desktop",
       ...(companySeed ? { main: "official-main.cjs" } : {}),
@@ -43,6 +50,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     protocols: config.protocols?.map((protocol) => ({
       ...protocol,
       name: protocol.name === "DeepSeek Harness" ? "Synear GEA" : protocol.name,
+      schemes: protocol.schemes?.map((scheme) => (scheme === "dsh" ? "synear-gea" : scheme)),
     })),
     files: [
       ...config.files.filter((file) => !brandedMain || file !== "lib/main.js"),
@@ -69,6 +77,9 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "company-pnpm.mjs",
                 "windows-job.mjs",
                 "company-bootstrap.mjs",
+                "company.config.json",
+                "company-home-migration.mjs",
+                "company-workspace.mjs",
                 "company-gea-refresh.mjs",
                 "company-update.mjs",
                 "company-archives.mjs",

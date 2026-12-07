@@ -30,6 +30,7 @@
     "desktop/boot-watch.test.cjs",
     "desktop/client-installer.test.mjs",
     "desktop/company-bootstrap.test.mjs",
+    "desktop/company-home-migration.test.mjs",
     "desktop/company-gea-refresh.test.mjs",
     "desktop/company-installation.test.mjs",
     "desktop/company-desktop.test.mjs",
@@ -574,7 +575,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^desktop/(?:company-(?:archives|bootstrap|gea-refresh|installation|desktop|pnpm)|windows-job|plugin-store|plugin-storage|copy-graph|core-file-mode|official-(?:branding|main))\\.(?:mjs|cjs|d\\.mts)$",
+      "pattern": "^desktop/(?:company-(?:archives|bootstrap|home-migration|gea-refresh|installation|desktop|pnpm|workspace)|windows-job|plugin-store|plugin-storage|copy-graph|core-file-mode|official-(?:branding|main))\\.(?:mjs|cjs|d\\.mts)$",
       "tests": ["scripts/desktop-gea-upgrade.test.mjs"],
       "sourceTests": ["scripts/desktop-gea-upgrade.test.mjs"]
     },
@@ -936,6 +937,7 @@
   "testOwners": {
     "desktop/company-update.test.mjs": "scripts/desktop-gea-upgrade.test.mjs",
     "desktop/company-bootstrap.test.mjs": "scripts/desktop-gea-upgrade.test.mjs",
+    "desktop/company-home-migration.test.mjs": "scripts/desktop-gea-upgrade.test.mjs",
     "desktop/company-gea-refresh.test.mjs": "scripts/desktop-gea-upgrade.test.mjs",
     "desktop/legacy-gea-cleanup.test.mjs": "scripts/desktop-gea-upgrade.test.mjs",
     "desktop/official-branding.test.mjs": "scripts/desktop-gea-upgrade.test.mjs",

@@ -26,6 +26,39 @@ import { CompanyInstallation } from "./company-installation.mjs";
 import { prepareCompanyArchives } from "./company-archives.mjs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { resolveEnvironments } from "../src/shared/environments.js";
+import { companyWorkspaceConfig } from "./company-workspace.mjs";
+
+test("each desktop workspace exposes only its business environment and its plugin channel", async () => {
+  const { geaEnvironments } = JSON.parse(
+    await readFile(new URL("./company.config.json", import.meta.url), "utf8"),
+  );
+  const source = {
+    channel: "stable",
+    channelUrl: "https://example.com/releases/channels/plugin-detail-stable.json",
+    allowed: [{ origin: "https://example.com", pathPrefix: "/releases/" }],
+    authenticationRef: "anonymous",
+  };
+  const production = companyWorkspaceConfig(
+    "production",
+    "/prod/profiles/desktop",
+    source,
+    geaEnvironments,
+  );
+  const testing = companyWorkspaceConfig("test", "/test/profiles/desktop", source, geaEnvironments);
+  assert.deepEqual(resolveEnvironments(production).environments, {
+    production: geaEnvironments.production,
+  });
+  assert.deepEqual(resolveEnvironments(testing).environments, { test: geaEnvironments.test });
+  assert.equal(production.runtimeDir, join("/prod/profiles/desktop", "gea"));
+  assert.equal(testing.runtimeDir, join("/test/profiles/desktop", "gea"));
+  assert.deepEqual(production.source, source);
+  assert.deepEqual(testing.source, {
+    ...source,
+    channel: "plugin-detail-test",
+    channelUrl: "https://example.com/releases/channels/plugin-detail-test.json",
+  });
+});
 
 test("a relocated seed lock preserves dependency versions and rewrites peer graph paths", () => {
   const old = "file:C:\\Build (company)\\archives\\company.tgz";
