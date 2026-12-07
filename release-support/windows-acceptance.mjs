@@ -668,6 +668,25 @@ if ($application -and $application.MainWindowHandle -ne 0 -and $row.ExecutablePa
   );
   assert.equal(result.shortcut.renderer.environment, "test");
   assert.deepEqual(result.shortcut.renderer.environments, ["test"]);
+  result.shortcut.loginChoices = await until("the actual login dialog displays the test environment", async () =>
+    evaluate(testWindow.page, `(() => {
+      const dialog = document.querySelector('.gea-environments');
+      if (!dialog) {
+        const menu = document.querySelector('.gea-account-menu');
+        if (!menu) document.querySelector('.gea-account-launcher[aria-expanded="false"]')?.click();
+        else [...menu.querySelectorAll('button[role="menuitem"]')].find((item) =>
+          /^(登录 GEA|Sign in to GEA)$/.test(item.textContent.trim()) && !item.disabled
+        )?.click();
+        return false;
+      }
+      const choices = [...dialog.querySelectorAll('input[name="gea-login-environment"]')];
+      if (!choices.length || !dialog.getClientRects().length) return false;
+      return choices.map((item) => ({ value: item.value, checked: item.checked, label: item.parentElement.textContent.trim() }));
+    })()`),
+  );
+  assert.deepEqual(result.shortcut.loginChoices.map(({ value, checked }) => ({ value, checked })), [
+    { value: "test", checked: true },
+  ]);
   await until("test workspace verifies its loaded plugins", async () => {
     const evidence = await runtimeProfileEvidence(testHome, plan.packages, plan.coreSha);
     const state = evidence.selection;
