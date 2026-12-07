@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { companyPackageNames, testPluginChannel } from "../src/shared/plugin-release.mjs";
 
-const [, M, G] = companyPackageNames;
+const [W, M, G] = companyPackageNames;
 import { createReleasePreflightFixture as fixture } from "./fixtures/plugin-release-preflight.mjs";
 
 const repositories = ["dsh-agent-workbench", "dsh-agent-manage", "dsh-gea-plugin"].map(
@@ -181,7 +181,13 @@ test("suite channel replaces all references only after validating the bound arch
   const { createPluginSuiteChannel, encodePluginChannel, mergePluginChannelRelease } =
     await import("../scripts/plugin-channel.mjs");
   const { parsePluginChannel } = await import("../src/shared/plugin-release.mjs");
-  const f = await fixture(t);
+  const f = await fixture(t, { workbenchVersion: "0.1.218" });
+  const [deployed] = f.input.deployed;
+  f.input.channel = testPluginChannel;
+  f.input.deployed = [
+    { ...structuredClone(deployed), id: "test", channel: testPluginChannel },
+    { ...deployed, id: "stable", channel: "stable" },
+  ];
   const result = await f.run();
   assert.equal(result.status, 0, result.stderr);
   const preflight = JSON.parse(result.stdout);
@@ -262,11 +268,22 @@ test("suite channel replaces all references only after validating the bound arch
     ),
     /CHANNEL_SUITE_TARGET_MISMATCH/,
   );
+  const stablePreflight = join(f.root, "stable-preflight.json");
+  const stableInput = structuredClone(f.input);
+  stableInput.channel = "stable";
+  stableInput.deployed[0].installed.find(({ name }) => name === W).version = "0.1.219";
+  stableInput.deployed[1].installed.find(({ name }) => name === W).version = "0.1.217";
+  await writeFile(stablePreflight, JSON.stringify(stableInput));
   const stable = {
     ...input,
     channel: "stable",
     previous: { ...previous, channel: "stable" },
+    preflightInput: stablePreflight,
   };
+  await assert.rejects(
+    createPluginSuiteChannel({ ...stable, preflightInput: f.file }, github),
+    /RELEASE_PREFLIGHT_CHANNEL_MISMATCH/,
+  );
   await assert.rejects(
     createPluginSuiteChannel(stable, github),
     /PLUGIN_PUBLICATION_TARGET_INVALID/,
@@ -338,7 +355,7 @@ require("node:module").syncBuiltinESMExports();
   const destination = join(f.root, "prepared");
   await writeFile(previousChannel, JSON.stringify(encodePluginChannel({ payload: previous })));
   await writeFile(request, JSON.stringify({ ...input, previousChannel }));
-  const runChannel = () =>
+  const runChannel = (output = destination) =>
     spawnSync(
       process.execPath,
       [
@@ -348,7 +365,7 @@ require("node:module").syncBuiltinESMExports();
         "--input",
         request,
         "--destination",
-        destination,
+        output,
       ],
       {
         encoding: "utf8",
@@ -385,11 +402,29 @@ require("node:module").syncBuiltinESMExports();
     status: "ahead",
     merge_base_commit: { sha: source.head },
   };
-  const formalChannel = await createPluginSuiteChannel(
-    { ...stable, pullRequests: {} },
-    readGitHubFixture(ancestors),
+  const formalOutput = join(f.root, "prepared-stable");
+  await writeFile(
+    previousChannel,
+    JSON.stringify(encodePluginChannel({ payload: stable.previous })),
   );
-  assert.equal(formalChannel.channel, "stable");
+  await writeFile(request, JSON.stringify({ ...stable, pullRequests: {}, previousChannel }));
+  await writeFile(responseFile, JSON.stringify(ancestors));
+  const formal = runChannel(formalOutput);
+  assert.equal(formal.status, 0, formal.stderr);
+  const formalReceipt = JSON.parse(await readFile(join(formalOutput, "receipt.json"), "utf8"));
+  assert.equal(formalReceipt.filename, "plugin-detail-stable.json");
+  assert.equal(formalReceipt.published, false);
+  assert.equal(
+    formalReceipt.targetCombination.packages.find(({ name }) => name === W).version,
+    "0.1.218",
+  );
+  const formalEnvelope = JSON.parse(
+    await readFile(join(formalOutput, formalReceipt.filename), "utf8"),
+  );
+  assert.equal(
+    parsePluginChannel(JSON.parse(Buffer.from(formalEnvelope.payloadBase64, "base64"))).channel,
+    "stable",
+  );
   await writeFile(join(f.input.sources[0].path, "uncommitted.mjs"), "changed");
   await assert.rejects(createPluginSuiteChannel(input, github), /RELEASE_SOURCE_DIRTY/);
 });
@@ -450,6 +485,80 @@ test("public preflight refuses missing deployment identity, any deployed high wa
   assert.match((await f.run()).stderr, /RELEASE_SAME_VERSION_CONTENT_MISMATCH/);
   delete gea.artifactSha256;
   assert.match((await f.run()).stderr, /RELEASE_ARTIFACT_IDENTITY_REQUIRED/);
+});
+
+test("channel preflight admits stable Workbench 0.1.218 after test 0.1.219 and keeps archive identity global", async (t) => {
+  const f = await fixture(t, { workbenchVersion: "0.1.218" });
+  const installed = (version) =>
+    f.input.environment.installed.map((row) =>
+      row.name === W
+        ? { ...row, version }
+        : row.name === G
+          ? {
+              ...row,
+              geaPluginUpdateStrategy: "suite",
+              peerDependencies: { ...row.peerDependencies, [W]: version },
+            }
+          : row,
+    );
+  const stable = { id: "stable-230", channel: "stable", installed: installed("0.1.217") };
+  const testDeployment = {
+    id: "test-220",
+    channel: testPluginChannel,
+    installed: installed("0.1.219"),
+  };
+  const input = {
+    ...f.input,
+    channel: "stable",
+    deployed: [stable, testDeployment],
+    environment: { ...f.input.environment, installed: stable.installed },
+  };
+  const passed = await f.run(input);
+  assert.equal(passed.status, 0, passed.stderr);
+  const receipt = JSON.parse(passed.stdout);
+  assert.equal(receipt.channel, "stable");
+  assert.equal(
+    receipt.targetCombination.packages.find(({ name }) => name === W).version,
+    "0.1.218",
+  );
+
+  assert.match(
+    (await f.run({ ...input, channel: testPluginChannel })).stderr,
+    /RELEASE_VERSION_BELOW_DEPLOYED_HIGH_WATER: test-220/,
+  );
+  const testHistory = {
+    id: "test-previous",
+    channel: testPluginChannel,
+    installed: installed("0.1.218"),
+  };
+  const withHistory = { ...input, deployed: [...input.deployed, testHistory] };
+  assert.match(
+    (await f.run(withHistory)).stderr,
+    /RELEASE_SAME_VERSION_CONTENT_MISMATCH: test-previous/,
+  );
+  const testWorkbench = testHistory.installed.find(({ name }) => name === W);
+  testWorkbench.artifactSha256 = f.delivery.packages.find(({ name }) => name === W).sha256;
+  const reused = await f.run(withHistory);
+  assert.equal(reused.status, 0, reused.stderr);
+
+  const stableWorkbench = stable.installed.find(({ name }) => name === W);
+  stableWorkbench.version = "0.1.219";
+  assert.match(
+    (await f.run(input)).stderr,
+    /RELEASE_VERSION_BELOW_DEPLOYED_HIGH_WATER: stable-230/,
+  );
+  testDeployment.installed = installed("0.1.217");
+  const reverse = await f.run({
+    ...input,
+    channel: testPluginChannel,
+    environment: { ...f.input.environment, installed: testDeployment.installed },
+  });
+  assert.equal(reverse.status, 0, reverse.stderr);
+  assert.match(
+    (await f.run({ ...input, deployed: [stable] })).stderr,
+    /RELEASE_DEPLOYED_CHANNELS_REQUIRED/,
+  );
+  assert.match((await f.run({ ...input, channel: undefined })).stderr, /RELEASE_CHANNEL_REQUIRED/);
 });
 
 test("public projection requires the gate and refuses an archive outside its approved three-package inputs", async (t) => {

@@ -29,6 +29,7 @@ async function preparePluginSuiteChannel(
   if (channel !== prior.channel) throw Error("PLUGIN_PUBLICATION_CHANNEL_MISMATCH");
   const checked = await runPluginReleasePreflight(preflightInput, {
     desktopCore,
+    publicationChannel: channel,
   });
   if (
     !checked.targets.some(
