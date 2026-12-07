@@ -99,6 +99,26 @@ test("a home with only official DSH data starts fresh", async (t) => {
   await assert.rejects(realpath(home), { code: "ENOENT" });
 });
 
+test("migration drops the old runtime path and keeps configurable update timing", async (t) => {
+  const { home, legacyHome, migrate, save } = await fixture(t);
+  await save(
+    patch,
+    YAML.stringify([
+      {
+        id: "gea-proof",
+        config: {
+          runtimeDir: join(legacyHome, "profiles/desktop/gea"),
+          pluginUpdates: { core: { root: join(legacyHome, "old-graph") }, checkTimeoutMs: 4000 },
+        },
+      },
+    ]),
+  );
+  assert.equal(await migrate(), "migrated");
+  assert.deepEqual(YAML.parse(await readFile(join(home, patch), "utf8")), [
+    { id: "gea-proof", config: { pluginUpdates: { checkTimeoutMs: 4000 } } },
+  ]);
+});
+
 test("a configuration pointing back to the old home leaves the new home absent", async (t) => {
   const { home, legacyHome, migrate, save } = await fixture(t);
   await save("settings.yaml", YAML.stringify({ storage: join(legacyHome, "storage") }));

@@ -32,7 +32,7 @@ corepack pnpm release:desktop --artifacts /absolute/downloaded-artifact --source
 2. 在旧版内置 Node 中运行 `desktop-update-data.mjs --home DSH_HOME --capture PRIVATE_SNAPSHOT`。Mac 使用 `ELECTRON_RUN_AS_NODE=1 APP_EXECUTABLE --expose-internals SCRIPT ...`；Windows 用 `ProcessStartInfo` 设置同一环境变量并等待进程退出、捕获退出码。快照含原配置和完整会话，只保存在私有目录，不能上传或提交。
 3. 正常打开旧版，通过真实产品更新入口检查、下载并点击安装重启；已自动下载就绪时从真实待重启入口开始，记录下载来源和签名验证。正式频道发布前可验证受控候选源，但须与待发布清单及载荷逐字节一致，正式频道发布后仍核真实来源与版本。手动操作或获授权的界面自动化均可，保留私有界面及进程观察证据。
 4. 由原生更新流程自动拉起新版。观察旧进程退出及新版正常窗口，保持默认重启参数和原更新器；升级后由测试脚本、快捷方式或终端启动新版的结果不计入本项。Windows 记录自动新进程的 `--updated`，Mac 观察原生替换后的新窗口。随后确认版本及“已是最新版”、原账号恢复和工作台正常打开，核平台签名及安装位置。
-5. 用新版内置 Node 运行同一工具 `--home DSH_HOME --before PRIVATE_SNAPSHOT --output NEW_DATA_RECEIPT`。它核已安装 seed 的实际 Core 文件，逐项比较用户配置、每个原会话头及原事件，允许追加事件，仅放行与已安装 seed 一致的 Core 完整性证明刷新。空资料不能替代保留回归。原始失败保持私有，成功回执只含版本、数量与核对结果。清理本轮临时任务及调试端口，保留必要恢复材料并让新版正常打开。
+5. 用新版内置 Node 运行同一工具 `--home DSH_HOME --before PRIVATE_SNAPSHOT --output NEW_DATA_RECEIPT`。它核已安装 seed 的实际 Core 文件，逐项比较用户配置、每个原会话头及原事件，允许追加事件。首次从 `.dsh` 迁移时，在新版正式目录执行，并额外核对从安装包推导的业务环境、数据路径和插件频道。空资料不能替代保留回归。原始失败保持私有，成功回执只含版本、数量与核对结果。清理本轮临时任务及调试端口，保留必要恢复材料并让新版正常打开。
 6. 按下面的回执合同汇总两端界面观察及数据回执，运行发布收尾核验。通过后才在 Release、更新说明及交付记录中写“完整更新验收通过”。本次 [双端实际结果](../docs/collaboration/changes/2026/11/12/desktop-upgrade-recovery.md)作为历史案例，不能替代下一版回归。
 
 ```sh

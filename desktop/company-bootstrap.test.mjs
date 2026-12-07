@@ -17,7 +17,6 @@ import {
   prepareCompanyBoot,
   readCompanySeed,
   planCompanyCoreRefresh,
-  companyWorkspaceConfig,
   relocateCompanyLock,
   writeCompanySeedLock,
   installCompanyPackages,
@@ -28,6 +27,7 @@ import { prepareCompanyArchives } from "./company-archives.mjs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { resolveEnvironments } from "../src/shared/environments.js";
+import { companyWorkspaceConfig } from "./company-workspace.mjs";
 
 test("each desktop workspace exposes only its business environment and its plugin channel", async () => {
   const { geaEnvironments } = JSON.parse(

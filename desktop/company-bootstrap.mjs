@@ -39,6 +39,7 @@ import {
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
 import { migrateCompanyHome } from "./company-home-migration.mjs";
+import { companyWorkspaceConfig, previousWorkspaceBindings } from "./company-workspace.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { gte, valid } from "semver";
 
@@ -141,24 +142,6 @@ async function verifyCompanyCore(root, core) {
   return { ...core, root, kind: "desktop" };
 }
 
-export function companyWorkspaceConfig(workspace, profile, source, endpoints) {
-  if (!["production", "test"].includes(workspace)) throw Error("GEA_WORKSPACE_INVALID");
-  const channel = workspace === "test" ? "plugin-detail-test" : "stable";
-  const channelUrl = new URL(source.channelUrl);
-  if (!/\/plugin-detail-(stable|test)\.json$/.test(channelUrl.pathname))
-    throw Error("GEA_WORKSPACE_SOURCE_INVALID");
-  channelUrl.pathname = channelUrl.pathname.replace(
-    /\/[^/]+$/,
-    workspace === "test" ? "/plugin-detail-test.json" : "/plugin-detail-stable.json",
-  );
-  return {
-    runtimeDir: join(profile, "gea"),
-    environment: workspace,
-    geaBaseUrl: endpoints[workspace] + "/",
-    source: { ...source, channel, channelUrl: channelUrl.href },
-  };
-}
-
 export async function refreshCompanyCore({
   root,
   seed,
@@ -196,7 +179,11 @@ export async function refreshCompanyCore({
       if (updates?.source === undefined && manifest.source === undefined)
         throw Error("GEA_SEED_UPDATE_SOURCE_MISSING");
       const next = {
-        ...planCompanyCoreRefresh(updates, core, manifest.source),
+        ...planCompanyCoreRefresh(
+          workspace && updates && !updates.core ? { ...updates, core } : updates,
+          core,
+          manifest.source,
+        ),
         ...(installationProtocol === undefined ? {} : { installationProtocol }),
       };
       let workspaceChanged = false;
@@ -214,7 +201,7 @@ export async function refreshCompanyCore({
           document.setIn([index, "config", key], value);
           workspaceChanged = true;
         }
-        for (const key of ["geaEnvironments", "testPluginDistribution"]) {
+        for (const key of previousWorkspaceBindings) {
           if (document.deleteIn([index, "config", key])) workspaceChanged = true;
         }
       }

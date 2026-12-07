@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import {
+  companyWorkspaceConfig,
+  previousWorkspaceBindings,
+} from "../desktop/company-workspace.mjs";
 
 const gea = (rows) => {
   const matches = rows.filter(
@@ -24,12 +28,43 @@ export function compareDesktopUpdateData(before, after, installedCore) {
     isDeepStrictEqual(gea(patch).config.pluginUpdates.core, installedCore),
     "DESKTOP_UPDATE_CORE_PROOF_MISMATCH",
   );
-  const previousUpdates = gea(before.patch).config.pluginUpdates;
-  const nextUpdates = gea(patch).config.pluginUpdates;
+  const previous = gea(before.patch).config;
+  const current = gea(patch).config;
+  const previousUpdates = previous.pluginUpdates ?? {};
+  const nextUpdates = current.pluginUpdates;
+  const migrated = before.home && basename(before.home) === ".dsh" && after.workspace;
+  if (migrated) {
+    const { source, ...bindings } = after.workspace;
+    assert.ok(
+      isDeepStrictEqual(nextUpdates, {
+        source,
+        core: installedCore,
+        checkTimeoutMs: previousUpdates.checkTimeoutMs ?? 60000,
+        pollIntervalMs: previousUpdates.pollIntervalMs ?? 2000,
+        installationProtocol: 1,
+      }),
+      "DESKTOP_UPDATE_WORKSPACE_BINDING_CHANGED",
+    );
+    for (const [key, value] of Object.entries(bindings)) {
+      assert.equal(current[key] === value, true, "DESKTOP_UPDATE_WORKSPACE_BINDING_CHANGED");
+      if (Object.hasOwn(previous, key)) current[key] = previous[key];
+      else delete current[key];
+    }
+    for (const key of previousWorkspaceBindings) {
+      assert.ok(!Object.hasOwn(current, key), "DESKTOP_UPDATE_WORKSPACE_BINDING_CHANGED");
+      if (Object.hasOwn(previous, key)) current[key] = previous[key];
+    }
+    if (Object.hasOwn(previous, "pluginUpdates")) current.pluginUpdates = previous.pluginUpdates;
+    else delete current.pluginUpdates;
+  }
   const protocolAdded =
-    previousUpdates.installationProtocol === undefined && nextUpdates.installationProtocol === 1;
-  if (protocolAdded) delete nextUpdates.installationProtocol;
-  nextUpdates.core = previousUpdates.core;
+    !migrated &&
+    previousUpdates.installationProtocol === undefined &&
+    nextUpdates.installationProtocol === 1;
+  if (!migrated) {
+    if (protocolAdded) delete nextUpdates.installationProtocol;
+    nextUpdates.core = previousUpdates.core;
+  }
   assert.ok(isDeepStrictEqual(patch, before.patch), "DESKTOP_UPDATE_USER_CONFIGURATION_CHANGED");
   let events = 0;
   for (const original of before.sessions) {
@@ -49,7 +84,9 @@ export function compareDesktopUpdateData(before, after, installedCore) {
     configuration: {
       status: "passed",
       allUserPatchValuesPreserved: true,
-      onlyExpectedCoreProofRefreshed: true,
+      ...(migrated
+        ? { onlyExpectedWorkspaceBindingsAndCoreProofChanged: true }
+        : { onlyExpectedCoreProofRefreshed: true }),
       coreProofMatchesVerifiedInstalledSeed: true,
       ...(protocolAdded ? { managedInstallationProtocol: 1 } : {}),
     },
@@ -86,7 +123,17 @@ async function capture(home) {
       "DESKTOP_UPDATE_INSTALLED_CORE_CHANGED",
     );
   const installedCore = { ...seed.core, root: appRoot, kind: "desktop" };
-  const patch = YAML.parse(await readFile(join(home, "profiles/desktop/cordis.patch.yml"), "utf8"));
+  const profile = join(home, "profiles/desktop");
+  const patch = YAML.parse(await readFile(join(profile, "cordis.patch.yml"), "utf8"));
+  const productionHome = basename(home) === "DSH" && basename(dirname(home)) === "Synear GEA";
+  const config = productionHome
+    ? await readFile(join(appRoot, "company.config.json"), "utf8").catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+      })
+    : undefined;
+  const workspace = config
+    ? companyWorkspaceConfig("production", profile, seed.source, JSON.parse(config).geaEnvironments)
+    : undefined;
   const sessions = [];
   const ctx = new Context();
   try {
@@ -102,7 +149,7 @@ async function capture(home) {
   } finally {
     await ctx.fiber.dispose();
   }
-  return { version: app.version, patch, sessions, installedCore };
+  return { version: app.version, home, patch, sessions, installedCore, workspace };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

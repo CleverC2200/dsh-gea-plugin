@@ -15,6 +15,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { companyPackageNames } from "./company-archives.mjs";
 import { assertProfileWritersStopped } from "./company-gea-refresh.mjs";
+import { previousWorkspaceBindings } from "./company-workspace.mjs";
 
 const profile = "profiles/desktop";
 const patch = join(profile, "cordis.patch.yml");
@@ -105,8 +106,14 @@ function relocatedPatch(text, YAML, legacyHome) {
     if (!YAML.isMap(row)) throw Error("GEA_HOME_MIGRATION_CONFIG_INVALID");
     if (row.get("id") !== "gea-proof" && row.get("name") !== "@cleverc2200/gea-dsh-prototype")
       continue;
-    row.get("config", true)?.delete("pluginUpdates");
-    row.get("config", true)?.delete("testPluginDistribution");
+    const config = row.get("config", true);
+    config?.delete("runtimeDir");
+    for (const key of previousWorkspaceBindings) config?.delete(key);
+    const updates = config?.get("pluginUpdates", true);
+    if (YAML.isMap(updates)) {
+      for (const key of ["source", "core", "installationProtocol"]) updates.delete(key);
+    }
+    if (!YAML.isMap(updates) || !updates.items.length) config?.delete("pluginUpdates");
   }
   const result = document.toString();
   assertPortableConfig(result, legacyHome);
