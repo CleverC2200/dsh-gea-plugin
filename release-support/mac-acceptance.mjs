@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { prepareDesktopRelease } from "../scripts/desktop-release.mjs";
+import { runtimeProfileEvidence } from "./runtime-profile-evidence.mjs";
 
 assert.equal(process.platform, "darwin");
 const [mode, oldDmg, oldVersion, oldSha256, candidateDir, inputPath, output, windowProbe] = process.argv.slice(2);
@@ -393,6 +394,18 @@ try {
   }
 } catch (error) {
   result.failure=String(error.message).split("\n")[0].replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
+  if (result.successorWindow) {
+    const input = await json(inputPath);
+    result.relocatedProfile = await runtimeProfileEvidence(companyHome, input.seed.packages, input.seed.core.head);
+    result.legacyProfile = await runtimeProfileEvidence(home, input.seed.packages, input.seed.core.head);
+    try {
+      const path = join(output, "failure-data.json");
+      bundled([dataTool,"--home",companyHome,"--before",snapshot,"--output",path]);
+      result.migrationData = await json(path);
+    } catch (failure) {
+      result.migrationData = { error: String(failure.stderr ?? "").match(/DESKTOP_UPDATE_[A-Z_]+/)?.[0] ?? failure.code ?? failure.name };
+    }
+  }
   if (typeof error.cause === "string") result.detail=error.cause.split("\n")[0].replaceAll(root,"<QA_ROOT>").replaceAll(home,"<QA_HOME>");
   result.installedVersionAtFailure=(()=>{try{return getVersion();}catch{return null;}})();
   result.oldExitStatuses=[...children].map(child=>({pid:child.pid,code:child.exitCode,signal:child.signalCode}));

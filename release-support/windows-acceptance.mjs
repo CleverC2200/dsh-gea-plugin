@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
+import { runtimeProfileEvidence } from "./runtime-profile-evidence.mjs";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -716,6 +717,17 @@ try {
   }
   result.status = "passed";
 } catch (error) {
+  if (result.successorWindow) {
+    result.relocatedProfile = await runtimeProfileEvidence(companyHome, plan.packages, plan.coreSha);
+    result.legacyProfile = await runtimeProfileEvidence(home, plan.packages, plan.coreSha);
+    try {
+      const path = join(output, "failure-data.json");
+      bundled([dataTool,"--home",companyHome,"--before",snapshot,"--output",path]);
+      result.migrationData = await json(path);
+    } catch (failure) {
+      result.migrationData = { error: String(failure.stderr ?? "").match(/DESKTOP_UPDATE_[A-Z_]+/)?.[0] ?? failure.code ?? failure.name };
+    }
+  }
   result.failure = String(error.message)
     .split("\n")[0]
     .replaceAll(root, "<QA_ROOT>")
