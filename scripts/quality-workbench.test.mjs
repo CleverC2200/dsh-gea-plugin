@@ -235,7 +235,17 @@ test("generated MPS SQL combines the frozen MPS config and APS budget query", as
     json({ queries: { "page.budget-performance": budget }, missingValuePolicy }),
   );
   fixture.git("-C", fixture.source, "add", source, inventory);
-  fixture.git("-C", fixture.source, "commit", "-qm", "frozen MPS and APS inputs");
+  fixture.git(
+    "-C",
+    fixture.source,
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@invalid",
+    "commit",
+    "-qm",
+    "frozen MPS and APS inputs",
+  );
   fixture.head = fixture.git("-C", fixture.source, "rev-parse", "HEAD");
   fixture.git("-C", fixture.prepared, "fetch", "-q", "origin");
   fixture.git("-C", fixture.prepared, "checkout", "--detach", fixture.head);
