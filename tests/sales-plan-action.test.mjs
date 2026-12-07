@@ -1988,7 +1988,7 @@ test("all Business sales reads decode exact Long customers, nullable dimensions 
     targetQty: JSON.rawJSON("1.2300"),
     targetAmount: JSON.rawJSON("12.30"),
   };
-  const historical = { ...version, id: "old", cust_code: JSON.rawJSON("9223372036854775807") };
+  const historical = { ...version, id: "old", cust_code: "9223372036854775807" };
   const f = fixture(
     t,
     undefined,
@@ -2073,7 +2073,9 @@ test("Business rejects invalid customer HTTP values and query values without rou
     "1.5",
     "1e3",
     "9223372036854775808",
-    '"10070026"',
+    '"001"',
+    '"1e3"',
+    '"9223372036854775808"',
     "true",
     "{}",
     "[]",
