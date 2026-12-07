@@ -90,6 +90,9 @@ importers:
       '@deepseek-ai/dsh-client-store':
         specifier: link:../../official-latest-standard/packages/client/store
         version: link:../../official-latest-standard/packages/client/store
+      '@deepseek-ai/dsh-client-ui-chat':
+        specifier: link:../../official-latest-standard/packages/client/ui-chat
+        version: link:../../official-latest-standard/packages/client/ui-chat
       '@deepseek-ai/dsh-client-ui-layout':
         specifier: link:../../official-latest-standard/packages/client/ui-layout
         version: link:../../official-latest-standard/packages/client/ui-layout

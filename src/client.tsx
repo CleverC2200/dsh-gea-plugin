@@ -1,4 +1,5 @@
 import { mountPluginUpdatesClient } from "./plugin-detail-updates.tsx";
+import { mountAnswerFeedbackStatus } from "./ai-answer-feedback-client.tsx";
 import type { BusinessNavigationCatalog } from "@cleverc2200/dsh-agent-workbench/client";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
@@ -28,6 +29,7 @@ export function apply(ctx: Context): void {
     readScope: identity.readScope,
   });
   ctx.effect(() => identity.start());
+  ctx.effect(() => mountAnswerFeedbackStatus(ctx));
   ctx.provide("businessNavigation", {
     read: async (signal) => {
       try {

@@ -805,20 +805,35 @@ export class Business {
     if (!auth || this.salesReadonly) return;
     const base = this.base;
     const signal = this.epoch.signal;
+    const request = (
+      path: string,
+      method: "GET" | "POST" | "DELETE",
+      caller: AbortSignal,
+      body?: string,
+    ) =>
+      this.transport.fetch(base + path, {
+        method,
+        headers: {
+          Accept: "application/json",
+          "X-Access-Token": auth.token,
+          "X-Tenant-Id": auth.tenantId,
+          ...(body !== undefined && { "Content-Type": "application/json" }),
+        },
+        body,
+        signal: AbortSignal.any([signal, caller, AbortSignal.timeout(3000)]),
+      });
     return {
       signal,
       redact: (text) => redactObservationText(text, auth.token),
       request: (path, caller, body) =>
-        this.transport.fetch(base + path, {
-          method: body === undefined ? "GET" : "POST",
-          headers: {
-            Accept: "application/json",
-            "X-Access-Token": auth.token,
-            "X-Tenant-Id": auth.tenantId,
-            ...(body !== undefined && { "Content-Type": "application/json" }),
+        request(path, body === undefined ? "GET" : "POST", caller, body),
+      ...(this.environment === "test" &&
+        auth.id && {
+          feedback: {
+            owner: JSON.stringify([this.environment, base, auth.tenantId, auth.id]),
+            signal,
+            request,
           },
-          body,
-          signal: AbortSignal.any([signal, caller, AbortSignal.timeout(3000)]),
         }),
     };
   }
