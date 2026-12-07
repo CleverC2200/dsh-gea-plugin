@@ -32,7 +32,6 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     artifactName: "Synear-GEA-${version}-mac-${arch}-local.${ext}",
     extraMetadata: {
       ...config.extraMetadata,
-      name: "synear-gea-desktop",
       productName: "Synear GEA",
       dshDesktopAppId: "com.cleverc2200.gea.desktop",
       ...(companySeed ? { main: "official-main.cjs" } : {}),
@@ -113,6 +112,12 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     ],
     ...(companySeed
       ? {
+          beforePack: async (context) => {
+            await config.beforePack?.(context);
+            Object.defineProperty(context.packager.appInfo, "updaterCacheDirName", {
+              value: "synear-gea-desktop-updater",
+            });
+          },
           afterPack: async (context) => {
             await config.afterPack?.(context);
             const resources = context.packager.getResourcesDir(context.appOutDir);
@@ -123,6 +128,9 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
             const asar = createRequire(require.resolve("app-builder-lib/package.json"))(
               "@electron/asar",
             );
+            const metadata = JSON.parse(asar.extractFile(root, "package.json"));
+            if (metadata.name !== "@deepseek-ai/dsh-desktop")
+              throw Error("GEA_DESKTOP_UPDATE_PACKAGE_IDENTITY_CHANGED");
             for (const artifact of manifest.core.artifacts)
               artifact.sha256 = createHash("sha256")
                 .update(asar.extractFile(root, join(...artifact.path.split("/"))))

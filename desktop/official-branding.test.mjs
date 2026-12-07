@@ -26,7 +26,6 @@ test("GEA branding changes bundle identity and both icon locations while retaini
   assert.equal(result.productName, "Synear GEA");
   assert.equal(result.win?.executableName ?? result.productName, "GEA Desktop");
   assert.equal(result.extraMetadata.productName, "Synear GEA");
-  assert.equal(result.extraMetadata.name, "synear-gea-desktop");
   assert.equal(result.appId, "com.cleverc2200.gea.desktop");
   assert.match(result.mac.icon, /desktop\/build\/icon.png$/);
   assert.equal(result.extraResources[1].from, result.mac.icon);
@@ -37,6 +36,27 @@ test("GEA branding changes bundle identity and both icon locations while retaini
   assert.ok(result.files.includes("!renderer/welcome.html"));
   assert.equal(result.files.at(-1).to, "renderer/gea-brand");
   assert.deepEqual(result.files.at(-1).filter, ["icon.png"]);
+});
+
+test("a company installer isolates its updater cache while retaining the verified desktop package identity", async () => {
+  const context = { packager: { appInfo: { updaterCacheDirName: "upstream-updater" } } };
+  let beforePackRan = false;
+  const config = officialGeaBranding(
+    {
+      extraMetadata: { name: "@deepseek-ai/dsh-desktop" },
+      files: [],
+      extraResources: [],
+      beforePack: async (current) => {
+        assert.equal(current, context);
+        beforePackRan = true;
+      },
+    },
+    { companySeed: "/seed" },
+  );
+  await config.beforePack(context);
+  assert.equal(beforePackRan, true);
+  assert.equal(config.extraMetadata.name, "@deepseek-ai/dsh-desktop");
+  assert.equal(context.packager.appInfo.updaterCacheDirName, "synear-gea-desktop-updater");
 });
 
 test("company packaging brands native copy without changing the Core build or runtime identifiers", async (t) => {
