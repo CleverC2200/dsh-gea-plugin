@@ -14,6 +14,7 @@ jobs:
       matrix:
         include:
           - {scenario: online, baseline: current}
+          - {scenario: shortcut, baseline: current}
     env:
       GEA_CASE: ${{ matrix.scenario }}
       GEA_BASE: ${{ matrix.baseline }}
@@ -47,7 +48,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
           if ($plan.installer.sha256 -ne "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b") { throw "RELEASED_WINDOWS_INSTALLER_MISMATCH" }
-          if ($env:GEA_CASE -ne 'first-install') {
+          if ($env:GEA_CASE -eq 'online') {
             $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
             curl.exe --fail --silent --show-error --retry 4 --retry-all-errors --max-time 480 --output "$env:RUNNER_TEMP/baseline.exe" $plan.baseline.url
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

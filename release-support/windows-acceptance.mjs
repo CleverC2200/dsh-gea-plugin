@@ -61,7 +61,7 @@ if (process.argv[2] === "--seed-session") {
 
 assert.equal(process.platform, "win32");
 const [mode, baseline, targetDirectory, inputPath, outputDirectory] = process.argv.slice(2);
-assert.ok(["first-install", "overwrite", "retry", "online"].includes(mode));
+assert.ok(["first-install", "overwrite", "retry", "online", "shortcut"].includes(mode));
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const me = fileURLToPath(import.meta.url);
 const output = resolve(outputDirectory);
@@ -334,8 +334,11 @@ async function target(port, prefix) {
   return all.find((entry) => entry.type === "page" && entry.url.startsWith(prefix));
 }
 async function launchShortcut(name, args) {
-  return JSON.parse(await powershell(
-    String.raw`param([string]$Executable,[string]$ShortcutPath,[string]$Arguments)
+  const argumentsText = args.join(" ");
+  const receipt = JSON.parse(await powershell(
+    String.raw`param([string]$Executable,[string]$ShortcutPath,[string]$EncodedArguments)
+$shortcutArguments=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($EncodedArguments))
+if (-not $shortcutArguments.Contains('--gea-workspace=test')) { throw 'GEA_SHORTCUT_FIXTURE_ARGUMENT_REQUIRED' }
 $shell=New-Object -ComObject WScript.Shell
 $directories=@(
   [Environment]::GetFolderPath('Desktop'),
@@ -350,16 +353,18 @@ if ($installed) { Copy-Item -LiteralPath $installed.FullName -Destination $Short
 $shortcut=$shell.CreateShortcut($ShortcutPath)
 $shortcut.TargetPath=$Executable
 $shortcut.WorkingDirectory=Split-Path -Parent $Executable
-$shortcut.Arguments=$Arguments
+$shortcut.Arguments=$shortcutArguments
 $shortcut.Save()
 $verified=$shell.CreateShortcut($ShortcutPath)
-if ($verified.TargetPath -ne $Executable -or $verified.Arguments -cne $Arguments) { throw 'GEA_SHORTCUT_SAVE_MISMATCH' }
+if ($verified.TargetPath -ne $Executable -or $verified.Arguments -cne $shortcutArguments) { throw 'GEA_SHORTCUT_SAVE_MISMATCH' }
 $client=Start-Process -FilePath $ShortcutPath -PassThru
 if (-not $client.Id) { throw 'GEA_SHORTCUT_NO_PROCESS' }
 ConvertTo-Json -Compress @{pid=$client.Id;arguments=$verified.Arguments;copiedInstalledShortcut=($null -ne $installed)}
 `,
-    [executable, join(root, name + ".lnk"), args.join(" ")],
+    [executable, join(root, name + ".lnk"), Buffer.from(argumentsText).toString("base64")],
   ));
+  assert.equal(receipt.arguments, argumentsText, "WINDOWS_SHORTCUT_ARGUMENTS_CHANGED");
+  return receipt;
 }
 async function openWorkspace({ updater = true, workspace = "production", shortcut = false } = {}) {
   const port = await freePort();
@@ -396,7 +401,7 @@ async function openWorkspace({ updater = true, workspace = "production", shortcu
   await until("started real desktop host", async () =>
     (await processRows()).some((row) => row.host && row.ParentProcessId === child.pid),
   );
-  return { port, page, launch };
+  return { port, page, launch, pid: child.pid };
 }
 const serve = new Map();
 const requests = [];
@@ -631,6 +636,9 @@ async function runOnlineUpdate() {
   await initParser();
   await loadProof();
   await dataProof();
+  await verifyWindowsShortcut(successor.ProcessId);
+}
+async function verifyWindowsShortcut(formalPid) {
   const testHome = join(process.env.APPDATA, "Synear GEA Test", "DSH");
   const directArgs = ["--gea-workspace=test"];
   const exact = await launchShortcut("Synear GEA Test", directArgs);
@@ -649,7 +657,7 @@ if ($application -and $application.MainWindowHandle -ne 0 -and $row.ExecutablePa
     return found && JSON.parse(found);
   }, 65000);
   Object.assign(result.shortcut, actual, { formalWindowStaysOpen: (await processRows()).some(
-    row => row.ProcessId === successor.ProcessId,
+    row => row.ProcessId === formalPid,
   ) });
   assert.equal(actual.forwarded, true, "WINDOWS_SHORTCUT_TEST_ARGUMENT_NOT_FORWARDED");
   assert.equal(result.shortcut.formalWindowStaysOpen, true);
@@ -741,7 +749,13 @@ try {
     plan.blockmap.sha256,
   );
   result.installerSigner = await signature(installer, certificate);
-  if (mode === "first-install") {
+  if (mode === "shortcut") {
+    await installPackage(installer, plan.version);
+    const formal = await openWorkspace({ updater: false });
+    result.successorWindow = true;
+    await loadProof();
+    await verifyWindowsShortcut(formal.pid);
+  } else if (mode === "first-install") {
     await installPackage(installer, plan.version);
     const marker = join(home, "qa-draft.txt");
     await writeFile(marker, "first-install interrupted user draft", { flag: "wx" });
