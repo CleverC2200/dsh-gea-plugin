@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, X509Certificate } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import YAML from "yaml";
 import {
   prepareDesktopRelease,
@@ -118,7 +118,7 @@ test("Certum publishing preserves the old updater feed until the bridge can reac
   const next = await f.plan();
   const certumFeed = "client-release/electron/win-x64-certum/nightly.yml";
   const legacyFeed = "client-release/electron/win-x64/nightly.yml";
-  await publishDesktopRelease(next, f.store);
+  await publishSinglePlatform(next, f.store);
   assert.ok(f.objects.has(certumFeed));
   assert.ok(!f.objects.has(legacyFeed));
   signing.provider = "company-pfx";
@@ -128,7 +128,7 @@ test("Certum publishing preserves the old updater feed until the bridge can reac
   const bridge = await f.plan();
   assert.equal(bridge.prefix + bridge.feed, legacyFeed);
   await assert.rejects(
-    publishDesktopRelease(bridge, f.store),
+    publishSinglePlatform(bridge, f.store),
     /DESKTOP_RELEASE_CERTUM_FEED_NOT_READY/,
   );
   assert.ok(!f.objects.has(legacyFeed));
@@ -137,7 +137,7 @@ test("Certum publishing preserves the old updater feed until the bridge can reac
     certumFeed,
     Buffer.from(YAML.stringify({ ...latest, version: "0.2.0-rc.2.20261125.1" })),
   );
-  await publishDesktopRelease(bridge, f.store);
+  await publishSinglePlatform(bridge, f.store);
   assert.equal(f.writes.at(-1), legacyFeed);
 });
 
@@ -206,9 +206,10 @@ for (const mac of [true, false])
       plan = await f.plan();
     const key = plan.prefix + plan.feed;
     if (!mac) f.objects.set(key, Buffer.from(YAML.stringify({ version: "0.2.0-rc.2.20261104.1" })));
-    const result = await publishDesktopRelease(plan, f.store);
+    const result = await publishSinglePlatform(plan, f.store);
     assert.equal(result.status, "published-and-anonymously-verified");
-    assert.equal(result.updateAcceptance, "pending-full-ui-regression");
+    assert.equal(result.updateAcceptance, "full-ui-update-regression-passed");
+    assert.equal(result.acceptanceScope, "single-platform");
     assert.equal(f.writes.at(-1), key);
     assert.deepEqual(
       YAML.parse(f.objects.get(key).toString())
@@ -218,7 +219,7 @@ for (const mac of [true, false])
     );
     assert.ok(f.objects.has(plan.prefix + f.primary + ".blockmap"));
     const count = f.writes.length;
-    await publishDesktopRelease(plan, f.store);
+    await publishSinglePlatform(plan, f.store);
     assert.equal(f.writes.length, count);
   });
 
@@ -253,7 +254,7 @@ test("failed payload upload or anonymous read never promotes a new feed", async 
             read: async (key, authenticated) => (authenticated ? f.store.read(key) : null),
           };
     await assert.rejects(
-      publishDesktopRelease(plan, store),
+      publishSinglePlatform(plan, store),
       /upload failed|PUBLIC_READBACK_FAILED/,
     );
     assert.equal(f.objects.has(plan.prefix + plan.feed), false);
@@ -274,7 +275,7 @@ test("downgrades, changed same-version feeds and immutable filename conflicts ar
         ),
       );
     await assert.rejects(
-      publishDesktopRelease(plan, f.store),
+      publishSinglePlatform(plan, f.store),
       /DOWNGRADE_REJECTED|SAME_VERSION_CHANGED|IMMUTABLE_CONFLICT/,
     );
     assert.ok(!f.writes.includes(plan.prefix + plan.feed));
@@ -291,57 +292,99 @@ test("concurrent feed changes are preserved and unsigned builds cannot be publis
       f.objects.set(plan.prefix + plan.feed, Buffer.from("other release"));
     },
   };
-  await assert.rejects(publishDesktopRelease(plan, store), /FEED_CHANGED/);
+  await assert.rejects(publishSinglePlatform(plan, store), /FEED_CHANGED/);
   f.receipt.localCandidate = true;
   await writeFile(join(f.directory, "result.json"), JSON.stringify(f.receipt));
   await assert.rejects(publishDesktopRelease(await f.plan(), f.store), /CANDIDATE_NOT_PUBLISHABLE/);
 });
 
+function updateRow(plan) {
+  const fromVersion = "0.2.0-rc.2.20261104.1";
+  return {
+    fromVersion,
+    toVersion: version,
+    installerSha256: plan.files.find((file) => /\.(dmg|exe)$/.test(file.name)).sha256,
+    feedSha256: plan.files.at(-1).sha256,
+    signatureVerified: true,
+    ui: {
+      entry: plan.platform === "mac-arm64" ? "restart-ready" : "check-download",
+      downloadVerified: true,
+      installAndRestartInvoked: true,
+      normalSuccessorWindow: true,
+      accountResumed: true,
+      currentVersionAndLatest: true,
+    },
+    relaunch: {
+      method: "native-updater",
+      manualSuccessorLaunch: false,
+      flagsUnmodified: true,
+      updaterOrCoordinatorIntercepted: false,
+    },
+    data: {
+      status: "passed",
+      fromVersion,
+      toVersion: version,
+      configuration: {
+        status: "passed",
+        allUserPatchValuesPreserved: true,
+        onlyExpectedCoreProofRefreshed: true,
+        coreProofMatchesVerifiedInstalledSeed: true,
+      },
+      history: {
+        status: "passed",
+        historicalSessions: 2,
+        historicalEvents: 6,
+        allOriginalHeadersAndEventsPreserved: true,
+        readWithNewBundledCore: true,
+      },
+    },
+  };
+}
+
+function publicationReceipt(plans, updateChainChanged = false) {
+  const platforms = {};
+  for (const plan of plans) {
+    const row = {
+      ...updateRow(plan),
+      controlledSource: true,
+      candidateFeedUrl: `http://127.0.0.1/${plan.platform}/${plan.feed}`,
+      fileSha256: Object.fromEntries(plan.files.map((file) => [file.name, file.sha256])),
+    };
+    if (updateChainChanged || plan.bridge) {
+      const toVersion = "0.2.0-rc.2.20261125.1";
+      row.nextUpdate = {
+        ...row,
+        fromVersion: version,
+        toVersion,
+        installerSha256: hash("next installer"),
+        feedSha256: hash("next manifest"),
+        data: { ...row.data, fromVersion: version, toVersion },
+      };
+      row.recovery = {
+        installerSha256: row.installerSha256,
+        signatureVerified: true,
+        independentDownloadVerified: true,
+        coverInstallVerified: true,
+        data: { ...row.data, fromVersion: version },
+      };
+    }
+    platforms[plan.platform] = row;
+  }
+  return { schema: 2, status: "passed", version, sourceSha: source, updateChainChanged, platforms };
+}
+
+function publishSinglePlatform(plan, store) {
+  return publishDesktopRelease(plan, store, {
+    singlePlatform: true,
+    receipt: publicationReceipt([plan]),
+  });
+}
+
 async function updateFixture(t) {
   const fixtures = [await fixture(t), await fixture(t, false)];
   const plans = await Promise.all(fixtures.map((f) => f.plan()));
-  const fromVersion = "0.2.0-rc.2.20261104.1";
-  const receipt = { schema: 1, status: "passed", version, sourceSha: source, platforms: {} };
-  for (const plan of plans)
-    receipt.platforms[plan.platform] = {
-      fromVersion,
-      toVersion: version,
-      installerSha256: plan.files.find((file) => /\.(dmg|exe)$/.test(file.name)).sha256,
-      feedSha256: plan.files.at(-1).sha256,
-      signatureVerified: true,
-      ui: {
-        entry: plan.platform === "mac-arm64" ? "restart-ready" : "check-download",
-        downloadVerified: true,
-        installAndRestartInvoked: true,
-        normalSuccessorWindow: true,
-        accountResumed: true,
-        currentVersionAndLatest: true,
-      },
-      relaunch: {
-        method: "native-updater",
-        manualSuccessorLaunch: false,
-        flagsUnmodified: true,
-        updaterOrCoordinatorIntercepted: false,
-      },
-      data: {
-        status: "passed",
-        fromVersion,
-        toVersion: version,
-        configuration: {
-          status: "passed",
-          allUserPatchValuesPreserved: true,
-          onlyExpectedCoreProofRefreshed: true,
-          coreProofMatchesVerifiedInstalledSeed: true,
-        },
-        history: {
-          status: "passed",
-          historicalSessions: 2,
-          historicalEvents: 6,
-          allOriginalHeadersAndEventsPreserved: true,
-          readWithNewBundledCore: true,
-        },
-      },
-    };
+  const platforms = Object.fromEntries(plans.map((plan) => [plan.platform, updateRow(plan)]));
+  const receipt = { schema: 1, status: "passed", version, sourceSha: source, platforms };
   return { fixtures, plans, receipt };
 }
 
@@ -379,7 +422,7 @@ test("release completion requires both platforms and rejects stale artifacts or 
   }
 });
 
-test("the final CLI validates both unchanged signed artifact sets without publishing", async (t) => {
+test("the read-only CLI still verifies both signed artifact sets with a historical receipt", async (t) => {
   const { fixtures, receipt } = await updateFixture(t);
   const input = join(fixtures[0].directory, "update-acceptance.json");
   await writeFile(input, "\uFEFF" + JSON.stringify(receipt));
@@ -400,6 +443,137 @@ test("the final CLI validates both unchanged signed artifact sets without publis
     { encoding: "utf8" },
   );
   assert.equal(JSON.parse(output).status, "full-ui-update-regression-passed");
+});
+
+test("dual publication checks both controlled receipts and every file before touching the public store", async (t) => {
+  const { fixtures, plans, receipt: historicalReceipt } = await updateFixture(t);
+  const [mac, win] = plans;
+  const [macFixture, winFixture] = fixtures;
+  const receipt = publicationReceipt(plans);
+  const oldFeed = Buffer.from(YAML.stringify({ version: "0.2.0-rc.2.20261104.1" }));
+  for (const [plan, fixture] of [
+    [mac, macFixture],
+    [win, winFixture],
+  ]) {
+    const pairedPlan = plan === mac ? win : mac;
+    const feedKey = plan.prefix + plan.feed;
+    fixture.objects.set(feedKey, oldFeed);
+    let reads = 0;
+    const store = {
+      ...fixture.store,
+      read: async (...args) => {
+        reads++;
+        return fixture.store.read(...args);
+      },
+    };
+    await assert.rejects(publishDesktopRelease(plan, store, { pairedPlan }), /RECEIPT_REQUIRED/);
+    await assert.rejects(
+      publishDesktopRelease(plan, store, { pairedPlan, receipt: historicalReceipt }),
+      /PREPUBLICATION_RECEIPT_REQUIRED/,
+    );
+    await assert.rejects(
+      publishDesktopRelease(plan, store, { receipt }),
+      /BOTH_PLATFORMS_REQUIRED/,
+    );
+    for (const change of [
+      (r) => delete r.platforms[pairedPlan.platform],
+      (r) => (r.platforms[pairedPlan.platform].data.status = "failed"),
+      (r) =>
+        (r.platforms[pairedPlan.platform].candidateFeedUrl =
+          "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/electron/" + plan.feed),
+      (r) =>
+        (r.platforms[pairedPlan.platform].fileSha256[pairedPlan.files.at(-2).name] = "0".repeat(
+          64,
+        )),
+      (r) => delete r.updateChainChanged,
+    ]) {
+      const changed = structuredClone(receipt);
+      change(changed);
+      await assert.rejects(
+        publishDesktopRelease(plan, store, { pairedPlan, receipt: changed }),
+        /DESKTOP_UPDATE_/,
+      );
+    }
+    assert.equal(reads, 0);
+    assert.deepEqual(fixture.writes, []);
+    assert.equal(fixture.objects.get(feedKey), oldFeed);
+
+    const result = await publishDesktopRelease(plan, store, { pairedPlan, receipt });
+    assert.equal(result.updateAcceptance, "full-ui-update-regression-passed");
+    assert.equal(result.acceptanceScope, "dual-platform");
+    assert.equal(fixture.writes.at(-1), feedKey);
+  }
+});
+
+test("changes to the update chain require a higher-version native upgrade and independent repair on both platforms", async (t) => {
+  const { fixtures, plans } = await updateFixture(t);
+  const [mac, win] = plans;
+  const store = fixtures[0].store;
+  const receipt = publicationReceipt(plans, true);
+  for (const platform of ["mac-arm64", "win-x64"]) {
+    for (const change of [
+      (row) => delete row.nextUpdate,
+      (row) => (row.nextUpdate.fromVersion = row.fromVersion),
+      (row) => (row.nextUpdate.toVersion = version),
+      (row) => (row.nextUpdate.signatureVerified = false),
+      (row) => (row.nextUpdate.controlledSource = false),
+      (row) => (row.nextUpdate.relaunch.manualSuccessorLaunch = true),
+      (row) => (row.recovery.independentDownloadVerified = false),
+      (row) => (row.recovery.coverInstallVerified = false),
+      (row) => (row.recovery.installerSha256 = "0".repeat(64)),
+      (row) => (row.recovery.data.history.status = "failed"),
+    ]) {
+      const changed = structuredClone(receipt);
+      change(changed.platforms[platform]);
+      await assert.rejects(
+        publishDesktopRelease(mac, store, { pairedPlan: win, receipt: changed }),
+        /DESKTOP_UPDATE_/,
+      );
+      assert.deepEqual(fixtures[0].writes, []);
+    }
+  }
+  await assert.rejects(
+    publishDesktopRelease(mac, store, {
+      pairedPlan: { ...win, bridge: true },
+      receipt: publicationReceipt(plans),
+    }),
+    /NEXT_SIGNED_CANDIDATE_REQUIRED/,
+  );
+  const result = await publishDesktopRelease(mac, store, { pairedPlan: win, receipt });
+  assert.equal(result.updateAcceptance, "full-ui-update-regression-passed");
+});
+
+test("the publication CLI rejects incomplete acceptance before it needs OSS credentials", async (t) => {
+  const { fixtures, plans } = await updateFixture(t);
+  const acceptance = join(fixtures[0].directory, "update-acceptance.json");
+  const env = { ...process.env };
+  delete env.OSS_ACCESS_KEY_ID;
+  delete env.OSS_ACCESS_KEY_SECRET;
+  const args = [
+    "scripts/desktop-release.mjs",
+    "--publish",
+    "--source-sha",
+    source,
+    "--artifacts",
+    fixtures[0].directory,
+  ];
+  function fails(extra, error) {
+    const result = spawnSync(process.execPath, [...args, ...extra], { env, encoding: "utf8" });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+  }
+  fails([], /PUBLICATION_ARGUMENTS_REQUIRED/);
+  const paired = ["--paired-artifacts", fixtures[1].directory, "--acceptance", acceptance];
+  const receipt = publicationReceipt(plans);
+  await writeFile(acceptance, JSON.stringify({ ...receipt, platforms: {} }));
+  fails(paired, /PLATFORM_RECEIPTS_MISMATCH/);
+  await writeFile(acceptance, JSON.stringify(receipt));
+  fails(paired, /OSS_CREDENTIALS_REQUIRED/);
+  await writeFile(plans[1].files.at(-2).path, "changed Windows blockmap");
+  fails(paired, /QUALIFIED_ARTIFACT_MISMATCH/);
+  fails(["--single-platform", "--acceptance", acceptance], /PLATFORM_RECEIPTS_MISMATCH/);
+  await writeFile(acceptance, JSON.stringify(publicationReceipt([plans[0]])));
+  fails(["--single-platform", "--acceptance", acceptance], /OSS_CREDENTIALS_REQUIRED/);
 });
 
 test("data comparison preserves every original event and user setting, allowing only the installed Core proof", () => {

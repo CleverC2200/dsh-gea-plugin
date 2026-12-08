@@ -6,13 +6,17 @@ Mac 和 Windows 构建只生成文件，不发布 OSS。正式交付统一使用
 # 读取成功的构建 artifact，核对最终文件、版本、源码及更新清单
 corepack pnpm release:desktop --artifacts /absolute/downloaded-artifact --source-sha FULL_GEA_SHA
 
-# 已获本次正式发行授权后，在同一发行进程中串行执行；凭据只从环境读取
-corepack pnpm release:desktop --artifacts /absolute/downloaded-artifact --source-sha FULL_GEA_SHA --publish --output /absolute/new-publication-receipt.json
+# 双端验收和本次正式发行授权齐备后，交换两个 artifact 目录再串行执行另一端
+corepack pnpm release:desktop --publish --source-sha FULL_GEA_SHA \
+  --artifacts /absolute/mac-artifact --paired-artifacts /absolute/windows-artifact \
+  --acceptance /absolute/full-ui-acceptance.json --output /absolute/new-mac-publication-receipt.json
 ```
 
 输入目录必须包含原始成功 `result.json` 及同次构建的完整更新文件。Mac 需要已签名、公证的 DMG、ZIP、ZIP blockmap 和 `nightly-mac.yml`；Windows 需要签名 EXE、EXE blockmap 和 `nightly.yml`。允许 artifact 保留原目录结构。不重新打包或修改已经发布的同版本文件。
 
-发布器先核安装包的构建摘要、清单内所有载荷的大小与 SHA-512，再上传固定安装包和在线更新载荷。每个对象均须匿名完整读回并核对摘要，最后才更新清单并匿名回读。上传或下载校验失败时，旧清单保留；同名不同字节、清单降级和同版本变更均拒绝。发布前再次核对旧清单，发现其他发行者更新则停止。所有发行者须串行使用本入口；对象存储的普通 PUT 不提供跨发行者事务。
+发布器先核原始构建产物和已经通过的实机回执，才读取 OSS 凭据。双端发行的每次调用都核两端，即使本次只写一个平台的清单。一端缺回执、验收失败或产物摘要不符时，安装包和更新文件均不得写入公网。获明确单平台发行授权时，用 `--single-platform` 代替 `--paired-artifacts`，并提供该平台的完整回执；发布结果记录单平台范围。
+
+验收通过后才上传固定安装包和在线更新载荷。每个对象均须匿名完整读回并核对摘要，最后才更新清单并匿名回读。上传或下载校验失败时，旧清单保留。同名不同字节、清单降级和同版本变更均拒绝。发布前再次核对旧清单，发现其他发行者更新则停止。所有发行者须串行使用本入口。若一个平台分发成功而另一端上传失败，记录已分发平台，修复后用同一份产物和回执继续。两个平台的 PUT 无法原子提交。
 
 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 沿用本次获授权发行环境，不写入仓库或自动增加 GitHub secrets。写入仅限 `client-release/raw/<source>/desktop/` 及对应平台的 `client-release/electron/`。公开读取权限只设置在所发对象上，不改桶策略。旧载荷保留供差分更新使用。
 
@@ -24,16 +28,16 @@ corepack pnpm release:desktop --artifacts /absolute/downloaded-artifact --source
 
 ## 验收边界
 
-`release-plan.json` 表示本次构建的完整更新文件通过校验，`published-and-anonymously-verified` 表示公网交付完成，此时 `updateAcceptance` 仍为 `pending-full-ui-regression`。每次双端客户端发版收尾须完成下列回归，再由同一发布入口核验回执。源码 CI、下载校验及脚本重开客户端均不代替真实界面自动重启。
+`release-plan.json` 表示完整更新文件通过构建校验。`published-and-anonymously-verified` 表示该平台完成公网读回，`updateAcceptance` 记录发布前的实机回执核验结果，`acceptanceScope` 记录双端或单端验收范围。正式 Release 和下载入口在获授权且对应平台发布、读回通过后更新。源码 CI、下载校验及脚本重开客户端均不代替真实界面自动重启。
 
 ### 每版双端完整更新回归
 
 1. 固定本版完整签名产物和来源提交，分别记录 Mac、Windows 上一版实际分发版本。用它们的已安装客户端及已有配置、非空历史会话作为基线，保全原资料。个人正式资料须在当前授权内操作；没有可用设备或权限时保留未完成状态，继续完成不依赖它的工作。
 2. 在旧版内置 Node 中运行 `desktop-update-data.mjs --home DSH_HOME --capture PRIVATE_SNAPSHOT`。Mac 使用 `ELECTRON_RUN_AS_NODE=1 APP_EXECUTABLE --expose-internals SCRIPT ...`；Windows 用 `ProcessStartInfo` 设置同一环境变量并等待进程退出、捕获退出码。快照含原配置和完整会话，只保存在私有目录，不能上传或提交。
-3. 正常打开旧版，通过真实产品更新入口检查、下载并点击安装重启；已自动下载就绪时从真实待重启入口开始，记录下载来源和签名验证。正式频道发布前可验证受控候选源，但须与待发布清单及载荷逐字节一致，正式频道发布后仍核真实来源与版本。手动操作或获授权的界面自动化均可，保留私有界面及进程观察证据。
+3. 只让验收设备使用受控候选源，保持正式更新源和正式下载入口继续提供原版。候选源中的清单、安装包、更新载荷和 blockmap 均使用待发布的原始字节。正常打开旧版，通过真实产品入口检查、下载并点击安装重启。已自动下载就绪时从真实待重启入口开始。记录实际下载来源、文件摘要和签名验证，保留私有界面及进程观察证据。受控源的配置不能替换更新器、修改重启参数或重签产物。
 4. 由原生更新流程自动拉起新版。观察旧进程退出及新版正常窗口，保持默认重启参数和原更新器；升级后由测试脚本、快捷方式或终端启动新版的结果不计入本项。Windows 记录自动新进程的 `--updated`，Mac 观察原生替换后的新窗口。随后确认版本及“已是最新版”、原账号恢复和工作台正常打开，核平台签名及安装位置。
 5. 用新版内置 Node 运行同一工具 `--home DSH_HOME --before PRIVATE_SNAPSHOT --output NEW_DATA_RECEIPT`。它核已安装 seed 的实际 Core 文件，逐项比较用户配置、每个原会话头及原事件，允许追加事件。首次从 `.dsh` 迁移时，在新版正式目录执行，并额外核对从安装包推导的业务环境、数据路径和插件频道。空资料不能替代保留回归。原始失败保持私有，成功回执只含版本、数量与核对结果。清理本轮临时任务及调试端口，保留必要恢复材料并让新版正常打开。
-6. 按下面的回执合同汇总两端界面观察及数据回执，运行发布收尾核验。通过后才在 Release、更新说明及交付记录中写“完整更新验收通过”。本次 [双端实际结果](../docs/collaboration/changes/2026/11/12/desktop-upgrade-recovery.md)作为历史案例，不能替代下一版回归。
+6. 涉及更新器、启动器、签名或更新源协议时，从已经装上的待发版继续升级到一个更高的签名验收版，并在受控源重做原生重启与数据核验。用待发版签名安装包演练独立下载安装和同版本覆盖修复，核配置和历史。按下面的合同汇总回执。核验通过后才正式分发，并核真实来源、版本和文件摘要。[双端实际结果](../docs/collaboration/changes/2026/11/12/desktop-upgrade-recovery.md)是历史案例，下次以新回执为准。
 
 ```sh
 corepack pnpm release:desktop --verify-update --source-sha FULL_GEA_SHA \
@@ -41,20 +45,25 @@ corepack pnpm release:desktop --verify-update --source-sha FULL_GEA_SHA \
   --acceptance /absolute/full-ui-acceptance.json --output /absolute/new-acceptance-result.json
 ```
 
-收尾核验只读本次原始构建产物和回执，不发布、安装或启动客户端。它拒绝缺平台、来源或产物摘要不符、同版重开冒充升级、缺界面步骤、脚本控制重开、配置或会话未通过等输入。退出零且输出 `full-ui-update-regression-passed` 才表示回执完整；界面与进程观察仍由实际验收者负责，布尔字段本身不证明已经操作设备。只获单平台构建或上传授权时保持原阶段边界，不能写成双端发版回归完成。
+发布前可单独使用 `--verify-update` 只读核验，不安装、不启动客户端。单平台验证使用 `--single-platform --artifacts /absolute/artifact`。历史 `schema: 1` 双端回执仍可只读核验。正式发布统一要求 `schema: 2`，每次发布直接重验原始产物和回执。回执由实际验收者填写，机器核验覆盖完整性和产物匹配，观察结果和候选源隔离由验收者确认。
 
 ### 完整界面回执合同
 
-顶层为 `schema: 1`、`status: "passed"`、本次 `version`、`sourceSha` 和 `platforms`。`platforms` 必须分别含 `mac-arm64`、`win-x64`，每项记录：
+顶层为 `schema: 2`、`status: "passed"`、本次 `version`、`sourceSha`、布尔值 `updateChainChanged` 和 `platforms`。发行负责人按本轮改动填写 `updateChainChanged`。Windows 换证过渡版始终要求继续更新证据。`platforms` 在双端发行时包含 `mac-arm64` 和 `win-x64`，单端授权时仅包含目标平台。
 
-| 字段                                                                                                                    | 来源与通过条件                                                                                                                |
-| ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `fromVersion`、`toVersion`                                                                                              | 实际旧版和新版，前者须早于本次版本                                                                                            |
-| `installerSha256`、`feedSha256`                                                                                         | 同次构建 DMG / EXE 与更新清单摘要，核验器与原始产物比对                                                                       |
-| `signatureVerified`                                                                                                     | 已安装正式应用验签通过，值为 `true`                                                                                           |
-| `ui.entry`                                                                                                              | 实际入口为 `check-download` 或 `restart-ready`                                                                                |
-| `ui.downloadVerified`、`installAndRestartInvoked`、`normalSuccessorWindow`、`accountResumed`、`currentVersionAndLatest` | 均为 `ui` 内字段，由实际观察逐项确认 `true`                                                                                   |
-| `relaunch`                                                                                                              | `method: "native-updater"`、`manualSuccessorLaunch: false`、`flagsUnmodified: true`、`updaterOrCoordinatorIntercepted: false` |
-| `data`                                                                                                                  | 原样嵌入新版 `desktop-update-data.mjs` 成功回执，旧版、新版须匹配本项                                                         |
+| 字段                                                                                                                    | 来源与通过条件                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fromVersion`、`toVersion`                                                                                              | 实际旧版和新版，前者须早于本次版本                                                                                                                                                    |
+| `controlledSource`、`candidateFeedUrl`                                                                                  | `true` 和本次实际使用的受控清单地址，禁止使用正式 OSS 主机                                                                                                                            |
+| `fileSha256`                                                                                                            | 受控源实际使用的完整文件名到 SHA-256 的映射。包含 DMG / EXE、Mac ZIP、blockmap 和更新清单，逐项比对待发布原件                                                                         |
+| `signatureVerified`                                                                                                     | 已安装正式应用验签通过，值为 `true`                                                                                                                                                   |
+| `ui.entry`                                                                                                              | 实际入口为 `check-download` 或 `restart-ready`                                                                                                                                        |
+| `ui.downloadVerified`、`installAndRestartInvoked`、`normalSuccessorWindow`、`accountResumed`、`currentVersionAndLatest` | 均为 `ui` 内字段，由实际观察逐项确认 `true`                                                                                                                                           |
+| `relaunch`                                                                                                              | `method: "native-updater"`、`manualSuccessorLaunch: false`、`flagsUnmodified: true`、`updaterOrCoordinatorIntercepted: false`                                                         |
+| `data`                                                                                                                  | 原样嵌入新版 `desktop-update-data.mjs` 成功回执，旧版、新版须匹配本项                                                                                                                 |
+| `nextUpdate`                                                                                                            | 更新链变化时填写。`fromVersion` 为本次版本，`toVersion` 是更高签名验收版，记录该验收版 `installerSha256`、`feedSha256`，以及与第一段相同的受控源、签名、`ui`、`relaunch`、`data` 证据 |
+| `recovery`                                                                                                              | 更新链变化时填写。记录本次签名安装包的 `installerSha256`，以及通过的 `signatureVerified`、`independentDownloadVerified`、`coverInstallVerified` 和同版覆盖前后的 `data`               |
 
-快照、用户配置值、会话内容、身份标识和原始截图保持私有。公开回执与发布说明仅保存上述汇总及必要来源；CI 运行核验器与数据比较的拒绝回归，不使用个人资料，也不把夹具测试标成实机验收。
+如果正式分发后发现更新故障，停止继续分发。已更新用户从独立入口取得经签名、且通过覆盖和数据保留验证的修复包，避免依赖出故障的更新器。`nextUpdate` 的验收版只用于受控环境。
+
+快照、用户配置值、会话内容、身份标识、受控源地址和原始截图保持私有。公开发布结果只含核验状态、范围及正式产物身份。CI 使用合成夹具检查发布门槛与数据核验。
