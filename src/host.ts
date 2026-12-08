@@ -65,6 +65,7 @@ import {
 import { mountBusinessPrompts } from "./host/prompt-runtime.ts";
 import { mountSidebarToolVisibility } from "./host/sidebar-tool-visibility.ts";
 import { registerHtmlPlugins } from "./html-plugins.ts";
+import { createSalesPlanDashboardRead } from "./host/sales-plan-dashboard.ts";
 import { registerGeaTools } from "./host/agent-tools.ts";
 import { createGatewayMcpService } from "./host/gateway-mcp-service.ts";
 import {
@@ -387,6 +388,7 @@ export async function apply(
   ]);
   ctx.effect(() => releaseOriginalResources);
   const htmlPlugins = await registerHtmlPlugins(ctx, business, htmlPackages);
+  const readSalesDashboard = createSalesPlanDashboardRead(ctx, business, htmlPackages);
   const agedInventory = await mountAgedInventoryAgent(ctx);
 
   const capability = createCapabilityRegistry([
@@ -727,6 +729,7 @@ export async function apply(
     "workflow/config",
 
     "approval/roles",
+    "sales-plan/dashboard",
     "sales-plan/action",
     "sales-plan/draft",
     "sales-plan/submit",
@@ -961,6 +964,9 @@ export async function apply(
                     break;
                   case "sales-plan/draft":
                     value = await business.salesPlanDraft(payload, request.signal, detailLoad);
+                    break;
+                  case "sales-plan/dashboard":
+                    value = await readSalesDashboard(payload, request.signal);
                     break;
                   case "sales-plan/action":
                     value = await business.salesPlanAction(payload, request.signal);

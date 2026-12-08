@@ -346,13 +346,17 @@ test("denied snapshots stop once; unrelated or disabled Sessions cannot use the 
   assert.equal(disabled.calls.length, 0);
 });
 test("branch age and risk questions use the same scoped page health summary", async () => {
-  const f = fixture(async (id) => data(id));
-  const result = JSON.parse(await f.call({ view: "health", asOf: "2026-10-23" }));
+  const f = fixture(async (id) => data(id), true);
+  const result = JSON.parse(
+    await f.call({ view: "health", warehouseCode: "A190", asOf: "2026-10-23" }),
+  );
   assert.equal(result.summary.max_age, 360);
   assert.equal(result.summary.total_qty, 130);
+  assert.equal(result.dataCutoff, "2026-10-22");
+  assert.equal(result.fallbackSnapshot, true);
   assert.deepEqual(
     f.calls.filter((call) => call.id !== snapshotId).map((call) => call.id),
-    ["source.health-date", "health.cards"],
+    ["snapshot.source.branch-stock-date", "snapshot.health.cards"],
   );
 });
 test("identity changes and cancellation prevent late branch data from being published", async () => {
