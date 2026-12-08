@@ -9,7 +9,7 @@ const directoryRows = z
   .array(
     z
       .object({
-        type: z.enum(["基地", "品类", "基地×品类"]),
+        type: z.enum(["基地", "品类", "基地×品类", "分仓"]),
         scope: z.string().trim().min(1).max(160),
         name: z.string().trim().min(1).max(80),
         employeeNo: z.string().regex(/^\d{5,20}$/),
