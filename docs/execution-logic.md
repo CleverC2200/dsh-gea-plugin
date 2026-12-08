@@ -122,3 +122,7 @@ M/Z 查询和审批复用原接口。`salesPlanAction` 从新鲜明细核对有�
 `gea_current_shortage` 的 `locations` 使用所属 Agent 的已安装地点汇总，完整性检查后按当前缺货量降序返回；后续 SKU 查询沿返回的地点编码，不由仓名猜编码。summary、地点排行、SKU分页分别声明覆盖范围。
 
 仅 `branch-inventory` Session 可用 `gea_branch_inventory`。它经 Workbench 的公开 `configured-facts` reader 复用分仓页面的期间、快照、周期、固定SQL和原子分页；summary 是全范围库存与测算，replenishment 只在 SQL 分页前选择正建议量。Host仍决定资源与Consumer，执行前后核安装、启用、身份和取消，不接受SQL或路由参数，不调用Cube或直连回退。用户页面未保存计划/草稿不进入独立问数，建议不是正式提交。结构符合率无已确认规则时保持未定义，不另造比例。
+
+## 大日期库存报告
+
+宿主从 `GEA_AGED_SKILLS_DIR` 读取 Manage 的 business-resources/aged-inventory/skills 正式目录。将 `GEA_AGED_SALES_PYTHON` 配为 Python 可执行文件、`GEA_AGED_SALES_CACHE` 配为本机取证缓存目录，三者均使用绝对路径。四个角色使用当前 Agent 已授权的 bkn-aged-inventory MCP。报告在发起会话的工作区生成。
