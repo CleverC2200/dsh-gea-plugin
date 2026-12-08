@@ -153,6 +153,12 @@ function directoryFixture() {
   };
 }
 const ownerRow = { type: "品类", scope: "汤圆", name: "测试负责人", employeeNo: "10000001" };
+const branchOwnerRow = {
+  type: "分仓",
+  scope: "重庆前置仓",
+  name: "仓库负责人",
+  employeeNo: "10000002",
+};
 test("owner directory is shared through the whitelist, can remain empty and does not become a detection task", async () => {
   const f = directoryFixture();
   const initial = await f.call({ operation: "directory-load" });
@@ -162,7 +168,7 @@ test("owner directory is shared through the whitelist, can remain empty and does
     operation: "directory-save",
     directoryId: initial.directoryId,
     revision: 0,
-    owners: [ownerRow],
+    owners: [ownerRow, branchOwnerRow],
   });
   assert.equal(saved.revision, 1);
   const legacy = f.records.get(initial.directoryId);
@@ -172,7 +178,7 @@ test("owner directory is shared through the whitelist, can remain empty and does
   assert.ok(Number.isFinite(Date.parse(legacy.deletedAt)));
   assert.deepEqual(
     (await warningStorage(owner, { operation: "directory-load" }, f.execute)).owners,
-    [ownerRow],
+    [ownerRow, branchOwnerRow],
   );
   const state = await f.call({ operation: "load" });
   assert.deepEqual(state, initialState);
