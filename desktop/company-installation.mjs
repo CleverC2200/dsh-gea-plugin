@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile, rename, lstat, realpath, symlink, rm } from "node:fs/promises";
 import { join, relative, isAbsolute, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
 import { PluginStore, writePluginStoreJson } from "./plugin-store.mjs";
@@ -8,6 +8,13 @@ import { materializeGraph } from "./core-layer.mjs";
 import { relocateVirtualStore } from "./copy-graph.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { companyUpdatePath, readCompanyUpdate } from "./company-update.mjs";
+import {
+  companyRepairFiles,
+  companyRepairInputs,
+  installCompanyRepair,
+  installedRepairFiles,
+} from "./company-repair.mjs";
+import { collectPluginStorage, preserveBootFailure } from "./plugin-storage.mjs";
 
 const graphFields = [
   "dependencies",
@@ -59,6 +66,16 @@ const damagedSelection = (error) =>
     "CORE_CACHE_INVALID",
     "CORE_CACHE_UNSAFE",
   ].includes(error.message);
+const restorableReceipt = (receipt, id, coreHead, dataSchema) =>
+  receipt?.id === id &&
+  receipt.state === "prepared" &&
+  receipt.dataSchema === dataSchema &&
+  !receipt.testPlugin &&
+  !receipt.pinned &&
+  receipt.ownership?.schema === 1 &&
+  receipt.ownership.kind === "company-update" &&
+  receipt.ownership.coreHead === coreHead;
+const toRepairHash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const inside = (root, path) => {
   const value = relative(root, path);
   return (
@@ -88,8 +105,14 @@ export class CompanyInstallation {
       if (await optional(join(this.directory, "baseline/baseline.json"))) return;
       const stageName = "baseline-" + randomUUID();
       const stage = join(this.directory, stageName);
-      await writePluginStoreJson(lockPath, { ...owner, stage: stageName });
+      const writer = { ...owner, stage: stageName };
+      await writePluginStoreJson(lockPath, writer);
       await mkdir(stage, { mode: 0o700 });
+      await writePluginStoreJson(join(stage, "initialization-attempt.json"), {
+        schema: 1,
+        coreHead: this.coreHead,
+        writer,
+      });
       if (inherit) {
         await materializeGraph({ path: this.profile }, stage);
         await relocateVirtualStore(stage, { sourceDirectory: this.profile });
@@ -117,6 +140,7 @@ export class CompanyInstallation {
         coreHead: this.coreHead,
       });
       await rename(stage, this.store.baseline);
+      await rm(join(this.store.baseline, "initialization-attempt.json"), { force: true });
     });
   }
   async validate(directory) {
@@ -395,7 +419,8 @@ export class CompanyInstallation {
       return;
     const current = await optional(join(this.profile, "package.json"));
     const previousLock = await optional(join(this.profile, "pnpm-lock.yaml"));
-    const recovery = join(this.directory, "mount-before-" + randomUUID());
+    const mountId = randomUUID();
+    const recovery = join(this.directory, "mount-before-" + mountId);
     await mkdir(recovery, { mode: 0o700 });
     for (const [name, bytes] of [
       ["package.json", current],
@@ -413,7 +438,7 @@ export class CompanyInstallation {
           await rm(modules);
         } else {
           if (!entry.isDirectory()) throw Error("GEA_INSTALLATION_PATH_INVALID");
-          await rename(modules, join(this.directory, "legacy-node_modules-" + randomUUID()));
+          await rename(modules, join(this.directory, "legacy-node_modules-" + mountId));
         }
       }
       await rename(next, modules);
@@ -468,8 +493,328 @@ export class CompanyInstallation {
     if (state.booting === selected.id) return this.store.confirmBoot(selected.id);
     return state.verified === selected.id && !state.booting;
   }
-  collectGarbage() {
-    return this.store.collectGarbage();
+  async readRepair() {
+    const path = join(this.directory, "repair.json");
+    const entry = await lstat(path).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!entry?.isFile()) return null;
+    const repair = await json(path);
+    if (
+      repair.schema !== 1 ||
+      repair.coreHead !== this.coreHead ||
+      typeof repair.id !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,100}$/.test(repair.id) ||
+      typeof repair.store !== "string" ||
+      !isAbsolute(repair.store) ||
+      !Array.isArray(repair.hashes) ||
+      repair.hashes.length !== 3 ||
+      !repair.hashes.every((value) => /^[a-f0-9]{64}$/.test(value)) ||
+      (repair.inputs != null &&
+        (!Array.isArray(repair.inputs) ||
+          repair.inputs.length !== repair.hashes.length ||
+          !repair.inputs.every(
+            (value, index) =>
+              typeof value === "string" &&
+              toRepairHash(Buffer.from(value, "base64")) === repair.hashes[index],
+          ))) ||
+      (repair.files != null &&
+        (!Array.isArray(repair.files) ||
+          !repair.files.every((file) => typeof file === "string"))) ||
+      (repair.versionReceipt != null &&
+        !restorableReceipt(
+          repair.versionReceipt,
+          repair.id,
+          this.coreHead,
+          this.store.dataSchema,
+        )) ||
+      !companyPackageNames.every((name) => typeof repair.versions?.[name] === "string") ||
+      Object.keys(repair.versions).some(
+        (name) =>
+          !companyPackageNames.includes(name) && name !== "@cleverc2200/dsh-personal-memory",
+      )
+    )
+      throw Error("GEA_REPAIR_RECORD_INVALID");
+    return repair;
+  }
+  async withRepairStage(operation, lockOptions) {
+    return this.store.withLock(async (owner, lockPath) => {
+      const stageName = "staging-" + randomUUID();
+      const stage = join(this.store.root, stageName);
+      const writer = { ...owner, stage: stageName };
+      await writePluginStoreJson(lockPath, writer);
+      await mkdir(stage, { mode: 0o700 });
+      await writePluginStoreJson(join(stage, "repair-attempt.json"), {
+        schema: 1,
+        coreHead: this.coreHead,
+        writer,
+      });
+      const result = await operation(stage);
+      await rm(stage, { recursive: true, force: true });
+      return result;
+    }, lockOptions);
+  }
+  async verifyOfflineRepair(root, install = installCompanyRepair) {
+    const selected = await this.verifiedMounted();
+    const state = await this.store.status();
+    if (
+      !selected ||
+      state.pending ||
+      state.booting ||
+      state.error ||
+      state.referencesUncertain ||
+      state.rollback ||
+      selected.core ||
+      selected.receipt?.testPlugin
+    )
+      return null;
+    const files = await companyRepairFiles(this.profile, selected.path);
+    const require = createRequire(join(root, "dsh/package.json"));
+    const store = require("yaml").parse(
+      await readFile(join(selected.path, "node_modules/.modules.yaml"), "utf8"),
+    ).storeDir;
+    if (typeof store !== "string" || !isAbsolute(store)) return null;
+    return this.withRepairStage(
+      async (stage) => {
+        const { hashes, versions } = await install({
+          root,
+          profile: this.profile,
+          directory: selected.path,
+          stage,
+          store,
+          expected: files.hashes,
+        });
+        await this.validate(stage);
+        const current = Object.fromEntries(
+          await Promise.all(
+            Object.keys(files.dependencies).map(async (name) => [
+              name,
+              (await json(join(selected.path, "node_modules", name, "package.json"))).version,
+            ]),
+          ),
+        );
+        if (!isDeepStrictEqual(current, versions)) throw Error("GEA_REPAIR_VERSION_CHANGED");
+        const installedFiles = await installedRepairFiles(selected.path);
+        return this.store.withSelectionLock(async () => {
+          if (!isDeepStrictEqual(state, await this.store.status())) return null;
+          const repair = {
+            schema: 1,
+            coreHead: this.coreHead,
+            id: selected.id,
+            store,
+            hashes,
+            versions,
+            inputs: [files.manifest, files.lock, files.workspace].map((value) =>
+              value.toString("base64"),
+            ),
+            files: installedFiles,
+            ...(restorableReceipt(
+              selected.receipt,
+              selected.id,
+              this.coreHead,
+              this.store.dataSchema,
+            )
+              ? { versionReceipt: selected.receipt }
+              : {}),
+          };
+          await writePluginStoreJson(join(this.directory, "repair.json"), repair);
+          return repair;
+        });
+      },
+      { purpose: "maintenance", lockName: "repair" },
+    );
+  }
+  async repairDamaged(root, install = installCompanyRepair) {
+    const repair = await this.readRepair();
+    if (!repair) return false;
+    const statePath = join(this.store.root, "selection.json");
+    const readSelection = async () =>
+      (await optional(statePath))
+        ? this.store.status().catch((error) => {
+            if (error.message === "PLUGIN_SELECTION_INVALID") return null;
+            throw error;
+          })
+        : null;
+    const state = await readSelection();
+    const marker = await json(join(this.profile, "gea/installation.json"));
+    if (
+      marker.schema !== 1 ||
+      marker.coreHead !== this.coreHead ||
+      marker.graphId !== repair.id ||
+      (state &&
+        ((state.booting && state.booting !== repair.id) ||
+          state.active !== repair.id ||
+          state.verified !== repair.id))
+    )
+      return false;
+    const directory =
+      repair.id === "baseline" ? this.store.baseline : join(this.store.root, "versions", repair.id);
+    const entry = await lstat(directory);
+    if (
+      !entry.isDirectory() ||
+      entry.isSymbolicLink() ||
+      !inside(await realpath(this.directory), await realpath(directory))
+    )
+      return false;
+    const baseline = repair.id === "baseline";
+    const receiptPath = join(directory, baseline ? "baseline.json" : "version.json");
+    const receiptBackup = baseline ? { schema: 1, coreHead: this.coreHead } : repair.versionReceipt;
+    const inputs = repair.inputs?.map((value) => Buffer.from(value, "base64"));
+    const changedInputs = inputs
+      ? await Promise.all(
+          companyRepairInputs.map(async (name, index) => {
+            const path = join(directory, name);
+            const metadata = await lstat(path).catch((error) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            });
+            if (metadata && !metadata.isFile()) throw Error("GEA_REPAIR_FILE_UNAVAILABLE");
+            return !(await optional(path))?.equals(inputs[index]);
+          }),
+        )
+      : [];
+    let restoreReceipt = false;
+    if (receiptBackup) {
+      try {
+        const receipt = baseline
+          ? await json(receiptPath)
+          : (await this.store.selected(repair.id)).receipt;
+        restoreReceipt = !isDeepStrictEqual(receipt, receiptBackup);
+      } catch (error) {
+        if (!damagedSelection(error)) throw error;
+        restoreReceipt = true;
+      }
+    }
+    let damaged;
+    try {
+      if (restoreReceipt) await this.validate(directory);
+      else await this.validateSelection(repair.id);
+      await readFile(join(directory, "node_modules/.modules.yaml"));
+      for (const [name, version] of Object.entries(repair.versions)) {
+        const pkg = await json(join(directory, "node_modules", name, "package.json"));
+        if (pkg.name !== name || pkg.version !== version)
+          throw Error("GEA_INSTALLATION_INCOMPLETE");
+      }
+      if (repair.files) {
+        const actual = new Set(await installedRepairFiles(directory));
+        if (repair.files.some((file) => !actual.has(file)))
+          throw Error("GEA_INSTALLATION_INCOMPLETE");
+      }
+    } catch (error) {
+      if (!damagedSelection(error)) throw error;
+      damaged = error;
+    }
+    if (!damaged && !restoreReceipt && !changedInputs.includes(true) && state) return false;
+    return this.withRepairStage(async (stage) => {
+      const rebuild = damaged || changedInputs.includes(true);
+      if (rebuild) {
+        const { versions } = await install({
+          root,
+          profile: this.profile,
+          directory,
+          stage,
+          store: repair.store,
+          expected: repair.hashes,
+          inputs,
+        });
+        if (!isDeepStrictEqual(repair.versions, versions))
+          throw Error("GEA_REPAIR_VERSION_CHANGED");
+        await this.validate(stage);
+      }
+      return this.store.withSelectionLock(async () => {
+        const current = await readSelection();
+        if (!isDeepStrictEqual(state, current)) return false;
+        if (rebuild) {
+          const modules = join(directory, "node_modules");
+          const before = join(stage, "before-node_modules");
+          const hasModules = await lstat(modules).catch((error) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
+          if (hasModules && (!hasModules.isDirectory() || hasModules.isSymbolicLink()))
+            throw Error("GEA_REPAIR_MODULES_UNSAFE");
+          if (hasModules) await rename(modules, before);
+          try {
+            await rename(join(stage, "node_modules"), modules);
+          } catch (error) {
+            if (hasModules) await rename(before, modules);
+            throw error;
+          }
+          for (const [index, name] of companyRepairInputs.entries()) {
+            if (!changedInputs[index]) continue;
+            const path = join(directory, name);
+            const original = await optional(path);
+            if (original)
+              await writeFile(path + ".before-recovery-" + randomUUID(), original, {
+                flag: "wx",
+                mode: 0o600,
+              });
+            const restored = join(stage, "restored-" + name);
+            await writeFile(restored, inputs[index], { flag: "wx", mode: 0o600 });
+            await rename(restored, path);
+          }
+          if (repair.files)
+            await writePluginStoreJson(join(this.directory, "repair.json"), {
+              ...repair,
+              files: await installedRepairFiles(directory),
+            });
+        }
+        if (restoreReceipt) {
+          const receipt = await lstat(receiptPath).catch((error) => {
+            if (error.code === "ENOENT") return null;
+            throw error;
+          });
+          if (receipt && !receipt.isFile()) throw Error("GEA_REPAIR_FILE_UNAVAILABLE");
+          const original = await optional(receiptPath);
+          if (original)
+            await writeFile(receiptPath + ".before-recovery-" + randomUUID(), original, {
+              flag: "wx",
+              mode: 0o600,
+            });
+          await writePluginStoreJson(receiptPath, receiptBackup);
+        }
+        if (!state) {
+          const original = await optional(statePath);
+          if (original)
+            await writeFile(statePath + ".before-recovery-" + randomUUID(), original, {
+              flag: "wx",
+              mode: 0o600,
+            });
+          await writePluginStoreJson(statePath, {
+            active: repair.id,
+            verified: repair.id,
+            booting: null,
+            pending: null,
+            previous: null,
+            referencesUncertain: true,
+            dataSchema: this.store.dataSchema,
+            error: null,
+          });
+        }
+        return true;
+      });
+    });
+  }
+  async collectGarbage({ repairRoot } = {}) {
+    const repair = repairRoot
+      ? await (async () => {
+          const state = await this.store.status();
+          const previousProof = await this.readRepair().catch(() => null);
+          if (previousProof?.id === state.active && !state.previous) {
+            const plan = await collectPluginStorage(this.store, {
+              dryRun: true,
+              repairId: state.active,
+            });
+            if (!plan.candidates?.length) return null;
+          }
+          return this.verifyOfflineRepair(repairRoot);
+        })().catch((error) => {
+          console.error("GEA_STORAGE_REPAIR_CHECK_DEFERRED", error.code ?? error.message);
+          return null;
+        })
+      : null;
+    return this.store.collectGarbage(repair?.id);
   }
   async rollback(reason, expectedId) {
     const previous = expectedId ?? (await this.store.status()).active;
@@ -496,7 +841,7 @@ export class CompanyInstallation {
           if (error.code === "ENOENT") return null;
           throw error;
         });
-        if (entry?.isDirectory())
+        if (entry?.isDirectory()) {
           await writeFile(
             join(directory, "boot-failure.json"),
             JSON.stringify({ id, diagnostic }) + "\n",
@@ -504,6 +849,8 @@ export class CompanyInstallation {
           ).catch((error) => {
             if (error.code !== "EEXIST") throw error;
           });
+          await preserveBootFailure(this.store, directory, id);
+        }
       }
       const company = await readCompanyUpdate(this.profile);
       if (company && id === "desktop-" + company.id) {

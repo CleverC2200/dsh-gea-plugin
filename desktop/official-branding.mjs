@@ -12,7 +12,13 @@ export async function prepareOfficialGeaMain(desktop, output) {
   const directory = join(output, "company-main");
   await mkdir(directory, { recursive: true });
   const main = join(directory, "main.js");
-  await writeFile(main, source.replaceAll("DeepSeek Harness", "Synear GEA"));
+  await writeFile(
+    main,
+    source
+      .replaceAll("DeepSeek Harness", "Synear GEA")
+      .replaceAll(/(setAsDefaultProtocolClient\(\s*["'])dsh(["']\s*\))/g, "$1synear-gea$2")
+      .replaceAll("dsh://open", "synear-gea://open"),
+  );
   return main;
 }
 
@@ -43,6 +49,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     protocols: config.protocols?.map((protocol) => ({
       ...protocol,
       name: protocol.name === "DeepSeek Harness" ? "Synear GEA" : protocol.name,
+      schemes: protocol.schemes?.map((scheme) => (scheme === "dsh" ? "synear-gea" : scheme)),
     })),
     files: [
       ...config.files.filter((file) => !brandedMain || file !== "lib/main.js"),
@@ -65,9 +72,13 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "official-main.cjs",
                 "company-desktop.mjs",
                 "company-installation.mjs",
+                "company-repair.mjs",
                 "company-pnpm.mjs",
                 "windows-job.mjs",
                 "company-bootstrap.mjs",
+                "company.config.json",
+                "company-home-migration.mjs",
+                "company-workspace.mjs",
                 "company-gea-refresh.mjs",
                 "company-update.mjs",
                 "company-archives.mjs",
@@ -101,6 +112,12 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     ],
     ...(companySeed
       ? {
+          beforePack: async (context) => {
+            await config.beforePack?.(context);
+            Object.defineProperty(context.packager.appInfo, "updaterCacheDirName", {
+              value: "synear-gea-desktop-updater",
+            });
+          },
           afterPack: async (context) => {
             await config.afterPack?.(context);
             const resources = context.packager.getResourcesDir(context.appOutDir);
@@ -111,6 +128,9 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
             const asar = createRequire(require.resolve("app-builder-lib/package.json"))(
               "@electron/asar",
             );
+            const metadata = JSON.parse(asar.extractFile(root, "package.json"));
+            if (metadata.name !== "@deepseek-ai/dsh-desktop")
+              throw Error("GEA_DESKTOP_UPDATE_PACKAGE_IDENTITY_CHANGED");
             for (const artifact of manifest.core.artifacts)
               artifact.sha256 = createHash("sha256")
                 .update(asar.extractFile(root, join(...artifact.path.split("/"))))

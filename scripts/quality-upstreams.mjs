@@ -209,14 +209,24 @@ export async function prepareQualityUpstreamSources(root) {
   return sourceLinks(root, true);
 }
 
+export async function downloadQualityUpstreamArchive(url, fetchArchive = fetch) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const request = new URL(url);
+    if (attempt) request.searchParams.set("quality_retry", `${Date.now()}-${attempt}`);
+    const response = await fetchArchive(request.href, { headers: { "Cache-Control": "no-cache" } });
+    if (response.ok) return Buffer.from(await response.arrayBuffer());
+    await response.body?.cancel();
+    if (response.status !== 618 || attempt === 2)
+      throw Error("QUALITY_UPSTREAM_DOWNLOAD: " + response.status);
+  }
+}
+
 export async function prepareQualityUpstreams(root) {
   ({ root } = await prepareQualityUpstreamSources(root));
   const genui = join(root, "upstream-assets/genui-0.16.0-company.1"),
     sidebar = join(root, "upstream-reference/dsh-better-sidebar");
   if (!(await exists(genui))) {
-    const response = await fetch(fixed.genui.url);
-    if (!response.ok) throw Error("QUALITY_UPSTREAM_DOWNLOAD: " + response.status);
-    const bytes = Buffer.from(await response.arrayBuffer());
+    const bytes = await downloadQualityUpstreamArchive(fixed.genui.url);
     if (hash(bytes) !== fixed.genui.sha256) throw Error("QUALITY_UPSTREAM_ARCHIVE_HASH");
     const archive = join(root, "genui-0.16.0-company.1.tgz"),
       staging = join(root, "genui-unpack");

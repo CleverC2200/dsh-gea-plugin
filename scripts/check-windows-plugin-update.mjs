@@ -110,6 +110,17 @@ if (companyDesktop) {
   for (const name of companyFiles.filter) {
     await cp(resolve("desktop", name), join(runtime, name));
   }
+  const entry = join(runtime, "official-main.cjs");
+  const isolatePaths = `{
+    const { app } = require("electron");
+    const { isAbsolute } = require("node:path");
+    const { GEA_WINDOWS_FIXTURE_APP_DATA, GEA_WINDOWS_FIXTURE_OS_HOME } = process.env;
+    if (![GEA_WINDOWS_FIXTURE_APP_DATA, GEA_WINDOWS_FIXTURE_OS_HOME].every((path) => path && isAbsolute(path)))
+      throw Error("WINDOWS_COMPANY_FIXTURE_PATH_REQUIRED");
+    app.setPath("appData", GEA_WINDOWS_FIXTURE_APP_DATA);
+    app.setPath("home", GEA_WINDOWS_FIXTURE_OS_HOME);
+  }\n`;
+  await writeFile(entry, isolatePaths + (await readFile(entry, "utf8")));
   await rename(join(app, "resources/app.asar"), join(app, "resources/app.original.asar"));
   await createPackageWithOptions(runtime, join(app, "resources/app.asar"), {
     unpack: "**/*.{node,exe,dll}",

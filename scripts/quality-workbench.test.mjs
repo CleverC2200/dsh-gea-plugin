@@ -218,6 +218,49 @@ test("derived SQL rejects changed inputs, links and unknown generated configs", 
   await assert.rejects(readPreparedWorkbench(unknown), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
 });
 
+test("generated MPS SQL combines the frozen MPS config and APS budget query", async (t) => {
+  const fixture = preparedFixture(t);
+  const source = "static/mps/sql.config.json";
+  const inventory = "business/inventory-apsplan/sql.config.json";
+  const output = `lib/${source}`;
+  const base = { queries: { demand: { sql: "SELECT demand" } } };
+  const budget = { sql: "SELECT budget" };
+  const missingValuePolicy = { amount: "unknown" };
+  const json = (value) => JSON.stringify(value, null, 2) + "\n";
+  mkdirSync(join(fixture.source, source, ".."), { recursive: true });
+  mkdirSync(join(fixture.source, inventory, ".."), { recursive: true });
+  writeFileSync(join(fixture.source, source), json(base));
+  writeFileSync(
+    join(fixture.source, inventory),
+    json({ queries: { "page.budget-performance": budget }, missingValuePolicy }),
+  );
+  fixture.git("-C", fixture.source, "add", source, inventory);
+  fixture.git(
+    "-C",
+    fixture.source,
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@invalid",
+    "commit",
+    "-qm",
+    "frozen MPS and APS inputs",
+  );
+  fixture.head = fixture.git("-C", fixture.source, "rev-parse", "HEAD");
+  fixture.git("-C", fixture.prepared, "fetch", "-q", "origin");
+  fixture.git("-C", fixture.prepared, "checkout", "--detach", fixture.head);
+  mkdirSync(join(fixture.prepared, output, ".."), { recursive: true });
+  const generated = (query) =>
+    json({
+      queries: { ...base.queries, "page.budget-performance": query },
+      budgetMissingValuePolicy: missingValuePolicy,
+    });
+  writeFileSync(join(fixture.prepared, output), generated(budget));
+  assert.ok((await readPreparedWorkbench(fixture)).files[output]);
+  writeFileSync(join(fixture.prepared, output), generated({ sql: "SELECT changed" }));
+  await assert.rejects(readPreparedWorkbench(fixture), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
+});
+
 test("derived SQL rejects staged output and redirected source or output parents", async (t) => {
   for (const change of [
     (f) => f.git("-C", f.prepared, "add", f.output),

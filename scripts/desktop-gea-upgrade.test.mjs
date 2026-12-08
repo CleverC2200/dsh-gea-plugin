@@ -1,4 +1,5 @@
 import "../desktop/company-bootstrap.test.mjs";
+import "../desktop/company-home-migration.test.mjs";
 import "../desktop/company-gea-refresh.test.mjs";
 import "../desktop/legacy-gea-cleanup.test.mjs";
 import "../desktop/official-branding.test.mjs";

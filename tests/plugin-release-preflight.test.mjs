@@ -4,10 +4,89 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { writeFile, readFile, rm, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { companyPackageNames } from "../src/shared/plugin-release.mjs";
+import { companyPackageNames, testPluginChannel } from "../src/shared/plugin-release.mjs";
 
-const [, M, G] = companyPackageNames;
+const [W, M, G] = companyPackageNames;
 import { createReleasePreflightFixture as fixture } from "./fixtures/plugin-release-preflight.mjs";
+
+const repositories = ["dsh-agent-workbench", "dsh-agent-manage", "dsh-gea-plugin"].map(
+  (name) => "CleverC2200/" + name,
+);
+
+function githubFixture(
+  sources,
+  { conclusion = "success", checkedHead, workflowEvent = "pull_request" } = {},
+) {
+  const responses = {};
+  for (const [index, source] of sources.entries()) {
+    const repository = repositories[index];
+    responses[`repos/${repository}/git/ref/heads/main`] = {
+      object: { sha: index === 2 ? "d".repeat(40) : source.head },
+    };
+  }
+  const repository = repositories[2];
+  const path = `repos/${repository}`;
+  const head = sources.find((item) => item.name === G).head;
+  const repo = { full_name: repository, id: 42 };
+  responses[`${path}/compare/${head}...${"d".repeat(40)}?per_page=1`] = {
+    status: "diverged",
+    merge_base_commit: { sha: "e".repeat(40) },
+  };
+  responses[`${path}/pulls/7`] = {
+    state: "open",
+    draft: false,
+    head: { sha: head, ref: "feature", repo },
+    base: { ref: "main", repo },
+  };
+  responses[`${path}/branches/main/protection`] = {
+    required_status_checks: {
+      strict: true,
+      checks: [{ context: "candidate-quality", app_id: 15368 }],
+    },
+    enforce_admins: { enabled: true },
+  };
+  const check = {
+    id: 13,
+    head_sha: checkedHead ?? head,
+    name: "candidate-quality",
+    app: { id: 15368 },
+    status: "completed",
+    conclusion,
+    check_suite: { id: 12 },
+  };
+  responses[`${path}/commits/${head}/check-runs?per_page=100&filter=all&page=1`] = {
+    total_count: 1,
+    check_runs: [check],
+  };
+  const workflow = { id: 9, path: ".github/workflows/source-quality.yml" };
+  responses[`${path}/actions/workflows/source-quality.yml`] = workflow;
+  responses[`${path}/actions/runs?check_suite_id=12&per_page=100`] = {
+    workflow_runs: [
+      {
+        workflow_id: workflow.id,
+        path: workflow.path,
+        event: workflowEvent,
+        head_sha: head,
+        head_branch: "feature",
+        repository: repo,
+        head_repository: repo,
+        pull_requests: [
+          {
+            number: 7,
+            head: { ref: "feature", repo },
+            base: { ref: "main", repo },
+          },
+        ],
+      },
+    ],
+  };
+  return responses;
+}
+
+const readGitHubFixture = (responses) => async (path) => {
+  assert.ok(Object.hasOwn(responses, path), path);
+  return responses[path];
+};
 
 test("unchanged published companions require both deployed archive identity and the exact source tag", async (t) => {
   const f = await fixture(t);
@@ -102,7 +181,13 @@ test("suite channel replaces all references only after validating the bound arch
   const { createPluginSuiteChannel, encodePluginChannel, mergePluginChannelRelease } =
     await import("../scripts/plugin-channel.mjs");
   const { parsePluginChannel } = await import("../src/shared/plugin-release.mjs");
-  const f = await fixture(t);
+  const f = await fixture(t, { workbenchVersion: "0.1.218" });
+  const [deployed] = f.input.deployed;
+  f.input.channel = testPluginChannel;
+  f.input.deployed = [
+    { ...structuredClone(deployed), id: "test", channel: testPluginChannel },
+    { ...deployed, id: "stable", channel: "stable" },
+  ];
   const result = await f.run();
   assert.equal(result.status, 0, result.stderr);
   const preflight = JSON.parse(result.stdout);
@@ -118,7 +203,7 @@ test("suite channel replaces all references only after validating the bound arch
   });
   const previous = {
     schema: 1,
-    channel: "test",
+    channel: testPluginChannel,
     revision: 1,
     issuedAt: "2026-10-21T00:00:00.000Z",
     expiresAt: "2026-10-22T00:00:00.000Z",
@@ -127,13 +212,16 @@ test("suite channel replaces all references only after validating the bound arch
   };
   const input = {
     previous,
+    channel: testPluginChannel,
+    pullRequests: { [G]: 7 },
     preflightInput: f.file,
     references,
     revision: 2,
     issuedAt: "2026-10-22T00:00:00.000Z",
     expiresAt: "2026-10-23T00:00:00.000Z",
   };
-  const channel = await createPluginSuiteChannel(input);
+  const github = readGitHubFixture(githubFixture(preflight.sources));
+  const channel = await createPluginSuiteChannel(input, github);
   assert.equal(channel.suite, true);
   assert.deepEqual(
     channel.releases.map((row) => row.name),
@@ -167,18 +255,178 @@ test("suite channel replaces all references only after validating the bound arch
     /CHANNEL_SUITE_REPLACEMENT_REQUIRED/,
   );
   await assert.rejects(
-    createPluginSuiteChannel({ ...input, references: references.slice(1) }),
+    createPluginSuiteChannel({ ...input, references: references.slice(1) }, github),
     /CHANNEL_SUITE_TARGET_MISMATCH/,
   );
   await assert.rejects(
-    createPluginSuiteChannel({
-      ...input,
-      references: references.map((row, i) => (i ? row : { ...row, sha256: "f".repeat(64) })),
-    }),
+    createPluginSuiteChannel(
+      {
+        ...input,
+        references: references.map((row, i) => (i ? row : { ...row, sha256: "f".repeat(64) })),
+      },
+      github,
+    ),
     /CHANNEL_SUITE_TARGET_MISMATCH/,
   );
+  const stablePreflight = join(f.root, "stable-preflight.json");
+  const stableInput = structuredClone(f.input);
+  stableInput.channel = "stable";
+  stableInput.deployed[0].installed.find(({ name }) => name === W).version = "0.1.219";
+  stableInput.deployed[1].installed.find(({ name }) => name === W).version = "0.1.217";
+  await writeFile(stablePreflight, JSON.stringify(stableInput));
+  const stable = {
+    ...input,
+    channel: "stable",
+    previous: { ...previous, channel: "stable" },
+    preflightInput: stablePreflight,
+  };
+  await assert.rejects(
+    createPluginSuiteChannel({ ...stable, preflightInput: f.file }, github),
+    /RELEASE_PREFLIGHT_CHANNEL_MISMATCH/,
+  );
+  await assert.rejects(
+    createPluginSuiteChannel(stable, github),
+    /PLUGIN_PUBLICATION_TARGET_INVALID/,
+  );
+  await assert.rejects(
+    createPluginSuiteChannel({ ...stable, pullRequests: {} }, github),
+    /PLUGIN_PUBLICATION_NOT_ON_MAIN/,
+  );
+  await assert.rejects(
+    createPluginSuiteChannel({ ...input, previous: stable.previous }, github),
+    /PLUGIN_PUBLICATION_CHANNEL_MISMATCH/,
+  );
+  for (const checks of [
+    { conclusion: "failure" },
+    { conclusion: "skipped" },
+    { checkedHead: "f".repeat(40) },
+    { workflowEvent: "workflow_dispatch" },
+  ])
+    await assert.rejects(
+      createPluginSuiteChannel(input, readGitHubFixture(githubFixture(preflight.sources, checks))),
+      /PLUGIN_PUBLICATION_CI_REQUIRED/,
+    );
+  let pullReads = 0;
+  await assert.rejects(
+    createPluginSuiteChannel(input, async (path) => {
+      const value = await github(path);
+      if (path.endsWith("/pulls/7") && ++pullReads === 2)
+        return { ...value, head: { ...value.head, sha: "f".repeat(40) } };
+      return value;
+    }),
+    /PLUGIN_PUBLICATION_PR_HEAD_MISMATCH/,
+  );
+  await assert.rejects(
+    createPluginSuiteChannel(input, async (path) => {
+      const value = await github(path);
+      return path.endsWith("/pulls/7") ? { ...value, draft: true } : value;
+    }),
+    /PLUGIN_PUBLICATION_PR_HEAD_MISMATCH/,
+  );
+
+  const gh = join(f.root, "fixture-gh.cjs");
+  await writeFile(
+    gh,
+    `
+const { readFileSync } = require("node:fs");
+const assert = require("node:assert/strict");
+const child = require("node:child_process");
+const execute = child.execFile;
+const responses = JSON.parse(readFileSync(process.env.RELEASE_GH_FIXTURE, "utf8"));
+child.execFile = function (program, args, options, callback) {
+  if (program !== "gh") return execute.apply(this, arguments);
+  assert.deepEqual(args.slice(0, -1), ["api", "--hostname", "github.com", "--method", "GET"]);
+  const path = args.at(-1);
+  assert(Object.hasOwn(responses, path), path);
+  queueMicrotask(() => callback(null, JSON.stringify(responses[path]), ""));
+};
+child.execFile[require("node:util").promisify.custom] = (...args) => new Promise((resolve, reject) => {
+  child.execFile(...args, (error, stdout, stderr) => {
+    if (error) reject(error);
+    else resolve({ stdout, stderr });
+  });
+});
+require("node:module").syncBuiltinESMExports();
+`,
+  );
+  const responseFile = join(f.root, "github.json");
+  const previousChannel = join(f.root, "previous.json");
+  const request = join(f.root, "publication.json");
+  const destination = join(f.root, "prepared");
+  await writeFile(previousChannel, JSON.stringify(encodePluginChannel({ payload: previous })));
+  await writeFile(request, JSON.stringify({ ...input, previousChannel }));
+  const runChannel = (output = destination) =>
+    spawnSync(
+      process.execPath,
+      [
+        "--require",
+        gh,
+        resolve("scripts/plugin-channel.mjs"),
+        "--input",
+        request,
+        "--destination",
+        output,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, RELEASE_GH_FIXTURE: responseFile },
+      },
+    );
+  await writeFile(
+    responseFile,
+    JSON.stringify(githubFixture(preflight.sources, { conclusion: "failure" })),
+  );
+  assert.match(runChannel().stderr, /PLUGIN_PUBLICATION_CI_REQUIRED/);
+  for (const file of ["receipt.json", "plugin-detail-test.json"])
+    await assert.rejects(readFile(join(destination, file)), { code: "ENOENT" });
+  await writeFile(responseFile, JSON.stringify(githubFixture(preflight.sources)));
+  const prepared = runChannel();
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const receipt = JSON.parse(await readFile(join(destination, "receipt.json"), "utf8"));
+  assert.equal(receipt.filename, "plugin-detail-test.json");
+  assert.equal(receipt.published, false);
+  assert.deepEqual(receipt.deliveryCore, f.delivery.core);
+  assert.deepEqual(receipt.targetCombination.core, preflight.targetCombination.core);
+  assert.deepEqual(
+    receipt.sources.map(({ head }) => head),
+    preflight.sources.map(({ head }) => head),
+  );
+  assert.equal(receipt.sources.find(({ name }) => name === G).checks[0].id, 13);
+  const preparedChannel = await readFile(join(destination, receipt.filename), "utf8");
+  assert.equal(receipt.channelSha256, createHash("sha256").update(preparedChannel).digest("hex"));
+  assert.deepEqual(JSON.parse(preparedChannel), envelope);
+
+  const ancestors = githubFixture(preflight.sources);
+  const source = preflight.sources.find(({ name }) => name === G);
+  ancestors[`repos/${repositories[2]}/compare/${source.head}...${"d".repeat(40)}?per_page=1`] = {
+    status: "ahead",
+    merge_base_commit: { sha: source.head },
+  };
+  const formalOutput = join(f.root, "prepared-stable");
+  await writeFile(
+    previousChannel,
+    JSON.stringify(encodePluginChannel({ payload: stable.previous })),
+  );
+  await writeFile(request, JSON.stringify({ ...stable, pullRequests: {}, previousChannel }));
+  await writeFile(responseFile, JSON.stringify(ancestors));
+  const formal = runChannel(formalOutput);
+  assert.equal(formal.status, 0, formal.stderr);
+  const formalReceipt = JSON.parse(await readFile(join(formalOutput, "receipt.json"), "utf8"));
+  assert.equal(formalReceipt.filename, "plugin-detail-stable.json");
+  assert.equal(formalReceipt.published, false);
+  assert.equal(
+    formalReceipt.targetCombination.packages.find(({ name }) => name === W).version,
+    "0.1.218",
+  );
+  const formalEnvelope = JSON.parse(
+    await readFile(join(formalOutput, formalReceipt.filename), "utf8"),
+  );
+  assert.equal(
+    parsePluginChannel(JSON.parse(Buffer.from(formalEnvelope.payloadBase64, "base64"))).channel,
+    "stable",
+  );
   await writeFile(join(f.input.sources[0].path, "uncommitted.mjs"), "changed");
-  await assert.rejects(createPluginSuiteChannel(input), /RELEASE_SOURCE_DIRTY/);
+  await assert.rejects(createPluginSuiteChannel(input, github), /RELEASE_SOURCE_DIRTY/);
 });
 
 test("public preflight validates only the complete target combination without historical paths", async (t) => {
@@ -239,6 +487,80 @@ test("public preflight refuses missing deployment identity, any deployed high wa
   assert.match((await f.run()).stderr, /RELEASE_ARTIFACT_IDENTITY_REQUIRED/);
 });
 
+test("channel preflight admits stable Workbench 0.1.218 after test 0.1.219 and keeps archive identity global", async (t) => {
+  const f = await fixture(t, { workbenchVersion: "0.1.218" });
+  const installed = (version) =>
+    f.input.environment.installed.map((row) =>
+      row.name === W
+        ? { ...row, version }
+        : row.name === G
+          ? {
+              ...row,
+              geaPluginUpdateStrategy: "suite",
+              peerDependencies: { ...row.peerDependencies, [W]: version },
+            }
+          : row,
+    );
+  const stable = { id: "stable-230", channel: "stable", installed: installed("0.1.217") };
+  const testDeployment = {
+    id: "test-220",
+    channel: testPluginChannel,
+    installed: installed("0.1.219"),
+  };
+  const input = {
+    ...f.input,
+    channel: "stable",
+    deployed: [stable, testDeployment],
+    environment: { ...f.input.environment, installed: stable.installed },
+  };
+  const passed = await f.run(input);
+  assert.equal(passed.status, 0, passed.stderr);
+  const receipt = JSON.parse(passed.stdout);
+  assert.equal(receipt.channel, "stable");
+  assert.equal(
+    receipt.targetCombination.packages.find(({ name }) => name === W).version,
+    "0.1.218",
+  );
+
+  assert.match(
+    (await f.run({ ...input, channel: testPluginChannel })).stderr,
+    /RELEASE_VERSION_BELOW_DEPLOYED_HIGH_WATER: test-220/,
+  );
+  const testHistory = {
+    id: "test-previous",
+    channel: testPluginChannel,
+    installed: installed("0.1.218"),
+  };
+  const withHistory = { ...input, deployed: [...input.deployed, testHistory] };
+  assert.match(
+    (await f.run(withHistory)).stderr,
+    /RELEASE_SAME_VERSION_CONTENT_MISMATCH: test-previous/,
+  );
+  const testWorkbench = testHistory.installed.find(({ name }) => name === W);
+  testWorkbench.artifactSha256 = f.delivery.packages.find(({ name }) => name === W).sha256;
+  const reused = await f.run(withHistory);
+  assert.equal(reused.status, 0, reused.stderr);
+
+  const stableWorkbench = stable.installed.find(({ name }) => name === W);
+  stableWorkbench.version = "0.1.219";
+  assert.match(
+    (await f.run(input)).stderr,
+    /RELEASE_VERSION_BELOW_DEPLOYED_HIGH_WATER: stable-230/,
+  );
+  testDeployment.installed = installed("0.1.217");
+  const reverse = await f.run({
+    ...input,
+    channel: testPluginChannel,
+    environment: { ...f.input.environment, installed: testDeployment.installed },
+  });
+  assert.equal(reverse.status, 0, reverse.stderr);
+  assert.match(
+    (await f.run({ ...input, deployed: [stable] })).stderr,
+    /RELEASE_DEPLOYED_CHANNELS_REQUIRED/,
+  );
+  assert.match((await f.run({ ...input, channel: undefined })).stderr, /RELEASE_CHANNEL_REQUIRED/);
+});
+
 test("public projection requires the gate and refuses an archive outside its approved three-package inputs", async (t) => {
   const f = await fixture(t),
     target = f.input.targets[0],
@@ -279,6 +601,14 @@ test("release gate binds archive bytes to the existing delivery manifest and act
     missing = structuredClone(f.input);
   delete missing.deliveryManifest;
   assert.match((await f.run(missing)).stderr, /RELEASE_DELIVERY_MANIFEST_REQUIRED/);
+  const core = f.delivery.core;
+  await writeFile(f.input.deliveryManifest, JSON.stringify({ ...f.delivery, core: undefined }));
+  assert.match((await f.run()).stderr, /RELEASE_DELIVERY_CORE_UNVERIFIED/);
+  await writeFile(
+    f.input.deliveryManifest,
+    JSON.stringify({ ...f.delivery, core: { ...core, head: "f".repeat(40) } }),
+  );
+  assert.match((await f.run()).stderr, /RELEASE_DELIVERY_CORE_UNVERIFIED/);
   f.delivery.packages[0].source.head = "b".repeat(40);
   await writeFile(f.input.deliveryManifest, JSON.stringify(f.delivery));
   assert.match((await f.run()).stderr, /RELEASE_DELIVERY_SOURCE_MISMATCH/);

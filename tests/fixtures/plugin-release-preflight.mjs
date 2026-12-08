@@ -28,6 +28,7 @@ const oldGraph = (geaVersion = "0.0.167") => [
 ];
 export async function createReleasePreflightFixture(t, options = {}) {
   const core = options.core ?? defaultCore;
+  const workbenchVersion = options.workbenchVersion ?? "0.1.14";
   const root = await mkdtemp(join(tmpdir(), "release-preflight-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const exports = JSON.parse(
@@ -37,14 +38,14 @@ export async function createReleasePreflightFixture(t, options = {}) {
     ),
   );
   const manifests = [
-    { name: W, version: "0.1.14" },
+    { name: W, version: workbenchVersion },
     { name: M, version: "0.6.3-company.22" },
     {
       name: G,
       geaPluginUpdateStrategy: "suite",
       version: "0.0.172",
       peerDependencies: {
-        [W]: "0.1.12 || 0.1.14",
+        [W]: `0.1.12 || ${workbenchVersion}`,
         [M]: "0.6.3-company.21.workbench.1 || 0.6.3-company.22",
         "@deepseek-ai/dsh-tools": "0.2.0-rc.2",
       },
@@ -55,7 +56,12 @@ export async function createReleasePreflightFixture(t, options = {}) {
     manifests[1].peerDependencies = { [W]: manifests[0].version };
   }
   await mkdir(join(root, "packages"));
-  const delivery = { stage: "ordinary-three-package-delivery", status: "packaged", packages: [] };
+  const delivery = {
+    stage: "ordinary-three-package-delivery",
+    status: "packaged",
+    core: { head: core.head, version: core.version },
+    packages: [],
+  };
   const input = {
     deliveryManifest: join(root, "manifest.json"),
     schemaVersion: 1,

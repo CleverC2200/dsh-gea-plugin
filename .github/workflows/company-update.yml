@@ -136,7 +136,7 @@ jobs:
           node-version: "24.22.0"
       - name: Prepare fixed startup test dependencies
         run: |
-          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4
+          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
           node --input-type=module -e "import { symlinkSync } from 'node:fs'; import { resolve } from 'node:path'; symlinkSync(resolve('.runtime/tools/node_modules'), 'node_modules', 'junction')"
       - name: Verify coordinated startup and completion
         run: node --test desktop/company-update.test.mjs desktop/company-gea-refresh.test.mjs desktop/company-installation.test.mjs desktop/company-desktop.test.mjs

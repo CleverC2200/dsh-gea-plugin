@@ -1,4 +1,5 @@
 import { warningStorage } from "./warning-storage.ts";
+import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
 import { readAnnouncements } from "./announcements.ts";
 import { retryingFetch } from "./http-attempt.ts";
@@ -353,8 +354,7 @@ const exactNumber = /Id$|Code$|Qty$|Amount$|^(id|qty|price|amt|amtBase|qtyDelta|
 function parseJson(text: string, salesDimensions = false): unknown {
   return JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) => {
     if (salesDimensions && key === "cust_code" && value !== null) {
-      if (typeof value !== "number" || !context?.source) throw new Error("GEA_INVALID_CUSTOMER");
-      return salesPlanCustomer(context.source);
+      return salesPlanCustomer(typeof value === "number" ? context?.source : value);
     }
     if (typeof value === "number" && exactNumber.test(key)) {
       if (!context?.source) throw new Error("EXACT_JSON_RUNTIME_REQUIRED");
@@ -798,6 +798,44 @@ export class Business {
 
   identitySignal(): AbortSignal {
     return this.epoch.signal;
+  }
+
+  aiObservationScope(): ObservationScope | undefined {
+    const auth = this.auth;
+    if (!auth || this.salesReadonly) return;
+    const base = this.base;
+    const signal = this.epoch.signal;
+    const request = (
+      path: string,
+      method: "GET" | "POST" | "DELETE",
+      caller: AbortSignal,
+      body?: string,
+    ) =>
+      this.transport.fetch(base + path, {
+        method,
+        headers: {
+          Accept: "application/json",
+          "X-Access-Token": auth.token,
+          "X-Tenant-Id": auth.tenantId,
+          ...(body !== undefined && { "Content-Type": "application/json" }),
+        },
+        body,
+        signal: AbortSignal.any([signal, caller, AbortSignal.timeout(3000)]),
+      });
+    return {
+      signal,
+      redact: (text) => redactObservationText(text, auth.token),
+      request: (path, caller, body) =>
+        request(path, body === undefined ? "GET" : "POST", caller, body),
+      ...(this.environment === "test" &&
+        auth.id && {
+          feedback: {
+            owner: JSON.stringify([this.environment, base, auth.tenantId, auth.id]),
+            signal,
+            request,
+          },
+        }),
+    };
   }
 
   async assertManagedPluginIdentity(
@@ -2108,6 +2146,105 @@ export class Business {
     );
   }
 
+  async agedTasks(
+    operation:
+      | "tasks/list"
+      | "tasks/detail"
+      | "tasks/assignees"
+      | "tasks/dispatch"
+      | "tasks/action"
+      | "tasks/pending-count",
+    payload: Record<string, unknown>,
+    caller: AbortSignal,
+  ) {
+    const write = operation === "tasks/dispatch" || operation === "tasks/action";
+    const review =
+      operation === "tasks/action" && (payload.action === "accept" || payload.action === "return");
+    this.assertExecutionAllowed(
+      this.config.analysisAgentCode,
+      review ? "approve" : write ? "submit" : "view",
+    );
+    const auth = this.authenticated();
+    const service =
+      process.env[
+        this.environment === "production"
+          ? "GEA_AGED_TASK_SERVICE_URL"
+          : "GEA_AGED_TASK_TEST_SERVICE_URL"
+      ];
+    if (!service) throw Error("AGED_TASK_NOT_CONFIGURED");
+    const url = new URL(service);
+    if (
+      (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    )
+      throw Error("AGED_TASK_NOT_CONFIGURED");
+    let route = "tasks";
+    let body = payload;
+    if (operation === "tasks/assignees") route = "assignees";
+    if (operation === "tasks/pending-count") {
+      keys(payload, []);
+      route += "/pending-count";
+    }
+    if (operation === "tasks/detail" || operation === "tasks/action") {
+      keys(
+        payload,
+        operation === "tasks/detail"
+          ? ["id"]
+          : [
+              "id",
+              "action",
+              "version",
+              "note",
+              "evidence",
+              "owner_username",
+              "instruction",
+              "due_date",
+              "progress",
+            ],
+      );
+      if (typeof payload.id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(payload.id))
+        throw Error("AGED_TASK_HTTP_400");
+      route += "/" + payload.id;
+      const { id: _id, ...fields } = payload;
+      body = fields;
+    }
+    url.pathname = url.pathname.replace(/\/$/, "") + "/api/" + route;
+    if (operation === "tasks/list" || operation === "tasks/assignees") {
+      keys(
+        payload,
+        operation === "tasks/list" ? ["page", "scope", "status", "q", "overdue"] : ["q"],
+      );
+      for (const [name, value] of Object.entries(payload)) {
+        if (
+          typeof value !== "string" &&
+          !(typeof value === "number" && Number.isSafeInteger(value))
+        )
+          throw Error("AGED_TASK_HTTP_400");
+        url.searchParams.set(name, String(value));
+      }
+    }
+    const signal = AbortSignal.any([caller, this.epoch.signal, AbortSignal.timeout(15000)]);
+    const response = await fetch(url, {
+      method: write ? "POST" : "GET",
+      headers: {
+        Accept: "application/json",
+        "X-Access-Token": auth.token,
+        "X-Tenant-Id": auth.tenantId,
+        ...(write ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(write ? { body: JSON.stringify(body) } : {}),
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) throw Error("AGED_TASK_HTTP_" + response.status);
+    const result: unknown = await response.json();
+    signal.throwIfAborted();
+    return result;
+  }
+
   async notifications(payload: Record<string, unknown>, caller: AbortSignal) {
     this.assertExecutionAllowed(this.config.analysisAgentCode);
     keys(payload, [
@@ -3379,6 +3516,8 @@ export class Business {
               ? await createGeaSqlDatabase(() => delegation.delegationToken, {
                   ...transport,
                   signal: readSignal,
+                  onConnectionRetry:
+                    consumerCode === "full-chain-inventory" ? () => http.retry() : undefined,
                 }).queryConfigured!({
                   sql: query.sql,
                   parameters: query.parameters,

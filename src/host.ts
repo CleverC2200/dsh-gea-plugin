@@ -9,6 +9,9 @@ import {
 import { MemorySessionLedger } from "./host/memory-session-ledger.ts";
 import { createGeaMemoryService } from "./host/memory-service.ts";
 import { validateServiceAccounts } from "./shared/service-accounts.js";
+import { AiObservation, observeConversationEvents } from "./host/ai-observation.ts";
+import { AiAnswerFeedback } from "./host/ai-answer-feedback.ts";
+import { answerFeedbackStatusPath } from "./shared/ai-answer-feedback-status.ts";
 import {
   GeaModelAdapter,
   geaKeptReasoningEffort,
@@ -505,17 +508,70 @@ export async function apply(
     );
   if (config.analysisMode === "model" && config.analysisSource === "gea")
     ctx.effect(() => {
+      const feedback = new AiAnswerFeedback(
+        resolve(config.runtimeDir, "ai-answer-feedback"),
+        (reason) => ctx.logger.warn("GEA_AI_ANSWER_FEEDBACK_FAILED %s", reason),
+      );
+      const observation = new AiObservation(
+        (count) => ctx.logger.warn("GEA_AI_OBSERVATION_DROPPED %d", count),
+        feedback,
+      );
+      const stopObservation = observeConversationEvents(ctx, observation);
+      observation.setScope(business.aiObservationScope());
       const registration = ctx.llm.registerAdapter(
         ["gea-analysis"],
-        new GeaModelAdapter(business, htmlPlugins.modelAccessForSession, (ref, signal) => {
-          const attachments = ctx.get("attachments");
-          if (!attachments) throw Error("GEA_IMAGE_STORAGE_UNAVAILABLE");
-          return attachments.readImage(ref, signal);
-        }),
+        new GeaModelAdapter(
+          business,
+          htmlPlugins.modelAccessForSession,
+          (ref, signal) => {
+            const attachments = ctx.get("attachments");
+            if (!attachments) throw Error("GEA_IMAGE_STORAGE_UNAVAILABLE");
+            return attachments.readImage(ref, signal);
+          },
+          observation,
+        ),
       );
       let identity = business.identitySignal();
       let authenticated = business.status().authenticated;
       const lifetime = new AbortController();
+      const stopFeedbackStatus = ctx.connection.fetch.register({
+        path: answerFeedbackStatusPath,
+        methods: ["GET", "POST"],
+        requestBody: "buffered",
+        async fetch(request) {
+          const scope = business.pageSessionScope();
+          const headers = { "Cache-Control": "no-store" };
+          if (!scope || business.status().environment !== "test")
+            return new Response(null, { status: 401, headers });
+          if (request.method === "GET") {
+            const after = new URL(request.url).searchParams.get("after");
+            const signal = AbortSignal.any([
+              request.signal,
+              business.identitySignal(),
+              lifetime.signal,
+            ]);
+            const snapshot = await feedback.status(after === null ? -1 : Number(after), signal);
+            if (signal.aborted) return new Response(null, { status: 409, headers });
+            return Response.json({ ...snapshot, scope }, { headers });
+          }
+          const input: unknown = await request.json().catch(() => undefined);
+          if (!input || typeof input !== "object" || !("scope" in input) || input.scope !== scope)
+            return new Response(null, { status: 409, headers });
+          if (
+            !("sessionId" in input) ||
+            typeof input.sessionId !== "string" ||
+            !input.sessionId ||
+            input.sessionId.length > 512 ||
+            !("messageId" in input) ||
+            typeof input.messageId !== "string" ||
+            !input.messageId ||
+            input.messageId.length > 512
+          )
+            return new Response(null, { status: 400, headers });
+          const queued = observation.retryFeedback(input.sessionId, input.messageId);
+          return Response.json({ queued }, { status: queued ? 202 : 409, headers });
+        },
+      });
       const updateRegistration = () => {
         const expectedIdentity = identity;
         if (!authenticated || process.env.GEA_COMPANY_CLIENT !== "1") {
@@ -550,11 +606,14 @@ export async function apply(
         if (identity === nextIdentity && authenticated === nextAuthenticated) return;
         identity = nextIdentity;
         authenticated = nextAuthenticated;
+        observation.setScope(business.aiObservationScope());
         updateRegistration();
       });
       return () => {
+        stopObservation();
         unwatch();
         lifetime.abort();
+        void stopFeedbackStatus();
         registration();
       };
     });
@@ -656,6 +715,12 @@ export async function apply(
     "status",
     "notifications",
     "announcements",
+    "tasks/list",
+    "tasks/pending-count",
+    "tasks/detail",
+    "tasks/assignees",
+    "tasks/action",
+    "tasks/dispatch",
     "workflow/config",
 
     "approval/roles",
@@ -913,6 +978,14 @@ export async function apply(
                     break;
                   case "announcements":
                     value = await business.announcements(payload, request.signal);
+                    break;
+                  case "tasks/list":
+                  case "tasks/pending-count":
+                  case "tasks/detail":
+                  case "tasks/assignees":
+                  case "tasks/action":
+                  case "tasks/dispatch":
+                    value = await business.agedTasks(endpoint, payload, request.signal);
                     break;
                   case "status":
                     if (!business.status().readonlyValidation) {

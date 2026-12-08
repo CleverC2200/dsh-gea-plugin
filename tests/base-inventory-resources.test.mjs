@@ -28,7 +28,7 @@ for (const { id, source, expected, persona } of [
       "report-templates",
       "shortage-monitoring",
     ],
-    persona: /基地库存运营监控 Agent/,
+    persona: /基地库存运营 Agent/,
   },
   {
     id: "inventory-customer",

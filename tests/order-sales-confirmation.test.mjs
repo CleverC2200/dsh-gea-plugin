@@ -61,6 +61,7 @@ for (const [environment, base] of [
       thresholdPercent: 90,
       reminderEnabled: false,
       reminderHours: 3,
+      updateIntervalMinutes: 15,
     };
     let version = "0";
     const calls = [];
@@ -133,6 +134,7 @@ test("test entry still rejects denied identities and never repeats a rejected sa
     thresholdPercent: 90,
     reminderEnabled: false,
     reminderHours: 3,
+    updateIntervalMinutes: 15,
   };
   for (const status of [401, 403, 409]) {
     let saves = 0;
@@ -166,6 +168,7 @@ test("push settings use fixed routes, current identity and a frozen rule snapsho
     thresholdPercent: 95,
     reminderEnabled: true,
     reminderHours: 3,
+    updateIntervalMinutes: 15,
   };
   const owner = scope();
   const pending = orderSalesConfirmation(
@@ -184,9 +187,11 @@ test("push settings use fixed routes, current identity and a frozen rule snapsho
     },
   );
   settings.thresholdPercent = 0;
+  settings.updateIntervalMinutes = 1;
   release();
   const result = await pending;
   assert.equal(result.settings.thresholdPercent, 95);
+  assert.equal(result.settings.updateIntervalMinutes, 15);
   assert.ok(calls[1].url.endsWith("/settings/save"));
   await orderSalesConfirmation({ operation: "settings_get" }, owner, async (url) =>
     url.endsWith("/session") ? grant() : Response.json({ success: true, result: { settings: {} } }),
@@ -215,6 +220,16 @@ test("push settings cannot change authority, inject recipients or save invalid i
     {
       operation: "settings_save",
       settings: { ...settings, thresholdPercent: 95.001 },
+      expectedVersion: "0",
+    },
+    {
+      operation: "settings_save",
+      settings: { ...settings, updateIntervalMinutes: 1441 },
+      expectedVersion: "0",
+    },
+    {
+      operation: "settings_save",
+      settings: { ...settings, updateIntervalMinutes: -1 },
       expectedVersion: "0",
     },
     { operation: "settings_save", settings, expectedVersion: "invalid" },

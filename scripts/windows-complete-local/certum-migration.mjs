@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createServer as createSocket } from "node:net";
@@ -84,6 +93,7 @@ const result = {
 const root = await realpath(await mkdtemp(join(tmpdir(), "g-cm-")));
 const install = join(root, "app");
 const home = join(await realpath(homedir()), ".dsh");
+const companyHome = join(process.env.APPDATA, "Synear GEA", "DSH");
 const journal = join(root, "journal");
 const executable = join(install, "GEA Desktop.exe");
 const resources = join(install, "resources");
@@ -460,7 +470,7 @@ if ($app -and $app.MainWindowHandle -ne 0) { $app.MainWindowTitle }`,
   const signer = await signature(executable, targetBuild.certificate);
   assert.equal(signer, targetBuild.thumbprint);
   const receiptPath = join(root, `${toVersion}-data.json`);
-  bundled([dataTool, "--home", home, "--before", snapshot, "--output", receiptPath]);
+  bundled([dataTool, "--home", companyHome, "--before", snapshot, "--output", receiptPath]);
   const data = JSON.parse(await readFile(receiptPath, "utf8"));
   assert.equal(data.status, "passed");
   assert.equal(parse(await readFile(config, "utf8")).url, certumWindowsUpdateUrl);
@@ -489,6 +499,11 @@ async function readDraft(workspace, hop) {
 }
 
 try {
+  await assert.rejects(
+    lstat(companyHome),
+    { code: "ENOENT" },
+    "WINDOWS_UPGRADE_COMPANY_HOME_MUST_BE_NEW",
+  );
   await mkdir(home);
   const certInput = companyWindowsCertificate;
   await powershell(
@@ -560,6 +575,7 @@ try {
   result.failure = String(error.message)
     .split("\n")[0]
     .replaceAll(root, "<TEST_ROOT>")
+    .replaceAll(companyHome, "<COMPANY_PROFILE>")
     .replaceAll(home, "<TEST_PROFILE>");
   result.journal = (await records().catch(() => [])).map(
     ({ version, event, phase, targetVersion, failedOperation, errorCode }) => ({

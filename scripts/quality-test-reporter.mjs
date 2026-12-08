@@ -140,14 +140,24 @@ export default async function* report(source) {
         }
       }
       if (event.type === "test:pass" && data.skip) skipped++;
-      if (event.type === "test:fail")
+      if (event.type === "test:fail") {
+        const detail = inspect(data.details.error, { depth: 8, colors: false });
+        if (receipt && entry && !wrapper) {
+          const file = observation(entry);
+          file.failures ??= [];
+          if (file.failures.length < 5) {
+            file.failures.push({ name: data.name, detail: detail.slice(0, 8000) });
+            persist();
+          }
+        }
         yield {
           type: "test:diagnostic",
           data: {
             nesting: data.nesting,
-            message: `Failure detail: ${data.name}\n${inspect(data.details.error, { depth: 8, colors: false })}`,
+            message: `Failure detail: ${data.name}\n${detail}`,
           },
         };
+      }
       yield event;
     }
   })();

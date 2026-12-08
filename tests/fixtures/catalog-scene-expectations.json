@@ -34,10 +34,10 @@
       {
         "owner": "workbench",
         "file": "lib/business/inventory-apsplan/skills/aps/SKILL.md",
-        "sha256": "61762426f1078f24b5a1bafbf4c2bb84f8f728a18ca52c75aa6c1f5ae721cadc",
+        "sha256": "84efcad18eb0014b4bf138f3d5068c8c0e06852ea00765bfe71211354b25dd3b",
         "name": "inventory-apsplan",
         "sourceRepo": "dsh-agent-manage",
-        "sourceHead": "638f8ebf84d66984cf3e1b7d97c3bdf3da530327",
+        "sourceHead": "057780ca4c6bb99de224d8fd002858d866548eeb",
         "sourceFile": "business-resources/inventory-apsplan/skills/aps/SKILL.md"
       },
       {
@@ -70,10 +70,10 @@
       {
         "owner": "workbench",
         "file": "lib/business/inventory-fc/skills/fc/SKILL.md",
-        "sha256": "b5f7f13b59ee5451340e9dde34ee5a18aa10c6594f3cf9b2ff88cd10def36f7e",
+        "sha256": "108afe8aa3c4a17d685f7978649fe2dbd76e09906dcf781300ec82d3985f6fa6",
         "name": "inventory-fc",
         "sourceRepo": "dsh-agent-manage",
-        "sourceHead": "f3d441337a1ed2b51ba58891bd6f6f540f3df754",
+        "sourceHead": "8fbf060f6be7f0ead0754decb03d1a162e4c5642",
         "sourceFile": "business-resources/inventory-fc/skills/fc/SKILL.md"
       },
       {

@@ -44,7 +44,7 @@ Host 向当前登录环境核验用户和租户，随后读取对应清单和归
 
 [source publication formatter](../scripts/production-manifest.mjs) 保留源码已有 peer 约束，包括经 GEA 实际消费接口验证的 Manage `.12 || .14 || .15` exact OR。验证覆盖 business-resources、user-agent-cube 与 forecast-source，不声明其它 Manage 版本或全部功能兼容。只有源码没有 companion peer 时才按明确版本输入生成 exact peer；辅助能力仍是 optional。普通三包交付按最终 manifest 完整图验证，不以三个版本相等或 GEA peer 字符串相等代替兼容性。semver 是明确的运行依赖，生产 stage 正常生成的 shrinkwrap 包含它。
 
-`pnpm release:preflight --input /absolute/preflight.json` 检查本次正式发行候选。`create-plugin-release.mjs --archive /absolute/final.tgz --metadata /absolute/metadata.json --preflight /absolute/preflight.json --destination /absolute/new-output` 在写单包 release 前强制执行同一检查，archive 与 metadata 必须属于该输入。普通 `delivery:packages` 仍只负责三包打包，不要求正式发行的部署或升级起点。
+`pnpm release:preflight --input /absolute/preflight.json` 检查本次发行候选。`create-plugin-release.mjs --archive /absolute/final.tgz --metadata /absolute/metadata.json --preflight /absolute/preflight.json --destination /absolute/new-output` 在写单包 release 前强制执行同一检查，archive 与 metadata 必须属于该输入。普通 `delivery:packages` 仍只负责三包打包，不要求正式发行的部署或升级起点。
 
 preflight 使用以下文件合同，所有路径为绝对路径。sources、targets 与交付清单必须各含三个唯一公司包。`requiredCommits` 必须非空，记录本版必含的原提交或合并提交；每项必须是实际 source HEAD 的祖先。其它来源的明确排除仍由本票的来源清单说明，不能用排除记录代替必含提交。
 
@@ -53,6 +53,7 @@ preflight 使用以下文件合同，所有路径为绝对路径。sources、tar
 ```json
 {
   "schemaVersion": 1,
+  "channel": "stable",
   "deliveryManifest": "/absolute/ordinary-delivery/manifest.json",
   "sources": [
     {
@@ -70,7 +71,13 @@ preflight 使用以下文件合同，所有路径为绝对路径。sources、tar
   ],
   "deployed": [
     {
-      "id": "deployed-profile-or-channel",
+      "id": "stable-current",
+      "channel": "stable",
+      "installed": ["FULL_INSTALLED_MANIFESTS"]
+    },
+    {
+      "id": "test-current",
+      "channel": "plugin-detail-test",
       "installed": ["FULL_INSTALLED_MANIFESTS"]
     }
   ],
@@ -85,15 +92,26 @@ preflight 使用以下文件合同，所有路径为绝对路径。sources、tar
 }
 ```
 
-上例只展示每类一项。`deployed` 保留实际已发布版本与归档身份，`environment` 固定当前宿主的 head/version/sdk 与完整消费者 manifest，包括非公司包；三个公司 manifest 还必须带实际部署归档的 `artifactSha256`。不再要求历史起点清单或历史组合重放。缺公司包、缺 SDK 或缺归档身份仍拒绝。
+`channel` 指定目标频道。`deployed` 至少各提供一份标明频道的实际部署快照，并纳入候选包同版本已在任一频道或安装包分发的记录，即使频道已升级。已发布的安装包按其接收频道标记，两个频道共用的安装包可省略快照的 `channel`。`environment` 固定目标频道当前宿主的 head/version/sdk 与完整消费者 manifest，包括非公司包。三个公司 manifest 还须带实际部署归档的 `artifactSha256`。仅供预检和本地投影的旧输入可以同时省略目标和快照的 `channel`，所有快照仍参与版本下限校验。
 
 门禁核实际 source HEAD 与源码修改范围，复用普通交付对 lib/client 生成输出的允许规则，生成输出仍须逐字节匹配构建回执与最终 TGZ。它读取 `deliveryManifest`，将每包的 archive 路径、sha256、name/version、source.head/path、锁和 buildReceipt 摘要绑定到实际文件。构建回执沿[普通交付合同](package-delivery.md)，每个输出同时核当前源码目录和 tar 内字节；相同版本的旧包不能借新 HEAD 的声明通过。
 
-每个目标版本必须不低于已部署版本和当前环境中的版本；同版本必须使用相同归档字节。门禁只用当前 `environment` 调用 `planPluginSuiteUpdate` 校验完整目标组合，保留非公司消费者与 Core SDK 约束，不枚举历史起点或逐包顺序。当前托管发行使用 `geaPluginUpdateStrategy: "managed-suite"`，字段随归档投影并在下载时交叉核对。旧 reader 拒绝新策略，先通过原生更新取得受管桌面及其内置 Host。`suite` 的独立过渡包检查只保留旧协议兼容用途。运行合同见[更新与启动恢复](plugin-update-controller.md)。
+每个目标版本必须达到目标频道、共用部署快照和当前宿主的版本下限。同一包的同一版本必须在全部部署快照和当前宿主中使用相同归档字节。门禁用当前 `environment` 调用 `planPluginSuiteUpdate` 校验完整目标组合，保留非公司消费者与 Core SDK 约束。当前托管发行使用 `geaPluginUpdateStrategy: "managed-suite"`，字段随归档投影并在下载时交叉核对。旧 reader 拒绝新策略，先通过原生更新取得受管桌面及其内置 Host。`suite` 的独立过渡包检查只保留旧协议兼容用途。运行合同见[更新与启动恢复](plugin-update-controller.md)。
 
-metadata 只提供 artifactUrl、已登记 supportedCores、dataCompatibility 和 notes；版本、requires、完整 peer/dependency 图、size/hash 来自最终归档。destination 必须不存在。输出包含 release 文件路径、摘要、preflight 输入与交付清单摘要、目标组合及 published=false，不上传 OSS、不更新频道。`test:release-contract` 将公开 CLI 的来源、身份和路径回归纳入 `quality:fast --source-only` 与现有 source CI。`release:preflight --desktop --base-tag <tag>` 保留桌面安装包原有版本准备职责，不代替插件发行门禁。
+metadata 只提供 artifactUrl、已登记 supportedCores、dataCompatibility 和 notes；版本、requires、完整 peer/dependency 图、size/hash 来自最终归档。destination 必须不存在。输出包含 release 文件路径、摘要、preflight 输入与交付清单摘要、目标组合及 published=false。`test:release-contract` 将公开 CLI 的来源、身份和路径回归纳入 `quality:fast --source-only` 与现有 source CI。`release:preflight --desktop --base-tag <tag>` 保留桌面安装包原有版本准备职责。
 
-发布方使用 [createPluginSuiteChannel](../scripts/plugin-channel.mjs)，输入 previous、preflightInput、三个最终 release 引用及新 revision/时间。该入口重新执行发布门禁，将三个 release 引用摘要绑定到门禁实际投影的 JSON 字节，一次生成完整 payload。生成结果带 `suite: true`，使用 GEA `releases` 和 Workbench/Manage `companionReleases`；旧 reader 不认识 `managed-suite` 时停在检查阶段。`mergePluginChannelRelease` 拒绝修改已标记整组的频道，避免单包发布产生混装目标。发布方使用 `encodePluginChannel({payload})` 生成无签名 envelope，再按发布 owner 约定替换频道。以上函数只生成本地对象，正式发布仍须有相应授权。
+## 生成发布频道
+
+使用能读取三仓 PR、分支保护和 Actions 检查的 `gh` 登录，从受信的发版工具 checkout 执行 `pnpm release:channel --input /absolute/channel-request.json --destination /absolute/new-output`。请求声明 `channel`、实际旧频道 envelope 的绝对路径 `previousChannel`、绝对路径 `preflightInput`、三个最终 release 引用 `references`、新 `revision`、`issuedAt` 和 `expiresAt`。需要使用桌面 Core 证明时沿用 `--desktop-core-proof`。旧清单、预检输入和发布请求的频道必须一致。
+
+| 目标频道 | 源码准入 |
+| --- | --- |
+| `plugin-detail-test` | 已进入官方 GitHub `main` 的包可沿用。未合入的包在 `pullRequests` 中按包名指定 PR 号。入口核对同仓 PR 仍处于打开状态且未标为草稿、目标为该仓 `main`、head 等于该包的固定提交，并通过受保护分支要求、GitHub Actions 来源及该 head 的 PR 工作流确认必需检查通过。 |
+| `stable` | 三包的固定源提交分别必须等于各仓当前 GitHub `main` 或是其祖先。 |
+
+例如，仅 GEA 使用未合入的候选时，设置 `"pullRequests": {"@cleverc2200/gea-dsh-prototype": 123}`，三包的实际提交和 Core 仍全部填写在 preflight 输入。测试版通过后，只合入选中的 PR，再按正式频道门禁发版。取消测试时保留已发布归档，已装测试客户端需要恢复时使用更高版本的兼容归档。重建若改变归档字节，使用新版本。
+
+频道命令重新执行产物预检和 GitHub 准入，将三个 release 引用的摘要绑定到实际投影的 JSON 字节。它写出目标频道 envelope 和带三仓提交、CI 检查、打包 Core、宿主 Core 和摘要的 `receipt.json`，保留原频道的可选和受管条目。上传由有权限的发布方执行。写入前重新核 PR 与目标频道修订，按回执中的目标文件名和摘要更新。修订已变化时以最新清单重新生成。普通包投影与本地安装验收可以在没有发布权限时独立进行。`mergePluginChannelRelease` 继续拒绝在已标记整组的频道中替换单个公司包。
 
 本地 `test:release-source` 使用真实 tar 和受控 fetch；它验证无签名来源、摘要不符/回退、完整 peers、固定 Core、持久回执与实际 conditional exports。fixture 测试不证明真实 OSS、官方安装器、Native 自替换、发布或业务验收。
 
