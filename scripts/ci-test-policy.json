@@ -394,6 +394,11 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^(?:src/host\\.ts|src/host/(?:aged-inventory-agent|business-identity)\\.ts|tests/aged-inventory-agent\\.test\\.mjs)$",
+      "tests": ["tests/aged-inventory-agent.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^scripts/quality-worker-control\\.mjs$",
       "tests": [
         "scripts/quality-worker-control.test.mjs",

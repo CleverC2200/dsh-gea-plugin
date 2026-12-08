@@ -2,13 +2,19 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Business } from "./business.ts";
 import { profileFor } from "./prompt-policy.ts";
 import { WORKBENCH_AGENT_CODE } from "./shared-agent.ts";
+import { AGED_INVENTORY_AGENT_CODE } from "./aged-inventory-agent.ts";
 
 export async function assertBusinessResourceAvailable(
   ctx: Context,
   preset: string | undefined,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (preset !== "gea-readonly" && !preset?.startsWith("gea-html-")) return;
+  if (
+    preset !== "gea-readonly" &&
+    preset !== AGED_INVENTORY_AGENT_CODE &&
+    !preset?.startsWith("gea-html-")
+  )
+    return;
   signal?.throwIfAborted();
   const resource = (await ctx.agentResources.list({ signal })).find(
     (item) => item.id === preset && item.kind === "prompt" && item.installed,

@@ -54,6 +54,7 @@ import { errorEnvelope } from "./host/error-envelope.ts";
 import { salesPlanListResponse } from "./host/sales-plan-list-response.ts";
 import { lastUserQuestion } from "./host/turn-anchor.ts";
 import { profileFor } from "./host/prompt-policy.ts";
+import { mountAgedInventoryAgent } from "./host/aged-inventory-agent.ts";
 import {
   assertBusinessResourceAvailable,
   assertSessionResourceAvailable,
@@ -386,9 +387,11 @@ export async function apply(
   ]);
   ctx.effect(() => releaseOriginalResources);
   const htmlPlugins = await registerHtmlPlugins(ctx, business, htmlPackages);
+  const agedInventory = await mountAgedInventoryAgent(ctx);
 
   const capability = createCapabilityRegistry([
     sharedAgentCapability,
+    ...(agedInventory ? [agedInventory] : []),
     ...htmlPlugins.capabilityContracts,
     workbenchContract({
       ...config.workbenchCapability,
