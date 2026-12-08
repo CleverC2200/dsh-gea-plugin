@@ -13,7 +13,7 @@ export type SapStatusReceipt =
   | { kind: "failed"; material: SapMaterial; message: string };
 
 type SapPort = {
-  query(material: SapMaterial): Promise<string>;
+  query(material: SapMaterial): Promise<unknown>;
   update(
     material: SapMaterial,
     expectedStatus: ManagedCode,
@@ -59,6 +59,23 @@ export function sapPlantStatusUpdate(
   status: ManagedCode,
 ) {
   return { ...sapPlantStatusQuery(material), IV_MMSTA: status };
+}
+
+export function readSapPlantStatus(reply: unknown): string {
+  if (typeof reply !== "object" || reply === null || Array.isArray(reply)) {
+    throw new Error("SAP 未返回可识别的物料状态");
+  }
+  if (!("EV_SUCCESS" in reply) || reply.EV_SUCCESS !== "S") {
+    const message =
+      "EV_MESSAGE" in reply && typeof reply.EV_MESSAGE === "string"
+        ? reply.EV_MESSAGE.trim()
+        : "";
+    throw new Error(message || "SAP 物料状态查询失败");
+  }
+  if (!("EV_MMSTA" in reply) || typeof reply.EV_MMSTA !== "string") {
+    throw new Error("SAP 未返回工厂物料状态码");
+  }
+  return reply.EV_MMSTA.trim();
 }
 
 const shanghai = new Intl.DateTimeFormat("sv-SE", {
@@ -175,16 +192,13 @@ export class SapMaterialFreeze {
     try {
       validateMaterial(material);
       const next = action === "freeze" ? "04" : "";
-      const raw = await this.sap.query(material);
-      if (typeof raw !== "string") throw new Error("SAP 未返回可识别的状态码");
-      const current = raw.trim();
+      const current = readSapPlantStatus(await this.sap.query(material));
       if (current === next) return { kind: "unchanged", material, code: next };
       if (current !== "" && current !== "04")
         return { kind: "blocked", material, code: current };
       await this.sap.update(material, current, next);
-      const updated = await this.sap.query(material);
-      if (typeof updated !== "string" || updated.trim() !== next)
-        throw new Error("SAP 状态回读与目标不一致");
+      const updated = readSapPlantStatus(await this.sap.query(material));
+      if (updated !== next) throw new Error("SAP 状态回读与目标不一致");
       return {
         kind: "updated",
         material,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   SapMaterialFreeze,
+  readSapPlantStatus,
   sapPlantStatusQuery,
   sapPlantStatusUpdate,
 } from "../src/host/sap-material-freeze.ts";
@@ -19,7 +20,7 @@ function harness(initial) {
   const sap = {
     async query(material) {
       calls.push(["read", material]);
-      return codes.get(material.sku);
+      return { EV_SUCCESS: "S", EV_MMSTA: codes.get(material.sku) };
     },
     async update(material, before, after) {
       calls.push(["write", material]);
@@ -60,6 +61,28 @@ test("M099 update payloads preserve product and plant identifiers", () => {
     IV_MMSTA: "",
   });
   assert.throws(() => sapPlantStatusQuery({ ...first, plant: "" }), /工厂编号/);
+});
+
+test("a P99 missing MARC response is distinct from a successfully read blank status", async () => {
+  const { service, sap, updates } = harness([[first.sku, ""]]);
+  const missing = {
+    EV_SUCCESS: "E",
+    EV_MMSTA: "",
+    EV_MSTAE: "",
+    EV_MESSAGE: "物料 10002034 在工厂 M099 无工厂数据（MARC）",
+  };
+  sap.query = async () => missing;
+  const batch = await service.refresh(async () => [first]);
+  assert.deepEqual(batch.rows, [
+    { kind: "failed", material: first, message: missing.EV_MESSAGE },
+  ]);
+  assert.deepEqual(updates, []);
+  assert.deepEqual((await service.snapshot()).rows, []);
+  assert.equal(readSapPlantStatus({ EV_SUCCESS: "S", EV_MMSTA: "" }), "");
+  assert.throws(
+    () => readSapPlantStatus({ EV_SUCCESS: "S" }),
+    /未返回工厂物料状态码/,
+  );
 });
 
 test("freeze and batch unfreeze require authoritative SAP status and read back every update", async () => {
