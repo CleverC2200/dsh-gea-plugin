@@ -250,7 +250,7 @@ test(
       );
       assert.deepEqual(
         resources.map((value) => value.id),
-        ["auto-negotiation", "gea-readonly", "gea-html-inventory-fc"],
+        ["auto-negotiation", "gea-readonly", "gea-html-inventory-fc", "aged-inventory"],
       );
       const agents = selectedResource.interpreters;
       assert.deepEqual(

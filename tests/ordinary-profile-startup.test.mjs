@@ -116,7 +116,7 @@ test("ordinary Loader mounts GEA with empty settings and a profile-owned runtime
   assert.equal((await stat(join(f.dir, "gea"))).isDirectory(), true);
   assert.deepEqual(
     f.resources.map((resource) => resource.id),
-    ["gea-workbench-tools", "gea-readonly"],
+    ["gea-workbench-tools", "gea-readonly", "aged-inventory"],
   );
   assert.equal(f.resources[0].profile.consumerCode, "workbench");
   assert.equal(f.resources[0].prompt, undefined);
