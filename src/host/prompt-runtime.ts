@@ -16,6 +16,7 @@ import type { Business } from "./business.ts";
 import type { CapabilityRegistry } from "../capability/registry.ts";
 import { isMainSurface } from "./workbench-surface.ts";
 import { allowedTools, profileFor, promptMeasurement, TOOL_DESCRIPTIONS } from "./prompt-policy.ts";
+import { evidenceTools } from "./aged-sales-tool.ts";
 import { cubeAllowed, resolveCubeAccess } from "./cube-access.ts";
 import { PromptExecutionState } from "./prompt-execution-state.ts";
 import { modulePagePrompt } from "./module-page-scope.ts";
@@ -96,11 +97,18 @@ export function mountBusinessPrompts(
     if (state.pageReferences || hasPageReferences(agent.session.snapshotEvents()))
       names.add("page_reference_read");
     if (business.config.agentSqlRead === true) names.add("gea_plugin_read");
+    if (agedSalesAllowed(agent)) for (const name of evidenceTools) names.add(name);
     return names;
   };
+  const agedSalesAllowed = (agent: Agent) =>
+    Boolean(
+      ctx.tools.get("mcp__user-mcp__bkn-aged-inventory__run_cypher", agent) &&
+      ctx.tools.get("mcp__user-mcp__bkn-aged-inventory__bkn_start_interaction", agent),
+    );
   const refreshMask = (agent: Agent) => {
     const state = stateOf(agent);
     const names = profileOf(agent) ? namesFor(agent, state) : new Set<string>();
+    if (agedSalesAllowed(agent)) for (const name of evidenceTools) names.add(name);
     if (orchestrationInventoryAllowed(ctx, business, agent.id)) {
       names.add("gea_branch_inventory");
       names.add("gea_base_inventory");
@@ -200,6 +208,8 @@ export function mountBusinessPrompts(
   offs.push(
     ctx.tools.guard((exec) => {
       const agent = exec.agent;
+      if (evidenceTools.includes(exec.name))
+        return agent && agedSalesAllowed(agent) ? undefined : "GEA_AGED_SALES_MCP_REQUIRED";
       const independentTool =
         !!agent &&
         !profileOf(agent) &&
@@ -494,6 +504,7 @@ export function mountBusinessPrompts(
           tools: toolsForTurn.filter(
             (tool) =>
               !businessMethod(tool.name) ||
+              (evidenceTools.includes(tool.name) && agedSalesAllowed(agent)) ||
               (gatewayMethod(tool.name) && cubeAllowed(ctx, business, agent.id)) ||
               (fixedInventoryMethod(tool.name) && inventory),
           ),

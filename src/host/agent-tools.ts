@@ -4,6 +4,7 @@ import { registerOrderKpiTool } from "./order-kpi-tool.ts";
 import { registerOrderOntimeTool } from "./order-ontime-tool.ts";
 import { registerBaseInventoryTool } from "./base-inventory-tool.ts";
 import { registerBranchInventoryTool } from "./branch-inventory-tool.ts";
+import { registerAgedSalesTool } from "./aged-sales-tool.ts";
 import type { HtmlPackage } from "@cleverc2200/dsh-agent-workbench";
 import { TOOL_DESCRIPTIONS } from "./prompt-policy.ts";
 
@@ -102,6 +103,7 @@ export function registerGeaTools(
   registerOrderAmendmentTool(ctx, business, htmlPackages);
   registerOrderKpiTool(ctx, business, htmlPackages);
   registerOrderOntimeTool(ctx, business, htmlPackages);
+  registerAgedSalesTool(ctx);
 
   const channelsFor = (sessionId: string): ChannelPlan => {
     const page = business.currentPageIdentity?.(sessionId);
