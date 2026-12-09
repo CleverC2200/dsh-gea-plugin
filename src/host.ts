@@ -1176,3 +1176,7 @@ export async function apply(
       );
   }
 }
+
+export { SapMaterialFreeze } from "./host/sap-material-freeze.ts";
+export { bindM099FreezeSource } from "./host/sap-p99-freeze-source.ts";
+export { createM099SapPort } from "./host/sap-p99-material-port.ts";
