@@ -19,6 +19,8 @@ const scope = z.strictObject({
     "current-orders",
     "plan",
     "replenishment",
+    "urgent-overview",
+    "stock-overview",
     "age",
     "month-order-lines",
     "current-lines",
