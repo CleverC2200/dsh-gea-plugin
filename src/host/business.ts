@@ -2,6 +2,7 @@ import { warningStorage } from "./warning-storage.ts";
 import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
 import { readAnnouncements } from "./announcements.ts";
+import { nativeTaskCenter, type TaskOperation } from "./native-task-center.ts";
 import { retryingFetch } from "./http-attempt.ts";
 import { GeaRequestCapture, type CaptureConfig } from "./request-capture.ts";
 import {
@@ -2147,23 +2148,14 @@ export class Business {
   }
 
   async agedTasks(
-    operation:
-      | "tasks/list"
-      | "tasks/detail"
-      | "tasks/assignees"
-      | "tasks/dispatch"
-      | "tasks/action"
-      | "tasks/pending-count",
+    operation: `tasks/${TaskOperation}`,
     payload: Record<string, unknown>,
     caller: AbortSignal,
   ) {
     const write = operation === "tasks/dispatch" || operation === "tasks/action";
     const review =
       operation === "tasks/action" && (payload.action === "accept" || payload.action === "return");
-    this.assertExecutionAllowed(
-      this.config.analysisAgentCode,
-      review ? "approve" : write ? "submit" : "view",
-    );
+    const effect = review ? "approve" : write ? "submit" : "view";
     const auth = this.authenticated();
     const service =
       process.env[
@@ -2171,7 +2163,28 @@ export class Business {
           ? "GEA_AGED_TASK_SERVICE_URL"
           : "GEA_AGED_TASK_TEST_SERVICE_URL"
       ];
-    if (!service) throw Error("AGED_TASK_NOT_CONFIGURED");
+    if (!service) {
+      this.salesReadonly?.assertConsumer(this.config.analysisAgentCode, effect);
+      const signal = AbortSignal.any([caller, this.epoch.signal, AbortSignal.timeout(15000)]);
+      return nativeTaskCenter(
+        operation,
+        payload,
+        (route, init) =>
+          this.apiLog.metadataFetch(this.base + route, {
+            ...init,
+            redirect: "error",
+            cache: "no-store",
+            headers: {
+              Accept: "application/json",
+              "X-Access-Token": auth.token,
+              "X-Tenant-Id": auth.tenantId,
+              ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+            },
+          }),
+        signal,
+      );
+    }
+    this.assertExecutionAllowed(this.config.analysisAgentCode, effect);
     const url = new URL(service);
     if (
       (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
