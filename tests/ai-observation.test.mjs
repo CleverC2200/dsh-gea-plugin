@@ -258,6 +258,79 @@ test("native answer ratings resolve each observed version and stay scoped across
   assert.deepEqual(failures, []);
 });
 
+test("a submitted dislike suggestion is reconciled once and survives undoing the rating", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "gea-answer-suggestion-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const feedback = new AiAnswerFeedback(directory, () => {});
+  const { observation, scope } = harness(t, feedback);
+  const answerEventId = "c".repeat(64);
+  const url = "/ai/ops/self/feedback/answers/" + answerEventId;
+  const note = "合成建议：请补充库存单位。";
+  const records = [{ id: "earlier-issue", kind: "ISSUE", note }];
+  let rating = null;
+  let hideNewIssue = false;
+  let issueWrites = 0;
+  let ratingWrites = 0;
+  scope(undefined, policy, {
+    owner: "test-user",
+    async request(path, method, signal, body) {
+      signal.throwIfAborted();
+      if (path.endsWith("/resolve")) return reply({ state: "RESOLVED", answerEventId });
+      if (method === "DELETE") {
+        assert.equal(path, url + "/rating");
+        rating = null;
+        return reply({});
+      }
+      if (method === "GET") {
+        if (path === url + "/rating") return reply({ rating });
+        assert.equal(path, url + "?pageSize=10");
+        return reply({ records: hideNewIssue ? records.slice(1) : records });
+      }
+      assert.equal(path, url);
+      const input = JSON.parse(body);
+      if (input.kind === "UNHELPFUL") {
+        ratingWrites++;
+        rating = input.kind;
+        return reply({ id: "rating" });
+      }
+      assert.deepEqual(input, { kind: "ISSUE", note });
+      issueWrites++;
+      records.unshift({ id: "new-issue", ...input });
+      hideNewIssue = true;
+      throw Error("ISSUE_RESPONSE_LOST");
+    },
+  });
+  feedback.track({ conversation_id: "chat", eventId: "execution.2" }, "answer");
+  const dislike = {
+    type: "feedback/message-put",
+    data: {
+      sessionId: "chat",
+      item: { messageId: "answer", rating: "negative", note, version: "native-revision-1" },
+    },
+  };
+  const status = () => feedback.status(-1, AbortSignal.timeout(3000));
+  observation.nativeFeedback("chat", dislike);
+  observation.nativeFeedback("chat", dislike);
+  await eventually(async () => (await status()).entries[0]?.status === "failed");
+  assert.equal(rating, "UNHELPFUL");
+  assert.equal(issueWrites, 1);
+  assert.equal(ratingWrites, 1);
+
+  hideNewIssue = false;
+  assert.equal(observation.retryFeedback("chat", "answer"), true);
+  await eventually(async () => (await status()).entries.length === 0);
+  assert.equal(issueWrites, 1);
+  assert.equal(ratingWrites, 1);
+
+  observation.nativeFeedback("chat", {
+    type: "feedback/message-delete",
+    data: { sessionId: "chat", messageId: "answer" },
+  });
+  await eventually(async () => rating === null && (await status()).entries.length === 0);
+  assert.equal(records[0].id, "new-issue");
+  assert.equal(records[0].note, note);
+});
+
 test("a failed sync can retry its latest rating and clears the bubble status on success", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "gea-answer-feedback-status-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

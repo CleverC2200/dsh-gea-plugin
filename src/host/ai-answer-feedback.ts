@@ -13,6 +13,7 @@ import type {
 const endpoint = "/ai/ops/self/feedback/answers";
 const limit = 128;
 const receiptLifetimeMs = 60_000;
+const maxSuggestionLength = 1000;
 const wireId = z.string().regex(/^[A-Za-z0-9._:@-]{1,128}$/);
 const locatorSchema = z.object({ conversation_id: wireId, eventId: wireId });
 const answerRowId = z.string().regex(/^[a-f0-9]{64}$/);
@@ -30,12 +31,27 @@ const ratingReplySchema = z.object({
   result: z.object({ rating: ratingSchema }),
 });
 const writeReplySchema = z.object({ success: z.literal(true) });
+const issueReplySchema = z.object({
+  success: z.literal(true),
+  result: z.object({ id: wireId }),
+});
+const answerFeedbackListSchema = z.object({
+  success: z.literal(true),
+  result: z.object({
+    records: z.array(z.object({ id: wireId, kind: z.string(), note: z.string().nullish() })),
+  }),
+});
 const nativeFeedbackSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("feedback/message-put"),
     data: z.object({
       sessionId: z.string(),
-      item: z.object({ messageId: z.string(), rating: z.enum(["positive", "negative"]) }),
+      item: z.object({
+        messageId: z.string(),
+        rating: z.enum(["positive", "negative"]),
+        note: z.string().optional(),
+        version: z.string().min(1).max(128).optional(),
+      }),
     }),
   }),
   z.object({
@@ -48,8 +64,19 @@ type Locator = z.infer<typeof locatorSchema>;
 type Rating = z.infer<typeof ratingSchema>;
 type Receipt = { value: string; expiresAt: number };
 type Binding = { locator: Locator; registeredAt: number; receipt?: Receipt };
-type Job = { rating: Rating; next?: Rating };
-type Sync = AnswerFeedbackAddress & { status: AnswerFeedbackStatus; rating: Rating };
+type Suggestion = { note: string; version: string };
+type PendingSuggestion = { note: string; previousIds?: Set<string>; blocked?: true };
+type Change = { rating: Rating; suggestion?: Suggestion };
+type Job = { rating?: Rating; suggestions: Map<string, PendingSuggestion> };
+type Sync = AnswerFeedbackAddress & { status: AnswerFeedbackStatus; job: Job };
+type SyncFailure = Exclude<AnswerFeedbackStatus, "pending">;
+type FeedbackSession = {
+  scope: AnswerFeedbackScope;
+  bindings: Map<string, Binding>;
+  jobs: Map<string, Job>;
+  sync: Map<string, Sync>;
+  issueReceipts: Map<string, string>;
+};
 
 class FeedbackSyncBlocked extends Error {}
 
@@ -70,20 +97,17 @@ export function readNativeAnswerFeedback(value: unknown) {
   const event = parsed.data;
   if (event.type === "feedback/message-delete")
     return { sessionId: event.data.sessionId, messageId: event.data.messageId, rating: null };
+  const { messageId, rating, note, version } = event.data.item;
   return {
     sessionId: event.data.sessionId,
-    messageId: event.data.item.messageId,
-    rating: event.data.item.rating === "positive" ? ("HELPFUL" as const) : ("UNHELPFUL" as const),
+    messageId,
+    rating: rating === "positive" ? ("HELPFUL" as const) : ("UNHELPFUL" as const),
+    suggestion: rating === "negative" && note?.trim() && version ? { note, version } : undefined,
   };
 }
 
 export class AiAnswerFeedback {
-  private current?: {
-    scope: AnswerFeedbackScope;
-    bindings: Map<string, Binding>;
-    jobs: Map<string, Job>;
-    sync: Map<string, Sync>;
-  };
+  private current?: FeedbackSession;
   private revision = 0;
   private readonly listeners = new Set<() => void>();
   private readonly directory: string;
@@ -97,7 +121,7 @@ export class AiAnswerFeedback {
   setScope(scope: AnswerFeedbackScope | undefined) {
     if (this.current?.scope.signal === scope?.signal) return;
     this.current = scope
-      ? { scope, bindings: new Map(), jobs: new Map(), sync: new Map() }
+      ? { scope, bindings: new Map(), jobs: new Map(), sync: new Map(), issueReceipts: new Map() }
       : undefined;
     this.changed();
   }
@@ -135,7 +159,7 @@ export class AiAnswerFeedback {
     if (!current || current.scope.signal.aborted || current.jobs.size >= limit) return false;
     const pending = current.sync.get(this.path(current.scope, conversationId, wireMessageId));
     if (pending?.status !== "failed") return false;
-    this.rate(conversationId, wireMessageId, pending.rating, { sessionId, messageId });
+    this.queue(conversationId, wireMessageId, { sessionId, messageId });
     return true;
   }
 
@@ -188,32 +212,55 @@ export class AiAnswerFeedback {
     }
   }
 
-  rate(conversationId: string, messageId: string, rating: Rating, address: AnswerFeedbackAddress) {
+  rate(
+    conversationId: string,
+    messageId: string,
+    rating: Rating,
+    address: AnswerFeedbackAddress,
+    suggestion?: Suggestion,
+  ) {
+    this.queue(conversationId, messageId, address, { rating, suggestion });
+  }
+
+  private queue(
+    conversationId: string,
+    messageId: string,
+    address: AnswerFeedbackAddress,
+    change?: Change,
+  ) {
     const current = this.current;
     if (!current || current.scope.signal.aborted) return;
     const pathname = this.path(current.scope, conversationId, messageId);
-    const status = (choice: Rating, value: AnswerFeedbackStatus) => {
+    const active = current.jobs.get(pathname);
+    const job: Job = active ?? current.sync.get(pathname)?.job ?? { suggestions: new Map() };
+    if (change?.suggestion) {
+      const { version, note } = change.suggestion;
+      const issueKey = pathname + "\0" + version;
+      if (job.suggestions.has(issueKey) || current.issueReceipts.has(issueKey)) return;
+      if (job.suggestions.size >= limit) {
+        this.failed(current.scope, "SUGGESTION_QUEUE_FULL");
+        return;
+      }
+      job.suggestions.set(issueKey, { note });
+    }
+    if (change) job.rating = change.rating;
+    if (active) return;
+    const status = (value: AnswerFeedbackStatus) => {
       if (this.current !== current || current.scope.signal.aborted) return;
       if (current.sync.size >= limit && !current.sync.has(pathname)) {
         const oldest = current.sync.keys().next().value;
         if (oldest !== undefined) current.sync.delete(oldest);
       }
-      current.sync.set(pathname, { ...address, rating: choice, status: value });
+      current.sync.set(pathname, { ...address, job, status: value });
       this.changed();
     };
-    const pending = current.jobs.get(pathname);
-    if (pending) {
-      pending.next = rating;
-      return;
-    }
     if (current.jobs.size >= limit) {
-      if (current.bindings.has(pathname)) status(rating, "failed");
+      if (current.bindings.has(pathname)) status("failed");
       this.failed(current.scope, "QUEUE_FULL");
       return;
     }
-    const job: Job = { rating };
     current.jobs.set(pathname, job);
-    if (current.bindings.has(pathname) || current.sync.has(pathname)) status(rating, "pending");
+    if (current.bindings.has(pathname) || current.sync.has(pathname)) status("pending");
     setImmediate(async () => {
       try {
         const { scope, bindings } = current;
@@ -223,29 +270,127 @@ export class AiAnswerFeedback {
           if (current.sync.delete(pathname) && this.current === current) this.changed();
           return;
         }
-        status(job.rating, "pending");
+        status("pending");
         const answerId = await this.resolve(scope, locator, live);
         while (!scope.signal.aborted) {
-          const desired = job.next === undefined ? job.rating : job.next;
-          job.rating = desired;
-          job.next = undefined;
-          const ok = await this.writeRating(scope, answerId, desired);
-          if (!ok) this.failed(scope, "RATING_WRITE_FAILED");
-          if (job.next !== undefined) continue;
-          if (!ok) status(desired, "failed");
+          const rating = job.rating;
+          job.rating = undefined;
+          const ratingFailure = await this.syncRating(scope, answerId, rating);
+          const suggestionFailure = await this.syncSuggestions(current, answerId, job);
+          if (job.rating !== undefined) continue;
+          if (ratingFailure) job.rating = rating;
+          const failure =
+            ratingFailure === "failed" || suggestionFailure === "failed"
+              ? "failed"
+              : (ratingFailure ?? suggestionFailure);
+          if (failure) status(failure);
           else if (current.sync.delete(pathname) && this.current === current) this.changed();
           return;
         }
       } catch (error) {
-        status(
-          job.next === undefined ? job.rating : job.next,
-          error instanceof FeedbackSyncBlocked ? "blocked" : "failed",
-        );
+        status(error instanceof FeedbackSyncBlocked ? "blocked" : "failed");
         this.failed(current.scope, "RESOLVE_OR_SYNC_FAILED");
       } finally {
         current.jobs.delete(pathname);
       }
     });
+  }
+
+  private async syncRating(
+    scope: AnswerFeedbackScope,
+    answerId: string,
+    rating: Rating | undefined,
+  ) {
+    if (rating === undefined) return;
+    try {
+      if (await this.writeRating(scope, answerId, rating)) return;
+    } catch (error) {
+      if (error instanceof FeedbackSyncBlocked) return "blocked" as const;
+    }
+    this.failed(scope, "RATING_WRITE_FAILED");
+    return "failed" as const;
+  }
+
+  private async syncSuggestions(current: FeedbackSession, answerId: string, job: Job) {
+    let failure: SyncFailure | undefined;
+    for (const [key, suggestion] of job.suggestions) {
+      if (current.scope.signal.aborted) return;
+      if (suggestion.blocked) {
+        failure ??= "blocked";
+        continue;
+      }
+      try {
+        const id = await this.writeSuggestion(current.scope, answerId, suggestion);
+        if (id) {
+          current.issueReceipts.set(key, id);
+          if (current.issueReceipts.size > limit) {
+            const oldest = current.issueReceipts.keys().next().value;
+            if (oldest !== undefined) current.issueReceipts.delete(oldest);
+          }
+          job.suggestions.delete(key);
+          continue;
+        }
+      } catch (error) {
+        if (error instanceof FeedbackSyncBlocked) {
+          suggestion.blocked = true;
+          failure ??= "blocked";
+          this.failed(current.scope, "SUGGESTION_SYNC_BLOCKED");
+          continue;
+        }
+      }
+      this.failed(current.scope, "SUGGESTION_SYNC_UNCONFIRMED");
+      failure = "failed";
+    }
+    return failure;
+  }
+
+  private async matchingIssues(scope: AnswerFeedbackScope, url: string, note: string) {
+    const response = await scope.request(url + "?pageSize=10", "GET", scope.signal);
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      if ([400, 401, 403, 404, 409].includes(response.status)) throw new FeedbackSyncBlocked();
+      return;
+    }
+    const list = answerFeedbackListSchema.safeParse(await response.json().catch(() => undefined));
+    if (list.success)
+      return list.data.result.records
+        .filter((record) => record.kind === "ISSUE" && record.note === note)
+        .map(({ id }) => id);
+  }
+
+  private async writeSuggestion(
+    scope: AnswerFeedbackScope,
+    answerId: string,
+    suggestion: PendingSuggestion,
+  ) {
+    const { note } = suggestion;
+    if (note.length > maxSuggestionLength && Array.from(note).length > maxSuggestionLength)
+      throw new FeedbackSyncBlocked();
+    const url = endpoint + "/" + answerId;
+    if (!suggestion.previousIds) {
+      const previous = await this.matchingIssues(scope, url, note);
+      if (!previous) return;
+      scope.signal.throwIfAborted();
+      suggestion.previousIds = new Set(previous);
+      const response = await scope
+        .request(url, "POST", scope.signal, JSON.stringify({ kind: "ISSUE", note }))
+        .catch(() => undefined);
+      if (response?.status === 200) {
+        const result = issueReplySchema.safeParse(await response.json().catch(() => undefined));
+        if (result.success) return result.data.result.id;
+      } else {
+        await response?.body?.cancel();
+        if (response?.status === 429) {
+          suggestion.previousIds = undefined;
+          return;
+        }
+        if (response && response.status >= 400 && response.status < 500 && response.status !== 408)
+          throw new FeedbackSyncBlocked();
+      }
+    }
+    scope.signal.throwIfAborted();
+    const observed = await this.matchingIssues(scope, url, note);
+    return observed?.find((id) => !suggestion.previousIds?.has(id));
   }
 
   private async readBinding(pathname: string) {

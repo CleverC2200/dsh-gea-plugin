@@ -627,10 +627,13 @@ export class AiObservation {
       this.deferUntilInitialPolicy(epoch, () => this.nativeFeedback(sessionId, event));
       return;
     }
-    this.feedback.rate(wireId(sessionId), wireId(feedback.messageId), feedback.rating, {
-      sessionId,
-      messageId: feedback.messageId,
-    });
+    this.feedback.rate(
+      wireId(sessionId),
+      wireId(feedback.messageId),
+      feedback.rating,
+      { sessionId, messageId: feedback.messageId },
+      feedback.suggestion,
+    );
   }
 
   retryFeedback(sessionId: string, messageId: string): boolean {
