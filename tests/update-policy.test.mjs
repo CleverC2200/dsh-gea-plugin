@@ -251,6 +251,17 @@ test("publication refuses to activate a desktop rule without a usable platform r
   await assert.rejects(verifyPolicyTargets(p, send), /TARGET_UNAVAILABLE/);
 });
 
+test("Windows rules require the current target while retaining an older signing bridge", async () => {
+  const p = policy();
+  p.plugins = [];
+  await verifyPolicyTargets(p, async (url) =>
+    Response.json({
+      version: url.includes("win-x64-certum/") ? "1.2.4" : "1.0.0",
+      files: [{ url: "GEA.exe" }],
+    }),
+  );
+});
+
 test("Host denies only the owning plugin and validates current-page module observations", async (t) => {
   const { mountUpdatePolicy } = await import("../src/host/update-policy.ts");
   const root = await mkdtemp(join(tmpdir(), "gea-policy-host-"));
