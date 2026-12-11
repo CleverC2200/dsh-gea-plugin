@@ -80,9 +80,10 @@ const server = createServer(async (request, response) => {
       return;
     }
     response.setHeader("Content-Type", "text/html; charset=utf-8");
-    const css = await readFile(input.cssFile, "utf8");
+    const css =
+      (await readFile(input.cssFile, "utf8")) + (await readFile(input.fixtureCssFile, "utf8"));
     response.end(
-      `<html><head><meta charset="utf-8"><style>body{font:16px system-ui;padding:24px}${css}</style></head><body><div id="app"></div><script type="module" src="/app.js"></script></body></html>`,
+      `<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head><body><div id="app"></div><script type="module" src="/app.js"></script></body></html>`,
     );
   } catch (error) {
     response.statusCode = 500;

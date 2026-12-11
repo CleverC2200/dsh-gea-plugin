@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-modules/client";
 import semver from "semver";
@@ -30,10 +30,19 @@ type Props = {
   updates: ReturnType<typeof createPluginDetailUpdates>;
 };
 
+const packageTitles = new Map([
+  ["@cleverc2200/dsh-agent-workbench", "公共工作台"],
+  ["@cleverc2200/dsh-agent-manage", "智能体管理"],
+  ["@cleverc2200/gea-dsh-prototype", "GEA 业务服务"],
+]);
+
 export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const titleId = useId();
+  const descriptionId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const refresh = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
@@ -109,6 +118,7 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
   const install = async () => {
     if (!snapshot || busy) return;
     setBusy(true);
+    setFailed(false);
     setMessage("正在检查可用更新…");
     try {
       const requiredDesktop = snapshot.restrictions.filter((r) => r.kind === "desktop");
@@ -152,6 +162,7 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
       }
       setMessage("更新处理中。重启后将重新验证实际运行版本。");
     } catch (error) {
+      setFailed(true);
       setMessage(error instanceof Error ? error.message : "更新失败，请重试。");
     } finally {
       setBusy(false);
@@ -160,32 +171,98 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
   return (
     <>
       {key ? (
-        <button type="button" onClick={() => dialog.current?.showModal()}>
+        <button
+          className="gea-update-required-trigger"
+          type="button"
+          onClick={() => dialog.current?.showModal()}
+        >
           立即更新
         </button>
       ) : null}
       <dialog
         ref={dialog}
-        aria-labelledby="gea-update-required-title"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
         className="gea-update-required"
       >
-        <h1 id="gea-update-required-title">需要更新才能继续</h1>
-        <ul>
-          {snapshot?.restrictions.map((rule) => (
-            <li key={rule.id}>
-              <p>{rule.reason}</p>
-              <p>
-                {rule.kind === "desktop" ? "客户端" : rule.packageName}：
-                {rule.currentVersion ?? "版本待验证"}，需要 {rule.minimumVersion} 或更高版本。
-              </p>
-            </li>
-          ))}
+        <div className="gea-update-required-heading">
+          <span className="gea-update-required-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 16V4m-5 5 5-5 5 5M5 16v4h14v-4" />
+            </svg>
+          </span>
+          <div>
+            <h1 id={titleId}>需要更新才能继续</h1>
+            <p id={descriptionId}>完成更新并重启后，即可继续当前操作。</p>
+          </div>
+        </div>
+        <ul className="gea-update-required-items">
+          {snapshot?.restrictions.map((rule) => {
+            const name =
+              rule.kind === "desktop"
+                ? "GEA 桌面客户端"
+                : (packageTitles.get(rule.packageName ?? "") ??
+                  rule.packageName?.split("/").at(-1) ??
+                  "业务插件");
+            return (
+              <li key={rule.id}>
+                <div className="gea-update-required-item-title">
+                  <strong>{name}</strong>
+                  <span>{rule.kind === "desktop" ? "客户端" : "插件"}</span>
+                </div>
+                <p className="gea-update-required-reason">{rule.reason}</p>
+                <dl className="gea-update-required-versions">
+                  <div>
+                    <dt>当前版本</dt>
+                    <dd>{rule.currentVersion ?? "待验证"}</dd>
+                  </div>
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M4 12h16m-6-6 6 6-6 6" />
+                  </svg>
+                  <div>
+                    <dt>最低要求</dt>
+                    <dd>
+                      {rule.minimumVersion}
+                      <small>及以上</small>
+                    </dd>
+                  </div>
+                </dl>
+              </li>
+            );
+          })}
         </ul>
-        {snapshot?.cached ? <p>当前使用上次收到的规则，联网后将重新检查。</p> : null}
-        <p role="status">{message}</p>
+        {snapshot?.cached ? (
+          <p className="gea-update-required-hint">当前使用上次收到的规则，联网后将重新检查。</p>
+        ) : null}
+        {message ? (
+          <p
+            className={`gea-update-required-message${failed ? " is-error" : ""}`}
+            role={failed ? "alert" : "status"}
+          >
+            {message}
+          </p>
+        ) : null}
+        <p className="gea-update-required-hint">更新完成后，请重新执行刚才的操作。</p>
         <div className="gea-update-required-actions">
           <form method="dialog">
-            <button type="submit">返回</button>
+            <button className="gea-update-required-back" type="submit">
+              返回
+            </button>
           </form>
           <button
             type="button"
@@ -198,11 +275,14 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
           </button>
           <button
             type="button"
+            className="gea-update-required-primary"
             disabled={busy}
             onClick={() => {
               void install();
             }}
-            autoFocus
+            ref={(button) => {
+              if (button) button.autofocus = true;
+            }}
           >
             {busy ? "更新处理中…" : "立即更新"}
           </button>

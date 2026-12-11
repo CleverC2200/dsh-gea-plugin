@@ -110,43 +110,224 @@
   background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
 }
 
+.gea-update-required,
+.gea-update-required-trigger {
+  --gea-update-text: var(--dsw-alias-label-primary, var(--workbench-text, #20232a));
+  --gea-update-muted: var(--dsw-alias-label-secondary, var(--workbench-muted, #626b78));
+  --gea-update-surface: var(--dsw-alias-background-primary, var(--workbench-surface, #fff));
+  --gea-update-subtle: var(
+    --workbench-muted-surface,
+    color-mix(in srgb, var(--gea-update-surface) 94%, var(--gea-update-text))
+  );
+  --gea-update-border: var(--dsw-alias-border-l3, var(--workbench-border, #e3e6ea));
+  --gea-update-brand: var(
+    --workbench-brand,
+    var(--dsw-alias-brand-primary-new-colorprimary-new-color, #df1732)
+  );
+}
 .gea-update-required {
   box-sizing: border-box;
-  width: min(36rem, calc(100vw - 2rem));
+  width: min(35rem, calc(100vw - 2rem));
   max-width: none;
-  color: var(--dsw-alias-label-primary, CanvasText);
-  background: var(--dsw-alias-background-primary, Canvas);
-  border: 1px solid var(--dsw-alias-border-l3, #999);
+  max-height: calc(100dvh - 3rem);
+  padding: 28px;
+  border: 0;
+  border-radius: 16px;
+  color: var(--gea-update-text);
+  background: var(--gea-update-surface);
+  box-shadow: 0 20px 64px rgb(20 25 35 / 18%);
+  font: 14px/1.6 var(--workbench-font-family, system-ui, sans-serif);
+}
+.gea-update-required-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.gea-update-required-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
   border-radius: 12px;
-  padding: 24px;
+  color: var(--gea-update-brand);
+  background: var(
+    --workbench-brand-soft,
+    color-mix(in srgb, var(--gea-update-surface) 92%, var(--gea-update-brand))
+  );
+}
+.gea-update-required-icon svg {
+  width: 24px;
+  height: 24px;
 }
 .gea-update-required h1 {
+  margin: 0 0 4px;
   font-size: 20px;
-  margin: 0 0 20px;
+  font-weight: 650;
+  line-height: 1.4;
 }
-.gea-update-required p {
+.gea-update-required-heading p {
+  margin: 0;
+  color: var(--gea-update-muted);
+  font-size: 13px;
+}
+.gea-update-required p,
+.gea-update-required dd {
   overflow-wrap: anywhere;
+}
+.gea-update-required-items {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.gea-update-required-items > li + li {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--gea-update-border);
+}
+.gea-update-required-item-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gea-update-required-item-title strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.gea-update-required-item-title > span {
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--gea-update-subtle);
+  color: var(--gea-update-muted);
+  font-size: 11px;
+}
+.gea-update-required-reason {
+  margin: 8px 0 16px;
+  color: var(--gea-update-muted);
+  font-size: 13px;
+}
+.gea-update-required-versions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+  margin: 0;
+  padding: 14px 18px;
+  border-radius: 8px;
+  background: var(--gea-update-subtle);
+}
+.gea-update-required-versions dt {
+  color: var(--gea-update-muted);
+  font-size: 12px;
+}
+.gea-update-required-versions dd {
+  margin: 3px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.gea-update-required-versions small {
+  display: block;
+  color: var(--gea-update-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+.gea-update-required-versions > svg {
+  align-self: center;
+  width: 20px;
+  height: 20px;
+  color: var(--gea-update-muted);
+}
+.gea-update-required-hint {
+  margin: 16px 0 0;
+  color: var(--gea-update-muted);
+  font-size: 12px;
+}
+.gea-update-required-message {
+  margin: 16px 0 0;
+  color: var(--gea-update-text);
+  font-size: 13px;
+}
+.gea-update-required-message.is-error {
+  color: var(--dsw-alias-state-error-primary, #b91c32);
 }
 .gea-update-required-actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
   margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--gea-update-border);
 }
 .gea-update-required-actions form {
-  margin: 0;
+  margin: 0 auto 0 0;
 }
-.gea-update-required button {
+.gea-update-required button,
+.gea-update-required-trigger {
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--gea-update-border, #e3e6ea);
+  border-radius: 8px;
+  background: var(--gea-update-surface, #fff);
+  color: var(--gea-update-text, #20232a);
   font: inherit;
-  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
   cursor: pointer;
+}
+.gea-update-required button:hover,
+.gea-update-required-trigger:hover {
+  background: var(--gea-update-subtle, #f5f6f8);
+}
+.gea-update-required button:focus-visible,
+.gea-update-required-trigger:focus-visible {
+  outline: 2px solid var(--gea-update-brand, #df1732);
+  outline-offset: 3px;
+}
+.gea-update-required button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+.gea-update-required .gea-update-required-back {
+  border-color: transparent;
+  color: var(--gea-update-muted);
+}
+.gea-update-required .gea-update-required-primary {
+  padding-inline: 20px;
+  border-color: transparent;
+  background: var(--gea-update-brand);
+  color: #fff;
+}
+.gea-update-required .gea-update-required-primary:hover {
+  background: var(--workbench-brand-hover, #c91029);
+}
+[data-ds-dark-theme] .gea-update-required .gea-update-required-primary {
+  color: var(--workbench-page, #1b1d21);
 }
 .gea-update-required:modal {
   overscroll-behavior: contain;
 }
 .gea-update-required::backdrop {
-  background: rgb(0 0 0 / 45%);
+  background: rgb(19 24 33 / 38%);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+@media (max-width: 480px) {
+  .gea-update-required {
+    padding: 22px 20px;
+  }
+  .gea-update-required-heading {
+    gap: 12px;
+  }
+  .gea-update-required h1 {
+    font-size: 18px;
+  }
+  .gea-update-required-versions {
+    gap: 12px;
+    padding: 14px;
+  }
 }

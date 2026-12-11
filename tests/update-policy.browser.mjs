@@ -24,7 +24,7 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
       };
       const updates = {
         check: async () => { window.calls.push('plugin-check'); return true; },
-        getSnapshot: () => ({ items: [{ packageName: '@company/plugin-a', candidateVersion: window.pluginVersion }], restartReady: false, transportError: null }),
+        getSnapshot: () => ({ items: [{ packageName: '@cleverc2200/gea-dsh-prototype', candidateVersion: window.pluginVersion }], restartReady: false, transportError: null }),
         updateAll: async () => { window.calls.push('plugin-install'); },
       };
       createRoot(document.getElementById('root')).render(<UpdatePolicyNotice context={context} desktop={desktop} updates={updates} />);
@@ -57,7 +57,7 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
                       {
                         id: plugin ? "plugin-fix" : "desktop-fix",
                         kind: plugin ? "plugin" : "desktop",
-                        ...(plugin ? { packageName: "@company/plugin-a" } : {}),
+                        ...(plugin ? { packageName: "@cleverc2200/gea-dsh-prototype" } : {}),
                         currentVersion: "1.2.3",
                         minimumVersion: "1.2.4",
                         reason: "此版本的业务数据读取存在问题，请更新后继续。",
@@ -82,6 +82,7 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
   const page = await browser.newPage({ viewport: { width: 1100, height: 760 } });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   await page.getByRole("dialog", { name: "需要更新才能继续" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "立即更新");
   await page.screenshot({ path: resolve(output, "desktop.png") });
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("dialog").count(), 0);
@@ -104,6 +105,22 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
   enabled = true;
   await page.reload();
   await page.getByRole("dialog").waitFor();
+  await page.getByText("GEA 业务服务", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    document.body.setAttribute("data-ds-dark-theme", "");
+    for (const [name, value] of Object.entries({
+      "--workbench-surface": "#24262b",
+      "--workbench-text": "#edf0f5",
+      "--workbench-muted": "#aab3bf",
+      "--workbench-muted-surface": "#30343b",
+      "--workbench-border": "#414751",
+      "--workbench-brand": "#ff8092",
+      "--workbench-brand-hover": "#ff9aa8",
+      "--workbench-brand-soft": "#442630",
+    }))
+      document.body.style.setProperty(name, value);
+  });
+  await page.screenshot({ path: resolve(output, "dark.png") });
   await page.getByRole("dialog").getByRole("button", { name: "立即更新", exact: true }).click();
   await page.getByText("尚无满足要求的插件更新，请在插件设置中检查更新后重试。").waitFor();
   assert.deepEqual(await page.evaluate(() => window.calls), ["plugin-check"]);

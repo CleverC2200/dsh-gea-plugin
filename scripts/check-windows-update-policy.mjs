@@ -106,6 +106,7 @@ export async function runWindowsUpdatePolicy({
     hostReadyFile: join(evidence, "host-ready.json"),
     clientFile: client,
     cssFile: resolve("src/plugin-detail-updates.css"),
+    fixtureCssFile: resolve("tests/fixtures/update-policy/native.css"),
   };
   input.deployment.runtimeDir = join(input.profile.dir, "gea");
   const inputFile = join(evidence, "input.json");

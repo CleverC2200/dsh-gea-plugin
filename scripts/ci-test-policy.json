@@ -826,7 +826,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:tests/(?:company-update-windows|plugin-update-windows)\\.native\\.mjs|scripts/check-windows-(?:plugin-update|update-policy)\\.mjs|tests/fixtures/update-policy/[^/]+\\.(?:mjs|tsx)|\\.github/workflows/company-update\\.yml)$",
+      "pattern": "^(?:tests/(?:company-update-windows|plugin-update-windows)\\.native\\.mjs|scripts/check-windows-(?:plugin-update|update-policy)\\.mjs|tests/fixtures/update-policy/[^/]+\\.(?:mjs|tsx|css)|\\.github/workflows/company-update\\.yml)$",
       "tests": ["scripts/ci-windows-update.test.mjs"]
     },
     {
