@@ -40,6 +40,7 @@ function Download-Installer([string]$Url, [string]$Name, [string]$ExpectedHash) 
         signer = $signature.SignerCertificate.Subject
     }
     if ($signature.Status -ne 'Valid') { throw "Installer signature failed for $Name with status $($signature.Status)" }
+    Write-Host "Verified $Name"
     return $file
 }
 
@@ -248,9 +249,14 @@ try {
     $report.stages.guardInstallation.installedVersion = $guardMain.VersionInfo.FileVersion
     $report.stages.guardInstallation.installedSignature = 'Valid'
     Write-Host '360 active defense process or service is running'
+    $stage = 'legacy-gea-signing-trust'
+    Write-Host 'Preparing the legacy GEA signing certificate trust on the test VM'
+    $cert = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../desktop/build/codesign.cer')).Path
+    $certScript = Join-Path (Split-Path -Parent $cert) 'install-certificate.ps1'
+    $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $certArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -CertificatePath "{1}" -StoreLocation LocalMachine' -f $certScript, $cert
+    $report.stages.legacySigningTrust = @{ exitCode = Start-Installer $powerShell $certArgs 60000; store = 'LocalMachine\Root' }
     $stage = 'download-gea'
-    $cert = Join-Path $PSScriptRoot '../../desktop/build/codesign.cer'
-    Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
     $old = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/0e4bfc88eb68570c6f463b14d5c66bc380e98132/desktop/Synear-GEA-0.2.0-rc.2.20261112.3-win-x64-signed.exe' 'gea-old.exe' 'e5a28827c40c8cb5da3c2d4a3581cafa40b978510dd006253b4ea6e3be7223d8'
     $new = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-current.exe' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b'
     $stage = 'install-old'
