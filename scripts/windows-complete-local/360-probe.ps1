@@ -225,14 +225,8 @@ try {
     if (Test-Path -LiteralPath $install) { throw 'The test installation directory already exists' }
     $stage = 'download-360'
     Write-Host 'Downloading official 360 Security Guard'
-    try {
-        $guard = Download-Installer 'https://dl.360scdn.com/pclianmeng/s/1__3113081__3f7372633d6c6d266c733d6e31623639323931656136__68616f2e3336302e636f6d__0cda.exe' '360-security-guard.exe' ''
-    } catch {
-        $report.stages.primaryGuardDownload = @{ error = $_.Exception.Message }
-        Write-Host 'Trying the alternate official 360 distribution URL'
-        $guard = Download-Installer 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' '360-security-guard.exe' ''
-    }
-    if ($report.stages['360-security-guard.exe'].signer -notmatch '360|Qihoo|奇虎|三六零') { throw 'Unexpected 360 installer publisher' }
+    $guard = Download-Installer 'https://dl.360scdn.com/pclianmeng/s/1__3113081__3f7372633d6c6d266c733d6e31623639323931656136__68616f2e3336302e636f6d__0cda.exe' '360-security-guard.exe' 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
+    if ($report.stages['360-security-guard.exe'].signer -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Unexpected 360 installer publisher' }
     $stage = 'install-360'
     Write-Host 'Installing 360 with its default protection'
     Start-Installer $guard '/S' 300000
