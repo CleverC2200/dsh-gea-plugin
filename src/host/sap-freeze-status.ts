@@ -19,6 +19,7 @@ type StatusConfig = Partial<Record<System, StatusEndpoint>> & {
   operators?: readonly string[];
 };
 export type SapFreezeStatusEnvironments = Partial<Record<Environment, StatusConfig>>;
+export const sapFreezeOperatePermission = "gea:sap:material-status:operate";
 
 type Item = { base: string; sku: string };
 type PlantStatus =
@@ -105,6 +106,7 @@ export function createFreezeStatusScope(
   config?: StatusConfig,
   operator?: string,
   request: typeof fetch = fetch,
+  authorizeOperator?: (signal: AbortSignal) => Promise<boolean>,
 ) {
   const admitted = new Map<string, string>();
   const catalogMode = config?.mode === "catalog";
@@ -132,10 +134,8 @@ export function createFreezeStatusScope(
       : [];
   }
   function writeEndpoint(plant: string) {
-    if (!operator || !Array.isArray(config?.operators) || !config.operators.includes(operator))
-      return;
     const system = statusSystem(plant);
-    const endpoint = config[system];
+    const endpoint = config?.[system];
     if (!endpoint?.updateUrl) return;
     try {
       const read = queryEndpoint(endpoint, system);
@@ -154,6 +154,13 @@ export function createFreezeStatusScope(
     } catch {
       return;
     }
+  }
+  async function canOperate(signal: AbortSignal) {
+    if (!operator) return false;
+    if (config?.operators !== undefined || !authorizeOperator) {
+      if (!Array.isArray(config?.operators) || !config.operators.includes(operator)) return false;
+    }
+    return authorizeOperator ? authorizeOperator(signal) : true;
   }
   return {
     observeStock(result: {
@@ -225,14 +232,22 @@ export function createFreezeStatusScope(
             status: await query(plant, sku, signal),
           })),
         );
-        for (const { row, status } of receipts) {
-          result[row].plants.push(
-            catalogMode &&
-              status.kind === "confirmed" &&
-              (status.code === "" || status.code === "04") &&
-              writeEndpoint(status.plant)
-              ? { ...status, canChange: true }
-              : status,
+        for (const { row, status } of receipts) result[row].plants.push(status);
+      }
+      const actionable = (
+        status: PlantStatus,
+      ): status is Extract<PlantStatus, { kind: "confirmed" }> =>
+        status.kind === "confirmed" &&
+        (status.code === "" || status.code === "04") &&
+        Boolean(writeEndpoint(status.plant));
+      if (
+        catalogMode &&
+        result.some(({ plants }) => plants.some(actionable)) &&
+        (await canOperate(signal))
+      ) {
+        for (const row of result) {
+          row.plants = row.plants.map((status) =>
+            actionable(status) ? { ...status, canChange: true } : status,
           );
         }
       }
@@ -256,7 +271,8 @@ export function createFreezeStatusScope(
       )
         throw Error("工厂与产品组合不在当前授权的 SAP 清单");
       const destination = writeEndpoint(plant);
-      if (!destination) throw Error("当前账号未配置该 SAP 工厂的变更权限");
+      if (!destination || !(await canOperate(signal)))
+        throw Error("当前账号未配置该 SAP 工厂的变更权限");
       const next = action === "freeze" ? "04" : "";
       const previous = action === "freeze" ? "" : "04";
       const material = { plant, sku };
