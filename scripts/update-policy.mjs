@@ -41,13 +41,13 @@ export async function verifyPolicyTargets(policy, send = fetch) {
       const urls =
         platform === "win32"
           ? [
-              new URL("nightly.yml", companyWindowsUpdateUrl),
-              new URL("nightly.yml", certumWindowsUpdateUrl),
+              { url: new URL("nightly.yml", companyWindowsUpdateUrl), target: false },
+              { url: new URL("nightly.yml", certumWindowsUpdateUrl), target: true },
             ]
-          : [new URL("nightly-mac.yml", companyMacUpdateUrl)];
-      for (const url of urls) {
+          : [{ url: new URL("nightly-mac.yml", companyMacUpdateUrl), target: true }];
+      for (const { url, target } of urls) {
         const manifest = await read(url.href, true);
-        if (!usable(rules, manifest?.version))
+        if (!semver.valid(manifest?.version) || (target && !usable(rules, manifest.version)))
           throw Error("UPDATE_POLICY_DESKTOP_TARGET_UNAVAILABLE");
         if (
           !manifest.files?.some(
