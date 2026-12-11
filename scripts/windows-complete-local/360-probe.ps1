@@ -406,3 +406,5 @@ try {
         if ($report.failure) { Write-Host "Terminal stage: $($report.failure.stage)" }
     }
 }
+
+exit 0
