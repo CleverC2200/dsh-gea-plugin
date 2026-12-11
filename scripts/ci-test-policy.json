@@ -175,6 +175,12 @@
   "rules": [
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^(?:config/update-policy/(?:stable|test)\\.json|src/(?:shared/update-policy|host/update-policy(?:-source)?)\\.ts|src/update-policy-client\\.tsx|scripts/update-policy\\.mjs)$",
+      "tests": ["tests/update-policy.test.mjs", "tests/update-policy.browser.mjs"],
+      "sourceTests": ["tests/update-policy.test.mjs", "tests/update-policy.browser.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^src/(?:host/(?:deployment-transport|fc-dms-default|business)\\.ts|shared/environments\\.(?:js|d\\.ts))$",
       "tests": [
         "tests/deployment-transport.test.mjs",
@@ -820,7 +826,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:tests/(?:company-update-windows|plugin-update-windows)\\.native\\.mjs|scripts/check-windows-plugin-update\\.mjs|\\.github/workflows/company-update\\.yml)$",
+      "pattern": "^(?:tests/(?:company-update-windows|plugin-update-windows)\\.native\\.mjs|scripts/check-windows-(?:plugin-update|update-policy)\\.mjs|tests/fixtures/update-policy/[^/]+\\.(?:mjs|tsx|css)|\\.github/workflows/company-update\\.yml)$",
       "tests": ["scripts/ci-windows-update.test.mjs"]
     },
     {

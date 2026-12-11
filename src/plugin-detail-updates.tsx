@@ -1,3 +1,4 @@
+import { UpdatePolicyNotice } from "./update-policy-client.tsx";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
@@ -565,6 +566,16 @@ export function mountPluginUpdatesClient(ctx: Context): () => Promise<void> {
     });
     scope.effect(() => scope.locale.register(pluginUpdateLocale, { en, zh }));
     const updateProps = () => ({ updates, desktop });
+    scope.slots.inject("sidebar.footer.action", () =>
+      scope.slots.register(
+        {
+          name: "sidebar.footer.action",
+          id: "gea.update-policy",
+          inject: () => ({ context: scope, desktop, updates }),
+        },
+        UpdatePolicyNotice,
+      ),
+    );
     scope.slots.inject("settings.update", () =>
       scope.slots.register(
         {

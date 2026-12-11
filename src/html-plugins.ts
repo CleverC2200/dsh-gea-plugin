@@ -279,6 +279,7 @@ export async function registerHtmlPlugins(
             if (requireGea && !business.status().authenticated)
               return json({ error: "请先登录 GEA" }, 401);
             const identity = requireGea ? business.identitySignal() : undefined;
+            if (requireGea) await business.updatePolicy?.check();
             const response = await handler(request);
             if (identity?.aborted) throw Error("PAGE_IDENTITY_CHANGED");
             return response;
@@ -313,6 +314,7 @@ export async function registerHtmlPlugins(
           },
           async (session: string, resourceId: string, signal: AbortSignal) => {
             return business.capture.run(session, "页面授权", async () => {
+              if (business.updatePolicy) await business.checkUpdates(item.gea.consumerCode);
               lifetime.signal.throwIfAborted();
               if (!item.mock && !business.status().authenticated)
                 throw Error("PAGE_REFERENCE_LOGIN_REQUIRED");

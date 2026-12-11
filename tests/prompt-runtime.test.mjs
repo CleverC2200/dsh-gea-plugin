@@ -185,6 +185,7 @@ test("repeated catalog, query and evidence calls retain business and standard to
     inject: (_services, mount) => mount(ctx),
   };
   const business = {
+    checkUpdates: async () => {},
     config: { runtimeDir: dir, analysisAgentCode: "sales_forecast" },
     assertExecutionAllowed: () => {},
     status: () => ({ authenticated: true, source: "fixture", user: { id: "one" } }),
@@ -256,6 +257,14 @@ test("repeated catalog, query and evidence calls retain business and standard to
   assert.match(evidencePolicy, /只能称样本率/);
   assert.match(evidencePolicy, /pending为空只写未提供/);
   assert.doesNotMatch(evidencePolicy, /仅发起一条|不附加周趋势|不附加.*维度分组/);
+  const checkUpdates = business.checkUpdates;
+  business.updatePolicy = {};
+  business.checkUpdates = async () => {
+    throw Error("GEA_UPDATE_REQUIRED");
+  };
+  await assert.rejects(start(), /GEA_UPDATE_REQUIRED/);
+  business.checkUpdates = checkUpdates;
+  delete business.updatePolicy;
   for (const transition of ["query", "turn", "preset", "identity"]) {
     const old1 = await start(),
       old2 = await start();

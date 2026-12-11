@@ -64,7 +64,7 @@ function runtimeLocation(proof, sdk) {
         )
       : join(sdk, source);
 }
-async function createHost(input) {
+export async function createHost(input) {
   const location = runtimeLocation(input.proof, input.sdk),
     { Context } = await import(
       pathToFileURL(location("@deepseek-ai/cordis", "vendor/cordis/lib/index.js"))
@@ -121,7 +121,7 @@ async function createHost(input) {
     assert.equal(result.ok, true, JSON.stringify(result));
     return result.value;
   }
-  return { ctx, route, Context, Loader, location };
+  return { ctx, route, Context, Loader, location, handlers };
 }
 async function clientObservations(input, host) {
   const registrations = [];
@@ -185,7 +185,7 @@ async function clientObservations(input, host) {
   );
   return { client, modules: observed, graph };
 }
-function controlledSource(input) {
+export function controlledSource(input) {
   const fetchBefore = globalThis.fetch,
     objects = new Map(input.objects.map(([url, bytes]) => [url, Buffer.from(bytes, "base64")]));
   globalThis.fetch = async (url) => {
@@ -259,6 +259,7 @@ export async function installedScenario(
     strictSuitePeers = false,
     startupRecovery = false,
     corruptCompanyReceipt = false,
+    prepareOnly = false,
   } = {},
 ) {
   await mkdir(join(repository, ".runtime"), { recursive: true });
@@ -464,7 +465,7 @@ export async function installedScenario(
     entries = join(root, "entry.ts");
   await writeFile(
     entries,
-    `export { mountPluginUpdates } from ${JSON.stringify(join(repository, "src/host/plugin-updates.ts"))};export { readClientPluginModules } from ${JSON.stringify(join(repository, "src/plugin-updates-client.ts"))};`,
+    `export { mountPluginUpdates } from ${JSON.stringify(join(repository, "src/host/plugin-updates.ts"))};export { readClientPluginModules } from ${JSON.stringify(join(repository, "src/plugin-updates-client.ts"))};${prepareOnly ? `export { mountUpdatePolicy } from ${JSON.stringify(join(repository, "src/host/update-policy.ts"))};` : ""}`,
   );
   await build({
     entryPoints: [entries],
@@ -495,7 +496,9 @@ export async function installedScenario(
             ),
           };
           builder.onResolve({ filter: /^@deepseek-ai\// }, (args) =>
-            aliases[args.path] ? { path: aliases[args.path], external: true } : undefined,
+            aliases[args.path]
+              ? { path: pathToFileURL(aliases[args.path]).href, external: true }
+              : undefined,
           );
         },
       },
@@ -545,6 +548,7 @@ export async function installedScenario(
     startupRecovery,
   };
   if (startupRecovery) input.deployment.runtimeDir = join(dir, "gea");
+  if (prepareOnly) return { input, root, installation, verifySession };
   const restoreFetch = controlledSource(input),
     host = await createHost(input);
   let oldProcess, pending;

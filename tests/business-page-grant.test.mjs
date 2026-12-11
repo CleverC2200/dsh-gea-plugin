@@ -233,6 +233,7 @@ async function fixture(t, options = {}) {
     },
   };
   const business = {
+    checkUpdates: async () => {},
     capture: new GeaRequestCapture(
       "",
       () => undefined,

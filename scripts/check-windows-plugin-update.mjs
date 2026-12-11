@@ -140,6 +140,11 @@ if (companyDesktop) {
     JSON.stringify({ sourceHead, input, binding }, null, 2),
   );
 }
+if (process.argv.includes("--update-policy")) {
+  const { runWindowsUpdatePolicy } = await import("./check-windows-update-policy.mjs");
+  await runWindowsUpdatePolicy({ app, runtime, root, sourceHead, input, restartUpdate });
+  process.exit(0);
+}
 let exitCode = 0;
 try {
   execFileSync(

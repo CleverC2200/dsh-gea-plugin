@@ -3,13 +3,18 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      update_policy_native:
+        description: "Verify forced update rules in an isolated native Windows window"
+        required: false
+        default: false
+        type: boolean
       core_sha:
         description: "Optional full company Core SHA for the paired desktop contract checks"
         required: false
         default: ""
         type: string
       certum_run_pair:
-        description: 'Successful delivery run IDs as JSON with bridge and certum keys'
+        description: "Successful delivery run IDs as JSON with bridge and certum keys"
         required: false
         default: ""
         type: string
@@ -88,14 +93,14 @@ jobs:
       - name: Prepare isolated acceptance tools
         shell: pwsh
         run: |
-          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 @electron/asar@3.4.1 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2
+          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 @electron/asar@3.4.1 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2 zod@4.6.6 react@18.3.1 react-dom@18.3.1 typescript@5.9.3
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/tools/node_modules" | Out-Null
           $tarDirectory = Join-Path $env:ProgramFiles 'Git\usr\bin'
           if (!(Test-Path -LiteralPath (Join-Path $tarDirectory 'tar.exe'))) { throw 'DELIVERY_GNU_TAR_REQUIRED' }
           "GEA_WINDOWS_PUBLISHED_TAR_DIR=$tarDirectory" | Out-File -Append -FilePath $env:GITHUB_ENV
       - name: Verify released Windows entry with interrupted candidate and boot rollback
-        run: node scripts/check-windows-plugin-update.mjs --company-desktop
+        run: node scripts/check-windows-plugin-update.mjs --company-desktop ${{ inputs.update_policy_native && '--update-policy' || '' }}
       - name: Report isolated installer error codes and public tarball identities
         if: failure()
         shell: pwsh
@@ -116,11 +121,14 @@ jobs:
             .runtime/windows-update-native/*.json
             .runtime/windows-update-native/*.log
             .runtime/windows-update-native/*.png
+            .runtime/windows-update-native/policy/*.json
+            .runtime/windows-update-native/policy/*.log
+            .runtime/windows-update-native/policy/*.png
             .runtime/windows-update-native/legacy-bootstrap/*.json
             .runtime/windows-update-native/legacy-bootstrap/*.log
           if-no-files-found: warn
   startup:
-    if: inputs.certum_run_pair == ''
+    if: inputs.certum_run_pair == '' && !inputs.update_policy_native
     strategy:
       fail-fast: false
       matrix:
@@ -141,7 +149,7 @@ jobs:
       - name: Verify coordinated startup and completion
         run: node --test desktop/company-update.test.mjs desktop/company-gea-refresh.test.mjs desktop/company-installation.test.mjs desktop/company-desktop.test.mjs
   legacy-client:
-    if: inputs.certum_run_pair == ''
+    if: inputs.certum_run_pair == '' && !inputs.update_policy_native
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:

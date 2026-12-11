@@ -1,0 +1,139 @@
+:root {
+  color-scheme: light;
+  font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  color: #20232a;
+  background: #f7f8fa;
+  font-synthesis: none;
+}
+body {
+  margin: 0;
+}
+button {
+  font: inherit;
+}
+.gea-acceptance {
+  box-sizing: border-box;
+  width: min(760px, 100%);
+  margin: 0 auto;
+  padding: 36px 32px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.gea-acceptance-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.gea-acceptance-brand strong {
+  color: #df1732;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+}
+.gea-acceptance-brand span {
+  color: #626b78;
+  font-size: 12px;
+}
+.gea-acceptance-heading {
+  margin: 32px 0 24px;
+}
+.gea-acceptance-heading h1 {
+  margin: 0 0 8px;
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.gea-acceptance-heading p {
+  margin: 0;
+  color: #626b78;
+}
+.gea-acceptance-panel {
+  border: 1px solid #e3e6ea;
+  border-radius: 16px;
+  background: #fff;
+}
+.gea-acceptance-runtime {
+  display: flex;
+  gap: 64px;
+  padding: 24px 28px;
+  margin: 0;
+  border-bottom: 1px solid #e3e6ea;
+}
+.gea-acceptance-runtime dt {
+  color: #626b78;
+  font-size: 12px;
+}
+.gea-acceptance-runtime dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.gea-acceptance-operation {
+  padding: 24px 28px;
+}
+.gea-acceptance-section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+.gea-acceptance-section-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.gea-acceptance-operation > p:not(.gea-acceptance-result) {
+  margin: 8px 0 20px;
+  color: #626b78;
+  font-size: 13px;
+}
+.gea-acceptance-status {
+  padding: 2px 9px;
+  border-radius: 5px;
+  background: #f0f2f5;
+  color: #626b78;
+  font-size: 12px;
+}
+.gea-acceptance-status.allowed {
+  background: #eaf7ef;
+  color: #24713d;
+}
+.gea-acceptance-status.blocked {
+  background: #fff1e6;
+  color: #99500d;
+}
+.gea-acceptance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.gea-acceptance-primary {
+  min-height: 40px;
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: #df1732;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.gea-acceptance-primary:hover {
+  background: #c91029;
+}
+.gea-acceptance-primary:focus-visible {
+  outline: 2px solid #df1732;
+  outline-offset: 3px;
+}
+.gea-acceptance-result {
+  margin: 18px 0 0;
+  min-height: 22px;
+  color: #626b78;
+  font-size: 13px;
+}
+.gea-acceptance-result.allowed {
+  color: #24713d;
+}
+.gea-acceptance-result.blocked {
+  color: #99500d;
+}

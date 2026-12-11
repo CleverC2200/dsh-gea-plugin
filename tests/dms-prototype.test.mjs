@@ -88,6 +88,7 @@ test("current DMS package registers one Manage resource and mock view grant reje
   });
   let transports = 0;
   const business = {
+    checkUpdates: async () => {},
     capture: new GeaRequestCapture(
       "",
       () => undefined,
