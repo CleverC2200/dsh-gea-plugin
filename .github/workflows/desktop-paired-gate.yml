@@ -1,0 +1,166 @@
+name: GEA paired signed desktop acceptance
+on:
+  push:
+    branches: [codex/desktop-signed-acceptance-20261211]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidate-windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: "48733474313"
+      SOURCE_SHA: "8e74e88f5f9d4f24509aaa3f4fad5fbe6ff4b79d"
+    steps:
+      - name: Wait for the exact signed build
+        shell: bash
+        run: |
+          for poll in {1..222}; do
+            build="$(gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
+            jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha and (.status!="completed" or .conclusion=="success")' <<< "$build" >/dev/null
+            if jq -e '.conclusion=="success"' <<< "$build" >/dev/null; then
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
+  candidate-mac:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: "48733474211"
+      SOURCE_SHA: "8e74e88f5f9d4f24509aaa3f4fad5fbe6ff4b79d"
+    steps:
+      - name: Wait for the exact signed build
+        shell: bash
+        run: |
+          for poll in {1..222}; do
+            build="$(gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
+            jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha and (.status!="completed" or .conclusion=="success")' <<< "$build" >/dev/null
+            if jq -e '.conclusion=="success"' <<< "$build" >/dev/null; then
+              exit 0
+            fi
+            sleep 20
+          done
+          exit 1
+  windows-native:
+    needs: candidate-windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {scenario: online, baseline: current}
+    env:
+      GEA_CASE: ${{ matrix.scenario }}
+      GEA_BASE: ${{ matrix.baseline }}
+      TAR_OPTIONS: --force-local --quoting-style=literal
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.0"
+      - name: Prepare the native Windows fixture dependencies
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/release-tools/node_modules" | Out-Null
+          $gitTools = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (!(Test-Path (Join-Path $gitTools 'tar.exe'))) { throw 'WINDOWS_GNU_TAR_REQUIRED' }
+          $gitTools | Out-File -Append -FilePath $env:GITHUB_PATH
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-0.2.0-rc.2.20261211.1-win-x64-complete
+          github-token: ${{ github.token }}
+          run-id: "48733474313"
+          path: ${{ runner.temp }}/candidate
+      - name: Validate signed installer and retrieve the previous published baseline
+        shell: pwsh
+        run: |
+          node release-support/windows-plan.mjs "$env:RUNNER_TEMP/candidate" "$env:RUNNER_TEMP/candidate-plan.json" "$env:GEA_BASE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GEA_CASE -ne 'first-install') {
+            $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
+            curl.exe --fail --silent --show-error --retry 4 --retry-all-errors --max-time 480 --output "$env:RUNNER_TEMP/baseline.exe" $plan.baseline.url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Retrieve the released intermediate installer for the historical failure
+        if: matrix.scenario == 'retry'
+        shell: pwsh
+        run: |
+          $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
+          curl.exe --fail --silent --show-error --retry 4 --retry-all-errors --max-time 480 --output "$env:RUNNER_TEMP/released.exe" $plan.failedUpgrade.url
+          exit $LASTEXITCODE
+      - name: Exercise the real Windows startup and native updater
+        shell: pwsh
+        run: |
+          $plan = Get-Content -Raw "$env:RUNNER_TEMP/candidate-plan.json" | ConvertFrom-Json
+          $env:GEA_RELEASED_INSTALLER = "$env:RUNNER_TEMP/released.exe"
+          node release-support/windows-acceptance.mjs "$env:GEA_CASE" "$env:RUNNER_TEMP/baseline.exe" "$($plan.directory)" "$env:RUNNER_TEMP/candidate-plan.json" "$env:RUNNER_TEMP/acceptance"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-${{ matrix.scenario }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/acceptance/*.json
+  mac-native:
+    needs: candidate-mac
+    runs-on: macos-15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: online
+            oldVersion: 0.2.0-rc.2.20261207.3
+            oldBuild: 47803054640
+            oldDigest: f4b63869a3757082bd8e16ff9a77c1ee9fa5e55cad2b8da7c7b14694253a154e
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.0"
+      - name: Prepare native verification dependencies and window observation
+        run: |
+          test "$(uname -m)" = arm64
+          npm install --prefix .runtime/release-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          ln -s .runtime/release-tools/node_modules node_modules
+          xcrun swiftc release-support/mac-window.swift -o "$RUNNER_TEMP/mac-window"
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-mac-arm64-signed-48733474211
+          github-token: ${{ github.token }}
+          run-id: "48733474211"
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@v8
+        with:
+          name: Synear-GEA-mac-arm64-signed-${{ matrix.oldBuild }}
+          github-token: ${{ github.token }}
+          run-id: "${{ matrix.oldBuild }}"
+          path: ${{ runner.temp }}/previous
+      - name: Exercise the real macOS startup and native updater
+        env:
+          CASE: ${{ matrix.mode }}
+          OLD_VERSION: ${{ matrix.oldVersion }}
+          OLD_DIGEST: ${{ matrix.oldDigest }}
+        run: |
+          previous="$RUNNER_TEMP/previous/Synear-GEA-${OLD_VERSION}-mac-arm64-signed.dmg"
+          node release-support/mac-acceptance.mjs "$CASE" "$previous" "$OLD_VERSION" "$OLD_DIGEST" "$RUNNER_TEMP/candidate" "$PWD/release-support/desktop-input.json" "$RUNNER_TEMP/acceptance" "$RUNNER_TEMP/mac-window"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-${{ matrix.mode }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/acceptance/*.json
