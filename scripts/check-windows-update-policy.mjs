@@ -259,11 +259,24 @@ export async function runWindowsUpdatePolicy({
     await blocked("07-desktop-reenabled");
     const desktopRestart = await restart();
     assert.equal(desktopRestart.kind, "desktop");
+    const unchanged = await start();
+    await blocked("08-desktop-old-version-still-blocked");
+    stages.push({ stage: "desktop-restart-with-old-version-denied", ...unchanged });
+    await browser.close().catch(() => {});
+    child.kill();
+    await new Promise((resolve) =>
+      child.exitCode !== null ? resolve() : child.once("exit", resolve),
+    );
     await packageApp("1.0.1");
+    for (const artifact of proof.artifacts)
+      artifact.sha256 = createHash("sha256")
+        .update(await readFile(join(runtime, artifact.path)))
+        .digest("hex");
+    await writeFile(inputFile, JSON.stringify(input));
     const third = await start();
     assert.equal(third.version, "1.0.1");
     assert.notEqual(third.pid, second.pid);
-    await allowed("08-desktop-new-process");
+    await allowed("09-desktop-new-process");
     await fixture.verifySession();
     stages.push({ stage: "desktop-updated-after-restart", ...third, restart: desktopRestart });
     report.historyPreserved = true;

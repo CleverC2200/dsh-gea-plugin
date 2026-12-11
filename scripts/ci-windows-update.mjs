@@ -33,7 +33,10 @@ const affected = [
   /^src\/host\/plugin-(?:update[^/]*|release-source)\.ts$/,
   /^src\/shared\/plugin-(?:update[^/]*\.ts|release\.(?:mjs|d\.mts))$/,
   /^tests\/(?:plugin-update[^/]*\.(?:contract|native)\.mjs|fixtures\/plugin-updates\/)/,
-  /^scripts\/(?:check-windows-plugin-update|ci-windows-update)(?:\.test)?\.mjs$/,
+  /^scripts\/(?:check-windows-plugin-update|check-windows-update-policy|ci-windows-update|ci-core-policy)(?:\.test)?\.mjs$/,
+  /^scripts\/(?:mac-complete-local\/baseline|windows-complete-local\/input)\.mjs$/,
+  /^tests\/fixtures\/update-policy\//,
+  /^src\/(?:host\/update-policy(?:-source)?\.ts|shared\/update-policy\.ts|update-policy-client\.tsx)$/,
   /^(?:package\.json|pnpm-lock\.yaml|\.github\/workflows\/(?:quality|delivery-fixtures)\.yml)$/,
 ];
 

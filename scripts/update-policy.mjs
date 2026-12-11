@@ -8,9 +8,15 @@ import { withFileLock } from "@deepseek-ai/dsh-atomic-write";
 import { updatePolicySchema, policyUrl } from "../src/shared/update-policy.ts";
 import semver from "semver";
 import { parsePluginChannel } from "../src/shared/plugin-release.mjs";
+import { parse as parseYaml } from "yaml";
+import {
+  companyWindowsUpdateUrl,
+  certumWindowsUpdateUrl,
+} from "./windows-complete-local/signing.mjs";
+import { companyMacUpdateUrl } from "./mac-complete-local/signing.mjs";
 
 export async function verifyPolicyTargets(policy, send = fetch) {
-  const read = async (url) => {
+  const read = async (url, yaml = false) => {
     if (new URL(url).origin !== "https://synear-gea.oss-cn-hangzhou.aliyuncs.com")
       throw Error("UPDATE_POLICY_TARGET_ORIGIN_INVALID");
     const response = await send(url, {
@@ -19,7 +25,7 @@ export async function verifyPolicyTargets(policy, send = fetch) {
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw Error("UPDATE_POLICY_TARGET_UNAVAILABLE");
-    return response.json();
+    return yaml ? parseYaml(await response.text()) : response.json();
   };
   const usable = (rules, version) =>
     semver.valid(version) &&
@@ -29,15 +35,30 @@ export async function verifyPolicyTargets(policy, send = fetch) {
     );
   const desktop = policy.desktop.filter((r) => r.enabled);
   if (desktop.length) {
-    const manifest = await read(
-      `https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/channels/desktop-${policy.channel}.json`,
-    );
-    if (manifest.channel !== policy.channel || !usable(desktop, manifest.release?.version))
-      throw Error("UPDATE_POLICY_DESKTOP_TARGET_UNAVAILABLE");
-    for (const rule of desktop)
-      for (const platform of rule.platform === "all" ? ["win32", "darwin"] : [rule.platform])
-        if (!manifest.release.artifacts?.some((a) => a.platform === platform))
+    for (const platform of ["win32", "darwin"]) {
+      const rules = desktop.filter((rule) => rule.platform === "all" || rule.platform === platform);
+      if (!rules.length) continue;
+      const urls =
+        platform === "win32"
+          ? [
+              new URL("nightly.yml", companyWindowsUpdateUrl),
+              new URL("nightly.yml", certumWindowsUpdateUrl),
+            ]
+          : [new URL("nightly-mac.yml", companyMacUpdateUrl)];
+      for (const url of urls) {
+        const manifest = await read(url.href, true);
+        if (!usable(rules, manifest?.version))
+          throw Error("UPDATE_POLICY_DESKTOP_TARGET_UNAVAILABLE");
+        if (
+          !manifest.files?.some(
+            (file) =>
+              typeof file.url === "string" &&
+              file.url.endsWith(platform === "win32" ? ".exe" : ".zip"),
+          )
+        )
           throw Error("UPDATE_POLICY_PLATFORM_UNAVAILABLE");
+      }
+    }
   }
   const plugins = policy.plugins.filter((r) => r.enabled);
   if (plugins.length) {

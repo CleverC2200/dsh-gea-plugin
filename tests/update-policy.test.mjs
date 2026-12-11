@@ -235,12 +235,16 @@ test("OSS writer confines credentials and writes to the two policy paths", async
 test("publication refuses to activate a desktop rule without a usable platform release", async () => {
   const p = policy();
   p.plugins = [];
-  const send = async () =>
-    Response.json({
-      channel: "stable",
-      release: { version: "1.2.4", artifacts: [{ platform: "win32" }] },
-    });
+  const urls = [];
+  const send = async (url) => {
+    urls.push(url);
+    return Response.json({ version: "1.2.4", files: [{ url: "GEA.exe" }] });
+  };
   await verifyPolicyTargets(p, send);
+  assert.deepEqual(urls, [
+    "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/electron/win-x64/nightly.yml",
+    "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/electron/win-x64-certum/nightly.yml",
+  ]);
   p.desktop[0].platform = "all";
   await assert.rejects(verifyPolicyTargets(p, send), /PLATFORM_UNAVAILABLE/);
   p.desktop[0].minimumVersion = "1.2.5";
