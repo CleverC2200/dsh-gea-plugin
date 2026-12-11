@@ -77,7 +77,11 @@ Manage 的当前安装与启用状态在模型步骤和工具派发前重新核�
 
 基地库存的 `sap-freeze-status` 页面能力按当前会话的受控库存查询结果授权。页面只传基地和 SKU。Host 核对当前页面 owner，按基地映射 SAP 工厂，逐工厂返回已确认状态、查询失败或服务未配置。查询与库存清单独立完成，页面切换时取消在途请求。
 
-通过受保护的 Host 配置提供 `sapFreezeStatus.production` 和 `sapFreezeStatus.test`。各环境分别填写 `p01`、`p99` 的 `queryUrl`、`username` 和 `password`。配置项仅供 Host 使用，发布包和页面不携带凭据。此能力只接受 SAP 状态查询地址。
+通过受保护的 Host 配置提供 `sapFreezeStatus.production` 和 `sapFreezeStatus.test`。各环境分别填写 `p01`、`p99` 的 `queryUrl`、`username` 和 `password`。配置项仅供 Host 使用，发布包和页面不携带凭据。
+
+环境内设置 `mode: catalog` 时，列表和状态查询共同使用 `products` 中登记的 `base`、`sku`、`name`，并与当前会话可读取的库存明细取交集。设置 `mode: turnover` 后恢复星期门槛和原候选规则。两种模式共用库存和计划来源。
+
+指定清单的手动冻结和解冻使用独立的页面请求。Host 校验当前页面会话、工厂与 SKU、SAP 工厂路由以及 `operators` 中登记的 GEA 身份，身份键为序列化后的 `[环境, 租户 ID, 用户 ID]`。仅配置了同系统 `updateUrl` 的工厂才提供操作。更新前确认当前 SAP 状态，提交后回查，失败时由用户重新查询。默认部署可只配置查询权限。
 
 ## 基地看板 AI 洞察
 

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createFreezeStatusScope, querySapFreezeStatus } from "../src/host/sap-freeze-status.ts";
+import {
+  createFreezeStatusScope,
+  querySapFreezeStatus,
+} from "../src/host/sap-freeze-status.ts";
 
 const signal = new AbortController().signal;
 const p01 = {
@@ -50,9 +53,92 @@ test("SAP statuses are queried only for stock returned to the current page grant
     [[""], ["", "Z2"], ["", ""], []],
   );
   assert.deepEqual(
-    await createFreezeStatusScope(() => assert.fail("other page grant")).read([east], signal),
+    await createFreezeStatusScope(() => assert.fail("other page grant")).read(
+      [east],
+      signal,
+    ),
     [{ base: east.base, sku: east.sku, plants: [] }],
   );
+});
+
+test("catalog mode limits both reads and manual changes to the authorized base and SKU pair", async () => {
+  const allowed = { base: "华东", sku: "SKU01", name: "登记商品" };
+  const notAuthorized = { base: "遂平", sku: "SKU02", name: "无权限商品" };
+  const otherBase = { base: "郑州", sku: allowed.sku };
+  const otherSku = { base: allowed.base, sku: "SKU02" };
+  const readCalls = [];
+  const writes = [];
+  let code = "";
+  const read = async (plant, sku) => {
+    readCalls.push({ plant, sku });
+    return { plant, kind: "confirmed", code };
+  };
+  const config = {
+    mode: "catalog",
+    products: [allowed, notAuthorized],
+    operators: ["operator"],
+    p01: { ...p01, updateUrl: "https://sap.example/zmm_material_change_mmsta" },
+  };
+  const request = async (url, { body }) => {
+    assert.equal(url.pathname, "/zmm_material_change_mmsta");
+    writes.push(JSON.parse(body));
+    code = writes.at(-1).IV_MMSTA;
+    return Response.json({ EV_SUCCESS: "S" });
+  };
+  const scope = createFreezeStatusScope(read, config, "operator", request);
+  const stock = {
+    returnedColumns: columns,
+    rows: [allowed, otherBase, otherSku],
+  };
+  scope.observeStock(stock);
+  assert.deepEqual(await scope.read({ operation: "catalog" }, signal), {
+    mode: "catalog",
+    products: [allowed],
+  });
+  const status = await scope.read([allowed, otherBase, otherSku], signal);
+  assert.deepEqual(
+    status.map(({ plants }) => plants.length),
+    [1, 0, 0],
+  );
+  assert.equal(status[0].plants[0].canChange, true);
+  const change = (target, action = "freeze", plant = "6001") => ({
+    action,
+    item: { ...target, plant },
+  });
+  for (const input of [
+    change(otherBase),
+    change(otherSku),
+    change(allowed, "freeze", "3001"),
+    change(notAuthorized),
+  ])
+    await assert.rejects(scope.change(input, signal), /组合不在/);
+  const readonly = createFreezeStatusScope(read, config, "viewer", request);
+  readonly.observeStock(stock);
+  await assert.rejects(readonly.change(change(allowed), signal), /变更权限/);
+  assert.equal(readCalls.length, 1);
+  assert.equal(writes.length, 0);
+  assert.equal((await scope.change(change(allowed), signal)).code, "04");
+  assert.equal((await scope.change(change(allowed), signal)).kind, "unchanged");
+  assert.equal(
+    (await scope.change(change(allowed, "unfreeze"), signal)).code,
+    "",
+  );
+  assert.deepEqual(writes, [
+    { IV_MATNR: allowed.sku, IV_WERKS: "6001", IV_MMSTA: "04" },
+    { IV_MATNR: allowed.sku, IV_WERKS: "6001", IV_MMSTA: "" },
+  ]);
+  const original = createFreezeStatusScope(
+    read,
+    { ...config, mode: "turnover" },
+    "operator",
+    request,
+  );
+  original.observeStock(stock);
+  assert.deepEqual(await original.read({ operation: "catalog" }, signal), {
+    mode: "turnover",
+  });
+  assert.equal((await original.read([otherBase], signal))[0].plants.length, 1);
+  await assert.rejects(original.change(change(allowed), signal), /未启用/);
 });
 
 test("SAP readonly port separates blank, frozen, other code, unavailable and failed", async () => {
@@ -66,7 +152,13 @@ test("SAP readonly port separates blank, frozen, other code, unavailable and fai
       return Response.json(reply, { status });
     };
   const read = (plant, reply, status) =>
-    querySapFreezeStatus({ p01, p99 }, plant, "10000055", signal, stub(reply, status));
+    querySapFreezeStatus(
+      { p01, p99 },
+      plant,
+      "10000055",
+      signal,
+      stub(reply, status),
+    );
   assert.deepEqual(await read("6001", { EV_SUCCESS: "S", EV_MMSTA: "" }), {
     plant: "6001",
     kind: "confirmed",
@@ -91,10 +183,16 @@ test("SAP readonly port separates blank, frozen, other code, unavailable and fai
     kind: "failed",
   });
   assert.deepEqual(
-    await querySapFreezeStatus(undefined, "6001", "10000055", signal, () => assert.fail()),
+    await querySapFreezeStatus(undefined, "6001", "10000055", signal, () =>
+      assert.fail(),
+    ),
     { plant: "6001", kind: "unavailable" },
   );
-  assert.ok(requests.every(([method, path]) => method === "POST" && path.includes("_get_")));
+  assert.ok(
+    requests.every(
+      ([method, path]) => method === "POST" && path.includes("_get_"),
+    ),
+  );
   assert.deepEqual(
     await querySapFreezeStatus(
       {

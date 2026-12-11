@@ -417,7 +417,11 @@ export async function registerHtmlPlugins(
                 item.gea.consumerCode === "base-safety-stock" &&
                 !item.mock &&
                 local?.pluginId !== item.id
-                  ? createFreezeStatusScope(business.sapFreezeStatus.bind(business))
+                  ? createFreezeStatusScope(
+                      business.sapFreezeStatus.bind(business),
+                      business.config.sapFreezeStatus?.[business.status().environment],
+                      principal,
+                    )
                   : undefined;
               return {
                 signal: grantSignal,
@@ -462,9 +466,21 @@ export async function registerHtmlPlugins(
                 ...(freezeStatus && {
                   sapFreezeStatus: (parameters: unknown, requestSignal: AbortSignal) => {
                     heartbeat();
-                    return business.capture.run(session, "页面请求", () =>
-                      freezeStatus.read(parameters, AbortSignal.any([requestSignal, grantSignal])),
-                    );
+                    return business.capture.run(session, "页面请求", () => {
+                      business.assertExecutionAllowed(item.gea.consumerCode, "view", session);
+                      return freezeStatus.read(parameters, AbortSignal.any([requestSignal, grantSignal]));
+                    });
+                  },
+                  changeSapFreezeStatus: (parameters: unknown, requestSignal: AbortSignal) => {
+                    heartbeat();
+                    return business.capture.run(session, "SAP 状态变更", async () => {
+                      const signal = AbortSignal.any([requestSignal, grantSignal]);
+                      await assertSessionResourceAvailable(ctx, session, signal);
+                      if (sessionConsumer(ctx, business, session) !== item.gea.consumerCode)
+                        throw Error("PAGE_AGENT_SESSION_MISMATCH");
+                      business.assertExecutionAllowed(item.gea.consumerCode, "view", session);
+                      return freezeStatus.change(parameters, signal);
+                    });
                   },
                 }),
                 readSql: async (parameters: any, requestSignal: AbortSignal) => {
