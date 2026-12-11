@@ -1,3 +1,4 @@
+import { mountUpdatePolicy } from "./host/update-policy.ts";
 import { mountFeedbackSubmit } from "./host/feedback-submit.ts";
 import { DEFAULT_MEMORY_GATEWAY_URL } from "./shared/memory-gateway.js";
 import { mountMemorySessionGuard } from "./host/memory-session-guard.ts";
@@ -163,6 +164,7 @@ export const Config = z.object({
   runtimeDir: z.string(),
 
   pluginUpdates: z.any<unknown>(),
+  updatePolicyChannel: z.union(["stable", "test"]),
   testPluginDistribution: z.any<unknown>(),
   analysisMode: z.union(["receipt", "model"]).default("model"),
   analysisModel: z.string().default(companyDefaults.analysis.model),
@@ -269,6 +271,22 @@ export async function apply(
   };
   validateServiceAccounts(config.serviceAccounts);
   const business = new Business(config);
+  if (process.env.GEA_DESKTOP_VERSION || input.pluginUpdates !== undefined) {
+    const channel =
+      input.updatePolicyChannel ??
+      (input.pluginUpdates &&
+      typeof input.pluginUpdates === "object" &&
+      "source" in input.pluginUpdates &&
+      input.pluginUpdates.source &&
+      typeof input.pluginUpdates.source === "object" &&
+      "channel" in input.pluginUpdates.source &&
+      input.pluginUpdates.source.channel === "plugin-detail-test"
+        ? "test"
+        : "stable");
+    const policy = mountUpdatePolicy(ctx, runtimeDir, channel);
+    business.updatePolicy = policy;
+    ctx.effect(() => () => policy.dispose());
+  }
   mountIdentityDiagnostics(ctx, runtimeDir);
   const managedSources = managedPluginReleaseSources(
     input.testPluginDistribution,
@@ -784,6 +802,14 @@ export async function apply(
                   signal: AbortSignal.any([request.signal, page.signal]),
                 });
               return await business.capture.run(page?.sessionId, endpoint, async () => {
+                if (
+                  !/^(?:login(?:\/|$)|logout$|status$|navigation\/|api-log\/(?:snapshot|clear|batch\/read|batch\/stop)$)/.test(
+                    endpoint,
+                  )
+                )
+                  if (endpoint.startsWith("memory/"))
+                    await business.updatePolicy?.check("@cleverc2200/dsh-personal-memory");
+                  else await business.checkUpdates();
                 business.assertOperation(endpoint);
                 const payload = object(await request.json());
                 const scope = request.headers.get("X-GEA-Sales-Plan-Scope");

@@ -124,6 +124,7 @@ type WorkbenchQueryOptions = {
 const SALES_PLAN_PERIOD_INDEX_TTL_MS = 60_000;
 
 export interface Deployment {
+  updatePolicyChannel?: "stable" | "test";
   memoryGatewayUrl?: string;
   memoryGatewayAllowPrivateHttp?: boolean;
 
@@ -3625,6 +3626,15 @@ export class Business {
     this.capabilities = capabilities;
   }
 
+  updatePolicy?: { check(source?: string): Promise<void>; assert(source?: string): void };
+
+  async checkUpdates(consumerCode?: string): Promise<void> {
+    const source = consumerCode
+      ? this.capabilities.list().find((item) => item.data?.consumerCode === consumerCode)?.source
+      : undefined;
+    await this.updatePolicy?.check(source);
+  }
+
   assertOperation(operation: string): void {
     this.salesReadonly?.assertOperation(operation);
   }
@@ -3643,6 +3653,7 @@ export class Business {
       consumerCode === this.config.analysisAgentCode && consumerCode !== WORKBENCH_AGENT_CODE
         ? this.capabilities.get("gea-workbench")
         : this.capabilities.list().find((item) => item.data?.consumerCode === consumerCode);
+    this.updatePolicy?.assert(contract?.source);
     const page = pageSessionId ? this.currentPageIdentity(pageSessionId) : undefined;
     const pageAnalysis =
       effect === "view" &&

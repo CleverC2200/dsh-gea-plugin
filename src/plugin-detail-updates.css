@@ -109,3 +109,44 @@
   border-radius: 50%;
   background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
 }
+
+.gea-update-required {
+  box-sizing: border-box;
+  width: min(36rem, calc(100vw - 2rem));
+  max-width: none;
+  color: var(--dsw-alias-label-primary, CanvasText);
+  background: var(--dsw-alias-background-primary, Canvas);
+  border: 1px solid var(--dsw-alias-border-l3, #999);
+  border-radius: 12px;
+  padding: 24px;
+}
+.gea-update-required h1 {
+  font-size: 20px;
+  margin: 0 0 20px;
+}
+.gea-update-required p {
+  overflow-wrap: anywhere;
+}
+.gea-update-required-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+.gea-update-required-actions form {
+  margin: 0;
+}
+.gea-update-required button {
+  font: inherit;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.gea-update-required:modal {
+  overscroll-behavior: contain;
+}
+.gea-update-required::backdrop {
+  background: rgb(0 0 0 / 45%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
