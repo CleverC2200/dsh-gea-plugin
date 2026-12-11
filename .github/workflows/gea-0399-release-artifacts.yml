@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: CleverC2200/dsh-agent-workbench
-          ref: 'f3bf5bc5fd46a5f6f631435b6658fc30e1c13018'
+          ref: '166a73c73a10e524c102830fd540f6e435f7e79f'
           path: candidate/dsh-agent-workbench
           fetch-depth: 0
           persist-credentials: false

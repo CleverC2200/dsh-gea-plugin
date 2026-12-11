@@ -56,7 +56,7 @@ pnpm="$RUNNER_TEMP/packing-pnpm/node_modules/pnpm/bin/pnpm.mjs"
 test -r "$pnpm"
 jq --arg core "$core" --arg pnpm "$pnpm" --arg manageVersion "$(jq -er .version "$manage/package.json")" '
   {core:{path:$core,head:.core,version:"0.2.0-rc.2"},pnpm:$pnpm,
-   versions:{"@cleverc2200/dsh-agent-workbench":"0.1.247","dsh-agent-manage":$manageVersion,"@cleverc2200/gea-dsh-prototype":"0.0.455","@changfenhuang/dsh-genui":"0.16.0-company.1","dsh-better-sidebar":"0.24.1"},
+   versions:{"@cleverc2200/dsh-agent-workbench":"0.1.248","dsh-agent-manage":$manageVersion,"@cleverc2200/gea-dsh-prototype":"0.0.455","@changfenhuang/dsh-genui":"0.16.0-company.1","dsh-better-sidebar":"0.24.1"},
    repositories:[.repositories[] | .buildReceipt=(.path+"/.runtime/development/build-"+(if .repo=="dsh-agent-workbench" then "all" else "plugin" end)+".json")] }
 ' "$out/source.json" > "$out/raw-package-input.json"
 for repo in dsh-agent-workbench dsh-agent-manage; do

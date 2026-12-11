@@ -38,7 +38,7 @@ for(const entry of original.packages){
   const reuse=!isGea;
   const previous=summary.full;
   const archive=join(suite,'packages',entry.filename);
-  assert.equal(entry.version,({'dsh-agent-workbench':'0.1.247','dsh-agent-manage':'0.6.3-company.107','dsh-gea-plugin':'0.0.455'})[entry.repo]);
+  assert.equal(entry.version,({'dsh-agent-workbench':'0.1.248','dsh-agent-manage':'0.6.3-company.107','dsh-gea-plugin':'0.0.455'})[entry.repo]);
   if(reuse){
     assert.equal(previous.version,entry.version);
     const publishedBytes=await readFile(join(root,'deployed-archives',previous.artifact.sha256+'.tgz'));
