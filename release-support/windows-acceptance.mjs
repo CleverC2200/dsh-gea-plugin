@@ -611,8 +611,9 @@ $pidCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windo
 function Invoke-Element($element) {
   $pattern = $null
   if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); return }
-  if ($element.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) { $pattern.DoDefaultAction(); return }
-  throw 'LATEST_UI_ACTION_UNAVAILABLE'
+  if ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand(); return }
+  $supported = @($element.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName})
+  throw ('LATEST_UI_ACTION_UNAVAILABLE: ' + ($supported -join ', '))
 }
 function Named-Element($root, [string[]]$names) {
   foreach ($name in $names) {
