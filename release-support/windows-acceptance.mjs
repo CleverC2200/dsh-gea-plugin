@@ -79,7 +79,8 @@ const ps = join(root, "probe.ps1");
 const session = "session-" + randomUUID();
 const plan = JSON.parse(await readFile(inputPath, "utf8"));
 assert.notEqual(plan.version, plan.baseline.version);
-const baselineHome = plan.baseline.version === "0.2.0-rc.2.20261207.2" ? companyHome : home;
+const companyProfileVersions = ["0.2.0-rc.2.20261207.2", "0.2.0-rc.2.20261207.3"];
+const baselineHome = companyProfileVersions.includes(plan.baseline.version) ? companyHome : home;
 const result = {
   mode,
   status: "failed",
