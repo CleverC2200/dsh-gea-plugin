@@ -43,10 +43,11 @@ function Download-Installer([string]$Url, [string]$Name, [string]$ExpectedHash) 
     return $file
 }
 
-function Start-Installer([string]$File, [string]$Arguments, [int]$TimeoutMs) {
+function Start-Installer([string]$File, [string]$Arguments, [int]$TimeoutMs, [int[]]$AllowedExitCodes = @(0)) {
     $appProcess = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
     if (!$appProcess.WaitForExit($TimeoutMs)) { throw "Installer timed out: $([IO.Path]::GetFileName($File))" }
-    if ($appProcess.ExitCode -ne 0) { throw "Installer exited with $($appProcess.ExitCode): $([IO.Path]::GetFileName($File))" }
+    if ($appProcess.ExitCode -notin $AllowedExitCodes) { throw "Installer exited with $($appProcess.ExitCode): $([IO.Path]::GetFileName($File))" }
+    return $appProcess.ExitCode
 }
 
 function Get-GuardState {
@@ -187,8 +188,8 @@ function Save-GuardLogEvidence {
     $logCenter = $guardRoots | ForEach-Object {
         Get-ChildItem -LiteralPath $_ -Filter '360LogCenter.exe' -File -Recurse -ErrorAction SilentlyContinue
     } | Select-Object -First 1
-    if (!$logCenter) { return }
-    if ((Get-AuthenticodeSignature -LiteralPath $logCenter.FullName).Status -ne 'Valid') { return }
+    if (!$logCenter) { $report.stages.guardLog.reason = 'log-center-executable-missing'; return }
+    if ((Get-AuthenticodeSignature -LiteralPath $logCenter.FullName).Status -ne 'Valid') { $report.stages.guardLog.reason = 'log-center-signature-unverified'; return }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Start-Process -FilePath $logCenter.FullName
     $deadline = (Get-Date).AddSeconds(15)
@@ -198,7 +199,7 @@ function Save-GuardLogEvidence {
         if ($proc) { break }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $deadline)
-    if (!$proc) { return }
+    if (!$proc) { $report.stages.guardLog.reason = 'log-center-window-unavailable'; return }
     $null = $shell.AppActivate($proc.Id)
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     $didSelect = Invoke-GuardControl $window '拦截记录'
@@ -229,7 +230,7 @@ try {
     if ($report.stages['360-security-guard.exe'].signer -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Unexpected 360 installer publisher' }
     $stage = 'install-360'
     Write-Host 'Installing 360 with its default protection'
-    Start-Installer $guard '/S' 300000
+    $report.stages.guardInstallation = @{ exitCode = Start-Installer $guard '/S' 300000 @(0, 1) }
     $deadline = (Get-Date).AddSeconds(75)
     do {
         $guardRoots = @(@($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) |
@@ -240,6 +241,12 @@ try {
         Start-Sleep -Seconds 3
     } while ((Get-Date) -lt $deadline)
     Assert-GuardRunning 'after-360-install'
+    $guardMain = $guardRoots | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ '360Safe.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if (!$guardMain -or (Get-AuthenticodeSignature -LiteralPath $guardMain.FullName).Status -ne 'Valid') {
+        throw 'Installed 360 Security Guard executable could not be verified'
+    }
+    $report.stages.guardInstallation.installedVersion = $guardMain.VersionInfo.FileVersion
+    $report.stages.guardInstallation.installedSignature = 'Valid'
     Write-Host '360 active defense process or service is running'
     $stage = 'download-gea'
     $cert = Join-Path $PSScriptRoot '../../desktop/build/codesign.cer'
@@ -248,7 +255,7 @@ try {
     $new = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-current.exe' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b'
     $stage = 'install-old'
     Write-Host 'Installing the signed 20261112.3 baseline'
-    Start-Installer $old ("/S /D=$install") 240000
+    $null = Start-Installer $old ("/S /D=$install") 240000
     if ((Get-InstalledVersion) -ne '0.2.0-rc.2.20261112.3') { throw 'Unexpected baseline version' }
     $shortcut = Get-OriginalShortcut
     $oldLink = $shell.CreateShortcut($shortcut)
@@ -259,7 +266,7 @@ try {
     $stage = 'overwrite'
     Assert-GuardRunning 'before-overwrite'
     Write-Host 'Applying the signed 20261207.3 installer over the baseline'
-    Start-Installer $new ("/S /D=$install") 240000
+    $null = Start-Installer $new ("/S /D=$install") 240000
     if ((Get-InstalledVersion) -ne '0.2.0-rc.2.20261207.3') { throw 'Unexpected client version after overwrite' }
     $installed = Get-AuthenticodeSignature -LiteralPath $exe
     $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
