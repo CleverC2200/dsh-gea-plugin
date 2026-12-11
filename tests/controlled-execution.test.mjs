@@ -28,6 +28,7 @@ test("a generic Skill session can use ordinary model routing but cannot claim a 
     sessionProjections: { stateOf: () => "agent-resource-skill" },
   };
   const business = {
+    checkUpdates: async () => {},
     config: { analysisAgentCode: "sales" },
     currentPageIdentity: () => ({ consumerCode: "branch-inventory" }),
   };
@@ -163,6 +164,7 @@ test("business masks deny unavailable GEA tools while preserving official preset
     inject: () => {},
   };
   const business = {
+    checkUpdates: async () => {},
     config: {
       runtimeDir: process.cwd() + "/.scratch",
       analysisAgentCode: "sales",

@@ -78,7 +78,8 @@
     "scripts/quality-worker-control.test.mjs",
     "scripts/quality-worker-inputs.test.mjs",
     "scripts/run-quality-ci-stages.test.mjs",
-    "scripts/run-quality-ci.test.mjs"
+    "scripts/run-quality-ci.test.mjs",
+    "tests/update-policy.browser.mjs"
   ],
   "sourceFixtures": {
     "scripts/desktop-release.test.mjs": {
@@ -170,9 +171,21 @@
     },
     "scripts/windows-complete-local/r9/evidence.test.mjs": {
       "dependencies": true
+    },
+    "tests/update-policy.test.mjs": {
+      "dependencies": true
+    },
+    "tests/update-policy.browser.mjs": {
+      "dependencies": true
     }
   },
   "rules": [
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^(?:config/update-policy/(?:stable|test)\\.json|src/(?:shared/update-policy|host/update-policy(?:-source)?)\\.ts|src/update-policy-client\\.tsx|scripts/update-policy\\.mjs)$",
+      "tests": ["tests/update-policy.test.mjs", "tests/update-policy.browser.mjs"],
+      "sourceTests": ["tests/update-policy.test.mjs", "tests/update-policy.browser.mjs"]
+    },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^src/(?:host/(?:deployment-transport|fc-dms-default|business)\\.ts|shared/environments\\.(?:js|d\\.ts))$",

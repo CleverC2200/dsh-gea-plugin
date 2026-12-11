@@ -91,6 +91,7 @@ async function fixture(t) {
       }),
   };
   const business = {
+    checkUpdates: async () => {},
     config: { runtimeDir: root, analysisAgentCode: "sales" },
     status: () => ({ source: "test", user: { id: identity } }),
     watchIdentity: (fn) => {

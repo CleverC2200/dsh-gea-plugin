@@ -80,6 +80,7 @@ test("official Agent-scoped Tools view admits the actual BSP registered UI tool 
   ])
     ctx.tools.register(tool(name));
   const business = {
+    checkUpdates: async () => {},
     config: { runtimeDir: directory, analysisAgentCode: "sales_forecast" },
     status: () => ({ authenticated: true, user: { id: "offline" } }),
     identitySignal: () => identity,

@@ -1309,3 +1309,18 @@ test("personal memory gateway changes run the public HTTP Python suite through t
   ]);
   assert.ok(plan.files.includes("tests/memory-gateway.test.mjs"));
 });
+
+test("forced update policy configuration selects rule and browser checks", (t) => {
+  for (const file of [
+    "config/update-policy/stable.json",
+    "config/update-policy/test.json",
+    "src/host/update-policy.ts",
+    "scripts/update-policy.mjs",
+  ]) {
+    const fixture = resourceImpactFixture(t);
+    fixture.change(fixture.own, file);
+    const plan = fixture.plan({ sourceOnly: true });
+    assert.ok(plan.files.includes("tests/update-policy.test.mjs"), file);
+    assert.ok(plan.files.includes("tests/update-policy.browser.mjs"), file);
+  }
+});

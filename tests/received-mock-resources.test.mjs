@@ -34,6 +34,7 @@ test("the received packages preserve governed login and their declared report or
     },
   };
   const business = {
+    checkUpdates: async () => {},
     capture: new GeaRequestCapture(
       "",
       () => undefined,
