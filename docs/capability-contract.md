@@ -73,6 +73,12 @@ Manage 的当前安装与启用状态在模型步骤和工具派发前重新核�
 
 分仓页面通过部署显式配置的 `dms` 用户映射开放专用暂存与免登 grant；不修改通用 HTML 工具的只读 maxEffect。凭据、当前身份复核和持久提交回执由 Host 管理，当前页面 owner 取消会撤销在途调用。协议、配置与未知结果处理见 [分仓 DMS 对接](dms-branch-integration.md)。
 
+## 基地库存 SAP 状态
+
+基地库存的 `sap-freeze-status` 页面能力按当前会话的受控库存查询结果授权。页面只传基地和 SKU。Host 核对当前页面 owner，按基地映射 SAP 工厂，逐工厂返回已确认状态、查询失败或服务未配置。查询与库存清单独立完成，页面切换时取消在途请求。
+
+通过受保护的 Host 配置提供 `sapFreezeStatus.production` 和 `sapFreezeStatus.test`。各环境分别填写 `p01`、`p99` 的 `queryUrl`、`username` 和 `password`。配置项仅供 Host 使用，发布包和页面不携带凭据。此能力只接受 SAP 状态查询地址。
+
 ## 基地看板 AI 洞察
 
 基地库存页面的可选 `insight` grant 只执行一次无工具的大模型生成。模型沿 `gea-analysis` 和当前页面 Session 的 `base-safety-stock` 路由；调用和成功缓存命中均复核启用资源、Consumer、身份与 view 权限。提示词由已安装 Workbench 包的 `inventory-aqkc/insight-prompt.md` 提供，页面不能覆盖。数据作为独立消息证据，模型不获取业务写入工具。

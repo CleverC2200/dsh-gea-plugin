@@ -1,3 +1,4 @@
+import { createFreezeStatusScope } from "./host/sap-freeze-status.ts";
 import { readConfiguredHtmlQuery } from "./host/configured-html-query.ts";
 import { profileFor, installPromptProfile, type PromptProfile } from "./host/prompt-policy.ts";
 import {
@@ -411,6 +412,13 @@ export async function registerHtmlPlugins(
                 business.touchPageIdentity(session, pageIdentity);
                 projection = business.currentPageIdentity(session);
               };
+              const freezeStatus =
+                item.id === "inventory-aqkc" &&
+                item.gea.consumerCode === "base-safety-stock" &&
+                !item.mock &&
+                local?.pluginId !== item.id
+                  ? createFreezeStatusScope(business.sapFreezeStatus.bind(business))
+                  : undefined;
               return {
                 signal: grantSignal,
                 referenceScope: item.mock ? "mock-browser" : principal!,
@@ -451,13 +459,21 @@ export async function registerHtmlPlugins(
                       },
                     }
                   : {}),
+                ...(freezeStatus && {
+                  sapFreezeStatus: (parameters: unknown, requestSignal: AbortSignal) => {
+                    heartbeat();
+                    return business.capture.run(session, "页面请求", () =>
+                      freezeStatus.read(parameters, AbortSignal.any([requestSignal, grantSignal])),
+                    );
+                  },
+                }),
                 readSql: async (parameters: any, requestSignal: AbortSignal) => {
                   return business.capture.run(session, "页面请求", async () => {
                     if (item.mock) throw Error("MOCK_DATA_ONLY");
                     const activeSignal = AbortSignal.any([requestSignal, grantSignal]);
                     activeSignal.throwIfAborted();
-                    if (item.sqlConfig !== undefined)
-                      return readConfiguredHtmlQuery(
+                    if (item.sqlConfig !== undefined) {
+                      const result = await readConfiguredHtmlQuery(
                         { directory: item.htmlDirectory, manifest: item },
                         parameters,
                         business,
@@ -465,6 +481,12 @@ export async function registerHtmlPlugins(
                         item.gea.consumerCode,
                         true,
                       );
+                      if (freezeStatus && parameters?.queryId === "snapshot.page.base-stock")
+                        freezeStatus.observeStock(
+                          result as Parameters<typeof freezeStatus.observeStock>[0],
+                        );
+                      return result;
+                    }
                     if (parameters?.queries !== undefined)
                       return readHtmlBatch(
                         parameters.queries,
