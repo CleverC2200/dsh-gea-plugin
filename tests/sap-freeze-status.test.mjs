@@ -132,6 +132,49 @@ test("catalog mode limits both reads and manual changes to the authorized base a
   await assert.rejects(original.change(change(allowed), signal), /未启用/);
 });
 
+test("a live production permission controls the SAP action independently of status", async () => {
+  const item = { base: "华东", sku: "10000055", name: "测试产品", category: "汤圆" };
+  const operator = "production-operator";
+  const config = {
+    mode: "catalog",
+    products: [item],
+    p01: { ...p01, updateUrl: "https://sap.example/zmm_material_change_mmsta" },
+  };
+  let granted = true;
+  let permissionChecks = 0;
+  const makeScope = (configuration) => {
+    const scope = createFreezeStatusScope(
+      async (plant) => ({ plant, kind: "confirmed", code: "" }),
+      configuration,
+      operator,
+      () => assert.fail("SAP write was called"),
+      async () => {
+        permissionChecks++;
+        return granted;
+      },
+    );
+    scope.observeStock({ rows: [item], returnedColumns: columns });
+    return scope;
+  };
+  const scope = makeScope(config);
+  assert.equal((await scope.read([item], signal))[0].plants[0].canChange, true);
+  assert.equal(permissionChecks, 1);
+  granted = false;
+  await assert.rejects(
+    scope.change({ action: "freeze", item: { ...item, plant: "6001" } }, signal),
+    /未配置/,
+  );
+  assert.deepEqual((await scope.read([item], signal))[0].plants, [
+    { plant: "6001", kind: "confirmed", code: "" },
+  ]);
+  granted = true;
+  assert.equal(
+    (await makeScope({ ...config, operators: [] }).read([item], signal))[0].plants[0].canChange,
+    undefined,
+  );
+  assert.equal(permissionChecks, 3);
+});
+
 test("SAP readonly port separates blank, frozen, other code, unavailable and failed", async () => {
   const requests = [];
   const stub =
