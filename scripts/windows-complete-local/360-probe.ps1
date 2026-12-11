@@ -192,7 +192,13 @@ function Save-GuardLogEvidence {
     if (!$logCenter) { $report.stages.guardLog.reason = 'log-center-executable-missing'; return }
     if ((Get-AuthenticodeSignature -LiteralPath $logCenter.FullName).Status -ne 'Valid') { $report.stages.guardLog.reason = 'log-center-signature-unverified'; return }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    Start-Process -FilePath $logCenter.FullName
+    try {
+        Start-Process -FilePath $logCenter.FullName -WorkingDirectory $logCenter.DirectoryName
+    } catch {
+        $report.stages.guardLog.directLaunchError = $_.Exception.Message
+        $desktopShell = New-Object -ComObject Shell.Application
+        $desktopShell.ShellExecute($logCenter.FullName, '', $logCenter.DirectoryName, 'open', 1)
+    }
     $deadline = (Get-Date).AddSeconds(15)
     do {
         $proc = Get-Process -Name '360LogCenter' -ErrorAction SilentlyContinue |
@@ -205,7 +211,8 @@ function Save-GuardLogEvidence {
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     $didSelect = Invoke-GuardControl $window '拦截记录'
     Start-Sleep -Seconds 1
-    $report.stages.guardLog = @{ status = 'window-opened'; interceptTabSelected = $didSelect }
+    $report.stages.guardLog.status = 'window-opened'
+    $report.stages.guardLog.interceptTabSelected = $didSelect
     try { Save-WindowImage $window '360-log-center.png' } catch { $report.stages.guardLog.imageError = $_.Exception.Message }
     if (!$didSelect) { return }
     Set-Clipboard -Value 'GEA_360_PROBE_EMPTY'
@@ -219,7 +226,8 @@ function Save-GuardLogEvidence {
             [regex]::Matches($_, '(?im)^\s*(?:\d{4}-\d{2}-\d{2}\s+\d\d:\d\d:\d\d[^\r\n]*|(?:进程|动作|路径|防护信息)[：:][^\r\n]*)') |
                 ForEach-Object { $_.Value -replace '(?i)(token|password|secret|cookie)=\S+', '$1=<redacted>' }
         })
-    $report.stages.guardLog = @{ status = 'exported'; matchingLines = $matching.Count }
+    $report.stages.guardLog.status = 'exported'
+    $report.stages.guardLog.matchingLines = $matching.Count
     if ($matching.Count) { Set-Content -LiteralPath (Join-Path $evidence '360-gea-intercepts.txt') -Value $matching -Encoding utf8 }
 }
 
@@ -229,6 +237,12 @@ try {
     Write-Host 'Downloading official 360 Security Guard'
     $guard = Download-Installer 'https://dl.360scdn.com/pclianmeng/s/1__3113081__3f7372633d6c6d266c733d6e31623639323931656136__68616f2e3336302e636f6d__0cda.exe' '360-security-guard.exe' 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
     if ($report.stages['360-security-guard.exe'].signer -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Unexpected 360 installer publisher' }
+    $stage = 'download-gea'
+    Write-Host 'Downloading and verifying the formally released GEA installers'
+    $baselineVersion = '0.2.0-rc.2.20261130.2'
+    $old = Download-Installer "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-$baselineVersion-win-x64-signed.exe" 'gea-old.exe' '5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819'
+    $new = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-current.exe' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b'
+    Save-Json $report 'result.json'
     $stage = 'install-360'
     Write-Host 'Installing 360 with its default protection'
     $report.stages.guardInstallation = @{ exitCode = Start-Installer $guard '/S' 300000 @(0, 1) }
@@ -249,20 +263,13 @@ try {
     $report.stages.guardInstallation.installedVersion = $guardMain.VersionInfo.FileVersion
     $report.stages.guardInstallation.installedSignature = 'Valid'
     Write-Host '360 active defense process or service is running'
-    $stage = 'legacy-gea-signing-trust'
-    Write-Host 'Preparing the legacy GEA signing certificate trust on the test VM'
-    $cert = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../desktop/build/codesign.cer')).Path
-    $certScript = Join-Path (Split-Path -Parent $cert) 'install-certificate.ps1'
-    $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $certArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -CertificatePath "{1}" -StoreLocation LocalMachine' -f $certScript, $cert
-    $report.stages.legacySigningTrust = @{ exitCode = Start-Installer $powerShell $certArgs 60000; store = 'LocalMachine\Root' }
-    $stage = 'download-gea'
-    $old = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/0e4bfc88eb68570c6f463b14d5c66bc380e98132/desktop/Synear-GEA-0.2.0-rc.2.20261112.3-win-x64-signed.exe' 'gea-old.exe' 'e5a28827c40c8cb5da3c2d4a3581cafa40b978510dd006253b4ea6e3be7223d8'
-    $new = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-current.exe' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b'
+    Save-Json $report 'result.json'
     $stage = 'install-old'
-    Write-Host 'Installing the signed 20261112.3 baseline'
+    Write-Host "Installing the signed $baselineVersion baseline"
     $null = Start-Installer $old ("/S /D=$install") 240000
-    if ((Get-InstalledVersion) -ne '0.2.0-rc.2.20261112.3') { throw 'Unexpected baseline version' }
+    $installedBaseline = Get-InstalledVersion
+    $report.stages.baselineVersion = $installedBaseline
+    if ($installedBaseline -ne $baselineVersion) { throw 'Unexpected baseline version' }
     $shortcut = Get-OriginalShortcut
     $oldLink = $shell.CreateShortcut($shortcut)
     $report.originalShortcut = @{ name = Split-Path -Leaf $shortcut; target = $oldLink.TargetPath; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
@@ -293,6 +300,7 @@ try {
     $report.failure = @{ stage = $stage; message = $_.Exception.Message }
     throw
 } finally {
+    Save-Json $report 'result.json'
     try { $report.stages.finalGuard = Get-GuardState } catch { $report.stages.finalGuard = @{ error = $_.Exception.Message } }
     try { Save-GuardLogEvidence } catch { $report.stages.guardLog.error = $_.Exception.Message }
     try {
