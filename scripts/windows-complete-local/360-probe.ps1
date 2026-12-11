@@ -1,4 +1,8 @@
-param([switch]$GuardLogOnly)
+param(
+    [switch]$GuardLogOnly,
+    [switch]$WithoutGuard,
+    [string]$ExpectedImageVersion
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -11,6 +15,8 @@ $started = Get-Date
 $stage = 'runner'
 $report = [ordered]@{
     status = 'incomplete'
+    without360 = [bool]$WithoutGuard
+    expectedImageVersion = $ExpectedImageVersion
     runner = @{
         os = (Get-CimInstance Win32_OperatingSystem).Caption
         build = (Get-CimInstance Win32_OperatingSystem).BuildNumber
@@ -112,10 +118,18 @@ function Get-GuardState {
     }
 }
 
-function Assert-GuardRunning([string]$Phase) {
+function Assert-GuardState([string]$Phase) {
+    $guardRoots = @(Get-GuardRoots)
     $state = Get-GuardState
+    $state.installRoots = $guardRoots
     $report.stages[$Phase] = $state
-    if (!$state.activeDefenseRunning) { throw "360 active defense process or service is absent at $Phase" }
+    if ($WithoutGuard) {
+        if ($guardRoots.Count -or $state.processes.Count -or $state.services.Count -or $state.drivers.Count) {
+            throw "360 components were found at $Phase"
+        }
+    } elseif (!$state.activeDefenseRunning) {
+        throw "360 active defense process or service is absent at $Phase"
+    }
 }
 
 function Get-InstalledVersion {
@@ -281,36 +295,47 @@ if ($GuardLogOnly) {
 
 $env:GEA_DIAG_DIR = Join-Path $env:RUNNER_TEMP 'gea-360-installer-stages'
 try {
+    if ($ExpectedImageVersion -and $env:ImageVersion -ne $ExpectedImageVersion) {
+        throw "Runner image $env:ImageVersion differs from the expected $ExpectedImageVersion"
+    }
+    if ($WithoutGuard) {
+        if ($install -ne 'D:\GEA') { throw 'The comparison requires D:\GEA' }
+        Assert-GuardState 'initial-security-state'
+    }
     if (Test-Path -LiteralPath $install) { throw 'The test installation directory already exists' }
-    $stage = 'download-360'
-    Write-Host 'Downloading official 360 Security Guard'
-    $guard = Download-Installer 'https://dl.360scdn.com/pclianmeng/s/1__3113081__3f7372633d6c6d266c733d6e31623639323931656136__68616f2e3336302e636f6d__0cda.exe' '360-security-guard.exe' 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
-    if ($report.stages['360-security-guard.exe'].signer -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Unexpected 360 installer publisher' }
+    if (!$WithoutGuard) {
+        $stage = 'download-360'
+        Write-Host 'Downloading official 360 Security Guard'
+        $guard = Download-Installer 'https://dl.360scdn.com/pclianmeng/s/1__3113081__3f7372633d6c6d266c733d6e31623639323931656136__68616f2e3336302e636f6d__0cda.exe' '360-security-guard.exe' 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
+        if ($report.stages['360-security-guard.exe'].signer -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Unexpected 360 installer publisher' }
+    }
     $stage = 'download-gea'
     Write-Host 'Downloading and verifying the formally released GEA installers'
     $baselineVersion = '0.2.0-rc.2.20261130.2'
     $old = Download-Installer "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-$baselineVersion-win-x64-signed.exe" 'gea-old.exe' '5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819'
     $new = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-current.exe' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b'
     Save-Json $report 'result.json'
-    $stage = 'install-360'
-    Write-Host 'Installing 360 with its default protection'
-    $report.stages.guardInstallation = @{ exitCode = Start-Installer $guard '/S' 300000 @(0, 1) }
-    $deadline = (Get-Date).AddSeconds(75)
-    do {
-        $guardRoots = @(Get-GuardRoots)
-        $state = Get-GuardState
-        if ($state.activeDefenseRunning) { break }
-        Start-Sleep -Seconds 3
-    } while ((Get-Date) -lt $deadline)
-    Assert-GuardRunning 'after-360-install'
-    $guardMain = $guardRoots | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ '360Safe.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
-    if (!$guardMain -or (Get-AuthenticodeSignature -LiteralPath $guardMain.FullName).Status -ne 'Valid') {
-        throw 'Installed 360 Security Guard executable could not be verified'
+    if (!$WithoutGuard) {
+        $stage = 'install-360'
+        Write-Host 'Installing 360 with its default protection'
+        $report.stages.guardInstallation = @{ exitCode = Start-Installer $guard '/S' 300000 @(0, 1) }
+        $deadline = (Get-Date).AddSeconds(75)
+        do {
+            $guardRoots = @(Get-GuardRoots)
+            $state = Get-GuardState
+            if ($state.activeDefenseRunning) { break }
+            Start-Sleep -Seconds 3
+        } while ((Get-Date) -lt $deadline)
+        Assert-GuardState 'after-360-install'
+        $guardMain = $guardRoots | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ '360Safe.exe') -ErrorAction SilentlyContinue } | Select-Object -First 1
+        if (!$guardMain -or (Get-AuthenticodeSignature -LiteralPath $guardMain.FullName).Status -ne 'Valid') {
+            throw 'Installed 360 Security Guard executable could not be verified'
+        }
+        $report.stages.guardInstallation.installedVersion = $guardMain.VersionInfo.FileVersion
+        $report.stages.guardInstallation.installedSignature = 'Valid'
+        Write-Host '360 active defense process or service is running'
+        Save-Json $report 'result.json'
     }
-    $report.stages.guardInstallation.installedVersion = $guardMain.VersionInfo.FileVersion
-    $report.stages.guardInstallation.installedSignature = 'Valid'
-    Write-Host '360 active defense process or service is running'
-    Save-Json $report 'result.json'
     $stage = 'install-old'
     Write-Host "Installing the signed $baselineVersion baseline"
     $null = Start-Installer $old ("/S /D=$install") 240000
@@ -319,12 +344,12 @@ try {
     if ($installedBaseline -ne $baselineVersion) { throw 'Unexpected baseline version' }
     $shortcut = Get-OriginalShortcut
     $oldLink = $shell.CreateShortcut($shortcut)
-    $report.originalShortcut = @{ name = Split-Path -Leaf $shortcut; target = $oldLink.TargetPath; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
+    $report.originalShortcut = @{ name = Split-Path -Leaf $shortcut; path = $shortcut; target = $oldLink.TargetPath; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
     $stage = 'launch-old'
     $oldWindow = Start-GeaShortcut 'launch-old' $shortcut
     Close-Gea 'close-old' $oldWindow
     $stage = 'overwrite'
-    Assert-GuardRunning 'before-overwrite'
+    Assert-GuardState 'before-overwrite'
     Write-Host 'Applying the signed 20261207.3 installer over the baseline'
     $null = Start-Installer $new ("/S /D=$install") 240000
     if ((Get-InstalledVersion) -ne '0.2.0-rc.2.20261207.3') { throw 'Unexpected client version after overwrite' }
@@ -338,9 +363,9 @@ try {
     $firstWindow = Start-GeaShortcut 'launch-new' $shortcut
     Close-Gea 'close-new' $firstWindow
     $stage = 'reopen-original-shortcut'
-    Assert-GuardRunning 'before-reopen'
+    Assert-GuardState 'before-reopen'
     $reopened = Start-GeaShortcut 'reopen-original-shortcut' $shortcut
-    Assert-GuardRunning 'after-reopen'
+    Assert-GuardState 'after-reopen'
     if (!$oldWindow -or !$firstWindow -or !$reopened) { throw 'At least one launch did not reach its expected window' }
     $report.status = 'window-reopened'
 } catch {
@@ -349,7 +374,9 @@ try {
 } finally {
     Save-Json $report 'result.json'
     try { Save-InstallerStages } catch { Write-Warning 'Unable to collect GEA installer stage markers' }
-    try { Save-GuardFileEvidence } catch { Write-Warning 'Unable to collect 360 log file metadata' }
+    if (!$WithoutGuard) {
+        try { Save-GuardFileEvidence } catch { Write-Warning 'Unable to collect 360 log file metadata' }
+    }
     try {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001; StartTime = $started } -ErrorAction SilentlyContinue |
             Where-Object Message -match 'GEA Desktop\.exe' | Select-Object TimeCreated, Id, ProviderName)

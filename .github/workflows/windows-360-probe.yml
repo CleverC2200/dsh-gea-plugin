@@ -1,4 +1,4 @@
-name: One-off Windows 360 launch probe
+name: One-off Windows GEA control without 360
 
 on:
   push:
@@ -11,28 +11,22 @@ permissions:
   contents: read
 
 jobs:
-  windows-360-probe:
+  windows-gea-control:
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Verify coverage with 360 Security Guard enabled
+      - name: Check signed overwrite and the original shortcut without 360
         timeout-minutes: 12
         shell: pwsh
-        run: ./scripts/windows-complete-local/360-probe.ps1
-      - name: Read the 360 security operations log
-        if: always()
-        timeout-minutes: 2
-        continue-on-error: true
-        shell: pwsh
-        run: ./scripts/windows-complete-local/360-probe.ps1 -GuardLogOnly
+        run: ./scripts/windows-complete-local/360-probe.ps1 -WithoutGuard -ExpectedImageVersion '20261129.326.1'
       - name: Preserve probe evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-360-probe
+          name: windows-gea-control
           path: ${{ runner.temp }}/gea-360-evidence
           if-no-files-found: error
           retention-days: 14
