@@ -1317,10 +1317,11 @@ test("forced update policy configuration selects rule and browser checks", (t) =
     "src/host/update-policy.ts",
     "scripts/update-policy.mjs",
   ]) {
-    const fixture = resourceImpactFixture(t);
+    const fixture = resourceImpactFixture(t, ["tests/update-policy.browser.mjs"]);
     fixture.change(fixture.own, file);
     const plan = fixture.plan({ sourceOnly: true });
     assert.ok(plan.files.includes("tests/update-policy.test.mjs"), file);
     assert.ok(plan.files.includes("tests/update-policy.browser.mjs"), file);
+    assert.equal(plan.browser, true);
   }
 });

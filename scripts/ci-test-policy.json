@@ -78,8 +78,7 @@
     "scripts/quality-worker-control.test.mjs",
     "scripts/quality-worker-inputs.test.mjs",
     "scripts/run-quality-ci-stages.test.mjs",
-    "scripts/run-quality-ci.test.mjs",
-    "tests/update-policy.browser.mjs"
+    "scripts/run-quality-ci.test.mjs"
   ],
   "sourceFixtures": {
     "scripts/desktop-release.test.mjs": {
@@ -170,12 +169,6 @@
       "dependencies": false
     },
     "scripts/windows-complete-local/r9/evidence.test.mjs": {
-      "dependencies": true
-    },
-    "tests/update-policy.test.mjs": {
-      "dependencies": true
-    },
-    "tests/update-policy.browser.mjs": {
       "dependencies": true
     }
   },
