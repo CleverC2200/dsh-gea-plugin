@@ -1,3 +1,4 @@
+import { querySapFreezeStatus, type SapFreezeStatusEnvironments } from "./sap-freeze-status.ts";
 import { warningStorage } from "./warning-storage.ts";
 import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
@@ -148,6 +149,7 @@ export interface Deployment {
   };
   serviceAccounts?: unknown;
   dms?: DmsEnvironments;
+  sapFreezeStatus?: SapFreezeStatusEnvironments;
   orderFulfillmentConfirmation?: { production?: boolean; test?: boolean };
   fcStorage?: FcStorageEnvironments;
   geaBaseUrl: string;
@@ -1882,6 +1884,17 @@ export class Business {
         code: "WARNING_SCHEDULER_FAILED",
       });
     return body.value;
+  }
+
+  async sapFreezeStatus(plant: string, sku: string, caller: AbortSignal) {
+    this.assertExecutionAllowed("base-safety-stock");
+    const signal = AbortSignal.any([caller, this.identitySignal()]);
+    return querySapFreezeStatus(
+      this.config.sapFreezeStatus?.[this.environment],
+      plant,
+      sku,
+      signal,
+    );
   }
 
   async branchDms(payload: Record<string, unknown>, caller: AbortSignal) {
