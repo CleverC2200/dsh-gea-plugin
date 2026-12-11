@@ -32,6 +32,7 @@ export async function runWindowsUpdatePolicy({
     await symlink(join(runtime, "dsh/node_modules/@deepseek-ai", name), destination, "junction");
   }
   const worker = join(evidence, "main.mjs");
+  const hostFile = join(evidence, "host.mjs");
   const client = join(evidence, "client.js");
   await build({
     entryPoints: ["tests/fixtures/update-policy/native-main.mjs"],
@@ -48,6 +49,14 @@ export async function runWindowsUpdatePolicy({
     platform: "browser",
     format: "esm",
     target: "es2022",
+  });
+  await build({
+    entryPoints: ["tests/fixtures/update-policy/native-host.mjs"],
+    outfile: hostFile,
+    bundle: true,
+    packages: "external",
+    platform: "node",
+    format: "esm",
   });
   const manifestFile = join(runtime, "package.json");
   const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
@@ -93,6 +102,8 @@ export async function runWindowsUpdatePolicy({
     readyFile: join(evidence, "ready.json"),
     restartFile: join(evidence, "restart.json"),
     restartModule: restartUpdate,
+    hostFile,
+    hostReadyFile: join(evidence, "host-ready.json"),
     clientFile: client,
     cssFile: resolve("src/plugin-detail-updates.css"),
   };
