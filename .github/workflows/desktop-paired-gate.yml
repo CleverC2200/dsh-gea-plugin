@@ -2,6 +2,9 @@ name: Forced update paired signed desktop acceptance
 on:
   workflow_dispatch:
     inputs:
+      windows_only:
+        type: boolean
+        default: false
       windows_run:
         type: string
         required: true
@@ -44,6 +47,7 @@ jobs:
           done
           exit 1
   candidate-mac:
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:
@@ -135,6 +139,7 @@ jobs:
           if-no-files-found: warn
           path: ${{ runner.temp }}/acceptance/*.json
   mac-native:
+    if: ${{ !inputs.windows_only }}
     needs: candidate-mac
     runs-on: macos-15
     timeout-minutes: 35

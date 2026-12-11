@@ -622,10 +622,23 @@ function Named-Element($root, [string[]]$names) {
   }
   return $null
 }
-$window = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $pidCondition)
-if ($null -eq $window) { throw 'LATEST_UI_WINDOW_UNAVAILABLE' }
-$account = Named-Element $window @('账户菜单', 'Account menu')
-if ($null -eq $account) { throw 'LATEST_UI_ACCOUNT_MENU_UNAVAILABLE' }
+$deadline = [DateTime]::UtcNow.AddSeconds(60)
+$account = $null
+do {
+  $process = Get-Process -Id $ClientPid
+  if ($process.MainWindowHandle -ne 0) {
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    $account = Named-Element $window @('账户菜单', 'Account menu')
+    if ($null -ne $account) { break }
+    $welcome = Named-Element $window @('飞书扫码登录')
+    if ($null -ne $welcome) { Invoke-Element $welcome }
+  }
+  Start-Sleep -Milliseconds 500
+} while ([DateTime]::UtcNow -lt $deadline)
+if ($null -eq $account) {
+  $names = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name})
+  throw ('LATEST_UI_ACCOUNT_MENU_UNAVAILABLE: ' + ($names -join ' | '))
+}
 Invoke-Element $account
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
