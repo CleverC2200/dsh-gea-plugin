@@ -184,13 +184,30 @@ function Close-Gea([string]$Phase, $Window) {
     $deadline = (Get-Date).AddSeconds(15)
     while (@(Get-GeaProcess).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
     $left = @(Get-GeaProcess)
+    $remaining = $left
     if ($left.Count) {
-        $left | Stop-Process -Force -ErrorAction SilentlyContinue
-        $left | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+        $deadline = (Get-Date).AddSeconds(30)
+        $quietChecks = 0
+        do {
+            if ($remaining.Count) {
+                $quietChecks = 0
+                foreach ($process in $remaining) {
+                    & taskkill.exe /PID $process.Id /T /F 2>$null | Out-Null
+                }
+            } else {
+                $quietChecks++
+            }
+            Start-Sleep -Seconds 1
+            $remaining = @(Get-GeaProcess)
+        } while (($remaining.Count -or $quietChecks -lt 3) -and (Get-Date) -lt $deadline)
     }
-    $remaining = @(Get-GeaProcess).Count
-    $report.stages[$Phase] = @{ closeRequested = $requestedClose; forced = [bool]$left.Count; exited = ($remaining -eq 0) }
-    if ($remaining) { throw 'GEA processes did not exit' }
+    $report.stages[$Phase] = @{
+        closeRequested = $requestedClose
+        forced = [bool]$left.Count
+        exited = ($remaining.Count -eq 0)
+        remainingPids = @($remaining | ForEach-Object Id)
+    }
+    if ($remaining.Count) { throw 'GEA processes did not exit' }
 }
 
 function Get-OriginalShortcut {
@@ -347,6 +364,7 @@ try {
     $report.originalShortcut = @{ name = Split-Path -Leaf $shortcut; path = $shortcut; target = $oldLink.TargetPath; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
     $stage = 'launch-old'
     $oldWindow = Start-GeaShortcut 'launch-old' $shortcut
+    $stage = 'close-old'
     Close-Gea 'close-old' $oldWindow
     $stage = 'overwrite'
     Assert-GuardState 'before-overwrite'
@@ -361,6 +379,7 @@ try {
     $report.stages.shortcutAfterOverwrite = @{ target = $exe; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
     $stage = 'launch-new'
     $firstWindow = Start-GeaShortcut 'launch-new' $shortcut
+    $stage = 'close-new'
     Close-Gea 'close-new' $firstWindow
     $stage = 'reopen-original-shortcut'
     Assert-GuardState 'before-reopen'
