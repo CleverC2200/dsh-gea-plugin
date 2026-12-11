@@ -1,6 +1,10 @@
 import { createFreezeStatusScope } from "./host/sap-freeze-status.ts";
 import { readConfiguredHtmlQuery } from "./host/configured-html-query.ts";
-import { profileFor, installPromptProfile, type PromptProfile } from "./host/prompt-policy.ts";
+import {
+  profileFor,
+  installPromptProfile,
+  type PromptProfile,
+} from "./host/prompt-policy.ts";
 import {
   businessIdentityKey,
   sessionConsumer,
@@ -13,7 +17,10 @@ import { pathToFileURL } from "node:url";
 import { isHtmlPluginRetired } from "./html-plugin-selection.ts";
 import { readHtmlBatch } from "./html-query-batch.ts";
 import type { Business } from "./host/business.ts";
-import { contractFromPlugin, type CapabilityContract } from "./capability/contract.ts";
+import {
+  contractFromPlugin,
+  type CapabilityContract,
+} from "./capability/contract.ts";
 import { readPluginContract } from "./capability/declarations.ts";
 import { createCapabilityRegistry } from "./capability/registry.ts";
 import { PAGE_TOOL } from "./host/page-identity.ts";
@@ -48,21 +55,32 @@ export async function registerHtmlPlugins(
   const generateInsight = createDashboardInsightGenerator({
     authorize: async (owner, signal) => {
       signal.throwIfAborted();
-      if (business.config.analysisMode !== "model" || business.config.analysisSource !== "gea")
+      if (
+        business.config.analysisMode !== "model" ||
+        business.config.analysisSource !== "gea"
+      )
         throw Error("GEA_ADVICE_MODEL_REQUIRED");
       await assertSessionResourceAvailable(ctx, owner.session, signal);
       if (sessionConsumer(ctx, business, owner.session) !== owner.consumer)
         throw Error("PAGE_AGENT_SESSION_MISMATCH");
       business.assertExecutionAllowed(owner.consumer, "view", owner.session);
-      if (`${businessIdentityKey(business)}:${business.pageSessionScope()}` !== owner.principal)
+      if (
+        `${businessIdentityKey(business)}:${business.pageSessionScope()}` !==
+        owner.principal
+      )
         throw Error("PAGE_SESSION_IDENTITY_MISMATCH");
     },
     prompt: async (path) => {
-      if ((await realpath(path)) !== path) throw Error("INVALID_INSIGHT_PROMPT_PATH");
+      if ((await realpath(path)) !== path)
+        throw Error("INVALID_INSIGHT_PROMPT_PATH");
       return readFile(path, "utf8");
     },
     model: async (owner, signal) => {
-      const route = await business.modelRoute(signal, owner.consumer, owner.session);
+      const route = await business.modelRoute(
+        signal,
+        owner.consumer,
+        owner.session,
+      );
       return route.models.includes(business.config.analysisModel)
         ? business.config.analysisModel
         : route.models[0]!;
@@ -70,7 +88,10 @@ export async function registerHtmlPlugins(
     stream: (options) => ctx.llm.stream(options),
   });
   const items: any[] = [];
-  const incompatible: { id: string; code: "INVALID_AGENT_RESOURCE_IDENTITY" }[] = [];
+  const incompatible: {
+    id: string;
+    code: "INVALID_AGENT_RESOURCE_IDENTITY";
+  }[] = [];
 
   const sessionPrincipals = new Map<string, string>();
 
@@ -81,7 +102,10 @@ export async function registerHtmlPlugins(
   } = await (async () => {
     try {
       const value = JSON.parse(
-        await readFile(new URL("../presets/agent-presets.json", import.meta.url), "utf8"),
+        await readFile(
+          new URL("../presets/agent-presets.json", import.meta.url),
+          "utf8",
+        ),
       );
       return {
         hidden: Array.isArray(value?.hidden)
@@ -90,7 +114,8 @@ export async function registerHtmlPlugins(
         order: Array.isArray(value?.order)
           ? value.order.filter((id: unknown) => typeof id === "string")
           : [],
-        labels: value?.labels && typeof value.labels === "object" ? value.labels : {},
+        labels:
+          value?.labels && typeof value.labels === "object" ? value.labels : {},
       };
     } catch {
       return { hidden: [], order: [], labels: {} };
@@ -104,7 +129,9 @@ export async function registerHtmlPlugins(
       manifest.gea?.consumerCode === "order" &&
       manifest.reportStore === "order" &&
       !mock;
-    const pages = manifest.pages ?? [{ id: manifest.id, name: manifest.name, view: "" }];
+    const pages = manifest.pages ?? [
+      { id: manifest.id, name: manifest.name, view: "" },
+    ];
     if (
       manifest.schemaVersion !== 1 ||
       !/^[a-z][a-z0-9-]{0,119}$/.test(manifest.id) ||
@@ -131,7 +158,9 @@ export async function registerHtmlPlugins(
       ) ||
       new Set(pages.map((page: any) => page.id)).size !== pages.length
     )
-      throw Error(`INVALID_HTML_PLUGIN_PAGES [source: ${directory}/plugin.json]`);
+      throw Error(
+        `INVALID_HTML_PLUGIN_PAGES [source: ${directory}/plugin.json]`,
+      );
     const mcpPath = await realpath(resolve(directory, manifest.mcp ?? ""));
     if (!mcpPath.startsWith(directory + sep)) throw Error("INVALID_MCP_PATH");
     const mcp = JSON.parse(await readFile(mcpPath, "utf8"));
@@ -140,8 +169,13 @@ export async function registerHtmlPlugins(
     } catch {
       throw Error(`INVALID_GEA_CAPABILITY [source: ${mcpPath}]`);
     }
-    if (!manifest.declarations || manifest.agentResources?.provider !== "dsh-agent-manage")
-      throw Error(`UNSUPPORTED_HTML_RESOURCE_PROTOCOL [source: ${directory}/plugin.json]`);
+    if (
+      !manifest.declarations ||
+      manifest.agentResources?.provider !== "dsh-agent-manage"
+    )
+      throw Error(
+        `UNSUPPORTED_HTML_RESOURCE_PROTOCOL [source: ${directory}/plugin.json]`,
+      );
     const preset = "gea-html-" + manifest.id;
     const profile: PromptProfile = profileFor(preset) ?? {
       label: manifest.name,
@@ -149,7 +183,10 @@ export async function registerHtmlPlugins(
       skills: [manifest.id],
     };
     if (profile.consumerCode !== manifest.gea.consumerCode) {
-      incompatible.push({ id: manifest.id, code: "INVALID_AGENT_RESOURCE_IDENTITY" });
+      incompatible.push({
+        id: manifest.id,
+        code: "INVALID_AGENT_RESOURCE_IDENTITY",
+      });
       ctx.logger.warn("HTML_RESOURCE_INCOMPATIBLE: %s", manifest.id);
       for (const page of pages)
         ctx.effect(() =>
@@ -169,19 +206,23 @@ export async function registerHtmlPlugins(
         );
       continue;
     }
-    const capabilityContract = await readPluginContract(directory, manifest.declarations, {
-      ...contractFromPlugin({
-        id: manifest.id,
-        label: manifest.name,
-        consumerCode: manifest.gea.consumerCode,
-        pageIds: pages.map((page: { id: string }) => page.id),
-        description: manifest.name,
-        mock,
-        maxEffect: reportStore ? "submit" : "view",
-        sources: [],
-      }),
-      skills: [...profile.skills],
-    });
+    const capabilityContract = await readPluginContract(
+      directory,
+      manifest.declarations,
+      {
+        ...contractFromPlugin({
+          id: manifest.id,
+          label: manifest.name,
+          consumerCode: manifest.gea.consumerCode,
+          pageIds: pages.map((page: { id: string }) => page.id),
+          description: manifest.name,
+          mock,
+          maxEffect: reportStore ? "submit" : "view",
+          sources: [],
+        }),
+        skills: [...profile.skills],
+      },
+    );
     ctx.effect(() => installPromptProfile(preset, profile));
     const retired = isHtmlPluginRetired(manifest.id, mock, presetLabels.hidden);
     const presetHidden = mock || retired;
@@ -221,7 +262,9 @@ export async function registerHtmlPlugins(
       htmlDirectory: directory,
     });
   }
-  const capabilityContracts: CapabilityContract[] = items.map((item) => item.capabilityContract);
+  const capabilityContracts: CapabilityContract[] = items.map(
+    (item) => item.capabilityContract,
+  );
   const capability = createCapabilityRegistry(capabilityContracts);
   const presetRegistry = ctx.get?.("agentPresets");
   ctx.effect(() => () => lifetime.abort());
@@ -254,7 +297,11 @@ export async function registerHtmlPlugins(
       (await presetRegistry.resolve(preset)).id !== preset
     )
       throw Error("PAGE_AGENT_MISSING");
-    const credentials = await business.htmlLaunch(profile.consumerCode, signal, conversationId);
+    const credentials = await business.htmlLaunch(
+      profile.consumerCode,
+      signal,
+      conversationId,
+    );
     signal.throwIfAborted();
     return {
       preset,
@@ -285,8 +332,12 @@ export async function registerHtmlPlugins(
           } catch (error) {
             return json(
               {
-                error: error instanceof Error ? error.message : "GEA_HTML_FAILED",
-                code: typeof (error as any)?.code === "string" ? (error as any).code : undefined,
+                error:
+                  error instanceof Error ? error.message : "GEA_HTML_FAILED",
+                code:
+                  typeof (error as any)?.code === "string"
+                    ? (error as any).code
+                    : undefined,
                 retryable: (error as any)?.retryable === true,
               },
               400,
@@ -295,7 +346,12 @@ export async function registerHtmlPlugins(
         },
       }),
     );
-  register("/api/gea-html/compatibility", ["GET"], () => json(incompatible), false);
+  register(
+    "/api/gea-html/compatibility",
+    ["GET"],
+    () => json(incompatible),
+    false,
+  );
   for (const item of items) {
     for (const page of item.pages)
       ctx.effect(() =>
@@ -316,14 +372,21 @@ export async function registerHtmlPlugins(
               lifetime.signal.throwIfAborted();
               if (!item.mock && !business.status().authenticated)
                 throw Error("PAGE_REFERENCE_LOGIN_REQUIRED");
-              const started = item.mock ? lifetime.signal : business.identitySignal();
+              const started = item.mock
+                ? lifetime.signal
+                : business.identitySignal();
               const scope = business.pageSessionScope();
               const request = { signal };
-              if (typeof session !== "string" || !/^session-[a-z0-9-]{20,80}$/.test(session))
+              if (
+                typeof session !== "string" ||
+                !/^session-[a-z0-9-]{20,80}$/.test(session)
+              )
                 throw Error("INVALID_CONVERSATION");
               const principal = businessIdentityKey(business);
-              const principalKey = principal && `${principal}:${business.pageSessionScope()}`;
-              if (!item.mock && !principalKey) throw Error("GEA_IDENTITY_INCOMPLETE");
+              const principalKey =
+                principal && `${principal}:${business.pageSessionScope()}`;
+              if (!item.mock && !principalKey)
+                throw Error("GEA_IDENTITY_INCOMPLETE");
               if (
                 !item.mock &&
                 sessionPrincipals.has(session) &&
@@ -332,17 +395,26 @@ export async function registerHtmlPlugins(
                 throw Error("PAGE_SESSION_IDENTITY_MISMATCH");
               if (!item.mock && scope !== business.pageSessionScope())
                 throw Error("PAGE_SESSION_IDENTITY_MISMATCH");
-              let authorizedAgent: Awaited<ReturnType<typeof pageAgent>> | undefined;
+              let authorizedAgent:
+                | Awaited<ReturnType<typeof pageAgent>>
+                | undefined;
               if (!item.mock) {
                 const agent = ctx.agents?.get(session);
                 if (!agent) throw Error("PAGE_AGENT_MISSING");
-                const preset = ctx.sessionProjections.stateOf(agent.session, "agentPreset");
+                const preset = ctx.sessionProjections.stateOf(
+                  agent.session,
+                  "agentPreset",
+                );
                 if (typeof preset !== "string" || !preset)
                   throw Error("PAGE_AGENT_SESSION_MISMATCH");
                 authorizedAgent = await pageAgent(
                   item,
                   preset,
-                  AbortSignal.any([request.signal, business.identitySignal(), lifetime.signal]),
+                  AbortSignal.any([
+                    request.signal,
+                    business.identitySignal(),
+                    lifetime.signal,
+                  ]),
                   session.slice(8),
                 );
               }
@@ -368,11 +440,16 @@ export async function registerHtmlPlugins(
               } else {
                 const identity = business.identitySignal();
                 credentials =
-                  authorizedAgent && authorizedAgent.consumerCode === item.gea.consumerCode
+                  authorizedAgent &&
+                  authorizedAgent.consumerCode === item.gea.consumerCode
                     ? authorizedAgent.credentials
                     : await business.htmlLaunch(
                         item.gea.consumerCode,
-                        AbortSignal.any([identity, request.signal, lifetime.signal]),
+                        AbortSignal.any([
+                          identity,
+                          request.signal,
+                          lifetime.signal,
+                        ]),
                         session.slice(8),
                       );
                 identity.throwIfAborted();
@@ -403,12 +480,19 @@ export async function registerHtmlPlugins(
               };
               business.touchPageIdentity(session, pageIdentity);
               let projection = business.currentPageIdentity(session);
-              if (!item.mock && principalKey) sessionPrincipals.set(session, principalKey);
+              if (!item.mock && principalKey)
+                sessionPrincipals.set(session, principalKey);
               const grantSignal = AbortSignal.any([started!, lifetime.signal]);
-              const modulePage = bindModulePage(business, session, item.id, grantSignal);
+              const modulePage = bindModulePage(
+                business,
+                session,
+                item.id,
+                grantSignal,
+              );
               const heartbeat = () => {
                 grantSignal.throwIfAborted();
-                if (business.surfaceFor(session) !== surface) throw Error("PAGE_OWNER_RELEASED");
+                if (business.surfaceFor(session) !== surface)
+                  throw Error("PAGE_OWNER_RELEASED");
                 business.touchPageIdentity(session, pageIdentity);
                 projection = business.currentPageIdentity(session);
               };
@@ -419,7 +503,9 @@ export async function registerHtmlPlugins(
                 local?.pluginId !== item.id
                   ? createFreezeStatusScope(
                       business.sapFreezeStatus.bind(business),
-                      business.config.sapFreezeStatus?.[business.status().environment],
+                      business.config.sapFreezeStatus?.[
+                        business.status().environment
+                      ],
                       principal,
                     )
                   : undefined;
@@ -441,7 +527,10 @@ export async function registerHtmlPlugins(
                 ) => capability.allows("gea-html-" + item.id, effect),
                 ...(item.id === "inventory-fc" && !item.mock
                   ? {
-                      branchStorage: (parameters: any, requestSignal: AbortSignal) => {
+                      branchStorage: (
+                        parameters: any,
+                        requestSignal: AbortSignal,
+                      ) => {
                         return business.capture.run(session, "页面请求", () => {
                           if (business.surfaceFor(session) !== surface)
                             throw Error("PAGE_OWNER_RELEASED");
@@ -451,7 +540,10 @@ export async function registerHtmlPlugins(
                           );
                         });
                       },
-                      branchDms: (parameters: any, requestSignal: AbortSignal) => {
+                      branchDms: (
+                        parameters: any,
+                        requestSignal: AbortSignal,
+                      ) => {
                         return business.capture.run(session, "页面请求", () => {
                           if (business.surfaceFor(session) !== surface)
                             throw Error("PAGE_OWNER_RELEASED");
@@ -464,29 +556,66 @@ export async function registerHtmlPlugins(
                     }
                   : {}),
                 ...(freezeStatus && {
-                  sapFreezeStatus: (parameters: unknown, requestSignal: AbortSignal) => {
+                  sapFreezeStatus: (
+                    parameters: unknown,
+                    requestSignal: AbortSignal,
+                  ) => {
                     heartbeat();
                     return business.capture.run(session, "页面请求", () => {
-                      business.assertExecutionAllowed(item.gea.consumerCode, "view", session);
-                      return freezeStatus.read(parameters, AbortSignal.any([requestSignal, grantSignal]));
+                      business.assertExecutionAllowed(
+                        item.gea.consumerCode,
+                        "view",
+                        session,
+                      );
+                      return freezeStatus.read(
+                        parameters,
+                        AbortSignal.any([requestSignal, grantSignal]),
+                      );
                     });
                   },
-                  changeSapFreezeStatus: (parameters: unknown, requestSignal: AbortSignal) => {
+                  changeSapFreezeStatus: (
+                    parameters: unknown,
+                    requestSignal: AbortSignal,
+                  ) => {
                     heartbeat();
-                    return business.capture.run(session, "SAP 状态变更", async () => {
-                      const signal = AbortSignal.any([requestSignal, grantSignal]);
-                      await assertSessionResourceAvailable(ctx, session, signal);
-                      if (sessionConsumer(ctx, business, session) !== item.gea.consumerCode)
-                        throw Error("PAGE_AGENT_SESSION_MISMATCH");
-                      business.assertExecutionAllowed(item.gea.consumerCode, "view", session);
-                      return freezeStatus.change(parameters, signal);
-                    });
+                    return business.capture.run(
+                      session,
+                      "SAP 状态变更",
+                      async () => {
+                        const signal = AbortSignal.any([
+                          requestSignal,
+                          grantSignal,
+                        ]);
+                        await assertSessionResourceAvailable(
+                          ctx,
+                          session,
+                          signal,
+                        );
+                        if (
+                          sessionConsumer(ctx, business, session) !==
+                          item.gea.consumerCode
+                        )
+                          throw Error("PAGE_AGENT_SESSION_MISMATCH");
+                        business.assertExecutionAllowed(
+                          item.gea.consumerCode,
+                          "view",
+                          session,
+                        );
+                        return freezeStatus.change(parameters, signal);
+                      },
+                    );
                   },
                 }),
-                readSql: async (parameters: any, requestSignal: AbortSignal) => {
+                readSql: async (
+                  parameters: any,
+                  requestSignal: AbortSignal,
+                ) => {
                   return business.capture.run(session, "页面请求", async () => {
                     if (item.mock) throw Error("MOCK_DATA_ONLY");
-                    const activeSignal = AbortSignal.any([requestSignal, grantSignal]);
+                    const activeSignal = AbortSignal.any([
+                      requestSignal,
+                      grantSignal,
+                    ]);
                     activeSignal.throwIfAborted();
                     if (item.sqlConfig !== undefined) {
                       const result = await readConfiguredHtmlQuery(
@@ -497,9 +626,14 @@ export async function registerHtmlPlugins(
                         item.gea.consumerCode,
                         true,
                       );
-                      if (freezeStatus && parameters?.queryId === "snapshot.page.base-stock")
+                      if (
+                        freezeStatus &&
+                        parameters?.queryId === "snapshot.page.base-stock"
+                      )
                         freezeStatus.observeStock(
-                          result as Parameters<typeof freezeStatus.observeStock>[0],
+                          result as Parameters<
+                            typeof freezeStatus.observeStock
+                          >[0],
                         );
                       return result;
                     }
@@ -510,7 +644,10 @@ export async function registerHtmlPlugins(
                           local?.pluginId === item.id
                             ? local.read(query, access, activeSignal)
                             : business.pluginSql(
-                                { ...query, consumerCode: item.gea.consumerCode },
+                                {
+                                  ...query,
+                                  consumerCode: item.gea.consumerCode,
+                                },
                                 activeSignal,
                                 false,
                                 undefined,
@@ -538,7 +675,10 @@ export async function registerHtmlPlugins(
                   "inventory-apsplan",
                 ].includes(item.id) && !item.mock
                   ? {
-                      insight: (parameters: unknown, requestSignal: AbortSignal) => {
+                      insight: (
+                        parameters: unknown,
+                        requestSignal: AbortSignal,
+                      ) => {
                         return business.capture.run(session, "页面请求", () => {
                           if (business.surfaceFor(session) !== surface)
                             throw Error("PAGE_OWNER_RELEASED");
@@ -547,7 +687,10 @@ export async function registerHtmlPlugins(
                               session,
                               principal: principalKey!,
                               consumer: item.gea.consumerCode,
-                              promptPath: resolve(item.htmlDirectory, "insight-prompt.md"),
+                              promptPath: resolve(
+                                item.htmlDirectory,
+                                "insight-prompt.md",
+                              ),
                             },
                             parameters,
                             AbortSignal.any([requestSignal, grantSignal]),
@@ -560,7 +703,10 @@ export async function registerHtmlPlugins(
                 item.gea.consumerCode === "order01" &&
                 !item.mock
                   ? {
-                      workspace: (parameters: unknown, requestSignal: AbortSignal) => {
+                      workspace: (
+                        parameters: unknown,
+                        requestSignal: AbortSignal,
+                      ) => {
                         return business.capture.run(session, "页面请求", () => {
                           if (business.surfaceFor(session) !== surface)
                             throw Error("PAGE_OWNER_RELEASED");
@@ -577,7 +723,10 @@ export async function registerHtmlPlugins(
                 item.reportStore === "order" &&
                 !item.mock
                   ? {
-                      workspace: (parameters: any, requestSignal: AbortSignal) =>
+                      workspace: (
+                        parameters: any,
+                        requestSignal: AbortSignal,
+                      ) =>
                         business.capture.run(session, "页面请求", () =>
                           business.orderReport(
                             parameters,
@@ -588,7 +737,10 @@ export async function registerHtmlPlugins(
                   : {}),
                 ...(local?.pluginId === item.id && local.workspace
                   ? {
-                      workspace: (parameters: any, requestSignal: AbortSignal) =>
+                      workspace: (
+                        parameters: any,
+                        requestSignal: AbortSignal,
+                      ) =>
                         business.capture.run(session, "页面请求", () =>
                           local.workspace(
                             parameters,
@@ -620,8 +772,12 @@ export async function registerHtmlPlugins(
         ? ctx.sessionProjections.stateOf(agent.session, "agentPreset")
         : undefined;
       const association =
-        agent && !profileFor(preset ?? undefined) ? ctx.userAgents?.cubeFor(agent) : undefined;
-      const source = ctx.agentResources.cubeSource(association?.sourceRef ?? preset);
+        agent && !profileFor(preset ?? undefined)
+          ? ctx.userAgents?.cubeFor(agent)
+          : undefined;
+      const source = ctx.agentResources.cubeSource(
+        association?.sourceRef ?? preset,
+      );
       return {
         consumerCode: sessionConsumer(ctx, business, session),
         signal: AbortSignal.any([
