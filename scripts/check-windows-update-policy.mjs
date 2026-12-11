@@ -171,12 +171,18 @@ export async function runWindowsUpdatePolicy({
       await page.getByRole("dialog").getByRole("button", { name: "返回", exact: true }).click();
     await page.getByRole("button", { name: "执行受限业务", exact: true }).click();
     await page.getByRole("dialog").waitFor();
+    await page.waitForFunction(
+      () => document.querySelector("[data-business-result]")?.textContent === "业务操作已拦截",
+    );
     assert.equal(await page.locator("[data-business-result]").innerText(), "业务操作已拦截");
     await screenshot(name);
   };
   const allowed = async (name) => {
     await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 20000 });
     await page.getByRole("button", { name: "执行受限业务", exact: true }).click();
+    await page.waitForFunction(
+      () => document.querySelector("[data-business-result]")?.textContent === "业务操作已执行",
+    );
     assert.equal(await page.locator("[data-business-result]").innerText(), "业务操作已执行");
     await screenshot(name);
   };

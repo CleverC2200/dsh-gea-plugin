@@ -10,6 +10,7 @@ import { companyPackageNames } from "../../../src/shared/plugin-release.mjs";
 const input = JSON.parse(await readFile(process.env.GEA_POLICY_NATIVE_INPUT, "utf8"));
 app.setPath("userData", join(input.root, "electron-user-data"));
 await app.whenReady();
+process.env.ELECTRON_RUN_AS_NODE = "1";
 process.env.GEA_DESKTOP_VERSION = app.getVersion();
 const objects = new Map(input.objects.map(([url, bytes]) => [url, Buffer.from(bytes, "base64")]));
 globalThis.fetch = async (url) => {
