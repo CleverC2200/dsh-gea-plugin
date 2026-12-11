@@ -602,6 +602,55 @@ async function runOnlineUpdate() {
   await initParser();
   await loadProof();
   await dataProof();
+  result.currentVersionAndLatest = JSON.parse(await powershell(`
+param([int]$ClientPid, [string]$ExpectedVersion)
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$desktop = [System.Windows.Automation.AutomationElement]::RootElement
+$pidCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $ClientPid)
+function Invoke-Element($element) {
+  $pattern = $null
+  if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); return }
+  if ($element.TryGetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) { $pattern.DoDefaultAction(); return }
+  throw 'LATEST_UI_ACTION_UNAVAILABLE'
+}
+function Named-Element($root, [string[]]$names) {
+  foreach ($name in $names) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $found = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -ne $found) { return $found }
+  }
+  return $null
+}
+$window = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $pidCondition)
+if ($null -eq $window) { throw 'LATEST_UI_WINDOW_UNAVAILABLE' }
+$account = Named-Element $window @('账户菜单', 'Account menu')
+if ($null -eq $account) { throw 'LATEST_UI_ACCOUNT_MENU_UNAVAILABLE' }
+Invoke-Element $account
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+do {
+  $check = Named-Element $desktop @('检查更新', 'Check for Updates', 'Check for updates')
+  if ($null -ne $check) { break }
+  Start-Sleep -Milliseconds 200
+} while ([DateTime]::UtcNow -lt $deadline)
+if ($null -eq $check) { throw 'LATEST_UI_UPDATE_MENU_UNAVAILABLE' }
+Invoke-Element $check
+$deadline = [DateTime]::UtcNow.AddSeconds(50)
+do {
+  $texts = @()
+  foreach ($window in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+    $texts += $window.Current.Name
+    foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $texts += $element.Current.Name }
+  }
+  $text = $texts -join ' '
+  if ($text.Contains($ExpectedVersion) -and $text -match 'up.to.date|latest version|最新版本') {
+    @{version=$ExpectedVersion;latest=$true;observedThrough='native-accessibility'} | ConvertTo-Json -Compress
+    return
+  }
+  Start-Sleep -Milliseconds 500
+} while ([DateTime]::UtcNow -lt $deadline)
+throw 'LATEST_UI_VERSION_NOT_CONFIRMED'
+`, [String(successor.ProcessId), plan.version], 75000));
   const testHome = join(process.env.APPDATA, "Synear GEA Test", "DSH");
   await openWorkspace({ updater: false, workspace: "test" });
   await until("test workspace verifies its loaded plugins", async () => {
