@@ -26,7 +26,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-gea-control
+          name: windows-gea-control-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gea-360-evidence
           if-no-files-found: error
           retention-days: 14
