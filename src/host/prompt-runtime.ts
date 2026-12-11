@@ -258,7 +258,8 @@ export function mountBusinessPrompts(
         profileOf(exec.agent) &&
         (businessMethod(exec.name) || exec.name === "forecast_compute")
       ) {
-        await business.checkUpdates(sessionConsumer(ctx, business, exec.agent.id));
+        if (business.updatePolicy)
+          await business.checkUpdates(sessionConsumer(ctx, business, exec.agent.id));
         executionState.begin(exec.agent, exec.token, exec);
       }
       try {

@@ -809,7 +809,7 @@ export async function apply(
                 )
                   if (endpoint.startsWith("memory/"))
                     await business.updatePolicy?.check("@cleverc2200/dsh-personal-memory");
-                  else await business.checkUpdates();
+                  else await business.updatePolicy?.check();
                 business.assertOperation(endpoint);
                 const payload = object(await request.json());
                 const scope = request.headers.get("X-GEA-Sales-Plan-Scope");
