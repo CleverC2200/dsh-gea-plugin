@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "desktopVersion": "0.2.0-rc.2.20261207.3",
+  "pluginSourceSha": "d7374ccb9d9bf5ef2a40e21c7fbc5d6fa6792aa2",
+  "task": "GEA desktop warning home PR 586",
+  "core": {
+    "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",
+    "version": "0.2.0-rc.2"
+  },
+  "packages": [
+    {
+      "name": "@cleverc2200/dsh-agent-workbench",
+      "version": "0.1.223",
+      "sha256": "2027e1f6912588c0dd8d4afd7f49015161ce428ab25e7881e9b6c4eee499e751"
+    },
+    {
+      "name": "dsh-agent-manage",
+      "version": "0.6.3-company.103",
+      "sha256": "2692171fa28eda06bd318d8a286a6344a7d38c8d828709bd489989bd4efede91"
+    },
+    {
+      "name": "@cleverc2200/gea-dsh-prototype",
+      "version": "0.0.426",
+      "sha256": "bbee4775432a8c496b26aa8f06c7558dd5d98b79d46286cadcf004236b546c4a"
+    },
+    {
+      "name": "@cleverc2200/dsh-personal-memory",
+      "version": "0.1.3",
+      "sha256": "059325a6e40e0388ddf20579bf79cce699078311cb9f3c61e8e1b25b7290af86"
+    }
+  ],
+  "releaseSourceSha": "255eaa9294db7c6375c56660f95cc900cf94c2f9"
+}
