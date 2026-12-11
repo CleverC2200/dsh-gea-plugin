@@ -47,6 +47,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24.22.0
+      - name: Require merged and reserved GEA source
+        env:
+          RELEASE_SOURCE_SHA: ${{ inputs.gea_sha }}
+        run: |
+          git -C candidate/dsh-gea-plugin merge-base --is-ancestor "$RELEASE_SOURCE_SHA" origin/main
+          test "$(git -C candidate/dsh-gea-plugin rev-parse 'v0.0.455^{commit}')" = "$RELEASE_SOURCE_SHA"
+          test "$(git -C candidate/dsh-gea-plugin cat-file -t v0.0.455)" = tag
       - name: Prepare the fixed Core source for SDK cache restoration
         working-directory: candidate/dsh-gea-plugin
         run: |
