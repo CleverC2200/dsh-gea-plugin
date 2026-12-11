@@ -1,4 +1,8 @@
-import { querySapFreezeStatus, type SapFreezeStatusEnvironments } from "./sap-freeze-status.ts";
+import {
+  querySapFreezeStatus,
+  sapFreezeOperatePermission,
+  type SapFreezeStatusEnvironments,
+} from "./sap-freeze-status.ts";
 import { warningStorage } from "./warning-storage.ts";
 import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
@@ -1885,6 +1889,30 @@ export class Business {
         code: "WARNING_SCHEDULER_FAILED",
       });
     return body.value;
+  }
+
+  async authorizeSapOperator(caller: AbortSignal): Promise<boolean> {
+    this.assertExecutionAllowed("base-safety-stock");
+    const auth = this.authenticated();
+    const identitySignal = AbortSignal.any([caller, this.identitySignal()]);
+    try {
+      const result = object(
+        await this.gatewayRequests.read(
+          "/sys/permission/getPermCode",
+          auth,
+          AbortSignal.any([identitySignal, AbortSignal.timeout(3000)]),
+        ),
+      );
+      identitySignal.throwIfAborted();
+      return (
+        this.auth === auth &&
+        Array.isArray(result.codeList) &&
+        result.codeList.includes(sapFreezeOperatePermission)
+      );
+    } catch {
+      identitySignal.throwIfAborted();
+      return false;
+    }
   }
 
   async sapFreezeStatus(plant: string, sku: string, caller: AbortSignal) {

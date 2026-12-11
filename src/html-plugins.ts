@@ -423,6 +423,10 @@ export async function registerHtmlPlugins(
                       business.sapFreezeStatus.bind(business),
                       business.config.sapFreezeStatus?.[business.status().environment],
                       principal,
+                      undefined,
+                      business.status().environment === "production"
+                        ? business.authorizeSapOperator.bind(business)
+                        : undefined,
                     )
                   : undefined;
               return {
