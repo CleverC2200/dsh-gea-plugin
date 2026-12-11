@@ -19,8 +19,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify coverage with 360 Security Guard enabled
+        timeout-minutes: 12
         shell: pwsh
         run: ./scripts/windows-complete-local/360-probe.ps1
+      - name: Read the 360 security operations log
+        if: always()
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/windows-complete-local/360-probe.ps1 -GuardLogOnly
       - name: Preserve probe evidence
         if: always()
         uses: actions/upload-artifact@v4

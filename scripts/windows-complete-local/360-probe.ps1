@@ -1,8 +1,10 @@
+param([switch]$GuardLogOnly)
+
 $ErrorActionPreference = 'Stop'
 
 $evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
-New-Item -ItemType Directory -Path $evidence, $downloads | Out-Null
+New-Item -ItemType Directory -Path $evidence, $downloads -Force | Out-Null
 $install = if (Test-Path 'D:\') { 'D:\GEA' } else { Join-Path $env:RUNNER_TEMP 'GEA' }
 $exe = Join-Path $install 'GEA Desktop.exe'
 $started = Get-Date
@@ -24,6 +26,42 @@ $shell = New-Object -ComObject WScript.Shell
 
 function Save-Json($Value, [string]$Name) {
     ConvertTo-Json -InputObject $Value -Depth 12 | Set-Content -LiteralPath (Join-Path $evidence $Name) -Encoding utf8
+}
+
+function Get-GuardRoots {
+    @($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) |
+        Where-Object { $_ } | ForEach-Object { Join-Path $_ '360\360safe' } |
+        Where-Object { Test-Path -LiteralPath $_ }
+}
+
+function Save-InstallerStages {
+    foreach ($file in (Get-ChildItem -LiteralPath $env:GEA_DIAG_DIR -Filter 'stages-*.log' -File -ErrorAction SilentlyContinue)) {
+        $stages = Get-Content -LiteralPath $file.FullName |
+            Where-Object { $_ -match '^\d{4}-\d{1,2}-\d{1,2}T\d{2}:\d{2}:\d{2} \[GEA-INSTALL-DIAG\] pid=\d+ tickMs=\d+ errors=[01] [a-z][a-z0-9-]*(?: [a-z][a-z0-9]*=[a-z0-9-]+)*$' }
+        if ($stages) { Set-Content -LiteralPath (Join-Path $evidence $file.Name) -Value $stages -Encoding utf8 }
+    }
+}
+
+function Save-GuardFileEvidence {
+    $files = @(foreach ($root in $guardRoots) {
+        foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $root 'ipc') -Filter 'galaxy*.dat' -File -ErrorAction SilentlyContinue)) {
+            $entry = @{ name = $file.Name; size = $file.Length; modifiedUtc = $file.LastWriteTimeUtc }
+            try {
+                if ($file.Length -le 4MB) {
+                    $bytes = [IO.File]::ReadAllBytes($file.FullName)
+                    $utf8 = [Text.Encoding]::UTF8.GetString($bytes)
+                    $utf16 = [Text.Encoding]::Unicode.GetString($bytes)
+                    $utf16Odd = if ($bytes.Length -gt 1) { [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1) }
+                    $entry.geaPathMarker = [bool](@($utf8, $utf16, $utf16Odd) -match 'GEA Desktop\.exe|Synear GEA')
+                    $entry.blockLabelMarker = [bool](@($utf8, $utf16, $utf16Odd) -match '自动阻止|已阻止')
+                }
+            } catch {
+                $entry.readError = $_.Exception.Message
+            }
+            $entry
+        }
+    })
+    Save-Json $files '360-log-files.json'
 }
 
 function Download-Installer([string]$Url, [string]$Name, [string]$ExpectedHash) {
@@ -196,6 +234,7 @@ function Save-GuardLogEvidence {
         Start-Process -FilePath $logCenter.FullName -WorkingDirectory $logCenter.DirectoryName
     } catch {
         $report.stages.guardLog.directLaunchError = $_.Exception.Message
+        Save-Json $report.stages.guardLog '360-log-center.json'
         $desktopShell = New-Object -ComObject Shell.Application
         $desktopShell.ShellExecute($logCenter.FullName, '', $logCenter.DirectoryName, 'open', 1)
     }
@@ -231,6 +270,16 @@ function Save-GuardLogEvidence {
     if ($matching.Count) { Set-Content -LiteralPath (Join-Path $evidence '360-gea-intercepts.txt') -Value $matching -Encoding utf8 }
 }
 
+if ($GuardLogOnly) {
+    $guardRoots = @(Get-GuardRoots)
+    $report.stages.guardLog = @{ status = 'started' }
+    Save-Json $report.stages.guardLog '360-log-center.json'
+    try { Save-GuardLogEvidence } catch { $report.stages.guardLog.error = $_.Exception.Message }
+    Save-Json $report.stages.guardLog '360-log-center.json'
+    exit 0
+}
+
+$env:GEA_DIAG_DIR = Join-Path $env:RUNNER_TEMP 'gea-360-installer-stages'
 try {
     if (Test-Path -LiteralPath $install) { throw 'The test installation directory already exists' }
     $stage = 'download-360'
@@ -248,9 +297,7 @@ try {
     $report.stages.guardInstallation = @{ exitCode = Start-Installer $guard '/S' 300000 @(0, 1) }
     $deadline = (Get-Date).AddSeconds(75)
     do {
-        $guardRoots = @(@($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) |
-            Where-Object { $_ } | ForEach-Object { Join-Path $_ '360\360safe' } |
-            Where-Object { Test-Path -LiteralPath $_ })
+        $guardRoots = @(Get-GuardRoots)
         $state = Get-GuardState
         if ($state.activeDefenseRunning) { break }
         Start-Sleep -Seconds 3
@@ -301,8 +348,8 @@ try {
     throw
 } finally {
     Save-Json $report 'result.json'
-    try { $report.stages.finalGuard = Get-GuardState } catch { $report.stages.finalGuard = @{ error = $_.Exception.Message } }
-    try { Save-GuardLogEvidence } catch { $report.stages.guardLog.error = $_.Exception.Message }
+    try { Save-InstallerStages } catch { Write-Warning 'Unable to collect GEA installer stage markers' }
+    try { Save-GuardFileEvidence } catch { Write-Warning 'Unable to collect 360 log file metadata' }
     try {
         $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001; StartTime = $started } -ErrorAction SilentlyContinue |
             Where-Object Message -match 'GEA Desktop\.exe' | Select-Object TimeCreated, Id, ProviderName)
