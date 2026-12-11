@@ -18,9 +18,11 @@ jobs:
         shell: bash
         run: |
           for poll in {1..222}; do
-            build="$(gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,status,conclusion)"
-            jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha and (.status!="completed" or .conclusion=="success")' <<< "$build" >/dev/null
-            if jq -e '.conclusion=="success"' <<< "$build" >/dev/null; then
+            build="$(gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,jobs)"
+            jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha' <<< "$build" >/dev/null
+            package="$(jq -c '.jobs[] | select(.name=="windows-complete-package")' <<< "$build")"
+            if [ -n "$package" ] && jq -e '.status=="completed"' <<< "$package" >/dev/null; then
+              jq -e '.conclusion=="success"' <<< "$package" >/dev/null
               exit 0
             fi
             sleep 20
