@@ -1,0 +1,31 @@
+name: One-off Windows 360 launch probe
+
+on:
+  push:
+    branches: [codex/gea-360-runner-20261211]
+    paths:
+      - .github/workflows/windows-360-probe.yml
+      - scripts/windows-complete-local/360-probe.ps1
+
+permissions:
+  contents: read
+
+jobs:
+  windows-360-probe:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify coverage with 360 Security Guard enabled
+        shell: pwsh
+        run: ./scripts/windows-complete-local/360-probe.ps1
+      - name: Preserve probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-360-probe
+          path: ${{ runner.temp }}/gea-360-evidence
+          if-no-files-found: error
+          retention-days: 14

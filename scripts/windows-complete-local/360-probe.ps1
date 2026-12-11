@@ -1,0 +1,300 @@
+$ErrorActionPreference = 'Stop'
+
+$evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
+$downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
+New-Item -ItemType Directory -Path $evidence, $downloads | Out-Null
+$install = if (Test-Path 'D:\') { 'D:\GEA' } else { Join-Path $env:RUNNER_TEMP 'GEA' }
+$exe = Join-Path $install 'GEA Desktop.exe'
+$started = Get-Date
+$stage = 'runner'
+$report = [ordered]@{
+    status = 'incomplete'
+    runner = @{
+        os = (Get-CimInstance Win32_OperatingSystem).Caption
+        build = (Get-CimInstance Win32_OperatingSystem).BuildNumber
+        imageVersion = $env:ImageVersion
+        session = (Get-Process -Id $PID).SessionId
+        install = $install
+    }
+    geaExceptionsAdded = 0
+    stages = [ordered]@{}
+}
+$guardRoots = @()
+$shell = New-Object -ComObject WScript.Shell
+
+function Save-Json($Value, [string]$Name) {
+    ConvertTo-Json -InputObject $Value -Depth 12 | Set-Content -LiteralPath (Join-Path $evidence $Name) -Encoding utf8
+}
+
+function Download-Installer([string]$Url, [string]$Name, [string]$ExpectedHash) {
+    $file = Join-Path $downloads $Name
+    & curl.exe --fail --silent --show-error --location --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 180 --output $file $Url
+    if ($LASTEXITCODE -ne 0) { throw "Download failed for $Name with curl exit $LASTEXITCODE" }
+    $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    if ($ExpectedHash -and $hash -ne $ExpectedHash) { throw "Unexpected installer SHA-256 for $Name" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $file
+    $report.stages[$Name] = @{
+        size = (Get-Item -LiteralPath $file).Length
+        sha256 = $hash
+        signature = [string]$signature.Status
+        signer = $signature.SignerCertificate.Subject
+    }
+    if ($signature.Status -ne 'Valid') { throw "Installer signature failed for $Name with status $($signature.Status)" }
+    return $file
+}
+
+function Start-Installer([string]$File, [string]$Arguments, [int]$TimeoutMs) {
+    $appProcess = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+    if (!$appProcess.WaitForExit($TimeoutMs)) { throw "Installer timed out: $([IO.Path]::GetFileName($File))" }
+    if ($appProcess.ExitCode -ne 0) { throw "Installer exited with $($appProcess.ExitCode): $([IO.Path]::GetFileName($File))" }
+}
+
+function Get-GuardState {
+    $processes = @(Get-Process -Name 'ZhuDongFangYu', '360Tray', '360Safe' -ErrorAction SilentlyContinue |
+        Select-Object ProcessName, Id, SessionId, Path)
+    $services = @(Get-CimInstance Win32_Service |
+        Where-Object { $_.Name -match '360|ZhuDongFangYu' -or $_.PathName -match '\\360safe\\' } |
+        Select-Object Name, State, StartMode)
+    $drivers = @(Get-CimInstance Win32_SystemDriver |
+        Where-Object { $_.Name -match '^360|^QH' -or $_.PathName -match '\\360safe\\' } |
+        Select-Object Name, State, StartMode)
+    $logFiles = @(foreach ($root in $guardRoots) {
+        Get-ChildItem -LiteralPath (Join-Path $root 'ipc') -Filter 'galaxy*.dat' -File -ErrorAction SilentlyContinue |
+            ForEach-Object { @{ name = $_.Name; size = $_.Length; modifiedUtc = $_.LastWriteTimeUtc } }
+    })
+    return @{
+        activeDefenseRunning = [bool](@($processes | Where-Object ProcessName -eq 'ZhuDongFangYu').Count -or
+            @($services | Where-Object { $_.Name -match 'ZhuDongFangYu' -and $_.State -eq 'Running' }).Count)
+        processes = $processes
+        services = $services
+        drivers = $drivers
+        logFiles = $logFiles
+    }
+}
+
+function Assert-GuardRunning([string]$Phase) {
+    $state = Get-GuardState
+    $report.stages[$Phase] = $state
+    if (!$state.activeDefenseRunning) { throw "360 active defense process or service is absent at $Phase" }
+}
+
+function Get-InstalledVersion {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Join-Path $install 'resources\app.asar')))
+    try {
+        $reader.BaseStream.Position = 4
+        $headerSize = $reader.ReadUInt32()
+        $reader.BaseStream.Position = 12
+        $jsonSize = $reader.ReadUInt32()
+        $header = [Text.Encoding]::UTF8.GetString($reader.ReadBytes([int]$jsonSize)) | ConvertFrom-Json
+        $package = $header.files.'package.json'
+        $reader.BaseStream.Position = 8 + $headerSize + [long]$package.offset
+        return ([Text.Encoding]::UTF8.GetString($reader.ReadBytes([int]$package.size)) | ConvertFrom-Json).version
+    } finally {
+        $reader.Dispose()
+    }
+}
+
+function Get-GeaProcess {
+    return Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
+}
+
+function Start-GeaShortcut([string]$Phase, [string]$Shortcut) {
+    Write-Host "Starting $Phase via the existing shortcut"
+    Start-Process -FilePath $Shortcut
+    $deadline = (Get-Date).AddSeconds(165)
+    do {
+        $processes = @(Get-GeaProcess)
+        $window = $processes | Where-Object { $_.MainWindowTitle -match '^(Synear GEA|GEA Desktop|DeepSeek Harness)' } |
+            Select-Object -First 1
+        if ($window) {
+            Start-Sleep -Seconds 5
+            $window.Refresh()
+            if (!$window.HasExited -and $window.MainWindowHandle -ne 0) {
+                $report.stages[$Phase] = @{ status = 'window-opened'; title = $window.MainWindowTitle; pid = $window.Id }
+                Write-Host "Window open at $Phase"
+                return $window
+            }
+        }
+        $otherWindows = @($processes | Where-Object MainWindowHandle -ne 0 | Select-Object Id, MainWindowTitle)
+        if (@($otherWindows | Where-Object MainWindowTitle -match '启动恢复|recovery|Error').Count) { break }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $deadline)
+    $report.stages[$Phase] = @{ status = 'window-not-opened'; otherWindows = $otherWindows }
+    Write-Host "Window unavailable at $Phase"
+    return $null
+}
+
+function Close-Gea([string]$Phase, $Window) {
+    $requestedClose = $false
+    if ($Window -and !$Window.HasExited) { $requestedClose = $Window.CloseMainWindow() }
+    $deadline = (Get-Date).AddSeconds(15)
+    while (@(Get-GeaProcess).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+    $left = @(Get-GeaProcess)
+    if ($left.Count) {
+        $left | Stop-Process -Force -ErrorAction SilentlyContinue
+        $left | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    }
+    $remaining = @(Get-GeaProcess).Count
+    $report.stages[$Phase] = @{ closeRequested = $requestedClose; forced = [bool]$left.Count; exited = ($remaining -eq 0) }
+    if ($remaining) { throw 'GEA processes did not exit' }
+}
+
+function Get-OriginalShortcut {
+    foreach ($folder in 'DesktopDirectory', 'CommonDesktopDirectory', 'Programs', 'CommonPrograms') {
+        $dir = [Environment]::GetFolderPath($folder)
+        if (!$dir -or !(Test-Path -LiteralPath $dir)) { continue }
+        foreach ($file in (Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File -Recurse -ErrorAction SilentlyContinue)) {
+            if ($shell.CreateShortcut($file.FullName).TargetPath -eq $exe) { return $file.FullName }
+        }
+    }
+    throw 'The old installer created no shortcut for the GEA executable under test'
+}
+
+function Save-WindowImage($Window, [string]$Name) {
+    Add-Type -AssemblyName System.Drawing
+    $rect = $Window.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $rect.Width -lt 1 -or $rect.Height -lt 1 -or $rect.Width -gt 3000 -or $rect.Height -gt 2200) { return }
+    $bmp = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
+    $graphics = [Drawing.Graphics]::FromImage($bmp)
+    try {
+        $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $bmp.Size)
+        $bmp.Save((Join-Path $evidence $Name), [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $bmp.Dispose()
+    }
+}
+
+function Invoke-GuardControl($Window, [string]$Name) {
+    $nodes = $Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($node in $nodes) {
+        if ($node.Current.Name -ne $Name) { continue }
+        $pattern = $null
+        if ($node.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Invoke()
+            return $true
+        }
+        if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+            $pattern.Select()
+            return $true
+        }
+    }
+    return $false
+}
+
+function Save-GuardLogEvidence {
+    $report.stages.guardLog = @{ status = 'unavailable' }
+    $logCenter = $guardRoots | ForEach-Object {
+        Get-ChildItem -LiteralPath $_ -Filter '360LogCenter.exe' -File -Recurse -ErrorAction SilentlyContinue
+    } | Select-Object -First 1
+    if (!$logCenter) { return }
+    if ((Get-AuthenticodeSignature -LiteralPath $logCenter.FullName).Status -ne 'Valid') { return }
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Start-Process -FilePath $logCenter.FullName
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        $proc = Get-Process -Name '360LogCenter' -ErrorAction SilentlyContinue |
+            Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
+        if ($proc) { break }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    if (!$proc) { return }
+    $null = $shell.AppActivate($proc.Id)
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+    $didSelect = Invoke-GuardControl $window '拦截记录'
+    Start-Sleep -Seconds 1
+    $report.stages.guardLog = @{ status = 'window-opened'; interceptTabSelected = $didSelect }
+    try { Save-WindowImage $window '360-log-center.png' } catch { $report.stages.guardLog.imageError = $_.Exception.Message }
+    if (!$didSelect) { return }
+    Set-Clipboard -Value 'GEA_360_PROBE_EMPTY'
+    if (!(Invoke-GuardControl $window '复制全部日志')) { return }
+    Start-Sleep -Seconds 1
+    $clip = Get-Clipboard -Raw
+    if (!$clip -or $clip -eq 'GEA_360_PROBE_EMPTY') { return }
+    $matching = @([regex]::Split($clip, '(?m)(?=^\s*\d{4}-\d{2}-\d{2}\s+\d\d:\d\d:\d\d)') |
+        Where-Object { $_ -match 'GEA Desktop\.exe|Synear GEA' } |
+        ForEach-Object {
+            [regex]::Matches($_, '(?im)^\s*(?:\d{4}-\d{2}-\d{2}\s+\d\d:\d\d:\d\d[^\r\n]*|(?:进程|动作|路径|防护信息)[：:][^\r\n]*)') |
+                ForEach-Object { $_.Value -replace '(?i)(token|password|secret|cookie)=\S+', '$1=<redacted>' }
+        })
+    $report.stages.guardLog = @{ status = 'exported'; matchingLines = $matching.Count }
+    if ($matching.Count) { Set-Content -LiteralPath (Join-Path $evidence '360-gea-intercepts.txt') -Value $matching -Encoding utf8 }
+}
+
+try {
+    if (Test-Path -LiteralPath $install) { throw 'The test installation directory already exists' }
+    $stage = 'download-360'
+    Write-Host 'Downloading official 360 Security Guard'
+    try {
+        $guard = Download-Installer 'https://dl.360scdn.com/pclianmeng/s/1__3113081__3f7372633d6c6d266c733d6e31623639323931656136__68616f2e3336302e636f6d__0cda.exe' '360-security-guard.exe' ''
+    } catch {
+        $report.stages.primaryGuardDownload = @{ error = $_.Exception.Message }
+        Write-Host 'Trying the alternate official 360 distribution URL'
+        $guard = Download-Installer 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' '360-security-guard.exe' ''
+    }
+    if ($report.stages['360-security-guard.exe'].signer -notmatch '360|Qihoo|奇虎|三六零') { throw 'Unexpected 360 installer publisher' }
+    $stage = 'install-360'
+    Write-Host 'Installing 360 with its default protection'
+    Start-Installer $guard '/S' 300000
+    $deadline = (Get-Date).AddSeconds(75)
+    do {
+        $guardRoots = @(@($env:ProgramFiles, [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) |
+            Where-Object { $_ } | ForEach-Object { Join-Path $_ '360\360safe' } |
+            Where-Object { Test-Path -LiteralPath $_ })
+        $state = Get-GuardState
+        if ($state.activeDefenseRunning) { break }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    Assert-GuardRunning 'after-360-install'
+    Write-Host '360 active defense process or service is running'
+    $stage = 'download-gea'
+    $cert = Join-Path $PSScriptRoot '../../desktop/build/codesign.cer'
+    Import-Certificate -FilePath $cert -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+    $old = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/0e4bfc88eb68570c6f463b14d5c66bc380e98132/desktop/Synear-GEA-0.2.0-rc.2.20261112.3-win-x64-signed.exe' 'gea-old.exe' 'e5a28827c40c8cb5da3c2d4a3581cafa40b978510dd006253b4ea6e3be7223d8'
+    $new = Download-Installer 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-current.exe' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b'
+    $stage = 'install-old'
+    Write-Host 'Installing the signed 20261112.3 baseline'
+    Start-Installer $old ("/S /D=$install") 240000
+    if ((Get-InstalledVersion) -ne '0.2.0-rc.2.20261112.3') { throw 'Unexpected baseline version' }
+    $shortcut = Get-OriginalShortcut
+    $oldLink = $shell.CreateShortcut($shortcut)
+    $report.originalShortcut = @{ name = Split-Path -Leaf $shortcut; target = $oldLink.TargetPath; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
+    $stage = 'launch-old'
+    $oldWindow = Start-GeaShortcut 'launch-old' $shortcut
+    Close-Gea 'close-old' $oldWindow
+    $stage = 'overwrite'
+    Assert-GuardRunning 'before-overwrite'
+    Write-Host 'Applying the signed 20261207.3 installer over the baseline'
+    Start-Installer $new ("/S /D=$install") 240000
+    if ((Get-InstalledVersion) -ne '0.2.0-rc.2.20261207.3') { throw 'Unexpected client version after overwrite' }
+    $installed = Get-AuthenticodeSignature -LiteralPath $exe
+    $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    $report.stages.overwrite = @{ version = '0.2.0-rc.2.20261207.3'; signature = [string]$installed.Status; sha256 = $exeHash }
+    if ($installed.Status -ne 'Valid' -or $exeHash -ne '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540') { throw 'Installed EXE does not match the signed release' }
+    if (!(Test-Path -LiteralPath $shortcut) -or $shell.CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'The original shortcut path or target changed' }
+    $report.stages.shortcutAfterOverwrite = @{ target = $exe; sha256 = (Get-FileHash -LiteralPath $shortcut).Hash }
+    $stage = 'launch-new'
+    $firstWindow = Start-GeaShortcut 'launch-new' $shortcut
+    Close-Gea 'close-new' $firstWindow
+    $stage = 'reopen-original-shortcut'
+    Assert-GuardRunning 'before-reopen'
+    $reopened = Start-GeaShortcut 'reopen-original-shortcut' $shortcut
+    Assert-GuardRunning 'after-reopen'
+    if (!$oldWindow -or !$firstWindow -or !$reopened) { throw 'At least one launch did not reach its expected window' }
+    $report.status = 'window-reopened'
+} catch {
+    $report.failure = @{ stage = $stage; message = $_.Exception.Message }
+    throw
+} finally {
+    try { $report.stages.finalGuard = Get-GuardState } catch { $report.stages.finalGuard = @{ error = $_.Exception.Message } }
+    try { Save-GuardLogEvidence } catch { $report.stages.guardLog.error = $_.Exception.Message }
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001; StartTime = $started } -ErrorAction SilentlyContinue |
+            Where-Object Message -match 'GEA Desktop\.exe' | Select-Object TimeCreated, Id, ProviderName)
+        Save-Json $events 'windows-gea-crashes.json'
+    } finally {
+        Save-Json $report 'result.json'
+        Write-Host "GEA 360 probe status: $($report.status)"
+        if ($report.failure) { Write-Host "Terminal stage: $($report.failure.stage)" }
+    }
+}
