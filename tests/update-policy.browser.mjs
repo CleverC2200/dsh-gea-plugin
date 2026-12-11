@@ -19,6 +19,7 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
       window.pluginVersion = '1.2.3';
       const context = { get: () => undefined, loader: { entries: () => [] } };
       const desktop = {
+        getSnapshot: () => ({ supported: window.nativeSupported !== false }),
         check: async () => { window.calls.push('check'); return { version: '1.2.4', phase: 'available' }; },
         restartUpdate: async (request) => window.calls.push(request),
       };
@@ -37,11 +38,13 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
     platform: "browser",
     format: "esm",
   });
+  let policyRequests = 0;
   let enabled = true;
   let plugin = false;
   const css = await readFile("src/plugin-detail-updates.css", "utf8");
   const server = createServer((req, res) => {
     if (req.url.startsWith("/api/gea/update-policy")) {
+      policyRequests++;
       res.setHeader("Content-Type", "application/json");
       res.end(
         JSON.stringify(
@@ -132,4 +135,15 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
     "plugin-check",
     "plugin-install",
   ]);
+  await page.close();
+  const unsupported = await browser.newPage();
+  await unsupported.addInitScript(() => {
+    window.nativeSupported = false;
+  });
+  const previousRequests = policyRequests;
+  await unsupported.goto(`http://127.0.0.1:${server.address().port}`);
+  await unsupported.waitForLoadState("networkidle");
+  assert.equal(policyRequests, previousRequests);
+  assert.equal(await unsupported.locator("dialog").count(), 0);
+  await unsupported.close();
 });

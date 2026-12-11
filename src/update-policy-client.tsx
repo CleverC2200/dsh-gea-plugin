@@ -36,7 +36,11 @@ const packageTitles = new Map([
   ["@cleverc2200/gea-dsh-prototype", "GEA 业务服务"],
 ]);
 
-export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
+export function UpdatePolicyNotice(props: Props) {
+  return props.desktop.getSnapshot().supported ? <DesktopUpdatePolicyNotice {...props} /> : null;
+}
+
+function DesktopUpdatePolicyNotice({ context, desktop, updates }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
