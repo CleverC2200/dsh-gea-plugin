@@ -603,7 +603,7 @@ async function runOnlineUpdate() {
   await loadProof();
   await dataProof();
   result.currentVersionAndLatest = JSON.parse(await powershell(`
-param([int]$ClientPid, [string]$ExpectedVersion)
+param([int]$ClientPid, [string]$ExpectedVersion, [string]$ObservationPath)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $desktop = [System.Windows.Automation.AutomationElement]::RootElement
@@ -615,9 +615,13 @@ function Invoke-Element($element) {
   $supported = @($element.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName})
   throw ('LATEST_UI_ACTION_UNAVAILABLE: ' + ($supported -join ', '))
 }
-function Named-Element($root, [string[]]$names) {
+function Named-Element($root, [string[]]$names, $controlType = $null) {
   foreach ($name in $names) {
     $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    if ($null -ne $controlType) {
+      $typeCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $controlType)
+      $condition = [System.Windows.Automation.AndCondition]::new($condition, $typeCondition)
+    }
     $found = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if ($null -ne $found) { return $found }
   }
@@ -643,7 +647,7 @@ if ($null -eq $account) {
 Invoke-Element $account
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
-  $check = Named-Element $desktop @('检查更新', 'Check for Updates', 'Check for updates')
+  $check = Named-Element $desktop @('检查更新', 'Check for Updates', 'Check for updates') ([System.Windows.Automation.ControlType]::MenuItem)
   if ($null -ne $check) { break }
   Start-Sleep -Milliseconds 200
 } while ([DateTime]::UtcNow -lt $deadline)
@@ -652,10 +656,13 @@ Invoke-Element $check
 $deadline = [DateTime]::UtcNow.AddSeconds(50)
 do {
   $texts = @()
-  foreach ($window in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCondition)) {
+  foreach ($window in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    $owner = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
+    if ($owner.ProcessName -ne 'GEA Desktop') { continue }
     $texts += $window.Current.Name
     foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $texts += $element.Current.Name }
   }
+  @{version=$ExpectedVersion;texts=$texts} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ObservationPath
   $text = $texts -join ' '
   if ($text.Contains($ExpectedVersion) -and $text -match 'up.to.date|latest version|最新版本') {
     @{version=$ExpectedVersion;latest=$true;observedThrough='native-accessibility'} | ConvertTo-Json -Compress
@@ -664,7 +671,7 @@ do {
   Start-Sleep -Milliseconds 500
 } while ([DateTime]::UtcNow -lt $deadline)
 throw 'LATEST_UI_VERSION_NOT_CONFIRMED'
-`, [String(successor.ProcessId), plan.version], 75000));
+`, [String(successor.ProcessId), plan.version, join(output, 'latest-ui-observation.json')], 150000));
   const testHome = join(process.env.APPDATA, "Synear GEA Test", "DSH");
   await openWorkspace({ updater: false, workspace: "test" });
   await until("test workspace verifies its loaded plugins", async () => {
