@@ -18,9 +18,7 @@ type StatusConfig = Partial<Record<System, StatusEndpoint>> & {
   products?: readonly Product[];
   operators?: readonly string[];
 };
-export type SapFreezeStatusEnvironments = Partial<
-  Record<Environment, StatusConfig>
->;
+export type SapFreezeStatusEnvironments = Partial<Record<Environment, StatusConfig>>;
 
 type Item = { base: string; sku: string };
 type PlantStatus =
@@ -44,15 +42,13 @@ const pendingChanges = new Set<string>();
 function plantsFor(base: string, category: string) {
   const plant = p01Plants.get(base);
   if (!plant) return [];
-  if (base === "郑州" && ["调理肉", "调理肉制品"].includes(category))
-    return [plant, "S101"];
+  if (base === "郑州" && ["调理肉", "调理肉制品"].includes(category)) return [plant, "S101"];
   return base === "遂平" ? [plant, "5001"] : [plant];
 }
 
 function queryEndpoint(config: StatusEndpoint, system: System) {
   const url = new URL(config.queryUrl);
-  const method =
-    system === "p99" ? "zmm_material_get_mmsta_p99" : "zmm_material_get_mmsta";
+  const method = system === "p99" ? "zmm_material_get_mmsta_p99" : "zmm_material_get_mmsta";
   if (
     !["http:", "https:"].includes(url.protocol) ||
     !url.pathname.endsWith("/" + method) ||
@@ -87,10 +83,7 @@ export async function querySapFreezeStatus(
       headers: {
         "Content-Type": "application/json",
         Authorization:
-          "Basic " +
-          Buffer.from(endpoint.username + ":" + endpoint.password).toString(
-            "base64",
-          ),
+          "Basic " + Buffer.from(endpoint.username + ":" + endpoint.password).toString("base64"),
       },
       body: JSON.stringify(sapPlantStatusQuery({ plant, sku })),
     });
@@ -108,11 +101,7 @@ export async function querySapFreezeStatus(
 }
 
 export function createFreezeStatusScope(
-  query: (
-    plant: string,
-    sku: string,
-    signal: AbortSignal,
-  ) => Promise<PlantStatus>,
+  query: (plant: string, sku: string, signal: AbortSignal) => Promise<PlantStatus>,
   config?: StatusConfig,
   operator?: string,
   request: typeof fetch = fetch,
@@ -132,11 +121,7 @@ export function createFreezeStatusScope(
       sku: entry.sku.trim(),
       name: entry.name.trim(),
     };
-    if (
-      p01Plants.has(product.base) &&
-      skuFormat.test(product.sku) &&
-      product.name
-    )
+    if (p01Plants.has(product.base) && skuFormat.test(product.sku) && product.name)
       products.set(keyOf(product), product);
   }
   function route(item: Item, requireCatalog = catalogMode) {
@@ -147,11 +132,7 @@ export function createFreezeStatusScope(
       : [];
   }
   function writeEndpoint(plant: string) {
-    if (
-      !operator ||
-      !Array.isArray(config?.operators) ||
-      !config.operators.includes(operator)
-    )
+    if (!operator || !Array.isArray(config?.operators) || !config.operators.includes(operator))
       return;
     const system = statusSystem(plant);
     const endpoint = config[system];
@@ -160,17 +141,14 @@ export function createFreezeStatusScope(
       const read = queryEndpoint(endpoint, system);
       const write = new URL(endpoint.updateUrl);
       const method =
-        system === "p99"
-          ? "zmm_material_change_mmsta_p99"
-          : "zmm_material_change_mmsta";
+        system === "p99" ? "zmm_material_change_mmsta_p99" : "zmm_material_change_mmsta";
       if (
         write.origin === read.origin &&
         !write.username &&
         !write.password &&
         !write.search &&
         !write.hash &&
-        write.pathname ===
-          read.pathname.replace(/zmm_material_get_mmsta(?:_p99)?$/u, method)
+        write.pathname === read.pathname.replace(/zmm_material_get_mmsta(?:_p99)?$/u, method)
       )
         return { write, endpoint };
     } catch {
@@ -191,12 +169,7 @@ export function createFreezeStatusScope(
       for (const row of result.rows ?? []) {
         if (!row || typeof row !== "object") continue;
         const { base, sku, category } = row as Record<string, unknown>;
-        if (
-          typeof base !== "string" ||
-          typeof sku !== "string" ||
-          !skuFormat.test(sku)
-        )
-          continue;
+        if (typeof base !== "string" || typeof sku !== "string" || !skuFormat.test(sku)) continue;
         const key = keyOf({ base: normalizedBase(base), sku });
         if (catalogMode && !products.has(key)) continue;
         if (admitted.size >= 50000 && !admitted.has(key))
@@ -220,11 +193,9 @@ export function createFreezeStatusScope(
             .map(([, product]) => product),
         };
       }
-      if (!Array.isArray(input) || input.length > 10)
-        throw Error("SAP 状态查询范围无效");
+      if (!Array.isArray(input) || input.length > 10) throw Error("SAP 状态查询范围无效");
       const rows = input.map((value: unknown) => {
-        if (!value || typeof value !== "object")
-          throw Error("SAP 状态查询参数无效");
+        if (!value || typeof value !== "object") throw Error("SAP 状态查询参数无效");
         const { base, sku } = value as Partial<Item>;
         if (
           typeof base !== "string" ||
@@ -271,19 +242,10 @@ export function createFreezeStatusScope(
     async change(input: unknown, signal: AbortSignal) {
       signal.throwIfAborted();
       if (!catalogMode) throw Error("当前未启用 SAP 指定产品清单");
-      if (
-        !input ||
-        typeof input !== "object" ||
-        !("action" in input) ||
-        !("item" in input)
-      )
+      if (!input || typeof input !== "object" || !("action" in input) || !("item" in input))
         throw Error("SAP 参数无效");
       const { action, item } = input;
-      if (
-        (action !== "freeze" && action !== "unfreeze") ||
-        !item ||
-        typeof item !== "object"
-      )
+      if ((action !== "freeze" && action !== "unfreeze") || !item || typeof item !== "object")
         throw Error("SAP 参数无效");
       const { base, sku, plant } = item as Partial<Item & { plant: string }>;
       if (
@@ -299,14 +261,12 @@ export function createFreezeStatusScope(
       const previous = action === "freeze" ? "" : "04";
       const material = { plant, sku };
       const key = `${destination.write.origin}/${plant}/${sku}`;
-      if (pendingChanges.has(key))
-        throw Error("这条 SAP 物料正在处理，请稍后查询");
+      if (pendingChanges.has(key)) throw Error("这条 SAP 物料正在处理，请稍后查询");
       pendingChanges.add(key);
       try {
         const current = await query(plant, sku, signal);
         if (current.kind !== "confirmed") throw Error("未能确认 SAP 当前状态");
-        if (current.code === next)
-          return { kind: "unchanged", ...material, code: next };
+        if (current.code === next) return { kind: "unchanged", ...material, code: next };
         if (current.code !== previous) throw Error("SAP 当前状态不允许此操作");
         signal.throwIfAborted();
         const { endpoint, write } = destination;
@@ -319,9 +279,7 @@ export function createFreezeStatusScope(
               "Content-Type": "application/json",
               Authorization:
                 "Basic " +
-                Buffer.from(
-                  endpoint.username + ":" + endpoint.password,
-                ).toString("base64"),
+                Buffer.from(endpoint.username + ":" + endpoint.password).toString("base64"),
             },
             body: JSON.stringify(sapPlantStatusUpdate(material, next)),
           });
