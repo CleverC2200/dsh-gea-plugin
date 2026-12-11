@@ -137,33 +137,3 @@ button {
 .gea-acceptance-result.blocked {
   color: #99500d;
 }
-.gea-acceptance-panel footer {
-  padding: 16px 28px;
-  border-top: 1px solid #e3e6ea;
-  color: #626b78;
-  font-size: 12px;
-}
-.gea-acceptance-note {
-  margin: 18px 0 0;
-  color: #626b78;
-  font-size: 12px;
-  text-align: center;
-}
-@media (max-width: 480px) {
-  .gea-acceptance {
-    padding: 24px 20px;
-  }
-  .gea-acceptance-heading {
-    margin-top: 28px;
-  }
-  .gea-acceptance-runtime {
-    padding: 20px;
-    gap: 40px;
-  }
-  .gea-acceptance-operation {
-    padding: 20px;
-  }
-  .gea-acceptance-panel footer {
-    padding: 16px 20px;
-  }
-}

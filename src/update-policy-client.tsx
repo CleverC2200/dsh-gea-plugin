@@ -42,7 +42,6 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const titleId = useId();
-  const descriptionId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const refresh = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
@@ -160,7 +159,7 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
             throw Error("插件更新失败，请重试。");
         }
       }
-      setMessage("更新处理中。重启后将重新验证实际运行版本。");
+      setMessage("正在更新，请稍候…");
     } catch (error) {
       setFailed(true);
       setMessage(error instanceof Error ? error.message : "更新失败，请重试。");
@@ -179,12 +178,7 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
           立即更新
         </button>
       ) : null}
-      <dialog
-        ref={dialog}
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        className="gea-update-required"
-      >
+      <dialog ref={dialog} aria-labelledby={titleId} className="gea-update-required">
         <div className="gea-update-required-heading">
           <span className="gea-update-required-icon" aria-hidden="true">
             <svg
@@ -200,7 +194,6 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
           </span>
           <div>
             <h1 id={titleId}>需要更新才能继续</h1>
-            <p id={descriptionId}>完成更新并重启后，即可继续当前操作。</p>
           </div>
         </div>
         <ul className="gea-update-required-items">
@@ -246,9 +239,6 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
             );
           })}
         </ul>
-        {snapshot?.cached ? (
-          <p className="gea-update-required-hint">当前使用上次收到的规则，联网后将重新检查。</p>
-        ) : null}
         {message ? (
           <p
             className={`gea-update-required-message${failed ? " is-error" : ""}`}
@@ -257,7 +247,6 @@ export function UpdatePolicyNotice({ context, desktop, updates }: Props) {
             {message}
           </p>
         ) : null}
-        <p className="gea-update-required-hint">更新完成后，请重新执行刚才的操作。</p>
         <div className="gea-update-required-actions">
           <form method="dialog">
             <button className="gea-update-required-back" type="submit">

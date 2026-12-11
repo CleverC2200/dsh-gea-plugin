@@ -101,9 +101,7 @@ function Page() {
             {result}
           </p>
         </div>
-        <footer>如需更新，请安装并重启，然后再次执行操作确认结果。</footer>
       </section>
-      <p className="gea-acceptance-note">独立验收环境 · 不修改正式业务数据</p>
     </main>
   );
 }

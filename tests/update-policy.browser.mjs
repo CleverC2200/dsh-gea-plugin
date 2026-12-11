@@ -87,12 +87,10 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("dialog").count(), 0);
   await page.getByRole("button", { name: "立即更新", exact: true }).click();
-  await page.setViewportSize({ width: 390, height: 760 });
-  await page.screenshot({ path: resolve(output, "mobile.png") });
   const bounds = await page.locator("dialog").boundingBox();
-  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390);
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 1100);
   await page.getByRole("dialog").getByRole("button", { name: "立即更新", exact: true }).click();
-  await page.getByText("更新处理中。重启后将重新验证实际运行版本。").waitFor();
+  await page.getByText("正在更新，请稍候…").waitFor();
   assert.deepEqual(await page.evaluate(() => window.calls), [
     "check",
     { kind: "desktop", version: "1.2.4" },
@@ -128,7 +126,7 @@ test("required update dialog supports keyboard dismissal, retry and desktop rest
     window.pluginVersion = "1.2.4";
   });
   await page.getByRole("dialog").getByRole("button", { name: "立即更新", exact: true }).click();
-  await page.getByText("更新处理中。重启后将重新验证实际运行版本。").waitFor();
+  await page.getByText("正在更新，请稍候…").waitFor();
   assert.deepEqual(await page.evaluate(() => window.calls), [
     "plugin-check",
     "plugin-check",

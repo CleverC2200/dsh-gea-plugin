@@ -140,7 +140,7 @@
 }
 .gea-update-required-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 14px;
   margin-bottom: 24px;
 }
@@ -161,15 +161,10 @@
   height: 24px;
 }
 .gea-update-required h1 {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 20px;
   font-weight: 650;
   line-height: 1.4;
-}
-.gea-update-required-heading p {
-  margin: 0;
-  color: var(--gea-update-muted);
-  font-size: 13px;
 }
 .gea-update-required p,
 .gea-update-required dd {
@@ -238,11 +233,6 @@
   width: 20px;
   height: 20px;
   color: var(--gea-update-muted);
-}
-.gea-update-required-hint {
-  margin: 16px 0 0;
-  color: var(--gea-update-muted);
-  font-size: 12px;
 }
 .gea-update-required-message {
   margin: 16px 0 0;
@@ -315,19 +305,4 @@
   background: rgb(19 24 33 / 38%);
   overflow: hidden;
   overscroll-behavior: contain;
-}
-@media (max-width: 480px) {
-  .gea-update-required {
-    padding: 22px 20px;
-  }
-  .gea-update-required-heading {
-    gap: 12px;
-  }
-  .gea-update-required h1 {
-    font-size: 18px;
-  }
-  .gea-update-required-versions {
-    gap: 12px;
-    padding: 14px;
-  }
 }
