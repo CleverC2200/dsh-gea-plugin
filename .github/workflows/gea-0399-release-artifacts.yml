@@ -1,127 +1,91 @@
-name: Forced update release plugin suite
+name: Transfer verified desktop files to the draft release
 on:
   workflow_dispatch:
     inputs:
-      gea_sha:
+      platform:
+        type: choice
+        options: [windows, mac]
+        required: true
+      build_run:
+        type: string
+        required: true
+      source_sha:
+        type: string
+        required: true
+      desktop_version:
         type: string
         required: true
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
-  packages:
+  transfer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      DESKTOP_VERSION: ${{ inputs.desktop_version }}
+      PLATFORM: ${{ inputs.platform }}
     steps:
       - uses: actions/checkout@v7
         with:
-          path: build-task
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: CleverC2200/dsh-gea-plugin
-          ref: ${{ inputs.gea_sha }}
-          path: candidate/dsh-gea-plugin
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: CleverC2200/dsh-agent-workbench
-          ref: '166a73c73a10e524c102830fd540f6e435f7e79f'
-          path: candidate/dsh-agent-workbench
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: CleverC2200/dsh-agent-manage
-          ref: 'f10fb15cb9de8f7cd1d73c6f631594c9e7c85573'
-          path: candidate/dsh-agent-manage
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: CleverC2200/deepseek-harness
-          ref: '17746ac35c8fa08e2da98f2127b05f421132cb16'
-          path: source/official-core
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24.22.0
-      - name: Require merged and reserved GEA source
-        env:
-          RELEASE_SOURCE_SHA: ${{ inputs.gea_sha }}
+      - name: Verify the signed build and reserved release
         run: |
-          git -C candidate/dsh-gea-plugin merge-base --is-ancestor "$RELEASE_SOURCE_SHA" origin/main
-          test "$(git -C candidate/dsh-gea-plugin rev-parse 'v0.0.455^{commit}')" = "$RELEASE_SOURCE_SHA"
-          test "$(git -C candidate/dsh-gea-plugin cat-file -t v0.0.455)" = tag
-      - name: Prepare the fixed Core source for SDK cache restoration
-        working-directory: candidate/dsh-gea-plugin
-        run: |
-          corepack enable
-          node scripts/hosted-sdk-capacity.mjs --output "$GITHUB_WORKSPACE/official-latest-standard" --report "$RUNNER_TEMP/hosted-sdk-capacity.json"
-          node ../dsh-agent-manage/scripts/prepare-official-sdk.mjs --prepare-source --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head 17746ac35c8fa08e2da98f2127b05f421132cb16 --source "$GITHUB_WORKSPACE/source/official-core"
-      - name: Locate exact SDK cache paths
-        id: sdk-paths
-        run: node candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs --github-paths "$GITHUB_WORKSPACE/official-latest-standard"
-      - uses: actions/cache/restore@v4
-        id: core-cache
+          gh run view "$BUILD_RUN" --json headSha,status,conclusion > build.json
+          jq -e --arg sha "$SOURCE_SHA" '.headSha==$sha and .status=="completed" and .conclusion=="success"' build.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/desktop-v$DESKTOP_VERSION" > tag.json
+          test "$(jq -r '.object.type' tag.json)" = tag
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r '.object.sha' tag.json)" > reservation.json
+          jq -e --arg sha "$SOURCE_SHA" '.object.sha==$sha' reservation.json
+          gh release view "desktop-v$DESKTOP_VERSION" --json isDraft > release.json
+          jq -e '.isDraft==true' release.json
+      - uses: actions/download-artifact@v8
         with:
-          path: ${{ steps.sdk-paths.outputs.paths }}
-          key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-v24.22.0-17746ac35c8fa08e2da98f2127b05f421132cb16-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
-      - name: Prepare and verify the registered SDK
-        working-directory: candidate/dsh-gea-plugin
+          name: ${{ inputs.platform == 'windows' && format('Synear-GEA-{0}-win-x64-complete', inputs.desktop_version) || format('Synear-GEA-mac-arm64-signed-{0}', inputs.build_run) }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+          path: candidate
+      - name: Prepare release verification dependencies
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/outputs"
-          cp "$RUNNER_TEMP/hosted-sdk-capacity.json" "$GITHUB_WORKSPACE/outputs/"
-          if ! node ../dsh-agent-manage/scripts/prepare-official-sdk.mjs --prepare --reuse-prepared --with-flock --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head 17746ac35c8fa08e2da98f2127b05f421132cb16 --source "$GITHUB_WORKSPACE/source/official-core" > "$GITHUB_WORKSPACE/outputs/sdk-prepare.log" 2>&1; then
-            tail -60 "$GITHUB_WORKSPACE/outputs/sdk-prepare.log"
-            exit 1
-          fi
-      - uses: actions/cache/save@v4
-        if: steps.core-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        with:
-          path: ${{ steps.sdk-paths.outputs.paths }}
-          key: ${{ steps.core-cache.outputs.cache-primary-key }}
-      - name: Select the repository npm version
-        run: npm install --global npm@11.11.0
-      - name: Build and verify the merged plugin suite
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash build-task/release-support/hosted-build.sh
+          npm install --prefix .runtime/export-tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          ln -s .runtime/export-tools/node_modules node_modules
+      - name: Verify exact files and transfer to the existing draft
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFile, readdir, mkdir, copyFile, writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          import { execFileSync } from 'node:child_process';
+          import { prepareDesktopRelease } from './scripts/desktop-release.mjs';
+          const plan=await prepareDesktopRelease('candidate',process.env.SOURCE_SHA);
+          if(plan.version!==process.env.DESKTOP_VERSION)throw Error('TRANSFER_VERSION_MISMATCH');
+          const platform=process.env.PLATFORM==='mac'?'mac-arm64':'win-x64';
+          if(plan.platform!==platform)throw Error('TRANSFER_PLATFORM_MISMATCH');
+          const tag='desktop-v'+plan.version;
+          const args=['-R',process.env.GITHUB_REPOSITORY];
+          const release=JSON.parse(execFileSync('gh',['api','repos/'+process.env.GITHUB_REPOSITORY+'/releases/tags/'+tag],{encoding:'utf8'}));
+          if(!release.draft)throw Error('TRANSFER_DRAFT_REQUIRED');
+          for(const file of plan.files){
+            const old=release.assets.find(asset=>asset.name===file.name);
+            if(old){if(old.digest!=='sha256:'+file.sha256)throw Error('TRANSFER_EXISTING_ASSET_CONFLICT');}
+            else execFileSync('gh',['release','upload',tag,file.path,...args],{stdio:'inherit'});
+          }
+          const list=async(root)=>{const all=[];for(const entry of await readdir(root,{withFileTypes:true})){const path=join(root,entry.name);if(entry.isDirectory())all.push(...await list(path));else if(entry.isFile())all.push(path);}return all;};
+          const resultFiles=(await list('candidate')).filter(path=>path.endsWith('/result.json'));
+          const selected=[];
+          for(const path of resultFiles){const result=JSON.parse(await readFile(path,'utf8'));if(result.status==='packaged-and-runtime-smoke-passed')selected.push(path);}
+          if(selected.length!==1)throw Error('TRANSFER_BUILD_RECEIPT_REQUIRED');
+          await mkdir('transfer-proof');
+          await copyFile(selected[0],'transfer-proof/result.json');
+          await writeFile('transfer-proof/plan.json',JSON.stringify(plan,null,2)+'\n');
+          NODE
       - uses: actions/upload-artifact@v7
         with:
-          name: gea-forced-update-verified-suite
-          retention-days: 7
+          name: desktop-transfer-${{ inputs.platform }}-${{ inputs.build_run }}
+          path: transfer-proof
           if-no-files-found: error
-          path: |
-            outputs/source.json
-            outputs/release-main-heads.json
-            outputs/observed-main-heads.json
-            outputs/release-suite
-            outputs/official-release
-            outputs/channels-ready
-            outputs/deployed-baseline
-            outputs/release-proof
-            outputs/reception/result.json
-            outputs/reception/ACCEPTANCE.json
-            outputs/reception.log
-            outputs/*-dsh-*.log
-            outputs/hosted-sdk-capacity.json
-            outputs/sdk-prepare.log
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: gea-forced-update-build-diagnostics
-          retention-days: 7
-          if-no-files-found: ignore
-          path: |
-            outputs/source.json
-            outputs/hosted-sdk-capacity.json
-            outputs/sdk-prepare.log
-            outputs/official-delivery
-            outputs/reception/result.json
-            outputs/reception.log
-            outputs/official-release
-            outputs/deployed-baseline
-            outputs/*-dsh-*.log
