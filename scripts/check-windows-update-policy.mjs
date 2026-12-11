@@ -167,6 +167,8 @@ export async function runWindowsUpdatePolicy({
   };
   const screenshot = (name) => page.screenshot({ path: join(evidence, name + ".png") });
   const blocked = async (name) => {
+    if (await page.getByRole("dialog").isVisible())
+      await page.getByRole("dialog").getByRole("button", { name: "返回", exact: true }).click();
     await page.getByRole("button", { name: "执行受限业务", exact: true }).click();
     await page.getByRole("dialog").waitFor();
     assert.equal(await page.locator("[data-business-result]").innerText(), "业务操作已拦截");
@@ -191,6 +193,21 @@ export async function runWindowsUpdatePolicy({
     await browser.close().catch(() => {});
     return receipt;
   };
+  const observeVersion = async (version) =>
+    waitFor(async () => {
+      const status = await page.evaluate(() =>
+        fetch("/api/gea/plugin-updates/status", {
+          method: "POST",
+          body: JSON.stringify({ pageIdentity: "native-acceptance-receipt" }),
+        }).then((response) => response.json()),
+      );
+      const row = status.value?.items.find(
+        (item) => item.packageName === "@cleverc2200/gea-dsh-prototype",
+      );
+      return row?.runningHostVersion === version && row.runningClientVersion === version
+        ? row
+        : null;
+    }, "actual Host and client versions");
   const report = {
     sourceHead,
     baseline,
@@ -201,7 +218,7 @@ export async function runWindowsUpdatePolicy({
   try {
     const first = await start();
     await blocked("01-plugin-blocked");
-    stages.push({ stage: "plugin-restricted", ...first });
+    stages.push({ stage: "plugin-restricted", ...first, runtime: await observeVersion("3.0.0") });
     await policy([{ ...pluginRule, enabled: false }]);
     await page.getByRole("button", { name: "重新检查", exact: true }).click();
     await allowed("02-disabled-allowed");
@@ -232,6 +249,7 @@ export async function runWindowsUpdatePolicy({
       stage: "plugin-updated-after-restart",
       ...second,
       actualPluginVersion: pluginManifest.version,
+      runtime: await observeVersion("3.1.0"),
       restart: pluginRestart,
     });
     await policy([pluginRule], [desktopRule]);
@@ -282,6 +300,10 @@ export async function runWindowsUpdatePolicy({
     report.historyPreserved = true;
     report.productionDataTouched = false;
     report.success = true;
+  } catch (error) {
+    report.error = String(error.stack);
+    await page?.screenshot({ path: join(evidence, "failure.png") }).catch(() => {});
+    throw error;
   } finally {
     await writeFile(join(root, "update-policy-result.json"), JSON.stringify(report, null, 2));
     await browser?.close().catch(() => {});
