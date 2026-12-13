@@ -645,7 +645,9 @@ if ($null -eq $account) {
   $names = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name})
   throw ('LATEST_UI_ACCOUNT_MENU_UNAVAILABLE: ' + ($names -join ' | '))
 }
-Invoke-Element $account
+Start-Sleep -Seconds 5
+$window = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $ClientPid).MainWindowHandle)
+Invoke-Element (Named-Element $window @('账户菜单', 'Account menu'))
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
   $check = Named-Element $window @('检查更新', 'Check for Updates', 'Check for updates') ([System.Windows.Automation.ControlType]::MenuItem)
@@ -669,9 +671,9 @@ do {
     $texts += $window.Current.Name
     foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $texts += $element.Current.Name }
   }
-  @{version=$ExpectedVersion;confirmed=$confirmed;texts=$texts} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ObservationPath
-  $text = $texts -join ' '
-  if ($confirmed -and ($texts | Where-Object { $_.Contains($ExpectedVersion) -and $_ -match 'up.to.date|latest version|已是最新版' })) {
+  @{version=$ExpectedVersion;confirmed=$confirmed;texts=$texts} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath $ObservationPath
+  $text = ($texts | Where-Object { $_ }) -join ' '
+  if ($confirmed -and $text.Contains($ExpectedVersion) -and $text -match 'Client is up to date|已是最新版') {
     @{version=$ExpectedVersion;latest=$true;observedThrough='native-accessibility'} | ConvertTo-Json -Compress
     return
   }
