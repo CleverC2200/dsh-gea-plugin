@@ -496,6 +496,7 @@ async function runOnlineUpdate() {
   const originalConfig = await initParser();
   await new Promise((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready));
   const url = "http://127.0.0.1:" + server.address().port + "/";
+  result.candidateFeedUrl = url + "nightly.yml";
   serve.set("/nightly.yml", join(targetDirectory, "nightly.yml"));
   serve.set("/" + plan.installer.name, installer);
   serve.set(
@@ -647,14 +648,20 @@ if ($null -eq $account) {
 Invoke-Element $account
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
-  $check = Named-Element $desktop @('检查更新', 'Check for Updates', 'Check for updates') ([System.Windows.Automation.ControlType]::MenuItem)
+  $check = Named-Element $window @('检查更新', 'Check for Updates', 'Check for updates') ([System.Windows.Automation.ControlType]::MenuItem)
   if ($null -ne $check) { break }
   Start-Sleep -Milliseconds 200
 } while ([DateTime]::UtcNow -lt $deadline)
 if ($null -eq $check) { throw 'LATEST_UI_UPDATE_MENU_UNAVAILABLE' }
 Invoke-Element $check
+$confirmed = $false
 $deadline = [DateTime]::UtcNow.AddSeconds(50)
 do {
+  $mainWindow = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $ClientPid).MainWindowHandle)
+  if (!$confirmed -and (Named-Element $mainWindow @('是否检查更新？', 'Check for updates now?'))) {
+    $yes = Named-Element $mainWindow @('是', 'Yes') ([System.Windows.Automation.ControlType]::Button)
+    if ($null -ne $yes) { Invoke-Element $yes; $confirmed = $true }
+  }
   $texts = @()
   foreach ($window in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
     $owner = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
@@ -662,9 +669,9 @@ do {
     $texts += $window.Current.Name
     foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $texts += $element.Current.Name }
   }
-  @{version=$ExpectedVersion;texts=$texts} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ObservationPath
+  @{version=$ExpectedVersion;confirmed=$confirmed;texts=$texts} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ObservationPath
   $text = $texts -join ' '
-  if ($text.Contains($ExpectedVersion) -and $text -match 'up.to.date|latest version|最新版本') {
+  if ($confirmed -and ($texts | Where-Object { $_.Contains($ExpectedVersion) -and $_ -match 'up.to.date|latest version|已是最新版' })) {
     @{version=$ExpectedVersion;latest=$true;observedThrough='native-accessibility'} | ConvertTo-Json -Compress
     return
   }
