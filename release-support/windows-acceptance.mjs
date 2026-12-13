@@ -645,39 +645,42 @@ if ($null -eq $account) {
   $names = @($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name})
   throw ('LATEST_UI_ACCOUNT_MENU_UNAVAILABLE: ' + ($names -join ' | '))
 }
-Start-Sleep -Seconds 5
-$window = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $ClientPid).MainWindowHandle)
-Invoke-Element (Named-Element $window @('账户菜单', 'Account menu'))
-$deadline = [DateTime]::UtcNow.AddSeconds(15)
-do {
-  $check = Named-Element $window @('检查更新', 'Check for Updates', 'Check for updates') ([System.Windows.Automation.ControlType]::MenuItem)
-  if ($null -ne $check) { break }
-  Start-Sleep -Milliseconds 200
-} while ([DateTime]::UtcNow -lt $deadline)
-if ($null -eq $check) { throw 'LATEST_UI_UPDATE_MENU_UNAVAILABLE' }
-Invoke-Element $check
+$trace = @()
+$deadline = [DateTime]::UtcNow.AddSeconds(70)
 $confirmed = $false
-$deadline = [DateTime]::UtcNow.AddSeconds(50)
+$retryAt = [DateTime]::MinValue
+$last = ''
 do {
-  $mainWindow = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $ClientPid).MainWindowHandle)
-  if (!$confirmed -and (Named-Element $mainWindow @('是否检查更新？', 'Check for updates now?'))) {
-    $yes = Named-Element $mainWindow @('是', 'Yes') ([System.Windows.Automation.ControlType]::Button)
-    if ($null -ne $yes) { Invoke-Element $yes; $confirmed = $true }
+  $window = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $ClientPid).MainWindowHandle)
+  $all = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $texts = @($all | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+  $text = $texts -join ' '
+  $updates = @($texts | Where-Object { $_ -match 'version|client|check|updat|latest|date|Yes|No$|202612|failed' })
+  if (($updates -join ' ') -ne $last) {
+    $last = $updates -join ' '
+    $trace += @{time=[DateTime]::UtcNow.ToString('o');elements=$updates}
   }
-  $texts = @()
-  foreach ($window in $desktop.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-    $owner = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
-    if ($owner.ProcessName -ne 'GEA Desktop') { continue }
-    $texts += $window.Current.Name
-    foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $texts += $element.Current.Name }
-  }
-  @{version=$ExpectedVersion;confirmed=$confirmed;texts=$texts} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath $ObservationPath
-  $text = ($texts | Where-Object { $_ }) -join ' '
+  @{version=$ExpectedVersion;confirmed=$confirmed;texts=$texts;trace=$trace} | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 -LiteralPath $ObservationPath
   if ($confirmed -and $text.Contains($ExpectedVersion) -and $text -match 'Client is up to date|已是最新版') {
     @{version=$ExpectedVersion;latest=$true;observedThrough='native-accessibility'} | ConvertTo-Json -Compress
     return
   }
-  Start-Sleep -Milliseconds 500
+  $yes = Named-Element $window @('Yes', '是') ([System.Windows.Automation.ControlType]::Button)
+  if ($null -ne $yes -and (Named-Element $window @('Check for updates now?', '是否检查更新？'))) {
+    Invoke-Element $yes
+    $confirmed = $true
+    $retryAt = [DateTime]::UtcNow.AddSeconds(12)
+  } elseif ([DateTime]::UtcNow -ge $retryAt) {
+    $check = Named-Element $window @('Check for updates', 'Check for Updates', '检查更新') ([System.Windows.Automation.ControlType]::MenuItem)
+    if ($null -ne $check) {
+      Invoke-Element $check
+      $retryAt = [DateTime]::UtcNow.AddSeconds(3)
+    } else {
+      $account = Named-Element $window @('Account menu', '账户菜单')
+      if ($null -ne $account) { Invoke-Element $account }
+    }
+  }
+  Start-Sleep -Milliseconds 350
 } while ([DateTime]::UtcNow -lt $deadline)
 throw 'LATEST_UI_VERSION_NOT_CONFIRMED'
 `, [String(successor.ProcessId), plan.version, join(output, 'latest-ui-observation.json')], 150000));
