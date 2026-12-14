@@ -3,6 +3,22 @@ $probe = Join-Path $PSScriptRoot '360-probe.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('gea-probe-test-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
+    . (Join-Path $PSScriptRoot '360-source.ps1')
+    . (Join-Path $PSScriptRoot '360-ui.ps1')
+    $logs = Join-Path $root 'profiles/desktop/.plugin-manager/logs'
+    $operation = New-Item -ItemType Directory -Path (Join-Path $logs 'operation-test') -Force
+    Set-Content -LiteralPath (Join-Path $operation.FullName 'pnpm.log') -Value 'EPERM: operation not permitted, symlink private-name to node_modules'
+    $details = Get-GeaPnpmObservation $root
+    if ($details.markers -notcontains 'symlink' -or ($details | ConvertTo-Json) -match 'private-name|operation-test') { throw 'Expected fixed pnpm error labels only' }
+    $other = Join-Path $root 'other'
+    Move-Item -LiteralPath $operation.FullName -Destination $other
+    New-Item -ItemType SymbolicLink -Path (Join-Path $logs 'operation-link') -Target $other | Out-Null
+    if ((Get-GeaPnpmObservation $root).status -eq 'observed') { throw 'Unexpected pnpm log' }
+    $boot = 'GEA_INSTALLATION_BOOT {"schema":1,"profile":"test","coreHead":"test","graphId":"test","trial":false}'
+    if (!(Test-GeaBootReceipt $boot)) { throw 'Valid desktop bootstrap receipt rejected' }
+    foreach ($invalid in 'GEA_INSTALLATION_BOOT {', 'GEA_INSTALLATION_BOOT {}', ($boot + "`nGEA_INSTALLATION_BOOT null")) {
+        if (Test-GeaBootReceipt $invalid) { throw 'Malformed desktop bootstrap receipt accepted' }
+    }
     $env:RUNNER_TEMP = $root
     $env:GITHUB_ACTIONS = 'false'
     foreach ($group in @('D', 'E')) {
