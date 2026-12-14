@@ -739,6 +739,10 @@ export class Business {
     createdAt: number;
     submitting: boolean;
   };
+  private warningAccess: {
+    state: "unknown" | "allowed" | "denied";
+    checking?: Promise<unknown>;
+  } = { state: "unknown" };
   private epoch = new AbortController();
   private pageIdentityGeneration = randomUUID();
   private salesPlanPeriodRead = 0;
@@ -1192,6 +1196,7 @@ export class Business {
     this.apiLog.invalidateReplays();
     this.epoch.abort();
     this.epoch = new AbortController();
+    this.warningAccess = { state: "unknown" };
     this.pageIdentityGeneration = randomUUID();
     this.auth = undefined;
     this.salesPlanPeriodIndex = undefined;
@@ -1871,25 +1876,81 @@ export class Business {
       )
     )
       throw Error("WARNING_SCHEDULER_OPERATION_INVALID");
-    const response = await this.apiLog.fetch(this.transport.warningUrl(), {
-      method: "POST",
-      redirect: "error",
-      signal,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Access-Token": auth.token,
-        "X-Tenant-Id": auth.tenantId ?? "",
-      },
-      body: JSON.stringify(request),
-    });
-    const body = object(await response.json());
     signal.throwIfAborted();
-    if (this.auth !== auth) throw Error("STALE_LOGIN");
-    if (!response.ok || body.ok !== true)
-      throw Object.assign(Error(text(body.error) || "预警调度服务不可用"), {
-        code: "WARNING_SCHEDULER_FAILED",
+    const { manual, recheck, receiptSession, ...input } = request;
+    const operation = text(input.operation);
+    if (
+      operation === "complete" &&
+      receiptSession !== undefined &&
+      receiptSession !== this.pageIdentityGeneration
+    )
+      throw Error("STALE_LOGIN");
+    const gate = this.warningAccess;
+    const probe = operation === "feishu-status" && recheck === true;
+    const background = operation === "poll" || (operation === "feishu-status" && manual !== true);
+    const paused = { paused: true, reason: "AGENT_ACCESS_DENIED" };
+    const send = async () => {
+      signal.throwIfAborted();
+      const response = await this.apiLog.fetch(this.transport.warningUrl(), {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Access-Token": auth.token,
+          "X-Tenant-Id": auth.tenantId ?? "",
+        },
+        body: JSON.stringify(input),
       });
-    return body.value;
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      if (response.status === 401) {
+        this.clearLogin(true);
+        throw Error("STALE_LOGIN");
+      }
+      const body = object(await response.json());
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      if (
+        background &&
+        response.status === 403 &&
+        body.ok === false &&
+        body.reason === "AGENT_ACCESS_DENIED"
+      ) {
+        if (gate.state !== "denied") console.info("APS_WARNING_POLLING_PAUSED");
+        gate.state = "denied";
+        return paused;
+      }
+      if (!response.ok || body.ok !== true)
+        throw Object.assign(Error(text(body.error) || "预警调度服务不可用"), {
+          code: "WARNING_SCHEDULER_FAILED",
+        });
+      if (background && (gate.state === "unknown" || probe)) {
+        if (gate.state === "denied") console.info("APS_WARNING_POLLING_RESUMED");
+        gate.state = "allowed";
+      }
+      if (operation === "poll" && object(body.value).job)
+        return { ...object(body.value), receiptSession: this.pageIdentityGeneration };
+      return body.value;
+    };
+    if (!background) return send();
+    if (probe && gate.state === "unknown" && !gate.checking) return { paused: false };
+    if (gate.checking) {
+      await gate.checking;
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      if (probe) return gate.state === "denied" ? paused : { paused: false };
+    }
+    if (gate.state === "denied" && !probe) return paused;
+    if (gate.state === "allowed") return probe ? { paused: false } : send();
+    const first = send();
+    gate.checking = first;
+    try {
+      const result = await first;
+      return probe && !object(result).paused ? { resumed: true } : result;
+    } finally {
+      gate.checking = undefined;
+    }
   }
 
   async authorizeSapOperator(caller: AbortSignal): Promise<boolean> {
@@ -4472,6 +4533,10 @@ export class Business {
       const shipQty = (orderType === "M" ? row.shipQty : null) ?? quantities.get(key) ?? null;
       const shipAmount = (orderType === "M" ? row.shipAmount : null) ?? amounts.get(key) ?? null;
       const progress = decimalSources([shipAmount, row.targetAmount]);
+      const missing = [
+        shipQty == null && "发货数量未取得",
+        shipAmount == null && "发货金额未取得",
+      ].filter(Boolean);
       return {
         ...row,
         shipQty,
@@ -4482,11 +4547,10 @@ export class Business {
             : "values" in progress && progress.values[1].gt(0)
               ? progress.values[0].div(progress.values[1]).times(100).toFixed()
               : null,
+        shipmentQueryFailed: failures.has(key),
         shipmentError:
           failures.get(key) ??
-          (shipQty == null || shipAmount == null
-            ? `未取得该客户 ${month ?? "当前期间"} 的发货数据`
-            : null),
+          (missing.length ? `${month ?? "当前期间"} ${missing.join("、")}` : null),
       };
     });
   }

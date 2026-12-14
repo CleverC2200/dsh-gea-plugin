@@ -1715,7 +1715,8 @@ test("Host list preserves plan totals and summary while unavailable shipment sou
       shipQty: null,
       shipAmount: null,
       amountProgress: null,
-      shipmentError: "未取得该客户 当前期间 的发货数据",
+      shipmentQueryFailed: false,
+      shipmentError: "当前期间 发货数量未取得、发货金额未取得",
     },
   ]);
   assert.deepEqual(result.summary, summary);
@@ -2006,7 +2007,8 @@ test("Business sends the five HTTP dimensions and preserves the internal sales m
     shipQty: null,
     shipAmount: null,
     amountProgress: null,
-    shipmentError: "未取得该客户 当前期间 的发货数据",
+    shipmentQueryFailed: false,
+    shipmentError: "当前期间 发货数量未取得、发货金额未取得",
   });
 });
 
