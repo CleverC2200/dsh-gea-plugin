@@ -325,7 +325,19 @@ function Get-GeaSeedObservation {
             elseif ((Test-Path -LiteralPath $link -PathType Container) -and !((Get-Item -LiteralPath $link).Attributes -band [IO.FileAttributes]::ReparsePoint)) { 'directory' }
             else { 'other' }
         })
-        return @{ status = 'observed'; contentExists = (Test-Path -LiteralPath $content -PathType Container); storeLinks = $links }
+        $observation = @{ status = 'observed'; contentExists = (Test-Path -LiteralPath $content -PathType Container); storeLinks = $links }
+        if ($sourceCheck -and $stores.Count -eq 1) {
+            $projects = Join-Path $stores[0].FullName 'v11\projects'
+            $profile = Join-Path $env:APPDATA 'Synear GEA\DSH\profiles\desktop'
+            if (Test-Path -LiteralPath $projects -PathType Container) {
+                $observation.projectEntries = @(Get-ChildItem -LiteralPath $projects -Force | ForEach-Object {
+                    if ($_.LinkType -eq 'Junction' -and $_.LinkTarget -eq $profile) { 'desktop-junction' }
+                    elseif ($_.LinkType) { 'other-link' }
+                    else { 'not-link' }
+                })
+            }
+        }
+        return $observation
     } catch { return @{ status = 'unknown' } }
 }
 

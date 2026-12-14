@@ -10,6 +10,13 @@ try {
     Set-Content -LiteralPath (Join-Path $operation.FullName 'pnpm.log') -Value 'EPERM: operation not permitted, symlink private-name to node_modules'
     $details = Get-GeaPnpmObservation $root
     if ($details.markers -notcontains 'symlink' -or ($details | ConvertTo-Json) -match 'private-name|operation-test') { throw 'Expected fixed pnpm error labels only' }
+    $line = "EPERM: operation not permitted, symlink 'C:\private\profiles\desktop' -> 'C:\private\desktop-company-cache\seed-stores\$('a' * 64)\v11\projects\private-id'"
+    $log = Join-Path $operation.FullName 'pnpm.log'
+    Set-Content -LiteralPath $log -Value $line
+    $details = Get-GeaPnpmObservation $root
+    if ($details.markers -notcontains 'profile-to-projects' -or ($details | ConvertTo-Json) -match 'private') { throw 'Expected redacted project registration failure' }
+    Set-Content -LiteralPath $log -Value ($line -replace ' -> ', [Environment]::NewLine)
+    if ((Get-GeaPnpmObservation $root).markers -contains 'profile-to-projects') { throw 'Unrelated paths cannot establish a project registration failure' }
     $other = Join-Path $root 'other'
     Move-Item -LiteralPath $operation.FullName -Destination $other
     New-Item -ItemType SymbolicLink -Path (Join-Path $logs 'operation-link') -Target $other | Out-Null

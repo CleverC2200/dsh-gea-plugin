@@ -46,6 +46,11 @@ function Get-GeaPnpmObservation([string]$TargetHome) {
         }
         if ($lines -match 'pnpm printed nothing for') { $markers += 'idle-timeout' }
         if ($lines -match 'operation not permitted, symlink .*?node_modules.*? -> .*?node_modules') { $markers += 'dependency-link' }
+        $normalized = $lines -replace '\\', '/'
+        if ($normalized -match '\b(?:EPERM|EACCES)\b.*\bsymlink [^>]+/profiles/desktop/?''?\s+->\s+.+/desktop-company-cache/seed-stores/[a-f0-9]{64}/v11/projects/[^/]+$') { $markers += 'profile-to-projects' }
+        foreach ($frame in 'registerProject','getContext','symlinkDir') {
+            if ($lines -match "\bat (?:async )?$frame\b") { $markers += $frame }
+        }
         return @{ status = 'observed'; markers = $markers; modifiedUtc = $log.LastWriteTimeUtc.ToString('o'); bytes = $log.Length }
     } catch { return @{ status = 'unavailable' } }
 }
@@ -64,6 +69,13 @@ function Test-GeaSourceBootstrap {
     $result.commit = $env:GITHUB_SHA
     $source = (Resolve-Path (Join-Path $PSScriptRoot '../../desktop/company-bootstrap.mjs')).Path
     $result.sourceSha256 = (Get-FileHash -LiteralPath $source).Hash
+    $manifest = Join-Path $install 'resources\runtime\pnpm\package.json'
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        $version = (Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).version
+        if ($version -match '^\d+\.\d+\.\d+$') { $result.pnpmVersion = $version }
+    }
+    $cli = Join-Path $install 'resources\runtime\pnpm\dist\pnpm.mjs'
+    if (Test-Path -LiteralPath $cli -PathType Leaf) { $result.pnpmSha256 = (Get-FileHash -LiteralPath $cli).Hash }
     $targetHome = Join-Path $env:APPDATA 'Synear GEA\DSH'
     if ((Test-Path -LiteralPath $targetHome) -or (Get-Gea360UiProcesses)) { throw 'unexpected-existing-profile' }
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
