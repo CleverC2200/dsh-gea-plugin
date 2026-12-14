@@ -193,7 +193,7 @@
       "core615": "6156856b3a33ad2d408c2cf8162df1b32371c3d7 retains the explicit a0c0d2ff884b1808eccb9bb254a1659281364d7d native tool names; reviewed Core PR22 net Git range changes only PluginManagerPage group order, its component assertions and bilingual documentation, without native tool registration changes.",
       "core464": "已审查 Core PR25 从 863cda8787cd97dfef0f2b438a705b155299e74f 到 46484a2f10acd1732d6b2d99cda7bc2797d7dfbf 的完整差异：仅桌面原生认证、相关测试与既有文档；工具注册和模型目录保持原声明。"
     },
-    "catalogScope": "gea-readonly exposes its four selected forecast Skills and the private filesystem canary; installed resources outside that Agent remain source-verified but are excluded from its session catalog",
+    "catalogScope": "The default gea-readonly preset exposes four forecast Skills, bundled GenUI metadata and the private filesystem canary. The customized prompt QA preset exposes only its four selected Skills and the canary.",
     "customerGovernedRead": {
       "owner": "dsh-agent-manage",
       "commit": "69bb250210c854ddee91edd245e84127f2e50e81",
@@ -908,6 +908,10 @@
       {
         "name": "catalog-scene-canary",
         "description": "Catalog scene metadata fixture; load its body only by explicit skill invocation."
+      },
+      {
+        "name": "genui",
+        "description": "Render structured interactive UI inline through the dsh-ui fence. Use for key points, emphasis, comparisons, flows, steps, status, data, demos, and interactions whenever structured presentation would be clearer than prose. Preserve conversation language for all user-visible text."
       },
       {
         "name": "sinian-demand-baseline",
