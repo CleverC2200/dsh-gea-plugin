@@ -200,6 +200,7 @@ def recall_excluded(query, standalone=False):
         r'(?:' + action + r'|(?:我)?(?:关闭|忽略))' + boundary + r'{0,32}?' + target + r'(?:的(?:使用|调用|检索|读取|引用))?',
         r'(?:(?:即使' + boundary + r'{0,8}?)|以前的|之前的|过去的)?' + target + boundary + r'{0,8}?' + action,
         r'即使' + boundary + r'{0,16}?' + target + r'[，,]\s*(?:也)?' + action + r'(?:(?:或|和|、)' + verb + ')?',
+        r'即使(?:你)?(?:还)?(?:记得|知道|保存了?|记住了?)' + boundary + r'{0,8}?' + personal + boundary + r'{1,24}?[，,]?\s*(?:也)?' + action + r'(?:(?:或|和|、)' + verb + ')?',
         denial + r'\s*(?:(?:个人|长期|历史)记忆|个性化)',
         r'(?:仅|只)(?:根据|基于|参考|使用)(?:本次|这次|当前)(?:的)?(?:输入|消息|问题|内容)',
         r"\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b",

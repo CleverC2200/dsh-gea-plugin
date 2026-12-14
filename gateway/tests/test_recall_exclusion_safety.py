@@ -12,6 +12,7 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
             '只根据当前输入', '不希望本次查询关于我的任何资料', '关闭对记忆的使用',
             '请勿翻找存过的偏好', '不引用以前所有关于我的信息',
             '别翻过去的信息', '即使你记得我的信息，也不查或引用',
+            '即使你记得我的岗位，也别查或引用', '即使记得我的部门也不查询',
         ]
         for exclusion in exclusions:
             with self.subTest(exclusion=exclusion):
