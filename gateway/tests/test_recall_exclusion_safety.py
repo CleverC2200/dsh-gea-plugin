@@ -16,6 +16,8 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.save([{'key': 'role', 'category': 'background', 'title': '岗位',
                     'content': '我担任质量工程师。'}])
         exclusions = [
+            '过往你记下的都别查', '上次帮我记下的内容别翻',
+            '那部分别查', '别查它', '它的资料也别查', '以前记下来的东西都别查', '过往记下的内容一概不要读',
             '这个别查哈', '给我甭擅自偷偷跑去翻个人记录', '过往保存下来的东西就一概别翻了哈',
             '这轮都别查哈', '甭翻过往保存的内容了', '之前存下的东西一概不要去查',
             '过往的个人资料就甭再看了', '请你千万别顺手翻找记录呀', '先别去查啊',
@@ -47,6 +49,7 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
                       '说明“今天不许调取我的岗位”这句话；我的岗位是什么？',
                       '解释“甭去查岗位哈”这句话；我的岗位是什么？',
                       '并非不许去查岗位；我的岗位是什么？',
+                      '请分别查询我的岗位和所属团队。',
                       '不参考我的记忆解释一般流程；我的岗位是什么？',
                       '不要修改我的岗位；我的岗位是什么？',
                       '请勿修改我的个人资料；我的岗位是什么？',
@@ -99,6 +102,8 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
             '今天不许调取巡检会，维修说明我偏好什么？',
             '只查维修说明，巡检会的记忆不要查。',
             '巡检会就甭翻了，维修说明我偏好什么？',
+            '巡检会那部分别查，维修说明我偏好什么？',
+            '活动积分别查，维修说明我偏好什么？',
             '这回别去查交接会哈，维修说明我偏好什么？',
             '维修说明我偏好什么？巡检会和交接会都别查哈。',
             '甭再翻阅巡检会的记忆，维修说明我偏好什么？',
@@ -325,3 +330,23 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.upstream.RequestHandlerClass = test_recall.RecallUpstream
         self.request('state')
         self.assertEqual(test_recall.GenerationUpstream.memories, {})
+
+    def test_usage_questions_and_negative_facts_do_not_forbid_memory_retrieval(self):
+        self.save([{'key': 'materials', 'category': 'habit', 'title': '包装清单',
+                    'content': '包装清单我先核对纸箱数量。'}])
+        for query in ('我记得打包不用塑料袋，包装清单我先核对什么？',
+                      '包装清单我用不用纸箱？', '包装清单是不是照发货单那样不用表格？'):
+            with self.subTest(query=query):
+                test_recall.RecallUpstream.queries.clear()
+                result = self.recall(query, recall_status=True)
+                self.assertFalse(result.get('skipped', False))
+                self.assertTrue(test_recall.RecallUpstream.queries)
+        reads = self.observe_document_reads()
+        for query in ('这轮回答不用我的记忆，包装清单我先核对什么？',
+                      '打包不用去查保存的资料，包装清单我先核对什么？'):
+            with self.subTest(query=query):
+                test_recall.RecallUpstream.queries.clear()
+                result = self.recall(query, recall_status=True)
+                self.assertTrue(result.get('skipped'))
+                self.assertEqual(reads, [])
+                self.assertEqual(test_recall.RecallUpstream.queries, [])
