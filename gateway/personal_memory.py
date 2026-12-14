@@ -602,15 +602,18 @@ def recall_fact_applicable(query, content):
     personal = bool(re.search(r'我(?!们)|本人|\b(?:my|me)\b', query, re.I))
     other_question = bool(re.search(others, query))
     if personal and not other_question:
-        own = re.search(r'(?:^|[，,。；;\n])[^，,。；;\n]{0,30}?(?:我(?!的?' + others + r'|们)|本人|用户)(?!的?' + others + r')', value)
+        own = any(not re.search(r'(?:不是|并非|不属于|而非)\s*$', value[:match.start()])
+                  for match in re.finditer(r'(?:我(?!的?' + others + r'|们)|本人|用户)(?!的?' + others + r')', value))
         named = re.search(r'(?:^|[，,。；;\n])(?:我的?)?' + others + r'|^[\u3400-\u9fff]{2,4}(?:在|的|负责|汇报|报告|偏好)', value)
         if named and not own:
             return False
-    historical = bool(re.search(IDENTITY_HISTORY, query, re.I))
-    if (not historical and re.search(IDENTITY_HISTORY, value, re.I)
-        and not re.search(r'现在|目前|当前|如今', value)):
+    period = r'(?:(?:我|本人|用户)(?:的)?|^)(?:以前|之前|曾经|过去|原来|此前|当时|原先|上一(?:份|个)(?:岗位|职务|工作)|前一(?:份|个)(?:岗位|职务|工作))'
+    historical = bool(re.search(period, query, re.I))
+    prior_fact = bool(re.search(period, value, re.I))
+    current_fact = bool(re.search(r'现在|目前|当前|如今', value))
+    if not historical and prior_fact and not current_fact:
         return False
-    if historical and not re.search(IDENTITY_HISTORY, value, re.I):
+    if historical and current_fact and not prior_fact:
         return False
     negated = re.search(r'不(?:再|会|用|需要)?([\u3400-\u9fff]{1,4}?)(?=什么|哪些)', query)
     if negated and not re.search(r'(?:不|未|没有)(?:再|会|用|需要)?' + re.escape(negated[1]), value):

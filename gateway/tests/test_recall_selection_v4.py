@@ -65,3 +65,23 @@ class SelectionV4HTTPTests(test_recall.RecallHTTPFixture):
         self.save(facts)
         self.assertEqual([item['content'] for item in self.recall('巡检会上我不报什么？')['memories']],
                          [facts[0]['content']])
+
+    def test_preparation_lead_time_is_not_a_previous_state(self):
+        facts = [
+            {'key': 'meeting', 'category': 'habit', 'title': '巡检会',
+             'content': '巡检会前一天，我准备停机清单。'},
+            {'key': 'training', 'category': 'habit', 'title': '培训会',
+             'content': '培训会我提前一天检查投影。'},
+        ]
+        self.save(facts)
+        for query, expected in [('巡检会前我准备什么？', facts[0]['content']),
+                                ('培训会我何时检查投影？', facts[1]['content'])]:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']], [expected])
+
+    def test_disclaimed_self_ownership_does_not_adopt_a_colleagues_preference(self):
+        self.save([{'key': 'other', 'category': 'preference', 'title': '维修说明',
+                    'content': '同事偏好维修说明使用长句，这不是我的偏好。'}])
+        self.gateway.recall_reviewer = lambda payload, **kwargs: {
+            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.assertEqual(self.recall('维修说明我偏好什么？')['memories'], [])
