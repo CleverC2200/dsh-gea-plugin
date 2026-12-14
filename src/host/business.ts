@@ -1,3 +1,4 @@
+import { sapRequest } from "./sap-proxy.ts";
 import {
   querySapFreezeStatus,
   sapFreezeOperatePermission,
@@ -738,6 +739,10 @@ export class Business {
     createdAt: number;
     submitting: boolean;
   };
+  private warningAccess: {
+    state: "unknown" | "allowed" | "denied";
+    checking?: Promise<unknown>;
+  } = { state: "unknown" };
   private epoch = new AbortController();
   private pageIdentityGeneration = randomUUID();
   private salesPlanPeriodRead = 0;
@@ -1191,6 +1196,7 @@ export class Business {
     this.apiLog.invalidateReplays();
     this.epoch.abort();
     this.epoch = new AbortController();
+    this.warningAccess = { state: "unknown" };
     this.pageIdentityGeneration = randomUUID();
     this.auth = undefined;
     this.salesPlanPeriodIndex = undefined;
@@ -1870,25 +1876,81 @@ export class Business {
       )
     )
       throw Error("WARNING_SCHEDULER_OPERATION_INVALID");
-    const response = await this.apiLog.fetch(this.transport.warningUrl(), {
-      method: "POST",
-      redirect: "error",
-      signal,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Access-Token": auth.token,
-        "X-Tenant-Id": auth.tenantId ?? "",
-      },
-      body: JSON.stringify(request),
-    });
-    const body = object(await response.json());
     signal.throwIfAborted();
-    if (this.auth !== auth) throw Error("STALE_LOGIN");
-    if (!response.ok || body.ok !== true)
-      throw Object.assign(Error(text(body.error) || "预警调度服务不可用"), {
-        code: "WARNING_SCHEDULER_FAILED",
+    const { manual, recheck, receiptSession, ...input } = request;
+    const operation = text(input.operation);
+    if (
+      operation === "complete" &&
+      receiptSession !== undefined &&
+      receiptSession !== this.pageIdentityGeneration
+    )
+      throw Error("STALE_LOGIN");
+    const gate = this.warningAccess;
+    const probe = operation === "feishu-status" && recheck === true;
+    const background = operation === "poll" || (operation === "feishu-status" && manual !== true);
+    const paused = { paused: true, reason: "AGENT_ACCESS_DENIED" };
+    const send = async () => {
+      signal.throwIfAborted();
+      const response = await this.apiLog.fetch(this.transport.warningUrl(), {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Access-Token": auth.token,
+          "X-Tenant-Id": auth.tenantId ?? "",
+        },
+        body: JSON.stringify(input),
       });
-    return body.value;
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      if (response.status === 401) {
+        this.clearLogin(true);
+        throw Error("STALE_LOGIN");
+      }
+      const body = object(await response.json());
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      if (
+        background &&
+        response.status === 403 &&
+        body.ok === false &&
+        body.reason === "AGENT_ACCESS_DENIED"
+      ) {
+        if (gate.state !== "denied") console.info("APS_WARNING_POLLING_PAUSED");
+        gate.state = "denied";
+        return paused;
+      }
+      if (!response.ok || body.ok !== true)
+        throw Object.assign(Error(text(body.error) || "预警调度服务不可用"), {
+          code: "WARNING_SCHEDULER_FAILED",
+        });
+      if (background && (gate.state === "unknown" || probe)) {
+        if (gate.state === "denied") console.info("APS_WARNING_POLLING_RESUMED");
+        gate.state = "allowed";
+      }
+      if (operation === "poll" && object(body.value).job)
+        return { ...object(body.value), receiptSession: this.pageIdentityGeneration };
+      return body.value;
+    };
+    if (!background) return send();
+    if (probe && gate.state === "unknown" && !gate.checking) return { paused: false };
+    if (gate.checking) {
+      await gate.checking;
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      if (probe) return gate.state === "denied" ? paused : { paused: false };
+    }
+    if (gate.state === "denied" && !probe) return paused;
+    if (gate.state === "allowed") return probe ? { paused: false } : send();
+    const first = send();
+    gate.checking = first;
+    try {
+      const result = await first;
+      return probe && !object(result).paused ? { resumed: true } : result;
+    } finally {
+      gate.checking = undefined;
+    }
   }
 
   async authorizeSapOperator(caller: AbortSignal): Promise<boolean> {
@@ -1915,9 +1977,48 @@ export class Business {
     }
   }
 
+  private async sapProxy(
+    plant: string,
+    sku: string,
+    caller: AbortSignal,
+    action?: "freeze" | "unfreeze",
+  ) {
+    this.assertExecutionAllowed("base-safety-stock");
+    if (this.environment !== "production" || this.base !== "https://gea.synear.cn/gea-boot")
+      throw Error("SAP 服务环境无效");
+    const auth = this.authenticated();
+    const signal = AbortSignal.any([caller, this.identitySignal()]);
+    const result = await sapRequest(
+      this.transport.warningUrl(),
+      auth,
+      plant,
+      sku,
+      signal,
+      this.transport.fetch,
+      action,
+    );
+    signal.throwIfAborted();
+    if (this.auth !== auth) throw Error("STALE_LOGIN");
+    return result;
+  }
+  async sapFreezeChange(
+    plant: string,
+    sku: string,
+    action: "freeze" | "unfreeze",
+    caller: AbortSignal,
+  ) {
+    const result = await this.sapProxy(plant, sku, caller, action);
+    if (result.kind !== "updated" && result.kind !== "unchanged") throw Error("SAP 未确认变更");
+    return result;
+  }
   async sapFreezeStatus(plant: string, sku: string, caller: AbortSignal) {
     this.assertExecutionAllowed("base-safety-stock");
     const signal = AbortSignal.any([caller, this.identitySignal()]);
+    if (this.environment === "production") {
+      const result = await this.sapProxy(plant, sku, signal);
+      if (result.kind === "confirmed" || result.kind === "failed") return result;
+      throw Error("SAP 未确认状态");
+    }
     return querySapFreezeStatus(
       this.config.sapFreezeStatus?.[this.environment],
       plant,

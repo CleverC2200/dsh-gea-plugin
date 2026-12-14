@@ -1,8 +1,9 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { cp, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { registerHtmlPlugins } from "../src/html-plugins.ts";
 import { mountBusinessIdentity } from "../src/host/business-identity.ts";
 import { profileFor } from "../src/host/prompt-policy.ts";
@@ -11,7 +12,7 @@ test("a stale identity blocks its page while identity transport and current reso
   const root = await realpath(await mkdtemp(join(tmpdir(), "gea-resource-upgrade-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, "orderfulfillment");
-  await cp(resolve("../dsh-agent-workbench/lib/business/inventory-orderfulfillment"), directory, {
+  await cp(workbenchOutput("business/inventory-orderfulfillment"), directory, {
     recursive: true,
   });
   const manifest = JSON.parse(await readFile(join(directory, "plugin.json"), "utf8"));
@@ -21,7 +22,7 @@ test("a stale identity blocks its page while identity transport and current reso
   mcp.consumer.consumerCode = manifest.gea.consumerCode;
   mcp.capabilities = [];
   await writeFile(join(directory, manifest.mcp), JSON.stringify(mcp));
-  const customer = resolve("../dsh-agent-workbench/lib/business/inventory-customer");
+  const customer = workbenchOutput("business/inventory-customer");
   const packages = [
     { directory, htmlPath: join(directory, "index.html"), manifest },
     {
@@ -109,7 +110,7 @@ function registrationContext(t) {
 test("current MPS SQL and Cube read declarations are accepted while unknown or duplicate abilities are rejected", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "gea-current-mps-")));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await cp(resolve("../dsh-agent-workbench/lib/static/mps"), root, { recursive: true });
+  await cp(workbenchOutput("static/mps"), root, { recursive: true });
   const manifest = JSON.parse(await readFile(join(root, "plugin.json"), "utf8"));
   const mcp = JSON.parse(await readFile(join(root, manifest.mcp), "utf8"));
   assert.deepEqual(mcp.capabilities, ["governed-sql-read", "governed-cube-read"]);

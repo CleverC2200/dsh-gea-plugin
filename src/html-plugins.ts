@@ -428,6 +428,7 @@ export async function registerHtmlPlugins(
                         ? business.authorizeSapOperator.bind(business)
                         : undefined,
                       business.status().environment,
+                      business.sapFreezeChange.bind(business),
                     )
                   : undefined;
               return {
@@ -507,7 +508,11 @@ export async function registerHtmlPlugins(
                         item.gea.consumerCode,
                         true,
                       );
-                      if (freezeStatus && parameters?.queryId === "snapshot.page.base-stock")
+                      if (
+                        freezeStatus &&
+                        (parameters?.queryId === "snapshot.page.base-stock" ||
+                          parameters?.queryId === "snapshot.freeze-stock")
+                      )
                         freezeStatus.observeStock(
                           result as Parameters<typeof freezeStatus.observeStock>[0],
                         );

@@ -1,16 +1,10 @@
+import "./fixtures/workbench-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
 const bundled = await build({
   entryPoints: ["src/host/sales-plan-transactions.ts"],
-  alias: {
-    "@cleverc2200/dsh-agent-workbench/sales-plan": resolve(
-      process.env.DSH_TEST_WORKBENCH ?? "../dsh-agent-workbench",
-      "src/sales-plan.ts",
-    ),
-  },
   bundle: true,
   write: false,
   platform: "node",

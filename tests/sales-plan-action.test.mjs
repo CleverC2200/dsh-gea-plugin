@@ -3,13 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { workbenchRoot } from "./fixtures/workbench-source.mjs";
 
-const workbenchRoot = resolve(process.env.DSH_TEST_WORKBENCH ?? "../dsh-agent-workbench");
 const output = await build({
-  alias: {
-    "@cleverc2200/dsh-agent-workbench/sales-plan": resolve(workbenchRoot, "src/sales-plan.ts"),
-  },
   stdin: {
     resolveDir: process.cwd(),
     contents:
@@ -58,7 +54,7 @@ const pageInvocation = (invoke) => async (command) => {
     throw new BackendHttpError({
       method: "POST",
       path: "gea.sales-plan",
-      status: error.details.httpStatus,
+      status: error.details?.httpStatus ?? 502,
       body: { code: error.code, error: error.message, details: error.details },
     });
   }
@@ -264,6 +260,7 @@ function fixture(
           },
         });
       }
+      await config.beforeWorkflow?.(init.signal);
       const rows =
         workflowRows ??
         ["0", "1", "2", "3", "4", "Y"].map((node, level) => ({
@@ -504,6 +501,42 @@ for (const [httpStatus, retryable] of [
     await assert.rejects(f.business.salesPlanAction(f.payload(request), signal), /已停用/);
     assert.deepEqual(sent, ["save-1", "save-3"]);
   });
+
+test("workflow timeout before approval allows a fresh submission without checking a nonexistent write", async (t) => {
+  let reads = 0;
+  const f = fixture(t, undefined, undefined, { actionContext: undefined }, undefined, undefined, {
+    requestTimeoutMs: 50,
+    beforeWorkflow: async (signal) => {
+      if (++reads === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        signal.throwIfAborted();
+      }
+    },
+  });
+  const signal = new AbortController().signal;
+  await f.business.refreshApprovalRoles(signal);
+  const client = {
+    action: { invoke: pageInvocation((command) => f.business.salesPlanAction(command, signal)) },
+  };
+  const { planId, versionId, request } = f.payload({
+    action: "APPROVE",
+    approvalRole: "category",
+    expectedSnapshot: undefined,
+  });
+  const submit = () => new SalesPlanActionAttempt(client).submit({ planId, versionId, request });
+  await assert.rejects(submit(), (error) => {
+    assert.equal(error.retrySameIntent, false);
+    assert.match(
+      workbench.exports.salesPlanRejectionMessage(error.cause),
+      /查询超时.*审批尚未提交/,
+    );
+    return true;
+  });
+  assert.equal(f.writes(), 0);
+  assert.equal((await submit()).toStatus, 5);
+  assert.equal(reads, 2);
+  assert.equal(f.writes(), 1);
+});
 
 for (const mode of ["json", "text"])
   test(`public action HTTP 408 ${mode} retains the Workbench command and physically retries the same intent`, async (t) => {

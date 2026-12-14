@@ -105,6 +105,8 @@ export async function resolveSourceInputs(sources, { requireEntries = false } = 
       );
     const manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
     if (manifest.name !== plugin.name) throw Error("SOURCE_PLUGIN_IDENTITY_MISMATCH: " + repo);
+    if (repo === "dsh-agent-workbench" && requireEntries && !input.assets)
+      throw Error("SOURCE_ASSET_PROVENANCE_REQUIRED: " + repo);
     const assetRoot = input.assets ? await realpath(input.assets) : source;
     if (input.assets) {
       if (!input.files) throw Error("SOURCE_ASSET_PROVENANCE_REQUIRED: " + repo);

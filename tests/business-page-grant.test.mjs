@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import { GeaRequestCapture } from "./helpers/feedback-capture.mjs";
 import assert from "node:assert/strict";
@@ -471,7 +472,7 @@ test("received MPS package registers the live mps Consumer and permits only name
     id: "inventory-mps",
     pageId: "plan-category-production",
     consumer: "mps",
-    resourceRoot: "../dsh-agent-workbench/lib/static/mps",
+    resourceRoot: workbenchOutput("static/mps"),
   });
   const grant = await h.authorize();
   assert.deepEqual(h.launches, ["mps"]);
@@ -495,7 +496,7 @@ test("received order workbench requires login, keeps its Consumer and rejects ar
     id: "inventory-orderworkbench",
     pageId: "inventory-orderworkbench",
     consumer: "order",
-    resourceRoot: "../dsh-agent-workbench/lib/business/inventory-orderworkbench",
+    resourceRoot: workbenchOutput("business/inventory-orderworkbench"),
   };
   const guest = await fixture(t, { ...options, authenticated: false });
   await assert.rejects(guest.authorize(), /PAGE_REFERENCE_LOGIN_REQUIRED/);

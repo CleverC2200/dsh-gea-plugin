@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
@@ -87,7 +88,7 @@ async function fixture(
     pathToFileURL(output)
   );
   const directory = join(root, "dealer");
-  await cp(resolve("../dsh-agent-workbench/lib/business/inventory-dealer"), directory, {
+  await cp(workbenchOutput("business/inventory-dealer"), directory, {
     recursive: true,
   });
   const contractPath = join(directory, "capability.json");

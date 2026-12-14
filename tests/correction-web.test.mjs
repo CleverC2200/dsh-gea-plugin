@@ -186,16 +186,19 @@ test(
       assert.equal(service.detail().skus[0].provinceConfirmedAmount, "76");
 
       const area = await open("area");
-      await area.input.fill("-1");
-      await expect(frame.getByText("暂存失败", { exact: true })).toBeVisible();
       const beforeNegative = actionRequests(app).length;
-      await selectCustomer(frame);
-      const through = frame.getByRole("button", { name: "通过", exact: true });
-      await through.click();
-      const blocked = frame.getByRole("dialog", { name: "处理结果", exact: true });
-      await expect(blocked).toContainText("数量");
-      await blocked.getByRole("button", { name: "关闭", exact: true }).click();
-      await expect(through).toBeEnabled();
+      await area.input.fill("-1");
+      await expect(area.input).toHaveAttribute("min", "0");
+      assert.equal(await area.input.evaluate((element) => element.validity.rangeUnderflow), true);
+      await area.input.blur();
+      await expect(area.input).toHaveValue("38");
+      const areaDraft = await app.rpc("sales-plan/draft", {
+        planId: initial.currentVersion.planId,
+        versionId: initial.currentVersion.id,
+        approvalRole: "area",
+      });
+      assert.equal(areaDraft.ok, true);
+      assert.deepEqual(areaDraft.value.draft?.adjustments ?? [], []);
       assert.equal(actionRequests(app).length, beforeNegative);
       assert.equal(service.detail().currentVersion.status, 3);
       assert.equal(service.writes.length, 2);

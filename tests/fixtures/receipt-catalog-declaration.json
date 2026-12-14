@@ -1,5 +1,9 @@
 [
   {
+    "name": "genui",
+    "description": "Render structured interactive UI inline through the dsh-ui fence. Use for key points, emphasis, comparisons, flows, steps, status, data, demos, and interactions whenever structured presentation would be clearer than prose. Preserve conversation language for all user-visible text."
+  },
+  {
     "name": "receipt-catalog-canary",
     "description": "Receipt catalog metadata fixture; its body requires an explicit skill invocation."
   },
