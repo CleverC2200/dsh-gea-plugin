@@ -21,6 +21,112 @@ class WriteHTTPTests(GenerationHTTPFixture):
         self.assertEqual(updated[1]['result']['status'], 'unknown')
         return HeldCleanup
 
+    def lose_retain_response(self):
+        import json
+        self.enabled()
+
+        class LostResponse(GenerationUpstream):
+            def do_POST(self):
+                if self.path.endswith('/memories'):
+                    body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    bank = self.path.split('/')[4]
+                    item = body['items'][0]
+                    value = {'id': item['document_id'], 'bank_id': bank, 'original_text': item['content']}
+                    self.memories[(bank, item['document_id'])] = value
+                    self.documents['/v1/default/banks/' + bank + '/documents/' + item['document_id']] = value
+                    self.writes.append(body)
+                    self.close_connection = True
+                    return
+                super().do_POST()
+
+        self.upstream.RequestHandlerClass = LostResponse
+    def test_lost_retain_response_recovers_original_uuid_after_restart(self):
+        from personal_memory import Metadata
+        self.lose_retain_response()
+        first = self.v2_capture('lost-response-original')[1]['result']
+        self.assertEqual(first['status'], 'unknown')
+        self.gateway.metadata = Metadata(self.metadata.path)
+        recovered = self.request('operations', {'operationId': 'lost-response-original'}, protocol=2)[1]['result']
+        self.assertEqual((recovered['status'], recovered.get('outcome')), ('completed', 'created'))
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], ['偏好简短中文回复。'])
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        self.assertEqual(self.v2_capture('lost-response-original')[1]['result'], recovered)
+
+    def test_unconfirmed_retain_waits_and_generation_off_prevents_later_adoption(self):
+        self.lose_retain_response()
+        GenerationUpstream.operation_status = 'processing'
+        first = self.v2_capture('lost-response-off')[1]['result']
+        self.assertEqual(first['status'], 'unknown')
+        self.assertEqual(self.request('operations', {'operationId': 'lost-response-off'})[1]['result']['status'], 'unknown')
+        off = self.request('settings', {'generationEnabled': False, 'expectedRevision': 1, 'operationId': 'off-lost-response'})
+        self.assertEqual(off[1]['result']['status'], 'unknown')
+        GenerationUpstream.operation_status = 'completed'
+        self.assertEqual(self.request('operations', {'operationId': 'off-lost-response'})[1]['result']['status'], 'completed')
+        invalid = self.request('operations', {'operationId': 'lost-response-off'})[1]['result']
+        self.assertEqual((invalid['status'], invalid['errorCode']), ('failed', 'MEMORY_VERSION_CONFLICT'))
+        self.assertEqual(self.request('list')[1]['result']['items'], [])
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_clear_invalidates_unconfirmed_retain_without_restoring_old_generation(self):
+        self.lose_retain_response()
+        GenerationUpstream.operation_status = 'processing'
+        self.assertEqual(self.v2_capture('lost-response-clear')[1]['result']['status'], 'unknown')
+        clear = self.request('clear', {'operationId': 'clear-lost-response', 'expectedRevision': 1, 'bankGeneration': 0, 'confirmation': '清空'})
+        self.assertEqual(clear[1]['result']['state']['bankGeneration'], 1)
+        GenerationUpstream.operation_status = 'completed'
+        self.assertEqual(self.request('operations', {'operationId': 'clear-lost-response'})[1]['result']['status'], 'completed')
+        self.assertEqual(self.request('operations', {'operationId': 'lost-response-clear'})[1]['result']['status'], 'failed')
+        self.assertEqual(self.request('list')[1]['result']['items'], [])
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_backend_pending_unknown_and_explicit_failure_are_distinct(self):
+        self.lose_retain_response()
+        GenerationUpstream.operation_status = 'processing'
+        self.assertEqual(self.v2_capture('lost-response-failed')[1]['result']['status'], 'unknown')
+        GenerationUpstream.operation_status = 'failed'
+        failed = self.request('operations', {'operationId': 'lost-response-failed'})[1]['result']
+        self.assertEqual((failed['status'], failed.get('errorCode')), ('failed', 'MEMORY_BACKEND_UNAVAILABLE'))
+        self.assertEqual(self.request('list')[1]['result']['items'], [])
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_concurrent_recovery_queries_keep_one_successful_adoption(self):
+        self.lose_retain_response()
+        self.assertEqual(self.v2_capture('lost-response-concurrent')[1]['result']['status'], 'unknown')
+        barrier = threading.Barrier(2)
+
+        class ConcurrentRecovery(GenerationUpstream):
+            def do_GET(self):
+                if '/operations/' in self.path:
+                    barrier.wait(timeout=2)
+                super().do_GET()
+
+        self.upstream.RequestHandlerClass = ConcurrentRecovery
+        results = []
+        callers = [threading.Thread(target=lambda: results.append(self.request('operations',
+            {'operationId': 'lost-response-concurrent'}, protocol=2))) for _ in range(2)]
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(3)
+            self.assertFalse(caller.is_alive())
+        self.assertEqual([result[1]['result']['status'] for result in results], ['completed', 'completed'])
+        self.assertEqual(len(self.request('list')[1]['result']['items']), 1)
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_legacy_pending_without_recovery_is_cleaned_and_does_not_block_new_turns(self):
+        self.lose_retain_response()
+        self.assertEqual(self.v2_capture('lost-response-legacy')[1]['result']['status'], 'unknown')
+        with self.metadata.transaction() as db:
+            db.execute('UPDATE pending_retains SET recovery=NULL')
+        self.upstream.RequestHandlerClass = GenerationUpstream
+        failed = self.request('operations', {'operationId': 'lost-response-legacy'})[1]['result']
+        self.assertEqual((failed['status'], failed['errorCode']), ('failed', 'MEMORY_VERSION_CONFLICT'))
+        self.assertEqual(self.request('list')[1]['result']['items'], [])
+        self.assertEqual(self.v2_capture('fresh-after-legacy')[1]['result']['status'], 'completed')
+        missing = self.request('operations', {'operationId': 'operation-missing'})
+        self.assertEqual(missing[0], 404)
+        self.assertEqual(missing[1]['errorCode'], 'MEMORY_NOT_FOUND')
+
     def test_new_fact_is_registered_while_old_version_cleans_then_saved_once(self):
         cleanup = self.held_cleanup()
         GenerationUpstream.candidates = [{'key': 'role', 'category': 'background', 'title': '岗位',

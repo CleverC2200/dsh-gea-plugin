@@ -71,6 +71,12 @@ def merge_cleanup_targets(targets):
     return list(merged.values())
 
 
+def retain_is_abandoned(pending, targets):
+    return any(target['generation'] == row['generation'] and
+               (target['id'] in (None, row['backend_document'] or row['document_id']) or target.get('backend') == row['backend_operation'])
+               for row in pending for target in targets)
+
+
 def operation_id(body):
     value = body.get('operationId')
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', value):
@@ -84,7 +90,8 @@ PROTECTION_PROMPT = """manual-protection: Compare each candidate with ALL protec
 
 
 SENSITIVE_TEXT = re.compile(r'(?i)(?:密码|验证码|密钥|口令|api[_ -]?key|access[_ -]?token|\btoken\b|authorization|cookie|password|secret|sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)')
-EXCLUDED_STATEMENT = re.compile(r'(?i)(?:假设|假如|如果|要是|引用|转述|这次|本次|本轮|临时|(?:他|她|同事|客户|老板|助手|助理|工具|系统)(?:说|表示|认为|要求|回复)|附件(?:内容|正文)|\b(?:he said|she said|suppose|hypothetically|if|quote|assistant|attachment|this time|just for today)\b)')
+EXCLUDED_STATEMENT = re.compile(r'(?i)(?:假设|假如|引用|转述|这次|本次|本轮|临时|(?:他|她|同事|客户|老板|助手|助理|工具|系统)(?:说|表示|认为|要求|回复)|附件(?:内容|正文)|\b(?:he said|she said|suppose|hypothetically|quote|assistant|attachment|this time|just for today)\b)')
+CONDITIONAL_STATEMENT = re.compile(r'如果|要是|\bif\b', re.I)
 QUOTED_TEXT = re.compile(r'''"([^"\n]*)"|“([^”\n]*)”|「([^」\n]*)」|‘([^’\n]*)’|(?<![A-Za-z])'([^'\n]*)'(?![A-Za-z])''')
 
 
@@ -113,6 +120,10 @@ def extraction_text(text):
     for segment in original_statements(text):
         segment = re.split(r'比如|例如|举例|(?i:\bfor example\b|\bfor instance\b|\be\.g\.)', segment, maxsplit=1)[0].strip().strip(' ，,')
         if not segment or segment.startswith('>') or EXCLUDED_STATEMENT.search(segment):
+            continue
+        condition = CONDITIONAL_STATEMENT.search(segment)
+        if condition and (not re.search(r'(?:我|本人).*(?:固定|习惯|偏好|喜欢|长期|总是|一直)|\bI\s+(?:prefer|always|usually)\b', segment[:condition.start()], re.I)
+                          or not re.search(r'(?:就|则)(?!好了|好[。！？!?，,\s]*$)\S+|\b(?:then|I will)\b', segment[condition.end():], re.I)):
             continue
         quoted = list(QUOTED_TEXT.finditer(segment))
         outside = QUOTED_TEXT.sub('', segment)
@@ -164,6 +175,7 @@ def validate_candidates(response, text, original_text):
 def recall_category(query):
     value = re.split(r'[？?。!！;；\n]', query, maxsplit=1)[0]
     value = re.sub(r'[\s,，:：]', '', value.casefold())
+    value = re.sub(r'^(?:请)?(?:告诉我|说说|总结)?(?:我|本人)(?:有哪些|有什么)', '', value)
     value = re.sub(r'^(?:请)?(?:列出|告诉我|说说|总结)?(?:我的|本人|个人)?', '', value)
     value = re.sub(r'(?:是什么|有哪些|有什么|是怎样的|如何|吗)$', '', value)
     aliases = {'background': ('背景', '个人背景', '工作背景'),
@@ -191,6 +203,9 @@ def recall_background_topic(query):
 
 
 def recall_queries(query, rows):
+    questions = [part.strip() for part in re.split(r'[？?；;\n]', query) if part.strip()]
+    if 1 < len(questions) <= 3:
+        return questions
     parts = [part.strip() for part in re.split(r'以及|和|与|、|\band\b', query, flags=re.I)]
     titles = [recall_terms(row['title']) for row in rows]
     counts = Counter(term for values in titles for term in values)
@@ -275,7 +290,7 @@ def recall_related(query, candidates):
         gaps = [left[0] - right[0] for left, right in zip(scored, scored[1:])]
         best = scored[0][1]
         relative_lead = gaps[0] / scored[0][0] if scored[0][0] else 0
-        separated = relative_lead >= 0.1 and (gaps[0] > max(gaps[1:]) if len(gaps) > 1 else personal)
+        separated = relative_lead >= (0.1 if personal else 0.5) and (gaps[0] > max(gaps[1:]) if len(gaps) > 1 else personal)
         if separated and not name_topic(best[0]):
             return [best]
     if len(scored) == 1:
@@ -325,6 +340,8 @@ class Metadata:
                 db.execute('ALTER TABLE documents ADD COLUMN backend_id TEXT')
             if 'backend_document' not in {row['name'] for row in db.execute('PRAGMA table_info(pending_retains)')}:
                 db.execute('ALTER TABLE pending_retains ADD COLUMN backend_document TEXT')
+            if 'recovery' not in {row['name'] for row in db.execute('PRAGMA table_info(pending_retains)')}:
+                db.execute('ALTER TABLE pending_retains ADD COLUMN recovery TEXT')
 
     def scope_lock(self, scope):
         with self.lock:
@@ -407,7 +424,9 @@ class Gateway:
         for row in interrupted:
             result = json.loads(row['result'])
             if row['kind'] == 'generate':
-                self.finish_generation(result['scope'], row['id'], 'failed', 'MEMORY_BACKEND_UNAVAILABLE')
+                with self.metadata.transaction() as db:
+                    recoverable = db.execute('SELECT 1 FROM pending_retains WHERE scope=? AND operation_id=? AND recovery IS NOT NULL', (row['scope'], row['id'])).fetchone()
+                self.finish_generation(result['scope'], row['id'], 'unknown' if recoverable else 'failed', 'MEMORY_BACKEND_UNAVAILABLE')
             else:
                 result['status'] = 'unknown'
                 with self.metadata.transaction() as db:
@@ -469,10 +488,13 @@ class Gateway:
                 'version': row['version'], 'manuallyEdited': bool(row['manually_edited']),
                 'source': json.loads(row['source']), 'updatedAt': row['updated_at']}
 
-    def backend(self, scope, generation, path, body=None, method=None, allow_missing=False):
+    def backend(self, scope, generation, path, body=None, method=None, allow_missing=False, deadline=None):
+        remaining = self.timeout if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return self.upstream(self.hindsight_url + '/v1/default/banks/' + bank_id(scope, generation) + path,
                              {'Authorization': 'Bearer ' + self.hindsight_key, 'Content-Type': 'application/json'},
-                             body=body, method=method, allow_missing=allow_missing)
+                             body=body, method=method, allow_missing=allow_missing, timeout=remaining)
 
     def model(self, instruction, data):
         if not self.model_url or not self.model_key or not self.model_name:
@@ -510,6 +532,17 @@ class Gateway:
                 if attempt or error.code != 'MEMORY_INVALID_MODEL_RESPONSE' or not getattr(error, 'repairable', True):
                     raise
 
+    def recall_hits(self, scope, generation, query, rows, deadline):
+        payload = recall_payload(query, rows)
+        while True:
+            result = self.backend(scope, generation, '/memories/recall', payload, deadline=deadline)
+            if not isinstance(result, dict) or not isinstance(result.get('results'), list):
+                raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+            if result['results'] or not payload.get('tags'):
+                return result['results']
+            payload.pop('tags')
+            payload.pop('tags_match')
+
     def recall(self, scope, body):
         exact_fields(body, ('query',))
         if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
@@ -521,39 +554,21 @@ class Gateway:
         if not rows:
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False}
         deadline = time.monotonic() + self.timeout
-        category = recall_category(body['query'])
-        name_query = recall_name(body['query'])
-        background_topic = recall_background_topic(body['query'])
         groups = []
-        directory = bool(category or name_query or background_topic)
-        if directory:
-            matches = [row for row in rows if row['category'] == (category or 'background')
-                       and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])]
-            groups.append((body['query'], [{'document_id': row['backend_id'] or row['id']} for row in matches]))
-        else:
-            for query in recall_queries(body['query'], rows):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
-                payload = recall_payload(query, rows)
-                result = self.upstream(self.hindsight_url + '/v1/default/banks/' + bank_id(scope, state['bankGeneration']) + '/memories/recall',
-                    {'Authorization': 'Bearer ' + self.hindsight_key, 'Content-Type': 'application/json'}, timeout=remaining,
-                    body=payload)
-                if not isinstance(result, dict) or not isinstance(result.get('results'), list):
-                    raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
-                if not result['results'] and payload.get('tags'):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
-                    payload.pop('tags')
-                    payload.pop('tags_match')
-                    result = self.upstream(self.hindsight_url + '/v1/default/banks/' + bank_id(scope, state['bankGeneration']) + '/memories/recall',
-                        {'Authorization': 'Bearer ' + self.hindsight_key, 'Content-Type': 'application/json'}, timeout=remaining, body=payload)
-                    if not isinstance(result, dict) or not isinstance(result.get('results'), list):
-                        raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
-                groups.append((query, result['results']))
+        for query in recall_queries(body['query'], rows):
+            category = recall_category(query)
+            name_query = recall_name(query)
+            background_topic = recall_background_topic(query)
+            directory = bool(category or name_query or background_topic)
+            if directory:
+                matches = [row for row in rows if row['category'] == (category or 'background')
+                           and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])]
+                hits = [{'document_id': row['backend_id'] or row['id']} for row in matches]
+            else:
+                hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline)
+            groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
-        candidate_ids = {hit['document_id'] for query, hits in groups for hit in hits
+        candidate_ids = {hit['document_id'] for query, hits, directory in groups for hit in hits
                          if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
         memories = []
         size = 0
@@ -561,7 +576,10 @@ class Gateway:
         failed_documents = set()
         backend_error = None
         selected_groups = []
-        for query, hits in groups:
+        directory_ids = set()
+        for query, hits, directory in groups:
+            if directory:
+                directory_ids.update(hit['document_id'] for hit in hits)
             candidates = []
             seen = set()
             directory_size = 0
@@ -616,7 +634,7 @@ class Gateway:
         if any(active.get(row['id']) != (row['version'], row['backend_id'] or row['id']) for row, item, hit in selected):
             raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or len(memories) < (len(candidate_ids) if directory else len(selected))}
+                'partial': bool(backend_error) or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
     def generate(self, scope, body, headers=None):
         exact_fields(body, ('operationId', 'expectedRevision', 'bankGeneration', 'source', 'text'))
@@ -644,7 +662,7 @@ class Gateway:
                 pending = {'scope': scope, 'operationId': op, 'status': 'processing', 'state': state}
                 db.execute('INSERT INTO operations VALUES (?,?,?,?,?)', (key, op, 'generate', encoded, json.dumps(pending)))
         if old:
-            return self.operation_result(scope, op)
+            return self.operation_result(scope, op, headers)
         ready = self.await_generation(scope, op, body, headers)
         if ready is not None:
             return ready
@@ -678,7 +696,7 @@ class Gateway:
             if candidates:
                 stage = 'configure_bank'
                 self.backend(scope, state['bankGeneration'], '', {'retain_extraction_mode': 'chunks', 'retain_chunk_size': 4000, 'enable_observations': False}, 'PUT')
-            for candidate in candidates:
+            for candidate_index, candidate in enumerate(candidates):
                 same = next((item for item in existing if item['key'] == candidate['key'] and item['category'] == candidate['category']), None)
                 if same and same['content'] == candidate['content']:
                     unchanged += 1
@@ -696,8 +714,11 @@ class Gateway:
                     updated = now()
                     backend_op = str(uuid.uuid5(uuid.NAMESPACE_URL, key + ':' + op + ':' + doc_id))
                     physical_id = doc_id + '_' + backend_op
-                    db.execute('INSERT INTO pending_retains(scope,operation_id,generation,document_id,backend_operation,category,title,version,source,updated_at,backend_document) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                               (key, op, state['bankGeneration'], doc_id, backend_op, candidate['category'], candidate['title'], version, json.dumps(source), updated, physical_id))
+                    recovery = {'expectedRevision': body['expectedRevision'], 'bankGeneration': state['bankGeneration'],
+                                'previousVersion': previous['version'] if previous else None, 'topicKey': candidate['key'],
+                                'partial': bool(rejected or candidate_index + 1 < len(candidates)), 'updated': bool(updated_count)}
+                    db.execute('INSERT INTO pending_retains(scope,operation_id,generation,document_id,backend_operation,category,title,version,source,updated_at,backend_document,recovery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                               (key, op, state['bankGeneration'], doc_id, backend_op, candidate['category'], candidate['title'], version, json.dumps(source), updated, physical_id, json.dumps(recovery)))
                 metadata = {'category': candidate['category'], 'title': candidate['title'], 'version': str(version), 'manuallyEdited': 'false',
                             'topicKey': candidate['key'], 'sourceSessionId': source['sessionId'], 'sourceMessageId': source['messageId'], 'sourceTime': source['time']}
                 submitted = True
@@ -717,23 +738,7 @@ class Gateway:
                         raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
                     time.sleep(0.05)
                 stage = 'commit_retain'
-                with self.metadata.scope_lock(scope), self.metadata.transaction() as db:
-                    current = self.metadata.state(db, scope)
-                    active = db.execute('SELECT version,backend_id FROM documents WHERE scope=? AND generation=? AND id=? AND deleted=0', (key, state['bankGeneration'], doc_id)).fetchone()
-                    pending = db.execute('SELECT 1 FROM pending_retains WHERE scope=? AND operation_id=? AND document_id=?', (key, op, doc_id)).fetchone()
-                    expected_version = previous['version'] if previous else None
-                    if not pending or not self.admitted(current, body) or (active['version'] if active else None) != expected_version:
-                        raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
-                    db.execute('INSERT INTO documents(scope,generation,id,category,title,version,manually_edited,source,updated_at) VALUES (?,?,?,?,?,?,0,?,?) '
-                               'ON CONFLICT(scope,generation,id) DO UPDATE SET category=excluded.category,title=excluded.title,version=excluded.version,source=excluded.source,updated_at=excluded.updated_at,deleted=0,manually_edited=0',
-                               (key, state['bankGeneration'], doc_id, candidate['category'], candidate['title'], version, json.dumps(source), updated))
-                    db.execute('UPDATE documents SET topic_key=?,backend_id=? WHERE scope=? AND generation=? AND id=?', (candidate['key'], physical_id, key, state['bankGeneration'], doc_id))
-                    if previous:
-                        old_job = db.execute('SELECT targets FROM cleanups WHERE scope=? AND operation_id=?', (key, op)).fetchone()
-                        targets = json.loads(old_job['targets']) if old_job else []
-                        targets.append({'generation': state['bankGeneration'], 'id': previous['backend_id'] or previous['id']})
-                        db.execute('INSERT OR REPLACE INTO cleanups VALUES (?,?,?)', (key, op, json.dumps(targets)))
-                    db.execute('DELETE FROM pending_retains WHERE scope=? AND operation_id=? AND document_id=?', (key, op, doc_id))
+                self.adopt_retain(scope, op, doc_id)
                 submitted = False
                 if previous:
                     updated_count += 1
@@ -743,7 +748,7 @@ class Gateway:
             outcome = ('partial' if rejected and (created or updated_count or unchanged) else
                        'updated' if updated_count else 'created' if created else 'unchanged' if unchanged else 'no_candidate')
             self.finish_generation(scope, op, 'completed', outcome=outcome)
-            return self.operation_result(scope, op)
+            return self.operation_result(scope, op, headers)
         except Exception as error:
             code = error.code if isinstance(error, MemoryError) else 'MEMORY_BACKEND_UNAVAILABLE'
             cause = error.__cause__ or error.__context__ or error
@@ -880,6 +885,8 @@ class Gateway:
         if stored['kind'] == 'generate':
             with self.metadata.transaction() as db:
                 pending = db.execute('SELECT * FROM pending_retains WHERE scope=? AND operation_id=?', (key, op)).fetchall()
+            if result['status'] == 'unknown' and pending and all(row['recovery'] for row in pending) and not retain_is_abandoned(pending, targets):
+                return result
             for row in pending:
                 physical_id = row['backend_document'] or row['document_id']
                 additions = [{'generation': row['generation'], 'id': physical_id, 'backend': row['backend_operation']}, {'generation': row['generation'], 'id': physical_id}]
@@ -974,10 +981,13 @@ class Gateway:
             db.execute('UPDATE operations SET result=? WHERE scope=? AND id=?', (json.dumps(result), key, op))
         return result
 
-    def operation_result(self, scope, op):
+    def operation_result(self, scope, op, headers=None):
+        self.generation_result(scope, op, headers)
         with self.metadata.transaction() as db:
             cleanup = db.execute('SELECT 1 FROM cleanups WHERE scope=? AND operation_id=?', (scope_key(scope), op)).fetchone()
-        return self.cleanup_result(scope, op) if cleanup else self.edit_result(scope, op)
+        if cleanup:
+            return self.cleanup_result(scope, op)
+        return self.edit_result(scope, op)
 
     def control_targets(self, db, scope):
         key = scope_key(scope)
@@ -1061,13 +1071,14 @@ class Gateway:
         with self.metadata.transaction() as db:
             stored = db.execute('SELECT result FROM operations WHERE scope=? AND id=?', (scope_key(scope), op)).fetchone()
             previous = json.loads(stored['result'])
-            if previous['status'] == 'failed' and previous.get('errorCode') == 'MEMORY_VERSION_CONFLICT':
+            if previous['status'] == 'completed' or (previous['status'] == 'failed' and previous.get('errorCode') == 'MEMORY_VERSION_CONFLICT'):
                 return previous
             result = {'scope': scope, 'operationId': op, 'status': status, 'state': self.metadata.state(db, scope)}
             if outcome is not None:
                 result['outcome'] = outcome
             if error:
                 result['errorCode'] = error
+            if error and status == 'failed':
                 pending = db.execute('SELECT * FROM pending_retains WHERE scope=? AND operation_id=?', (scope_key(scope), op)).fetchall()
                 if pending:
                     job = db.execute('SELECT targets FROM cleanups WHERE scope=? AND operation_id=?', (scope_key(scope), op)).fetchone()
@@ -1077,6 +1088,61 @@ class Gateway:
                         targets.extend([target, {'generation': target['generation'], 'id': target['id']}])
                     db.execute('INSERT OR REPLACE INTO cleanups VALUES (?,?,?)', (scope_key(scope), op, json.dumps(merge_cleanup_targets(targets))))
             db.execute('UPDATE operations SET result=? WHERE scope=? AND id=?', (json.dumps(result), scope_key(scope), op))
+            return result
+
+    def adopt_retain(self, scope, op, doc_id, recovered=False):
+        key = scope_key(scope)
+        with self.metadata.scope_lock(scope), self.metadata.transaction() as db:
+            pending = db.execute('SELECT * FROM pending_retains WHERE scope=? AND operation_id=? AND document_id=?', (key, op, doc_id)).fetchone()
+            if not pending or not pending['recovery']:
+                raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+            recovery = json.loads(pending['recovery'])
+            current = self.metadata.state(db, scope)
+            active = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND id=? AND deleted=0', (key, pending['generation'], doc_id)).fetchone()
+            if (not self.admitted(current, recovery) or (active['version'] if active else None) != recovery['previousVersion']
+                or (active and active['manually_edited'])):
+                raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+            db.execute('INSERT INTO documents(scope,generation,id,category,title,version,manually_edited,source,updated_at,topic_key,backend_id) VALUES (?,?,?,?,?,?,0,?,?,?,?) '
+                       'ON CONFLICT(scope,generation,id) DO UPDATE SET category=excluded.category,title=excluded.title,version=excluded.version,source=excluded.source,updated_at=excluded.updated_at,topic_key=excluded.topic_key,backend_id=excluded.backend_id,deleted=0,manually_edited=0',
+                       (key, pending['generation'], doc_id, pending['category'], pending['title'], pending['version'], pending['source'], pending['updated_at'], recovery['topicKey'], pending['backend_document']))
+            if active:
+                old_job = db.execute('SELECT targets FROM cleanups WHERE scope=? AND operation_id=?', (key, op)).fetchone()
+                targets = json.loads(old_job['targets']) if old_job else []
+                targets.append({'generation': pending['generation'], 'id': active['backend_id'] or active['id']})
+                db.execute('INSERT OR REPLACE INTO cleanups VALUES (?,?,?)', (key, op, json.dumps(merge_cleanup_targets(targets))))
+            db.execute('DELETE FROM pending_retains WHERE scope=? AND operation_id=? AND document_id=?', (key, op, doc_id))
+            if recovered:
+                outcome = 'partial' if recovery['partial'] else 'updated' if recovery['previousVersion'] is not None or recovery.get('updated') else 'created'
+                result = {'scope': scope, 'operationId': op, 'status': 'completed', 'outcome': outcome, 'state': self.metadata.state(db, scope)}
+                db.execute('UPDATE operations SET result=? WHERE scope=? AND id=?', (json.dumps(result), key, op))
+
+    def generation_result(self, scope, op, headers=None):
+        key = scope_key(scope)
+        with self.metadata.transaction() as db:
+            stored = db.execute('SELECT kind,result FROM operations WHERE scope=? AND id=?', (key, op)).fetchone()
+            if not stored:
+                raise MemoryError('MEMORY_NOT_FOUND', 404)
+            result = json.loads(stored['result'])
+            pending = db.execute('SELECT * FROM pending_retains WHERE scope=? AND operation_id=?', (key, op)).fetchall()
+            cleanup = db.execute('SELECT targets FROM cleanups WHERE scope=? AND operation_id=?', (key, op)).fetchone()
+        if (stored['kind'] != 'generate' or result['status'] != 'unknown' or not pending or headers is None
+            or (cleanup and retain_is_abandoned(pending, json.loads(cleanup['targets'])))):
+            return result
+        try:
+            for row in pending:
+                receipt = self.backend(scope, row['generation'], '/operations/' + row['backend_operation'])
+                if receipt.get('status') in ('failed', 'cancelled'):
+                    return self.finish_generation(scope, op, 'failed', 'MEMORY_BACKEND_UNAVAILABLE')
+                if receipt.get('status') != 'completed':
+                    return result
+                if self.identity(headers) != scope:
+                    raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+                self.adopt_retain(scope, op, row['document_id'], recovered=True)
+            with self.metadata.transaction() as db:
+                return json.loads(db.execute('SELECT result FROM operations WHERE scope=? AND id=?', (key, op)).fetchone()['result'])
+        except MemoryError as error:
+            if error.code == 'MEMORY_VERSION_CONFLICT':
+                return self.finish_generation(scope, op, 'failed', error.code)
             return result
 
     def edit_result(self, scope, op):
@@ -1237,12 +1303,12 @@ class Gateway:
         scope = self.identity(headers)
         if endpoint in ('state', 'list', 'get', 'recall', 'generate', 'update', 'operations'):
             with self.metadata.transaction() as db:
-                abandoned = db.execute("SELECT id,result FROM operations WHERE scope=? AND kind='generate' AND id IN (SELECT operation_id FROM pending_retains WHERE scope=?) AND id NOT IN (SELECT operation_id FROM cleanups WHERE scope=?)",
-                                       (scope_key(scope), scope_key(scope), scope_key(scope))).fetchall()
-            for row in abandoned:
+                pending_generations = db.execute("SELECT id,result FROM operations WHERE scope=? AND kind='generate' AND id IN (SELECT operation_id FROM pending_retains WHERE scope=?)",
+                                                (scope_key(scope), scope_key(scope))).fetchall()
+            for row in pending_generations:
                 previous = json.loads(row['result'])
                 if previous['status'] == 'unknown':
-                    self.finish_generation(scope, row['id'], 'unknown', previous.get('errorCode', 'MEMORY_BACKEND_UNAVAILABLE'))
+                    self.generation_result(scope, row['id'], headers)
         if endpoint in ('state', 'list', 'get', 'recall', 'update'):
             with self.metadata.transaction() as db:
                 jobs = db.execute('SELECT operation_id FROM cleanups WHERE scope=?', (scope_key(scope),)).fetchall()
@@ -1265,7 +1331,7 @@ class Gateway:
         if endpoint == 'operations':
             exact_fields(body, ('operationId',))
             op = operation_id(body)
-            return self.operation_result(scope, op)
+            return self.operation_result(scope, op, headers)
         if endpoint in ('list', 'get'):
             exact_fields(body, ('query', 'category') if endpoint == 'list' else ('id',))
             query = body.get('query', '')

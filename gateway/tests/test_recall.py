@@ -62,6 +62,19 @@ class RecallHTTPTests(GenerationHTTPFixture):
         self.assertEqual({item['content'] for item in self.recall('我的工作习惯有哪些？')['memories']},
                          {'我交班前先核库位。', '我每天先看异常单。'})
 
+    def test_inverted_category_questions_enumerate_only_the_whole_requested_category(self):
+        self.save([
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
+            {'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+        ])
+        RecallUpstream.hits = []
+        for name, content in [('工作背景', '我在物流部任职。'), ('表达偏好', '我偏好短句回复。'), ('工作习惯', '我交班前先核库位。')]:
+            for order in ['我有哪些', '我有什么']:
+                with self.subTest(category=name, order=order):
+                    self.assertEqual([item['content'] for item in self.recall(order + name + '？')['memories']], [content])
+            self.assertEqual(self.recall('我有哪些' + name + '需要调整？')['memories'], [])
+
     def test_name_query_uses_name_evidence_without_adding_other_background(self):
         self.save([
             {'key': 'preferred-name', 'category': 'background', 'title': '姓名', 'content': '用户姓名为林杉。'},
@@ -84,6 +97,17 @@ class RecallHTTPTests(GenerationHTTPFixture):
         ])
         self.assertEqual([item['content'] for item in self.recall('星港例会上我需要汇报什么？')['memories']],
                          ['星港例会我汇报包材到货。'])
+
+    def test_directory_and_business_question_each_keep_their_own_route(self):
+        self.save([
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+            {'key': 'purchase-review', 'category': 'background', 'title': '采购会', 'content': '采购会上我报交货进度。'},
+            {'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+        ])
+        expected = {'我交班前先核库位。', '采购会上我报交货进度。'}
+        for query in ['我的工作习惯是什么？采购会上报什么？', '采购会上报什么？我的工作习惯是什么？']:
+            with self.subTest(query=query):
+                self.assertEqual({item['content'] for item in self.recall(query)['memories']}, expected)
 
     def test_combined_topics_recover_each_native_match_instead_of_one_shared_top_result(self):
         self.save([
@@ -109,6 +133,17 @@ class RecallHTTPTests(GenerationHTTPFixture):
         RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score, 'final': final}}
                                for identifier, score, final in zip(identifiers, [0.86, 0.16, 0.11], [1, 0.8, 0.7])]
         self.assertEqual([item['content'] for item in self.recall('文字该精炼还是冗长？')['memories']], ['我偏好短句回复。'])
+
+    def test_weak_semantic_leader_does_not_personalize_a_general_question(self):
+        self.save([
+            {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
+        RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score}}
+                               for identifier, score in zip(identifiers, [0.47, 0.33, 0.29])]
+        self.assertEqual(self.recall('会议议程需要包含什么？')['memories'], [])
 
     def test_unrelated_flat_semantic_scores_and_missing_scores_do_not_force_a_memory(self):
         self.save([

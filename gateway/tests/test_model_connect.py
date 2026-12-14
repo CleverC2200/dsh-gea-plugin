@@ -139,5 +139,5 @@ class ModelConnectHTTPTests(GenerationHTTPFixture):
         result = self.capture()[1]['result']
         self.assertEqual(result['status'], 'unknown')
         self.assertEqual((model.received, len(GenerationUpstream.writes)), (1, 1))
-        self.assertEqual(self.capture()[1]['result']['status'], 'failed')
+        self.assertEqual(self.capture()[1]['result']['status'], 'completed')
         self.assertEqual((model.received, len(GenerationUpstream.writes)), (1, 1))

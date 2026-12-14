@@ -3,6 +3,27 @@ from test_generation import GenerationHTTPFixture, GenerationUpstream
 
 
 class ExtractionHTTPTests(GenerationHTTPFixture):
+    def test_committed_preference_keeps_its_conditional_length_rule(self):
+        self.enabled()
+        text = '我固定用表格，如果太长就分段'
+        GenerationUpstream.candidates = [{'key': 'table-format', 'category': 'preference', 'title': '表格呈现方式',
+            'content': '我固定用表格，如果太长就分段。', 'evidence': text}]
+        result = self.capture(text=text)[1]['result']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']],
+                         ['我固定用表格，如果太长就分段。'])
+        self.assertEqual(GenerationUpstream.model_inputs[0]['input'], text)
+
+    def test_hypothetical_or_uncommitted_conditions_do_not_reach_the_model(self):
+        self.enabled()
+        for index, text in enumerate(['如果我是采购主管，我会固定用表格', '要是我喜欢表格，就采用表格',
+                                      '我固定用表格，如果能自动生成就好了', '我喜欢表格，如果有机会再考虑',
+                                      '假如我固定用表格，如果太长就分段']):
+            with self.subTest(text=text):
+                self.assertEqual(self.capture(operationId='conditional-source-' + str(index), text=text)[1]['result']['status'], 'completed')
+                self.assertEqual(GenerationUpstream.model_inputs, [])
+                self.assertEqual(self.request('list')[1]['result']['items'], [])
+
     def test_scoped_preference_is_saved_with_its_target_and_source(self):
         self.enabled()
         text = '以后库存日报都请用中文，我习惯用中文阅读。'
