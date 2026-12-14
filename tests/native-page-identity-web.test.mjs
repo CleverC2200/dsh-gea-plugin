@@ -17,6 +17,7 @@ for (const transition of ["user", "tenant", "environment"])
     },
     async (t) => {
       const { app, page, identity } = await stockReferencePage(t, {
+        configured: true,
         environments: transition === "environment",
       });
       const binding = () => nativeAssociation(page, "gea-proof");

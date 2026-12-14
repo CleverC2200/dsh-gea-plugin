@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -34,7 +35,7 @@ test("order and customer pages register their complete Agent profiles without wi
   });
   const packages = await Promise.all(
     ["orderworkbench", "orderfulfillment", "customer"].map(async (module) => {
-      const directory = resolve(`../dsh-agent-workbench/lib/business/inventory-${module}`);
+      const directory = workbenchOutput(`business/inventory-${module}`);
       return {
         directory,
         htmlPath: resolve(directory, "index.html"),

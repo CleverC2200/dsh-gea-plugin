@@ -41,6 +41,10 @@ node scripts/benchmark-sales-plan.mjs --launch-log /absolute/client.log \
 
 `check:comments` 默认检查全仓自有 JS/TS、HTML/SVG 及内嵌脚本和样式、CSS、JSONC、YAML、Python、Shell、PowerShell、NSIS、SQL、Java、TOML、CMD 与行式配置；工作流的 Shell/PowerShell `run` 脚本一并检查。字符串、Prompt、Python docstring 和 heredoc 数据保留。解析失败拒绝通过；Shell 等格式使用固定版本词法器，不代表执行验收。`--base <完整提交>` 或显式文件只用于局部反馈，CI 和静态门禁默认执行全仓检查。`source-comments.json` 登记第三方、生成物、fixture 与历史证据来源；收到的业务原件复用现有 `SOURCE.json` 文件清单与摘要核对，已改写的资源继续按自有源码检查；`--report <路径>` 输出完整排除与违规清单。工具指令先消除依赖，许可证按分发要求保全。
 
+## 源码测试和产物测试
+
+运行纯源码用例用 `node --run test:source -- tests/sales-plan-shipment.test.mjs`。默认读取相邻 Workbench，其他固定路径用 `DSH_TEST_WORKBENCH` 指定。依赖 HTML、SQL 配置或打包入口的测试先按影响计划构建。启动源码窗口时用 `GEA_TEST_SOURCE_INPUTS` 传入与提交绑定的资源目录和文件摘要。实际安装验收走 [三包接收](package-delivery.md#普通安装与-host-接收)。
+
 ## Window fixture 的固定输入
 
 `tests/fixtures/source-window.mjs` 在创建临时目录前读取 `GEA_TEST_CANDIDATE_INPUTS`，也接受显式 `inputFile` 参数。输入文件使用三仓候选检查已有的 `core` 提交与 `repositories` 记录，并声明绝对 `corePath` 和 `historicalFailure: { file, sha256 }`。每个仓的 `path` 为绝对路径，`head` 为已冻结的提交；历史失败文件保持原字节，摘要不匹配即拒绝。

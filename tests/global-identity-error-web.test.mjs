@@ -16,6 +16,7 @@ test(
   async (t) => {
     let failReads = false;
     const { app, page } = await stockReferencePage(t, {
+      configured: true,
       prepareProfile: prepareWorkbenchPageAccess([["gea-proof", "销售计划"]]),
       preparePage: async (page) => {
         await page.route("**/api/gea-html/identity", (route) =>

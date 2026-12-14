@@ -1,3 +1,4 @@
+import { branchMigrationPage } from "./fixtures/branch-stock-migration.mjs";
 import { branchStockAcceptance } from "./fixtures/branch-stock-acceptance.mjs";
 import { testBrowser } from "./fixtures/test-browser.mjs";
 import { writeHtmlDeclarations } from "./fixtures/html-resource.mjs";
@@ -55,7 +56,8 @@ test(
     timeout: 240000,
   },
   async (t) => {
-    const branchPage = await branchPageRoot();
+    await branchPageRoot();
+    const branchPage = await branchMigrationPage(t);
     const qll = await mkdtemp(join(tmpdir(), "stock-ability-qll-"));
     t.after(() => rm(qll, { recursive: true, force: true }));
     await mkdir(join(qll, "skills"));

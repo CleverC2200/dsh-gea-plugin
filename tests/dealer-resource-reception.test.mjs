@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import { GeaRequestCapture } from "./helpers/feedback-capture.mjs";
 import assert from "node:assert/strict";
@@ -46,7 +47,7 @@ for (const mock of [false, true])
       const { BusinessResources, standardDocument } = await managedResources(t);
       const root = await realpath(await mkdtemp(join(tmpdir(), "dealer-reception-")));
       t.after(() => rm(root, { recursive: true, force: true }));
-      await cp(resolve("../dsh-agent-workbench/lib/business/inventory-dealer"), root, {
+      await cp(workbenchOutput("business/inventory-dealer"), root, {
         recursive: true,
       });
       const capability = JSON.parse(await readFile(join(root, "capability.json"), "utf8"));

@@ -46,14 +46,14 @@ test("fixed September shipments are not returned for October or a missing period
   assert.deepEqual(stockRows(sql, "ok", { gea_p1: "2026-09-01" }, branchStockAcceptance), []);
 });
 
-test("the full historical oracle gains only the documented refresh action", async () => {
+test("the full historical oracle accounts for refresh, warehouse picker and pagination controls", async () => {
   const raw = await readFile(new URL("./fixtures/branch-stock-original.json.raw", import.meta.url));
   const digest = (value) => createHash("sha256").update(value).digest("hex");
   assert.equal(digest(raw), "84699437b156626a58bc05460e30d45142d704e4188871db2f9b4ac46b8b4cfc");
   const legacy = JSON.parse(raw).results.find((result) => result.label === "legacy").text;
   assert.equal(
     digest(branchStockExpectedText(legacy)),
-    "f8eade9a24e1ddc9ebc3323aeede90b4c9f4f47599442a0c6049969cf1cda8fe",
+    "64dab6fdb45c9c5ae17ce9d4d162d30f6d198e0a617a8ff1520a00e70503eec4",
   );
 });
 

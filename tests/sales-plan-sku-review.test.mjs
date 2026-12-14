@@ -1,3 +1,4 @@
+import "./fixtures/workbench-source.mjs";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import test from "node:test";
@@ -206,12 +207,6 @@ test("identity cancellation discards late SQL data", async () => {
 test("workbench SKU review derives authorized scope and reuses a validated draft detail once per page load", async (t) => {
   const bundled = await build({
     entryPoints: ["src/host/business.ts"],
-    alias: {
-      "@cleverc2200/dsh-agent-workbench/sales-plan": resolve(
-        process.env.DSH_TEST_WORKBENCH ?? "../dsh-agent-workbench",
-        "src/sales-plan.ts",
-      ),
-    },
     bundle: true,
     packages: "external",
     write: false,

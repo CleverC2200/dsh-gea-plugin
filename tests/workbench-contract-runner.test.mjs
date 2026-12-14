@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { resourceDigests } from "../scripts/source-profile.mjs";
 import { sourcePlugins } from "../scripts/source-composition.mjs";
 import { runWorkbenchContracts } from "./fixtures/workbench-contract.mjs";
 
@@ -68,6 +69,8 @@ ${body}
     "runner fixture",
   );
   const commit = git("rev-parse", "HEAD");
+  owner.assets = owner.source;
+  owner.files = await resourceDigests(owner.assets, "", true);
   const input = join(root, "inputs.json");
   await writeFile(input, JSON.stringify(inputs.map((entry) => ({ ...entry, commit }))));
   for (const [key, value] of Object.entries({

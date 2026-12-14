@@ -16,6 +16,7 @@ test(
     let calls = 0,
       firstFailed = false;
     const { app, page, identity } = await stockReferencePage(t, {
+      configured: true,
       preparePage: async (page) => {
         page.on("requestfailed", (request) => {
           if (request.url().endsWith("/api/gea-html/identity")) firstFailed = true;

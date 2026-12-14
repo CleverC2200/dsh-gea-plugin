@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import { GeaRequestCapture } from "./helpers/feedback-capture.mjs";
 import assert from "node:assert/strict";
@@ -46,7 +47,7 @@ test("DMS is one mock prototype entry and the correction consumer uses the Workb
 });
 
 test("current DMS package registers one Manage resource and mock view grant rejects SQL before transport", async (t) => {
-  const directory = resolve("../dsh-agent-workbench/lib/prototypes/dms");
+  const directory = workbenchOutput("prototypes/dms");
   const manifest = JSON.parse(await readFile(resolve(directory, "plugin.json"), "utf8"));
   const effects = [],
     pages = [],

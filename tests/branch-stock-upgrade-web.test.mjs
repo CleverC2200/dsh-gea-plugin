@@ -1,3 +1,7 @@
+import {
+  configuredBranchStockFixture,
+  openConfiguredReplenishment,
+} from "./fixtures/configured-branch-stock.mjs";
 import { branchStockAcceptance } from "./fixtures/branch-stock-acceptance.mjs";
 import { testBrowser } from "./fixtures/test-browser.mjs";
 
@@ -95,6 +99,7 @@ test(
       },
     });
     const state = stockState();
+    state.configuredSql = await configuredBranchStockFixture();
     installStockRoutes(app, state, (body) => {
       const index = body.messages.findLastIndex((message) => message.role === "user");
       const tools = body.messages.slice(index + 1).filter((message) => message.role === "tool");
@@ -234,6 +239,7 @@ test(
       await preparePageStartup(page);
       await openWorkbenchPage(page, "分仓库存");
       const frame = htmlFrameElement(page, "inventory-fc").contentFrame();
+      await openConfiguredReplenishment(frame);
       await expect(frame.getByText("FC001", { exact: true }).first()).toBeVisible();
       await expect(frame.getByText("FC002", { exact: true }).first()).toBeVisible();
       await expect.poll(() => typeof opened?.owner).toBe("string");

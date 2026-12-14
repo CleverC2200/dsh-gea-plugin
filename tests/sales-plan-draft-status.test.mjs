@@ -1,3 +1,4 @@
+import "./fixtures/workbench-source.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";

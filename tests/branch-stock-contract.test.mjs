@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -11,7 +12,7 @@ test(
   { skip: process.env.GEA_TEST_SOURCE_CORE !== "1" },
   async () => {
     const old = resolve(import.meta.dirname, "fixtures/inventory-fc-migration");
-    const root = resolve("../dsh-agent-workbench/lib/business/inventory-fc");
+    const root = workbenchOutput("business/inventory-fc");
     for (const [file, expected] of [
       ["index.html.raw", "abb0947ab89397d05b4e806270c771d8daa023e186a06c6d2eeda90702496e15"],
       ["mcp.json.raw", "56fee7836b133f8d3e0c3bc97b2b2e140b071b345c452682894f6dd47c684e5d"],

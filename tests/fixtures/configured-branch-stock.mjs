@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { stock } from "./branch-stock.mjs";
 
@@ -116,4 +117,17 @@ export async function configuredBranchStockFixture() {
     const [id, query] = entry;
     return { rows: rowsFor(id), returnedColumns: query.resultColumns };
   };
+}
+
+export async function openConfiguredReplenishment(frame) {
+  await expect(
+    frame.locator(".kpi-card").filter({ hasText: "待补货量" }).locator(".kpi-value"),
+  ).toHaveText("70件");
+  await frame.getByRole("button", { name: "操作管理", exact: true }).click();
+  const table = frame.getByRole("region", { name: "补货确认", exact: true }).locator("table");
+  for (const sku of stock) {
+    const row = table.getByRole("row").filter({ hasText: sku.material_code });
+    await expect(row.getByText(sku.material_name, { exact: true })).toBeVisible();
+    await expect(row.getByRole("cell").nth(3)).toHaveText(String(sku.available_qty));
+  }
 }
