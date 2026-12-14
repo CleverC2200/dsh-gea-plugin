@@ -1,0 +1,23 @@
+name: Isolated memory gateway on Windows
+on:
+  push:
+    branches: [codex/memory-v3-win-1214]
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: gateway
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify local HTTP recall, deletion, write and isolation
+        working-directory: gateway
+        env:
+          PYTHONUTF8: "1"
+        run: python -B -m unittest discover -s tests -v

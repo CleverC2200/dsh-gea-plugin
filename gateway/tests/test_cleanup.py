@@ -200,7 +200,7 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         body = {'operationId': 'delete-with-derivation', 'id': item['id'], 'expectedVersion': 1, 'expectedRevision': 1, 'bankGeneration': 0}
         first = self.request('delete', body)[1]['result']
         self.assertEqual(first['status'], 'unknown')
-        self.assertEqual([row['content'] for row in self.request('recall', {'query': '偏好'})[1]['result']['memories']], ['我负责生产。'])
+        self.assertEqual([row['content'] for row in self.request('recall', {'query': '背景'})[1]['result']['memories']], ['我负责生产。'])
         self.assertEqual(self.capture(operationId='blocked-old-cleanup', expectedRevision=first['state']['revision'])[0], 409)
         Derived.operation_rows['derived-consolidation']['status'] = 'completed'
         done = self.request('operations', {'operationId': body['operationId']})[1]['result']
@@ -359,7 +359,7 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         self.assertEqual(self.request('recall', {'query': '偏好'})[1]['result']['memories'], [original])
         self.assertEqual([doc['original_text'] for doc in DelayedAck.memories.values()], [original['content']])
 
-    def test_partial_generation_restart_cleans_unconfirmed_candidate_without_rolling_back_adopted_version(self):
+    def test_partial_generation_restart_recovers_candidate_and_cleans_only_replaced_version(self):
         from personal_memory import Metadata
         class LostLastReceipt(CleanupUpstream):
             def reply(self, status, body):
@@ -378,12 +378,14 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         result = self.capture(operationId='partial-generation', text='我喜欢详细回复，我负责生产')[1]['result']
         self.assertEqual(result['status'], 'unknown')
         self.gateway.metadata = Metadata(self.metadata.path)
+        listed = self.request('list')[1]['result']['items']
         reconciled = self.request('operations', {'operationId': result['operationId']})[1]['result']
-        self.assertEqual(reconciled['status'], 'failed')
-        self.assertEqual([row['content'] for row in self.request('list')[1]['result']['items']], ['偏好详细回复。'])
-        self.assertEqual([row['original_text'] for row in LostLastReceipt.memories.values()], ['偏好详细回复。'])
+        self.assertEqual(reconciled['status'], 'completed')
+        self.assertEqual({row['content'] for row in listed}, {'偏好详细回复。', '我负责生产。'})
+        self.assertEqual({row['original_text'] for row in LostLastReceipt.memories.values()}, {'偏好详细回复。', '我负责生产。'})
+        self.assertEqual(len(LostLastReceipt.writes), 3)
 
-    def test_first_unknown_candidate_is_abandoned_and_cleaned_after_restart_without_control_action(self):
+    def test_first_unknown_candidate_is_recovered_after_restart_without_control_action(self):
         from personal_memory import Metadata
         delayed = self.delayed_retain()
         self.enabled()
@@ -394,9 +396,9 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         delayed.release.set()
         self.assertTrue(delayed.finished.wait(1))
         reconciled = self.request('operations', {'operationId': result['operationId']})[1]['result']
-        self.assertEqual(reconciled['status'], 'failed')
-        self.assertEqual(self.request('list')[1]['result']['items'], [])
-        self.assertEqual(delayed.memories, {})
+        self.assertEqual(reconciled['status'], 'completed')
+        self.assertEqual([row['content'] for row in self.request('list')[1]['result']['items']], ['偏好简短中文回复。'])
+        self.assertEqual(len(delayed.writes), 1)
         delayed.delay = False
         self.assertEqual(self.capture(operationId='fresh-turn-after-abandoned')[1]['result']['status'], 'completed')
         self.assertEqual(len(self.request('list')[1]['result']['items']), 1)
@@ -425,7 +427,7 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         self.assertEqual(self.request('list')[1]['result']['items'], [original])
         self.assertEqual([row['original_text'] for row in delayed.memories.values()], [original['content']])
 
-    def test_partial_new_generation_without_old_gc_keeps_adopted_item_and_abandons_unknown_item(self):
+    def test_partial_new_generation_recovers_unknown_item_without_discarding_adopted_item(self):
         from personal_memory import Metadata
         class LostSecondReceipt(CleanupUpstream):
             def reply(self, status, body):
@@ -444,9 +446,11 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         self.assertEqual(result['status'], 'unknown')
         self.gateway.metadata = Metadata(self.metadata.path)
         listed = self.request('list')[1]['result']['items']
-        self.assertEqual([row['content'] for row in listed], ['偏好详细回复。'])
-        self.assertEqual(self.request('operations', {'operationId': result['operationId']})[1]['result']['status'], 'failed')
-        self.assertEqual([row['original_text'] for row in LostSecondReceipt.memories.values()], ['偏好详细回复。'])
+        self.assertEqual({row['content'] for row in listed}, {'偏好详细回复。', '我负责生产。'})
+        recovered = self.request('operations', {'operationId': result['operationId']}, protocol=2)[1]['result']
+        self.assertEqual((recovered['status'], recovered.get('outcome')), ('completed', 'created'))
+        self.assertEqual({row['original_text'] for row in LostSecondReceipt.memories.values()}, {'偏好详细回复。', '我负责生产。'})
+        self.assertEqual(len(LostSecondReceipt.writes), 2)
 
     def test_abandoned_candidate_cleanup_resumes_parent_child_payload_deletion_after_partial_failure(self):
         from personal_memory import Metadata
@@ -483,15 +487,18 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         self.enabled()
         result = self.capture(operationId='unknown-with-parent-child')[1]['result']
         self.assertEqual(result['status'], 'unknown')
+        off = self.request('settings', {'generationEnabled': False, 'expectedRevision': 1, 'operationId': 'abandon-parent-child'})[1]['result']
+        self.assertEqual(off['status'], 'unknown')
         for row in ReceiptCleanup.rows.values():
             row['status'] = 'completed'
         self.gateway.metadata = Metadata(self.metadata.path)
-        first = self.request('operations', {'operationId': result['operationId']})[1]['result']
+        first = self.request('operations', {'operationId': off['operationId']})[1]['result']
         self.assertEqual(first['status'], 'unknown')
         self.assertEqual(ReceiptCleanup.memories, {})
         self.assertIn('child-with-payload', ReceiptCleanup.rows)
         self.gateway.metadata = Metadata(self.metadata.path)
         ReceiptCleanup.fail_delete = False
+        self.assertEqual(self.request('operations', {'operationId': off['operationId']})[1]['result']['status'], 'completed')
         self.assertEqual(self.request('operations', {'operationId': result['operationId']})[1]['result']['status'], 'failed')
         self.assertEqual(ReceiptCleanup.rows, {})
         self.assertEqual(self.request('list')[1]['result']['items'], [])
