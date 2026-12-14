@@ -4,6 +4,108 @@ import test_recall
 
 
 class SelectionHTTPTests(test_recall.RecallHTTPFixture):
+    def test_exact_topic_is_not_expanded_when_backend_ranks_another_topic_first(self):
+        self.save([
+            {'key': 'night-review', 'category': 'habit', 'title': '冷库晚会', 'content': '冷库晚会我汇报夜间超温次数。'},
+            {'key': 'day-review', 'category': 'habit', 'title': '冷库晨会', 'content': '冷库晨会我汇报白天到货次数。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        test_recall.RecallUpstream.hits = [{'document_id': identifier} for identifier in reversed(identifiers)]
+        calls = []
+        def review(payload, **kwargs):
+            calls.append(payload)
+            return {'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.gateway.recall_reviewer = review
+        self.assertEqual([item['content'] for item in self.recall('我在冷库晚会汇报哪些次数？')['memories']],
+                         ['冷库晚会我汇报夜间超温次数。'])
+        self.assertEqual(calls, [])
+
+    def test_standalone_memory_exclusion_applies_before_question_splitting(self):
+        self.save([
+            {'key': 'name', 'category': 'background', 'title': '姓名', 'content': '我的姓名是林杉。'},
+            {'key': 'job-role', 'category': 'background', 'title': '岗位', 'content': '我的岗位是仓储协调员。'},
+        ])
+        for query in ['不要使用个人记忆。我的姓名是什么？', '不用参考个人记忆；我的岗位是什么？',
+                      '我的岗位是什么？不要使用个人记忆。']:
+            with self.subTest(query=query):
+                self.assertTrue(self.recall(query, recall_status=True).get('skipped'))
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_shared_title_prefix_stays_disputed_in_original_backend_order(self):
+        self.save([
+            {'key': 'supplier-first', 'category': 'habit', 'title': '供应商初审', 'content': '供应商初审我先核对资质。'},
+            {'key': 'supplier-second', 'category': 'habit', 'title': '供应商复审', 'content': '供应商复审我先核对记录。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        test_recall.RecallUpstream.hits = [{'document_id': identifier} for identifier in reversed(identifiers)]
+        calls = []
+        def review(payload, **kwargs):
+            calls.append(payload)
+            return {'selected': []}
+        self.gateway.recall_reviewer = review
+        self.assertEqual(self.recall('我发现破包后先联系供应商吗？')['memories'], [])
+        self.assertEqual([candidate['title'] for candidate in calls[0]['groups'][0]['candidates']],
+                         ['供应商复审', '供应商初审'])
+
+    def test_meeting_activity_does_not_prove_the_requested_time(self):
+        self.save([{'key': 'cold-review', 'category': 'habit', 'title': '冷库晨会',
+                    'content': '我在冷库晨会汇报夜间超温次数。'}])
+        self.assertEqual(self.recall('我在冷库晨会几点汇报？')['memories'], [])
+
+    def test_work_location_does_not_answer_a_residence_question(self):
+        self.save([{'key': 'work-location', 'category': 'background', 'title': '工作地点',
+                    'content': '我在南区办公室工作。'}])
+        self.assertEqual(self.recall('我在哪里生活？')['memories'], [])
+
+    def test_original_fact_sentence_can_establish_the_topic_without_an_exact_title(self):
+        self.save([
+            {'key': 'morning-focus', 'category': 'habit', 'title': '早会关注异常延续',
+             'content': '我在早会上主要讲异常是否延续。'},
+            {'key': 'transfer-count', 'category': 'habit', 'title': '调拨数量公示',
+             'content': '用户需要在调拨会上公示各段箱数流向。'},
+        ])
+        for query, expected in [('我在早会上主要讲什么？', '我在早会上主要讲异常是否延续。'),
+                                ('在哪个会上公示各段箱数流向？', '用户需要在调拨会上公示各段箱数流向。')]:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']], [expected])
+
+    def test_missing_identity_marker_uses_native_recall_and_review(self):
+        self.save([{'key': 'warehouse-duty', 'category': 'background', 'title': '仓储职责',
+                    'content': '我担任仓储协调员。'}])
+        self.gateway.recall_reviewer = lambda payload, **kwargs: {'selected': [payload['groups'][0]['candidates'][0]['id']]}
+        self.assertEqual([item['content'] for item in self.recall('我的岗位是什么？')['memories']], ['我担任仓储协调员。'])
+        self.assertEqual(len(test_recall.RecallUpstream.queries), 1)
+
+    def test_missing_native_results_and_stale_documents_have_safe_diagnostics(self):
+        self.save([{'key': 'count', 'category': 'habit', 'title': '库位盘点', 'content': '我库位盘点先核对编号。'}])
+        events = []
+        self.gateway.recall_diagnostics = events.append
+        test_recall.RecallUpstream.hits = [{'document_id': 'stale-secret-document'}]
+        self.assertEqual(self.recall('库位盘点先核对什么？')['memories'], [])
+        self.assertEqual([event['reason'] for event in events], ['not_current_document'])
+        self.assertNotIn('stale-secret-document', str(events))
+        events.clear()
+        test_recall.RecallUpstream.hits = []
+        self.assertEqual(self.recall('库位盘点先核对什么？')['memories'], [])
+        self.assertEqual([event['reason'] for event in events], ['native_empty'])
+
+    def test_explicit_impersonal_commands_skip_without_suppressing_uncertain_requests(self):
+        self.save([{'key': 'count', 'category': 'habit', 'title': '库位盘点', 'content': '我库位盘点先核对编号。'}])
+        for query in ['讲个笑话。', '介绍常见流程。', '说明发动机工作原理。']:
+            with self.subTest(query=query):
+                self.assertTrue(self.recall(query, recall_status=True).get('skipped'))
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+        self.assertNotIn('skipped', self.recall('库位盘点要先做什么？', recall_status=True))
+
+    def test_three_explicit_topics_do_not_add_a_fourth_combined_query(self):
+        self.save([
+            {'key': 'north', 'category': 'habit', 'title': '北仓盘点', 'content': '北仓盘点我先看库位。'},
+            {'key': 'south', 'category': 'habit', 'title': '南仓复核', 'content': '南仓复核我先看托盘。'},
+            {'key': 'east', 'category': 'habit', 'title': '东仓交班', 'content': '东仓交班我先看记录。'},
+        ])
+        self.assertEqual(len(self.recall('北仓盘点和南仓复核和东仓交班各做什么？')['memories']), 3)
+        self.assertLessEqual(len(test_recall.RecallUpstream.queries), 3)
+
     def test_single_shared_pair_does_not_prove_an_unrelated_topic(self):
         self.save([{'key': 'weekend-handover', 'category': 'habit', 'title': '周末交班',
                     'content': '我周末交班时先核对入库编号。'}])
