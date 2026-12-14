@@ -100,3 +100,48 @@ Assert-UiResult $state 'workspace'
 $state = Get-Gea360UiState -Names @('GEA_BOOTSTRAP_FAILED') -Controls @{ sidebar = $true } -Running $true -NodeCount 3
 Assert-UiResult $state 'recovery'
 'PASS operable sidebar identifies workspace while recovery remains authoritative'
+
+$fake = @{ state = 'workspace'; running = $true; pid = 101; recalled = $false; polls = 0 }
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot {
+            if ($fake.recalled -and $fake.polls++ -lt 2) { return @{ state = 'welcome'; running = $true; pid = 101 } }
+            @{ state = $fake.state; running = $fake.running; pid = $fake.pid }
+        }
+        wait {}
+        menu { $true }
+        close { $fake.state = 'background'; $true }
+        shortcut { $fake.recalled = $true; $fake.state = 'workspace' }
+        'tray-exit' { $fake.state = 'absent'; $fake.running = $false; $true }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase new -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.new.status 'passed'
+Assert-UiResult $report.stages.new.backgroundRecall.status 'passed'
+'PASS background recall waits for an operable workspace after transient welcome text'
+
+$fake = @{ state = 'workspace'; running = $true; pid = 101 }
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
+        wait {}
+        menu { $true }
+        'tray-exit' { $false }
+        'application-exit' { $fake.state = 'absent'; $fake.running = $false; @{ requested = $true; method = 'application-menu-keyboard' } }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.old.status 'passed'
+Assert-UiResult $report.stages.old.trayExit.status 'not-available'
+Assert-UiResult $report.stages.old.normalExit.method 'application-menu-keyboard'
+Assert-UiResult $report.stages.old.normalExit.exited $true
+'PASS unavailable tray exits through the application menu with its actual path recorded'
+
+$markers = @(Get-Gea360UiRecoveryMarkers @('GEA_BOOTSTRAP_FAILED private-token C:\Users\private', 'EACCES ERR_PNPM_NO_OFFLINE_TARBALL ERR_PNPM_PRIVATE_TOKEN'))
+Assert-UiResult ($markers -join ',') 'GEA_BOOTSTRAP_FAILED,EACCES,ERR_PNPM_NO_OFFLINE_TARBALL,ERR_PNPM_ERROR'
+if (($markers -join ',') -match 'private|TOKEN|Users') { throw 'Recovery marker output leaked raw content' }
+'PASS recovery details contain only fixed error markers'
