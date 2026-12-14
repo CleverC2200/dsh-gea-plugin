@@ -16,6 +16,9 @@ import {
   memoryGetSchema,
   memoryOperationSchema,
   memoryRecallSchema,
+  memoryActivityEventSchema,
+  type MemoryActivity,
+  type MemoryActivityEvent,
   type MemoryGenerateInput,
   type MemoryScope,
   type MemorySettingsInput,
@@ -123,6 +126,7 @@ export class PersonalMemoryGateway {
           "Content-Type": "application/json",
           "X-Access-Token": identity.token,
           "X-GEA-Environment": identity.scope.environment,
+          "X-GEA-Memory-Protocol": "2",
         },
         body: JSON.stringify(body),
       });
@@ -198,6 +202,61 @@ export function createGeaMemoryService(
     sessions: Pick<Context["sessionController"], "inspect">;
   },
 ) {
+  const activities = new Map<string, MemoryActivity>();
+  let activityIdentity: AbortSignal | undefined;
+  function currentActivityIdentity() {
+    const identity = business.identitySignal();
+    if (identity !== activityIdentity) {
+      activities.clear();
+      activityIdentity = identity;
+      identity.addEventListener(
+        "abort",
+        () => {
+          if (activityIdentity === identity) activities.clear();
+        },
+        { once: true },
+      );
+    }
+    return identity;
+  }
+  function reportActivity(identity: AbortSignal, event: MemoryActivityEvent) {
+    try {
+      if (
+        identity !== currentActivityIdentity() ||
+        identity.aborted ||
+        !business.status().authenticated
+      )
+        return;
+      const value = z.resolve(event, memoryActivityEventSchema, {}, true)[0];
+      if (!value.recall && !value.generation) return;
+      if (
+        value.recall?.candidateCount !== undefined &&
+        value.recall.candidateCount < value.recall.injectedCount
+      )
+        return;
+      const previous = activities.get(value.id);
+      if (!previous && !value.recall) return;
+      activities.set(value.id, {
+        at: previous?.at ?? new Date().toISOString(),
+        ...(previous?.recall ? { recall: previous.recall } : {}),
+        ...(previous?.generation ? { generation: previous.generation } : {}),
+        ...(value.recall ? { recall: value.recall } : {}),
+        ...(value.generation ? { generation: value.generation } : {}),
+      });
+      while (activities.size > 10) activities.delete(activities.keys().next().value!);
+    } catch {}
+  }
+  async function list(input: MemoryListInput, caller: AbortSignal) {
+    const identity = currentActivityIdentity();
+    const signal = AbortSignal.any([caller, identity]);
+    const result = await business.memory.list(input, signal);
+    if (signal.aborted || identity !== currentActivityIdentity()) throw Error("STALE_SELECTION");
+    if (!business.status().authenticated) throw Error("MEMORY_UNAUTHENTICATED");
+    return {
+      ...result,
+      ...(activities.size ? { activity: structuredClone([...activities.values()].reverse()) } : {}),
+    };
+  }
   async function sessionScope(
     sessionId: string,
     signal: AbortSignal,
@@ -287,11 +346,12 @@ export function createGeaMemoryService(
     bindSession,
     assertSession,
     source,
+    reportActivity,
     authenticated: () => business.status().authenticated,
     identitySignal: () => business.identitySignal(),
     watch: (listener: () => void) => business.watchIdentity(listener),
     state: (signal: AbortSignal) => business.memory.state(signal),
-    list: (input: MemoryListInput, signal: AbortSignal) => business.memory.list(input, signal),
+    list,
     get: (id: string, signal: AbortSignal) => business.memory.get(id, signal),
     settings: (input: MemorySettingsInput, signal: AbortSignal) =>
       business.memory.settings(input, signal),
