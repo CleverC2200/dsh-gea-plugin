@@ -396,6 +396,7 @@ export async function writeCompanySeedLock({ root, seed, profile }) {
 
 async function mergeCompanySeed(source, target, replace = false) {
   await mkdir(target, { recursive: true, mode: 0o700 });
+  if (!(await lstat(target)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
   for (const entry of await readdir(source, { withFileTypes: true })) {
     const from = join(source, entry.name);
     const to = join(target, entry.name);
@@ -468,6 +469,7 @@ async function linkCompanySeedFiles(source, target) {
       throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
     const directory = join(target, prefix.name);
     await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!(await lstat(directory)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
     for (const entry of await readdir(join(source, prefix.name), { withFileTypes: true })) {
       if (!/^[a-f0-9]{126}(?:-exec)?$/.test(entry.name) || !entry.isFile())
         throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
