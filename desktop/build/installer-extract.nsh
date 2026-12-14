@@ -1,5 +1,3 @@
-Var GeaNativeExtractionActive
-
 !macro GEA_EXTRACT_APPLICATION Archive
   StrCpy $GeaNativeExtractionActive 1
   StrCpy $R0 2
@@ -20,6 +18,8 @@ Var GeaNativeExtractionActive
 !macroend
 
 !macro GEA_INSTALLER_EXTRACTION_FUNCTIONS
+Var GeaNativeExtractionActive
+
 Function GeaWriteExtractionLog
   Push $0
   Push $1
