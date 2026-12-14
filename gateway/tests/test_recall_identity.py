@@ -3,6 +3,21 @@ from test_generation import GenerationUpstream
 
 
 class IdentityRecallHTTPTests(RecallHTTPFixture):
+    def test_normalized_preferences_do_not_require_an_explicit_self_pronoun(self):
+        facts = [
+            {'key': 'maintenance-order', 'category': 'preference', 'title': '维修清单',
+             'content': '长期偏好把展馆维修清单相关记录按日期升序展示。'},
+            {'key': 'weekly-report', 'category': 'preference', 'title': '周报分组',
+             'content': '每周的维修周报按区域分组展示。'},
+        ]
+        self.save(facts)
+        for query, content in [('我对展馆维修清单的展示偏好是什么？', facts[0]['content']),
+                               ('我的维修周报如何分组？', facts[1]['content'])]:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']], [content])
+        self.assertEqual({item['content'] for item in self.recall('我的表达偏好有哪些？')['memories']},
+                         {fact['content'] for fact in facts})
+
     def test_asking_what_the_owned_team_is_called_uses_team_evidence(self):
         self.save([{'key': 'team', 'category': 'background', 'title': '所属团队',
                     'content': '我在生鲜运营二组工作。'}])

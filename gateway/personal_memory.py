@@ -705,8 +705,8 @@ def recall_fact_applicable(query, content):
     if personal and not other_question:
         own = any(not re.search(r'(?:不是|并非|不属于|而非)\s*$', value[:match.start()])
                   for match in re.finditer(r'(?:我(?!的?' + others + r'|们)|本人|用户)(?!的?' + others + r')', value))
-        named = re.search(r'(?:^|[，,。；;\n])(?:我的?)?' + others + r'|^[\u3400-\u9fff]{2,4}(?:在|的|负责|汇报|报告|偏好)', value)
-        if named and not own:
+        other_subject = re.search(r'(?:^|[，,。；;\n])(?:我的?)?' + others, value)
+        if other_subject and not own:
             return False
     period = r'(?:(?:我|本人|用户)(?:的)?|^)(?:以前|之前|曾经|过去|原来|此前|当时|原先|上一(?:份|个)(?:岗位|职务|工作)|前一(?:份|个)(?:岗位|职务|工作))'
     historical = bool(re.search(period, query, re.I))
