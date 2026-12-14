@@ -145,3 +145,19 @@ $markers = @(Get-Gea360UiRecoveryMarkers @('GEA_BOOTSTRAP_FAILED private-token C
 Assert-UiResult ($markers -join ',') 'GEA_BOOTSTRAP_FAILED,EACCES,ERR_PNPM_NO_OFFLINE_TARBALL,ERR_PNPM_ERROR'
 if (($markers -join ',') -match 'private|TOKEN|Users') { throw 'Recovery marker output leaked raw content' }
 'PASS recovery details contain only fixed error markers'
+
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = 'workspace'; running = $true; pid = 101 } }
+        wait {}
+        menu { $true }
+        'tray-exit' { $false }
+        'application-exit' { @{ requested = $false; method = 'application-menu-control'; reason = 'exit-control-missing-menu-not-open' } }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.old.status 'exit-failed'
+Assert-UiResult $report.stages.old.normalExit.reason 'exit-control-missing-menu-not-open'
+'PASS normal exit preserves the safe specific failure reason'
