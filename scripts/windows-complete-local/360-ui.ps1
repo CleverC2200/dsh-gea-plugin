@@ -1,0 +1,312 @@
+function Initialize-Gea360Ui {
+    if (!$IsWindows) { throw 'GEA UI acceptance requires an interactive Windows desktop' }
+    if (!('System.Windows.Automation.AutomationElement' -as [type])) {
+        try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop }
+        catch {
+            $runtimeMajor = [Environment]::Version.Major
+            $roots = @($PSHOME)
+            $desktopRuntime = Join-Path $env:ProgramFiles 'dotnet\shared\Microsoft.WindowsDesktop.App'
+            if (Test-Path -LiteralPath $desktopRuntime) {
+                $roots += @(Get-ChildItem -LiteralPath $desktopRuntime -Directory |
+                    Where-Object Name -Like "$runtimeMajor.*" | Sort-Object Name -Descending | ForEach-Object FullName)
+            }
+            $roots += Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\WPF'
+            $assemblyRoot = $roots | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'UIAutomationClient.dll') } |
+                Select-Object -First 1
+            if (!$assemblyRoot) { throw 'UIAutomation assemblies unavailable' }
+            foreach ($name in 'WindowsBase', 'UIAutomationTypes', 'UIAutomationClient') {
+                Add-Type -Path (Join-Path $assemblyRoot "$name.dll") -ErrorAction Stop
+            }
+        }
+    }
+    if (!('Gea360UiNative' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class Gea360UiNative {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+}
+'@
+    }
+}
+
+function Get-Gea360UiProcesses {
+    @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -eq $exe -and $_.SessionId -eq (Get-Process -Id $PID).SessionId } catch { $false }
+    })
+}
+
+function Get-Gea360UiNodes {
+    $processes = @(Get-Gea360UiProcesses)
+    $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+        [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($window in $windows) {
+        try {
+            if ($window.Current.ProcessId -notin $processes.Id -or $window.Current.IsOffscreen) { continue }
+            $window
+            foreach ($node in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)) {
+                if (!$node.Current.IsOffscreen) { $node }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
+}
+
+function Find-Gea360UiControl([string]$Name, $Nodes = $null) {
+    if ($null -eq $Nodes) { $Nodes = @(Get-Gea360UiNodes) }
+    $Nodes | Where-Object {
+        $_.Current.Name -match $Name -and $_.Current.IsEnabled -and
+        $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Button,
+            [System.Windows.Automation.ControlType]::MenuItem)
+    } | Select-Object -First 1
+}
+
+function Invoke-Gea360UiControl($Node, [switch]$RightClick) {
+    if (!$Node) { return $false }
+    if (!$RightClick) {
+        $pattern = $null
+        if ($Node.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Invoke()
+            return $true
+        }
+    }
+    $rect = $Node.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $rect.Width -lt 1 -or $rect.Height -lt 1) { return $false }
+    $null = [Gea360UiNative]::SetCursorPos([int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2))
+    $down = if ($RightClick) { 0x0008 } else { 0x0002 }
+    $up = if ($RightClick) { 0x0010 } else { 0x0004 }
+    [Gea360UiNative]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
+    [Gea360UiNative]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
+    return $true
+}
+
+function Get-Gea360UiSnapshot {
+    $processes = @(Get-Gea360UiProcesses)
+    $nodes = @(Get-Gea360UiNodes)
+    $names = @($nodes | ForEach-Object { $_.Current.Name })
+    $state = if ($names -match '启动恢复|GEA_BOOTSTRAP_FAILED|Startup recovery') { 'recovery' }
+        elseif (Find-Gea360UiControl '^(新建会话|New session)$' $nodes) { 'workspace' }
+        elseif ($names -match '欢迎使用|Welcome to|添加 API Key|稍后配置|Sign in|Add API Key') { 'welcome' }
+        elseif ($names -match '无法使用|无法启动|工作台已停止|not available|failed to start') { 'failed' }
+        elseif ($nodes.Count) { 'unknown-window' }
+        elseif ($processes.Count) { 'background' }
+        else { 'absent' }
+    $window = $nodes | Where-Object {
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
+    } | Select-Object -First 1
+    $owner = if ($window) { $window.Current.ProcessId } else { ($processes | Select-Object -First 1).Id }
+    return @{
+        state = $state; running = [bool]$processes.Count; pid = $owner
+        controls = @{
+            newSession = [bool](Find-Gea360UiControl '^(新建会话|New session)$' $nodes)
+            sidebar = [bool](Find-Gea360UiControl '^(打开侧边栏|收起侧边栏|Open sidebar|Collapse sidebar)$' $nodes)
+            application = [bool](Find-Gea360UiControl '^(应用|Application)$' $nodes)
+            login = [bool](Find-Gea360UiControl '^(登录|Sign in)$' $nodes)
+            apiKey = [bool](Find-Gea360UiControl '^(添加 API Key|Add API Key)$' $nodes)
+            later = [bool](Find-Gea360UiControl '^(稍后配置|Set up later)$' $nodes)
+            confirm = [bool](Find-Gea360UiControl '^(确认|Confirm)$' $nodes)
+            quit = [bool](Find-Gea360UiControl '^(退出|Quit)(\s+(Synear GEA|GEA Desktop|DeepSeek Harness))?$' $nodes)
+        }
+    }
+}
+
+function Find-Gea360UiTray {
+    $explorers = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object {
+        $_.SessionId -eq (Get-Process -Id $PID).SessionId
+    })
+    foreach ($explorer in $explorers) {
+        $condition = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$explorer.Id)
+        $nodes = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants, $condition)
+        $icon = Find-Gea360UiControl '^(Synear GEA|GEA Desktop|DeepSeek Harness)(\s|$)' $nodes
+        if ($icon -and !$icon.Current.IsOffscreen) { return $icon }
+        $overflow = Find-Gea360UiControl '^(显示隐藏的图标|显示隐藏图标|Show hidden icons)$' $nodes
+        if ($overflow -and !$overflow.Current.IsOffscreen) {
+            $null = Invoke-Gea360UiControl $overflow
+            Start-Sleep -Milliseconds 500
+            $nodes = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants, $condition)
+            $icon = Find-Gea360UiControl '^(Synear GEA|GEA Desktop|DeepSeek Harness)(\s|$)' $nodes
+            if ($icon -and !$icon.Current.IsOffscreen) { return $icon }
+        }
+    }
+    return $null
+}
+
+function Invoke-Gea360UiAction([string]$Action, $Value) {
+    Initialize-Gea360Ui
+    switch ($Action) {
+        snapshot { return Get-Gea360UiSnapshot }
+        wait { Start-Sleep -Seconds 1 }
+        shortcut { Start-Process -FilePath $Value | Out-Null }
+        welcome {
+            $later = Find-Gea360UiControl '^(稍后配置|Set up later|Configure later)$'
+            if (!$later) {
+                $key = Find-Gea360UiControl '^(添加 API Key|Add API Key|Add an API key)$'
+                if (!(Invoke-Gea360UiControl $key)) { return $false }
+                Start-Sleep -Milliseconds 500
+                $later = Find-Gea360UiControl '^(稍后配置|Set up later|Configure later)$'
+            }
+            return Invoke-Gea360UiControl $later
+        }
+        menu {
+            $toggle = Find-Gea360UiControl '^(打开侧边栏|收起侧边栏|Open sidebar|Collapse sidebar)$'
+            if ($toggle) {
+                $originalLabel = $toggle.Current.Name
+                if (!(Invoke-Gea360UiControl $toggle)) { return $false }
+                Start-Sleep -Milliseconds 500
+                $changed = Find-Gea360UiControl '^(打开侧边栏|收起侧边栏|Open sidebar|Collapse sidebar)$'
+                if ($changed -and $changed.Current.Name -ne $originalLabel) {
+                    if (!(Invoke-Gea360UiControl $changed)) { return $false }
+                    Start-Sleep -Milliseconds 500
+                    $restored = Find-Gea360UiControl ('^' + [regex]::Escape($originalLabel) + '$')
+                    return @{ passed = [bool]$restored; method = 'sidebar-toggle-restored' }
+                }
+                return $false
+            }
+            $window = @(Get-Gea360UiNodes) | Where-Object {
+                $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
+            } | Select-Object -First 1
+            if (!$window -or ![Gea360UiNative]::SetForegroundWindow([IntPtr]$window.Current.NativeWindowHandle)) { return $false }
+            if (!(Invoke-Gea360UiControl (Find-Gea360UiControl '^(应用|Application)$'))) { return $false }
+            Start-Sleep -Milliseconds 500
+            $opened = [bool](Find-Gea360UiControl '^(关于|About|退出|Quit)\s*(Synear GEA|GEA Desktop|DeepSeek Harness)')
+            if ($opened) { (New-Object -ComObject WScript.Shell).SendKeys('{ESC}') }
+            return @{ passed = $opened; method = 'application-menu' }
+        }
+        close {
+            $window = @(Get-Gea360UiNodes) | Where-Object {
+                $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
+            } | Select-Object -First 1
+            if (!$window) { return $false }
+            $pattern = $null
+            if (!$window.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$pattern)) { return $false }
+            $pattern.Close()
+            Start-Sleep -Milliseconds 500
+            $nodes = @(Get-Gea360UiNodes)
+            if (@($nodes | Where-Object { $_.Current.Name -match '正在运行的任务不会中断|Running tasks will continue' }).Count) {
+                return Invoke-Gea360UiControl (Find-Gea360UiControl '^(确认|Confirm)$' $nodes)
+            }
+            return $true
+        }
+        tray-exit {
+            $icon = Find-Gea360UiTray
+            if (!(Invoke-Gea360UiControl $icon -RightClick)) { return $false }
+            Start-Sleep -Milliseconds 500
+            $quit = Find-Gea360UiControl '^(退出|Quit)\s+(Synear GEA|GEA Desktop|DeepSeek Harness)$'
+            if (!(Invoke-Gea360UiControl $quit)) { return $false }
+            Start-Sleep -Milliseconds 500
+            $nodes = @(Get-Gea360UiNodes)
+            if (@($nodes | Where-Object { $_.Current.Name -match '正在运行的任务将会中断|应用关闭期间|Running tasks will be interrupted|Scheduled tasks will not run' }).Count) {
+                return Invoke-Gea360UiControl (Find-Gea360UiControl '^(退出|Quit)$' $nodes)
+            }
+            return $true
+        }
+        default { throw 'Unsupported GEA UI action' }
+    }
+}
+
+function Wait-Gea360Ui([scriptblock]$Driver, [string[]]$States, [int]$Attempts) {
+    for ($i = 0; $i -lt $Attempts; $i++) {
+        $snapshot = & $Driver snapshot
+        if ($snapshot.state -in $States) { return $snapshot }
+        & $Driver wait | Out-Null
+    }
+    return $snapshot
+}
+
+function Invoke-GeaDesktop {
+    param(
+        [Parameter(Mandatory)][ValidateSet('old', 'new', 'reopen')][string]$Phase,
+        [Parameter(Mandatory)][string]$Shortcut,
+        [scriptblock]$Driver = ${function:Invoke-Gea360UiAction}
+    )
+    $result = [ordered]@{
+        status = 'incomplete'; startedUtc = [DateTime]::UtcNow.ToString('o'); exited = $false
+        launch = [ordered]@{ status = 'not-executed'; source = 'existing-instance' }
+        menu = @{ status = 'not-executed' }
+        backgroundRecall = @{ status = 'not-executed' }
+        trayExit = @{ status = 'not-executed' }
+        draft = @{ status = 'not-verified'; reason = 'no-reliable-public-draft-verification' }
+    }
+    $report.stages[$Phase] = $result
+    Save-GeaReport
+    try {
+        $initial = & $Driver snapshot
+        if ($Phase -eq 'reopen' -and $initial.running) {
+            $result.status = 'blocked-existing-instance'
+            return
+        }
+        if (!$initial.running -or $initial.state -eq 'background') {
+            & $Driver shortcut $Shortcut | Out-Null
+            $result.launch.source = 'original-shortcut'
+        }
+        $snapshot = Wait-Gea360Ui $Driver @('workspace', 'welcome', 'recovery', 'failed') 165
+        if ($snapshot.state -eq 'welcome') {
+            $result.welcome = @{ observed = $true; publicContinue = [bool](& $Driver welcome) }
+            if ($result.welcome.publicContinue) {
+                $snapshot = Wait-Gea360Ui $Driver @('workspace', 'recovery', 'failed') 60
+            }
+        }
+        $result.launch = @{ status = $snapshot.state; source = $result.launch.source; pid = $snapshot.pid }
+        $result.observation = $snapshot
+        if ($snapshot.state -ne 'workspace') {
+            $result.status = switch ($snapshot.state) {
+                welcome { 'welcome-only' }
+                recovery { 'recovery' }
+                failed { 'failed' }
+                default { 'blocked' }
+            }
+            return
+        }
+        $interaction = & $Driver menu
+        $interactive = if ($interaction -is [System.Collections.IDictionary]) { $interaction.passed } else { [bool]$interaction }
+        $result.menu.status = if ($interactive) { 'passed' } else { 'not-verified' }
+        if ($interaction -is [System.Collections.IDictionary]) { $result.menu.method = $interaction.method }
+        Save-GeaReport
+        if ($Phase -eq 'new') {
+            $closed = [bool](& $Driver close)
+            $background = Wait-Gea360Ui $Driver @('background', 'absent', 'recovery', 'failed') 20
+            $result.observation = $background
+            $result.backgroundRecall = @{ status = 'failed'; closeRequested = $closed; hiddenState = $background.state }
+            if (!$closed -or $background.state -ne 'background') {
+                $result.status = 'background-failed'
+                return
+            }
+            & $Driver shortcut $Shortcut | Out-Null
+            $recalled = Wait-Gea360Ui $Driver @('workspace', 'welcome', 'recovery', 'failed') 60
+            $result.observation = $recalled
+            $result.backgroundRecall.pidBefore = $snapshot.pid
+            $result.backgroundRecall.pidAfter = $recalled.pid
+            if ($recalled.state -ne 'workspace' -or $recalled.pid -ne $snapshot.pid) {
+                $result.status = 'background-recall-failed'
+                return
+            }
+            $result.backgroundRecall.status = 'passed'
+            Save-GeaReport
+        }
+        if ($Phase -ne 'reopen') {
+            $exitRequested = [bool](& $Driver tray-exit)
+            $stopped = Wait-Gea360Ui $Driver @('absent') 30
+            $result.observation = $stopped
+            $result.exited = !$stopped.running
+            $result.trayExit = @{ status = 'failed'; requested = $exitRequested; exited = $result.exited }
+            if (!$exitRequested -or !$result.exited) {
+                $result.status = 'exit-failed'
+                return
+            }
+            $result.trayExit.status = 'passed'
+        }
+        $result.status = if ($result.menu.status -eq 'passed') { 'passed' } else { 'interaction-not-verified' }
+    } catch {
+        $result.status = 'ui-error'
+        $result.errorType = $_.Exception.GetType().Name
+        $result.errorLine = $_.InvocationInfo.ScriptLineNumber
+    } finally {
+        $result.finishedUtc = [DateTime]::UtcNow.ToString('o')
+        Save-GeaReport
+    }
+}

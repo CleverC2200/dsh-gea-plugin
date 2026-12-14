@@ -1,0 +1,96 @@
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '360-ui.ps1')
+
+function Save-GeaReport {}
+function Assert-UiResult($Actual, $Expected) {
+    if ($Actual -ne $Expected) { throw "Expected $Expected, received $Actual" }
+}
+
+$report = [ordered]@{ stages = [ordered]@{} }
+$fake = @{ state = 'welcome'; running = $true; pid = 101; starts = 0; exited = $false }
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
+        wait {}
+        shortcut { $fake.starts++ }
+        welcome { $false }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.old.status 'welcome-only'
+Assert-UiResult $report.stages.old.exited $false
+Assert-UiResult $fake.starts 0
+
+$fake.state = 'recovery'
+Invoke-GeaDesktop -Phase new -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.new.status 'recovery'
+
+$fake = @{ state = 'absent'; running = $false; pid = 101; starts = 0; exited = $false }
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
+        wait {}
+        shortcut { $fake.starts++; $fake.running = $true; $fake.state = 'workspace' }
+        menu { $true }
+        close { $fake.state = 'background'; $true }
+        'tray-exit' { $fake.running = $false; $fake.state = 'absent'; $true }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase new -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.new.status 'passed'
+Assert-UiResult $report.stages.new.exited $true
+Assert-UiResult $report.stages.new.backgroundRecall.status 'passed'
+Assert-UiResult $fake.starts 2
+
+$fake = @{ state = 'workspace'; running = $true; pid = 101; starts = 0 }
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
+        wait {}
+        menu { $true }
+        'tray-exit' { $true }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.old.status 'exit-failed'
+Assert-UiResult $report.stages.old.exited $false
+
+$fake.state = 'absent'
+$fake.running = $false
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
+        wait {}
+        shortcut { $fake.running = $true; $fake.state = 'workspace' }
+        menu { $true }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase reopen -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.reopen.status 'passed'
+Assert-UiResult $fake.running $true
+Assert-UiResult $report.stages.reopen.draft.status 'not-verified'
+
+Invoke-GeaDesktop -Phase reopen -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.reopen.status 'blocked-existing-instance'
+
+$driver = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = 'workspace'; running = $true; pid = 101 } }
+        menu { throw 'secret content must not reach report' }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+Assert-UiResult $report.stages.old.status 'ui-error'
+if ((ConvertTo-Json $report -Depth 12) -match 'secret content') { throw 'Raw error content leaked' }
+if (!$report.stages.old.errorLine) { throw 'Safe error location missing' }
+Write-Host '360 UI public entry tests passed'
