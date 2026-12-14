@@ -253,12 +253,13 @@ def recall_background_topic(query):
 
 def recall_identity_topics(query):
     query = QUOTED_TEXT.sub('', recall_context_topic(query))
-    if re.search(r'(?:我|本人)的?(?:领导|家人|同事|主管|上司|老板|朋友|客户)', query):
+    if re.search(r'(?:我|本人)(?:现在|目前|当前)?的?(?:领导|家人|同事|主管|上司|老板|朋友|客户)', query):
         return None
     topics = set()
-    owned = bool(re.search(r'(?:我的|本人(?:的)?|\bmy\b)', query, re.I))
+    owned = bool(re.search(r'(?:我(?:现在|目前|当前)?的|本人(?:的)?|\bmy\b)', query, re.I))
     if ((owned and re.search(r'岗位|职务|职位|职业|\b(?:job|role|occupation|position)\b', query, re.I)) or
-        re.search(r'我(?:现在|目前|当前)?(?:在[^，。；？?]{1,12})?(?:做|从事|担任|任|是).{0,8}(?:工作|职业|岗位|职务|职位|角色)', query)):
+        re.search(r'我(?:现在|目前|当前)?(?:在[^，。；？?]{1,12})?(?:做|从事|担任|任|是).{0,8}(?:工作|职业|岗位|职务|职位|角色)', query) or
+        re.search(r'我(?:现在|目前|当前)?负责(?:什么|哪些)(?:工作|职责)[？?。]?$', query)):
         topics.add('role')
     if ((owned and re.search(r'团队|部门|\b(?:team|department)\b', query, re.I)) or
         re.search(r'我(?:现在|目前|当前)?(?:在|属于|所在|任职于).{0,8}(?:部门|团队)', query)):
@@ -280,7 +281,39 @@ def identity_topic_matches(row, topic):
             'location': {'location', 'work-location', 'office-location', 'city', 'work-city', 'base-location'}}
     title = re.sub(r'\s+', '', row['title'])
     key = (row['topic_key'] or '').casefold().replace('_', '-')
-    return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or key in keys[topic]
+    combined = key in {'department-role', 'team-role', 'department-position', 'work-identity'} or bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*(?:部门|团队)[与和、/]?(?:岗位|职务|职位)', title))
+    return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or key in keys[topic] or combined and topic in {'role', 'team'}
+
+
+def identity_content_supports(content, topic):
+    statements = []
+    for sentence in re.split(r'[。；;！？!?\n]', QUOTED_TEXT.sub('', content)):
+        owned = False
+        for clause in re.split(r'[，,]', sentence):
+            value = clause.strip()
+            if re.search(r'^(?:(?:我|本人|用户)(?:的)?)?(?:领导|家人|同事|主管|上司|老板|朋友|客户|他|她)', value):
+                owned = False
+            elif re.search(r'^(?:我|本人|用户)', value):
+                owned = True
+            elif owned and re.search(r'^(?:岗位|职务|职位|职业|职责|部门|团队|工作地点|办公地点|担任|从事|负责)', value):
+                value = '用户' + value
+            statements.append(value)
+    for statement in statements:
+        value = statement.strip()
+        if re.search(r'^(?:我|本人|用户)(?:的)?(?:领导|家人|同事|主管|上司|老板|朋友|客户)', value):
+            continue
+        subject = r'^(?:我|本人|用户)(?:现在|目前|当前)?'
+        if topic == 'role' and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:担任|从事|负责|的?(?:工作)?(?:岗位|职务|职位|职业|职责)(?:是|为|包括|[:：]))\S+', value):
+            return True
+        if topic == 'team' and re.search(subject + r'(?:的?(?:所属)?(?:部门|团队)(?:是|为|[:：])\S+|(?:属于|任职于|在|所在)[^，。；？?]{1,30}(?:部门|团队|部|组|中心|科|处|室)(?:工作|任职|担任|负责|$))', value):
+            return True
+        if topic == 'location':
+            if re.search(subject + r'(?:的)?(?:(?:工作|办公)地点|工位|常驻地|所在城市|工作城市)(?:是|为|在|位于|[:：])\S+', value):
+                return True
+            match = re.search(subject + r'(?:常驻|在|位于)(.+?)(?:工作|办公)$', value)
+            if match and not re.search(r'(?:部门|团队|部|组|中心|科|处|室)$', match[1].removesuffix('办公室')):
+                return True
+    return False
 
 
 def recall_queries(query, rows):
@@ -804,17 +837,46 @@ class Gateway:
         disputed_groups = []
         review_error = False
         directory_ids = set()
+        identity_rechecked = False
         for query, hits, directory in groups:
             group_index = len(selected_groups)
+            identity_topics = recall_identity_topics(query)
             if not hits:
                 reason = 'directory_empty' if directory else 'native_empty'
                 emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic({}, None, False, 'candidate_filter', reason, self.recall_ranking_source), group=group_index))
-            if directory:
+            if directory and not identity_topics:
                 directory_ids.update(hit['document_id'] for hit in hits)
             candidates = []
             seen = set()
             directory_size = 0
-            for rank, hit in enumerate(hits, 1):
+            pending_hits = list(hits)
+            next_index = 0
+            while next_index < len(pending_hits) or identity_topics and not identity_rechecked:
+                if next_index == len(pending_hits):
+                    missing = identity_topics - {topic for topic in identity_topics if any(identity_content_supports(item['content'], topic) for row, item, hit in candidates)}
+                    if not missing or time.monotonic() >= deadline:
+                        break
+                    synonyms = {'role': '岗位、职务和工作职责', 'team': '所属部门和团队', 'location': '工作地点和办公地点'}
+                    retry_query = '我的' + '、'.join(synonyms[topic] for topic in sorted(missing)) + '是什么？'
+                    if retry_query == recall_context_topic(query):
+                        break
+                    identity_rechecked = True
+                    try:
+                        result = self.backend(scope, state['bankGeneration'], '/memories/recall',
+                                              recall_payload(retry_query, []), deadline=deadline)
+                        if not isinstance(result, dict) or not isinstance(result.get('results'), list):
+                            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+                        pending_hits.extend(result['results'])
+                        candidate_ids.update(hit['document_id'] for hit in result['results']
+                                             if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+                    except MemoryError as error:
+                        if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
+                            raise
+                        backend_error = error
+                    continue
+                hit = pending_hits[next_index]
+                next_index += 1
+                rank = next_index
                 if directory and len(candidates) >= 5:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
@@ -837,13 +899,17 @@ class Gateway:
                             break
                         continue
                 item = documents[doc_id]
+                if identity_topics and (by_id[doc_id]['category'] != 'background' or not any(identity_content_supports(item['content'], topic) for topic in identity_topics)):
+                    continue
                 if directory and directory_size + len(item['content']) > 6000:
                     break
                 seen.add(doc_id)
                 candidates.append((by_id[doc_id], item, dict(hit, _recall_rank=rank)))
+                if directory:
+                    directory_ids.add(doc_id)
                 directory_size += len(item['content'])
             diagnostics = []
-            selected_groups.append(candidates if directory else recall_related(query, candidates, self.recall_ranking_source, diagnostics))
+            selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics))
             reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
             if self.recall_reviewer and diagnostics and candidates and not reliable_ids:
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_topic(candidate[0])
