@@ -197,6 +197,8 @@ test("correction list adds monthly shipment quantities for visible customers wit
   assert.equal(page.records[0].shipAmount, "125.00");
   assert.equal(page.records[1].shipAmount, "125.00");
   assert.equal(page.records[2].shipAmount, "0");
+  assert.equal(page.records[2].shipmentQueryFailed, false);
+  assert.equal(page.records[2].shipmentError, "2026-10 发货数量未取得");
   assert.equal(page.records[0].amountProgress, "12.5");
   assert.equal(page.records[0].currentAmount, "500");
   assert.equal(page.total, 3);
@@ -232,6 +234,42 @@ test("correction list adds monthly shipment quantities for visible customers wit
     Object.values(sqlRequests[0].parameters).filter((value) => typeof value === "string"),
     ["2026-10-01", "2026-11-01", "1001", "1002"],
   );
+});
+
+test("December shipment quantity failure keeps the amount and monthly progress", async (t) => {
+  const { business, sqlRequests } = fixture(
+    t,
+    (request) => {
+      if (request.sql.includes("qtyshipped")) throw Error("quantity-unavailable");
+      return { rows: [{ cust_code: "1001", ship_amount: "527300" }], total: 1 };
+    },
+    [
+      {
+        planId: "p-jxs-2026-12-00001",
+        cust_code: 1001,
+        targetAmount: "2506600",
+      },
+    ],
+  );
+  const {
+    records: [row],
+  } = await business.workbenchQuery(
+    { kind: "list", query: { orderType: "Z" } },
+    new AbortController().signal,
+  );
+  assert.deepEqual(
+    Object.values(sqlRequests[0].parameters).filter((value) => typeof value === "string"),
+    ["2026-12-01", "2027-01-01", "1001"],
+  );
+  assert.deepEqual(
+    Object.values(sqlRequests[1].parameters).filter((value) => typeof value === "string"),
+    ["202612", "1001"],
+  );
+  assert.equal(row.shipmentQueryFailed, true);
+  assert.match(row.shipmentError, /发货数量读取失败/);
+  assert.equal(row.shipQty, null);
+  assert.equal(row.shipAmount, "527300");
+  assert.equal(Number(row.amountProgress).toFixed(1), "21.0");
 });
 
 test("a rejected shipment source leaves original plans visible and shipment values unknown", async (t) => {
@@ -371,6 +409,7 @@ test("an unavailable amount source preserves shipment quantities and original pl
   assert.equal(page.records[0].shipAmount, null);
   assert.equal(page.records[0].amountProgress, null);
   assert.equal(page.records[0].currentAmount, "500");
+  assert.equal(page.records[0].shipmentQueryFailed, true);
   assert.match(page.records[0].shipmentError, /发货金额.*查询服务暂时不可用/);
 });
 
