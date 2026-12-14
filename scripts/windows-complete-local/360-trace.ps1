@@ -214,13 +214,20 @@ function Stop-GeaTrace {
 
 
 function ConvertTo-GeaInstallerFailure([string[]]$Lines) {
-    $summary = @{ resultKind = 'unknown'; resultCode = $null; failureKinds = @(); fileTypes = @() }
+    $summary = @{ resultKind = 'unknown'; resultCode = $null; failureKinds = @(); fileTypes = @(); dllFailures = @() }
+    $guid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    $dllPath = '\s+:\s+D:\\GEA(?:\.new-(?:' + $guid + '|\{' + $guid + '\}))?\\(?:(?![. ]+\\)[^\\/:*?"<>|\r\n]+\\)*(?<file>[a-z0-9._-]{1,120}\.dll)\s*$'
     foreach ($line in $Lines) {
         if ($line -match '^Result: 7-Zip exit code (\d{1,3})(?: |$)') { $summary.resultKind = 'sevenzip-exit'; $summary.resultCode = [int]$Matches[1] }
         elseif ($line -match '^Result: Windows error (\d{1,5}) while running 7-Zip') { $summary.resultKind = 'windows-error'; $summary.resultCode = [int]$Matches[1] }
         elseif ($line -match '^Result: 7-Zip terminated with status (0x[0-9A-Fa-f]{8})$') { $summary.resultKind = 'process-status'; $summary.resultCode = $Matches[1].ToLowerInvariant() }
-        if ($line -match 'Access is denied|Access denied|拒绝访问') { $summary.failureKinds += 'access-denied' }
-        if ($line -match 'Cannot open output file|无法打开输出文件') { $summary.failureKinds += 'cannot-open-output' }
+        $dllFailureKinds = @()
+        if ($line -match 'Access is denied|Access denied|拒绝访问') { $dllFailureKinds += 'access-denied' }
+        if ($line -match 'Can ?not open output file|无法打开输出文件') { $dllFailureKinds += 'cannot-open-output' }
+        $summary.failureKinds += $dllFailureKinds
+        if ($dllFailureKinds.Count -and $line -match '^\s*ERROR:' -and $line -match $dllPath) {
+            $summary.dllFailures += @{ fileName = $Matches.file; failureKinds = $dllFailureKinds }
+        }
         if ($line -match 'Data Error|CRC Failed|数据错误') { $summary.failureKinds += 'archive-data-error' }
         if ($line -match 'Unsupported Method|不支持的') { $summary.failureKinds += 'unsupported-method' }
         if ($line -match 'Not enough space|空间不足') { $summary.failureKinds += 'disk-space' }
