@@ -1127,6 +1127,14 @@ class Gateway:
         if backend_error and not documents:
             raise backend_error
         if disputed_groups:
+            review_slots = [1] * min(len(disputed_groups), 6)
+            remaining = 6 - len(review_slots)
+            for index in range(len(review_slots)):
+                if remaining and len(disputed_groups[index].disputed) > 1:
+                    review_slots[index] += 1
+                    remaining -= 1
+            disputed_groups = [group._replace(disputed=group.disputed[:slots])
+                               for group, slots in zip(disputed_groups, review_slots)]
             payload = {'groups': []}
             for review_group in disputed_groups:
                 values = []
@@ -1173,7 +1181,8 @@ class Gateway:
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or review_error or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
+                'partial': bool(backend_error) or review_error or bool(memories) and any(not group for group in selected_groups)
+                           or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
     def generate(self, scope, body, headers=None):
         exact_fields(body, ('operationId', 'expectedRevision', 'bankGeneration', 'source', 'text'))
