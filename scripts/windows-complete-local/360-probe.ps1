@@ -521,6 +521,12 @@ try {
         Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" $(if ($Candidate) { 600000 } else { 240000 })
     }
     Assert-GeaProbeInstalled 'verify-new' @verifyNew
+    if ($env:GEA_LEGACY_CHECK -eq 'true') {
+        . (Join-Path $PSScriptRoot '360-migration.ps1')
+        Get-GeaLegacyInstall
+        $report.status = 'partial'
+        return
+    }
     if ($env:GEA_INSTALL_ONLY -eq 'true') {
         Assert-GeaProbeGuard 'final-security-state'
         $report.status = 'partial'
