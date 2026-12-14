@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -53,29 +53,39 @@ async function buildMsi(desktop, target) {
   const require = createRequire(join(desktop, "package.json"));
   const { build, Platform, Arch } = require("electron-builder");
   const folder = join(target, "msi-candidate");
-  const [file] = await build({
-    projectDir: desktop,
-    prepackaged: join(target, "unsigned-artifacts/win-unpacked"),
-    targets: Platform.WINDOWS.createTarget(["msi"], Arch.x64),
-    publish: "never",
-    config: {
-      appId: "com.cleverc2200.gea.desktop",
-      productName: "Synear GEA",
-      executableName: "GEA Desktop",
-      extraMetadata: { version: receipt.packaged.version, author: "思念食品有限公司" },
-      directories: { output: folder },
-      win: { icon: resolve("gea/desktop/build/icon.png"), executableName: "GEA Desktop" },
-      msi: {
-        perMachine: false,
-        oneClick: true,
-        runAfterFinish: false,
-        createDesktopShortcut: true,
-        shortcutName: "Synear GEA",
-        artifactName: "Synear-GEA-unsigned.msi",
+  const application = join(target, "unsigned-artifacts/win-unpacked");
+  const scratch = await mkdtemp(join(tmpdir(), "gea-"));
+  const shortPath = join(scratch, "app");
+  let file;
+  await rename(application, shortPath);
+  try {
+    [file] = await build({
+      projectDir: desktop,
+      prepackaged: shortPath,
+      targets: Platform.WINDOWS.createTarget(["msi"], Arch.x64),
+      publish: "never",
+      config: {
+        appId: "com.cleverc2200.gea.desktop",
+        productName: "Synear GEA",
+        executableName: "GEA Desktop",
+        extraMetadata: { version: receipt.packaged.version, author: "思念食品有限公司" },
+        directories: { output: folder },
+        win: { icon: resolve("gea/desktop/build/icon.png"), executableName: "GEA Desktop" },
+        msi: {
+          perMachine: false,
+          oneClick: true,
+          runAfterFinish: false,
+          createDesktopShortcut: true,
+          shortcutName: "Synear GEA",
+          artifactName: "Synear-GEA-unsigned.msi",
+        },
+        publish: null,
       },
-      publish: null,
-    },
-  });
+    });
+  } finally {
+    await rename(shortPath, application);
+    await rm(scratch, { recursive: true });
+  }
   if (file !== join(folder, "Synear-GEA-unsigned.msi")) throw Error("UNEXPECTED_MSI_ARTIFACT");
   const sha256 = createHash("sha256")
     .update(await readFile(file))
