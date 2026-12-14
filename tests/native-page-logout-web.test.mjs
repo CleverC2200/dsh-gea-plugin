@@ -15,7 +15,7 @@ for (const panel of ["gea-proof", "gea-inbox"])
       timeout: 120000,
     },
     async (t) => {
-      const { app, page } = await stockReferencePage(t);
+      const { app, page } = await stockReferencePage(t, { configured: true });
       const binding = () => nativeAssociation(page, panel);
       if (panel === "gea-inbox") {
         const shortcut = page.getByRole("button", { name: "消息中心", exact: true });

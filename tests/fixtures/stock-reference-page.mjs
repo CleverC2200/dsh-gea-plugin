@@ -1,4 +1,9 @@
+import {
+  configuredBranchStockFixture,
+  openConfiguredReplenishment,
+} from "./configured-branch-stock.mjs";
 import { workbenchOutput } from "./workbench-output.mjs";
+import { branchMigrationPage } from "./branch-stock-migration.mjs";
 import { branchStockAcceptance } from "./branch-stock-acceptance.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fixtureEnvironment } from "./business-session.mjs";
@@ -13,10 +18,18 @@ import { stockState, installStockRoutes } from "./branch-stock.mjs";
 
 export async function stockReferencePage(
   t,
-  { editable = false, holdMessage, environments = false, preparePage, prepareProfile } = {},
+  {
+    configured = false,
+    editable = false,
+    holdMessage,
+    environments = false,
+    preparePage,
+    prepareProfile,
+  } = {},
 ) {
   const identity = { userId: "9007199254740993", tenantId: "0" };
   const state = stockState();
+  if (configured) state.configuredSql = await configuredBranchStockFixture();
   if (editable) state.mode = "editable";
   let stockRoute;
   installStockRoutes(
@@ -63,7 +76,11 @@ export async function stockReferencePage(
             id: "agent-workbench",
             config: {
               cwd: runtime + "/workspace",
-              htmlRoots: [workbenchOutput("business/inventory-fc")],
+              htmlRoots: [
+                configured
+                  ? workbenchOutput("business/inventory-fc")
+                  : await branchMigrationPage(t),
+              ],
             },
           },
         ]),
@@ -188,8 +205,9 @@ export async function stockReferencePage(
   await page.goto(app.origin);
   await openWorkbenchPage(page, "分仓库存");
   const frame = htmlFrameElement(page, "inventory-fc").contentFrame();
+  if (configured) await openConfiguredReplenishment(frame);
   await expect(frame.getByText("FC001", { exact: true }).first()).toBeVisible();
-  await expect.poll(() => contexts.at(-1)?.parts?.queryState?.state).toBe("ready");
+  if (!configured) await expect.poll(() => contexts.at(-1)?.parts?.queryState?.state).toBe("ready");
   await expect.poll(() => owners.at(-1)?.owner).toEqual(expect.any(String));
   page.off("response", captureInitialOwner);
   const session = opens.at(-1).sessionId;

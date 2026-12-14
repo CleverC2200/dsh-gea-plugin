@@ -70,10 +70,10 @@
       {
         "owner": "workbench",
         "file": "lib/business/inventory-fc/skills/fc/SKILL.md",
-        "sha256": "108afe8aa3c4a17d685f7978649fe2dbd76e09906dcf781300ec82d3985f6fa6",
+        "sha256": "8c0ee665c33263d1b824e9c86dd70dd2b834785303c253368b94cd1d4cd9121a",
         "name": "inventory-fc",
         "sourceRepo": "dsh-agent-manage",
-        "sourceHead": "8fbf060f6be7f0ead0754decb03d1a162e4c5642",
+        "sourceHead": "c798f1adb8f1db088122141fa7ea7c74d70a0ad0",
         "sourceFile": "business-resources/inventory-fc/skills/fc/SKILL.md"
       },
       {

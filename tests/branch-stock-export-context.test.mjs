@@ -1,4 +1,4 @@
-import { workbenchOutput } from "./fixtures/workbench-output.mjs";
+import { branchMigrationPage } from "./fixtures/branch-stock-migration.mjs";
 import { branchStockAcceptance } from "./fixtures/branch-stock-acceptance.mjs";
 import { testBrowser } from "./fixtures/test-browser.mjs";
 import test from "./fixtures/source-test.mjs";
@@ -23,7 +23,7 @@ for (const pendingState of ["loading", "error", "ready"])
     },
     async (t) => {
       const app = await profile(t, {
-        beforeStart: prepareWorkbenchHtmlRoots([workbenchOutput("business/inventory-fc")]),
+        beforeStart: prepareWorkbenchHtmlRoots([await branchMigrationPage(t)]),
       });
       const state = stockState();
       let stockRoute;

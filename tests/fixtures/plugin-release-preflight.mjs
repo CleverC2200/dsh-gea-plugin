@@ -79,8 +79,7 @@ export async function createReleasePreflightFixture(t, options = {}) {
     const contract = exports.find((row) => row.name === manifest.name);
     const final = { ...manifest, exports: contract.exports, dsh: contract.dsh };
     await writeFile(join(path, "package.json"), JSON.stringify(final));
-    await mkdir(join(path, "lib"), { recursive: true });
-    await writeFile(join(path, "lib/compiler.txt"), "original build output\n");
+    await writeFile(join(path, ".gitignore"), "/lib/\n/client/\n");
     await writeFile(
       join(path, index === 0 ? "package-lock.json" : "pnpm-lock.yaml"),
       "lockfileVersion: 9.0\n",
@@ -102,10 +101,11 @@ export async function createReleasePreflightFixture(t, options = {}) {
     input.sources.push({ name: manifest.name, path, head, requiredCommits: [head] });
     await writeFile(join(packed, "package.json"), JSON.stringify(final));
     const outputs = [];
-    for (const declaration of Object.values(final.exports)) {
-      const relative = (typeof declaration === "string" ? declaration : declaration.default).slice(
-        2,
-      );
+    const targets = Object.values(final.exports).flatMap((entry) =>
+      typeof entry === "string" ? [entry] : Object.values(entry),
+    );
+    for (const target of new Set(targets)) {
+      const relative = target.slice(2);
       await mkdir(dirname(join(packed, relative)), { recursive: true });
       await writeFile(join(packed, relative), "export default {};\n");
       await mkdir(dirname(join(path, relative)), { recursive: true });

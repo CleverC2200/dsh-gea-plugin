@@ -11,7 +11,10 @@ import { chromium, expect } from "@playwright/test";
 import { profile, readSession, readToolResults, until } from "./profile.mjs";
 import { openWorkbenchPage, htmlFrameElement } from "./fixtures/business-page.mjs";
 import { installStockRoutes, stockState } from "./fixtures/branch-stock.mjs";
-import { configuredBranchStockFixture } from "./fixtures/configured-branch-stock.mjs";
+import {
+  configuredBranchStockFixture,
+  openConfiguredReplenishment,
+} from "./fixtures/configured-branch-stock.mjs";
 import { branchStockAcceptance } from "./fixtures/branch-stock-acceptance.mjs";
 import { readDeployment } from "../scripts/deployment.mjs";
 import {
@@ -273,6 +276,7 @@ test(
         await measureSourceUpdate(t, phase, "page-navigation", () => page.goto(app.origin));
         await measureSourceUpdate(t, phase, "page-open", () => openWorkbenchPage(page, "分仓库存"));
         const frame = htmlFrameElement(page, "inventory-fc").contentFrame();
+        await openConfiguredReplenishment(frame);
         await expect(frame.getByText("FC001", { exact: true }).first()).toBeVisible();
         if (!session) {
           const created = await app.remote("session/create", {
