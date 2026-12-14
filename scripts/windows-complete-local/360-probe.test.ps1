@@ -20,6 +20,14 @@ try {
     }
     . (Join-Path $PSScriptRoot '360-source.ps1')
     . (Join-Path $PSScriptRoot '360-ui.ps1')
+    function Get-GeaSeedObservation { return @{ status = 'observed' } }
+    $env:APPDATA = $root
+    $modules = Join-Path $root 'Synear GEA/DSH/profiles/desktop/node_modules'
+    $null = New-Item -ItemType Directory -Path "$modules/inner" -Force
+    $layout = Get-GeaCandidateLayout
+    if ($layout.modules -ne 'directory' -or $layout.linkedDirectories -ne 0) { throw 'Physical node_modules not observed' }
+    New-Item -ItemType SymbolicLink -Path "$modules/inner/link" -Target $root | Out-Null
+    if ((Get-GeaCandidateLayout).linkedDirectories -ne 1) { throw 'Nested directory link not observed' }
     $logs = Join-Path $root 'profiles/desktop/.plugin-manager/logs'
     $operation = New-Item -ItemType Directory -Path (Join-Path $logs 'operation-test') -Force
     Set-Content -LiteralPath (Join-Path $operation.FullName 'pnpm.log') -Value 'EPERM: operation not permitted, symlink private-name to node_modules'
