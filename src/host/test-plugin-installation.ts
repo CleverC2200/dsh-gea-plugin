@@ -20,6 +20,7 @@ import {
   optionalFile,
   object,
   readPluginProfile,
+  type ProfileSnapshot,
   retainsProfileUpdates,
 } from "./plugin-update-profile.ts";
 import {
@@ -58,16 +59,29 @@ export async function stageTestBundles(
   archives: readonly TestBundleArchive[],
   assertCurrent: () => void,
   signal: AbortSignal,
-): Promise<"staged" | "waiting"> {
+): Promise<"staged" | "waiting" | "incompatible"> {
   signal.throwIfAborted();
   const profile = ctx.profileContext;
   if (await pendingTestPluginRestart(profile.dir, directory)) return "staged";
-  const registryAttempts = await planPluginInstallRegistries(
-    profile,
-    await ctx.pluginManager.registries(),
-    join(directory, "registry-cache"),
-    signal,
-  );
+  const releases = archives.map(({ release }) => release);
+  const targets = new Set(releases.map(({ name }) => name));
+  const hasConflict = (before: ProfileSnapshot) => {
+    const dependencies = object(before.manifest.dependencies ?? {});
+    if (archives.some(({ release, previousSpec }) => dependencies[release.name] !== previousSpec))
+      throw Error("TEST_PLUGIN_INSTALLATION_CHANGED");
+    const combination = validatePluginCombination({
+      core,
+      manifests: [...before.packages, ...releases],
+    });
+    return combination.some(
+      ({ packageName, dependency }) =>
+        dependency !== undefined &&
+        (targets.has(dependency) ||
+          (targets.has(packageName) &&
+            (dependency.startsWith("@deepseek-ai/") ||
+              updatablePackageNames.some((name) => name === dependency)))),
+    );
+  };
   const lockProfile = <T>(run: () => Promise<T>) =>
     withFileLock(join(profile.dir, "package.json"), run, { waitMs: 30_000 });
   const installation = await openCompanyInstallation(profile.dir);
@@ -87,6 +101,13 @@ export async function stageTestBundles(
   });
   if (typeof baseline === "string") return baseline;
 
+  if (hasConflict(baseline.profile)) return "incompatible";
+  const registryAttempts = await planPluginInstallRegistries(
+    profile,
+    await ctx.pluginManager.registries(),
+    join(directory, "registry-cache"),
+    signal,
+  );
   for (const [index, registryArgs] of registryAttempts.entries()) {
     signal.throwIfAborted();
     const id = randomUUID();
@@ -103,30 +124,7 @@ export async function stageTestBundles(
           },
         ) => {
           const before = await readPluginProfile(stage);
-          const dependencies = object(before.manifest.dependencies ?? {});
-          if (
-            archives.some(
-              ({ release, previousSpec }) => dependencies[release.name] !== previousSpec,
-            )
-          )
-            throw Error("TEST_PLUGIN_INSTALLATION_CHANGED");
-          const releases = archives.map(({ release }) => release);
-          const targets = new Set(releases.map(({ name }) => name));
-          const combination = validatePluginCombination({
-            core,
-            manifests: [...before.packages, ...releases],
-          });
-          if (
-            combination.some(
-              ({ packageName, dependency }) =>
-                dependency !== undefined &&
-                (targets.has(dependency) ||
-                  (targets.has(packageName) &&
-                    (dependency.startsWith("@deepseek-ai/") ||
-                      updatablePackageNames.some((name) => name === dependency)))),
-            )
-          )
-            throw Error("TEST_PLUGIN_COMBINATION_INCOMPATIBLE");
+          if (hasConflict(before)) throw Error("TEST_PLUGIN_COMBINATION_INCOMPATIBLE");
           const windowsRun =
             process.platform === "win32"
               ? await prepareWindowsPackageRun(
