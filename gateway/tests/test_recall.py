@@ -26,7 +26,7 @@ class RecallUpstream(GenerationUpstream):
         super().do_POST()
 
 
-class RecallHTTPTests(GenerationHTTPFixture):
+class RecallHTTPFixture(GenerationHTTPFixture):
     def setUp(self):
         super().setUp()
         self.upstream.RequestHandlerClass = RecallUpstream
@@ -52,6 +52,9 @@ class RecallHTTPTests(GenerationHTTPFixture):
             self.assertEqual(response.status, 200)
             return json.load(response)['result']
 
+
+
+class RecallHTTPTests(RecallHTTPFixture):
     def test_explicit_category_lists_current_facts_even_when_native_search_misses_them(self):
         self.save([
             {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
