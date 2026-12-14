@@ -106,6 +106,19 @@ class SelectionHTTPTests(test_recall.RecallHTTPFixture):
         self.assertEqual(len(self.recall('北仓盘点和南仓复核和东仓交班各做什么？')['memories']), 3)
         self.assertLessEqual(len(test_recall.RecallUpstream.queries), 3)
 
+    def test_short_negations_exclude_only_the_requested_use_of_saved_personal_context(self):
+        self.save([{'key': 'reply', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'}])
+        for query in ['通用方案，不使用我之前的习惯', '不参考我以前的个人记忆，讲一般流程。',
+                      '不结合我过去的偏好；我的回复偏好是什么？', '不引用我之前的背景。我的回复方式是什么？',
+                      '不考虑我以前的习惯，给出通用建议。']:
+            with self.subTest(query=query):
+                self.assertTrue(self.recall(query, recall_status=True).get('skipped'))
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+        for query in ['不要修改我的回复方式，我的回复方式是什么？', '不是不使用个人记忆，我的回复方式是什么？',
+                      '不参考我以前的习惯解释一般流程；我的回复偏好是什么？']:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['我偏好短句回复。'])
+
     def test_single_shared_pair_does_not_prove_an_unrelated_topic(self):
         self.save([{'key': 'weekend-handover', 'category': 'habit', 'title': '周末交班',
                     'content': '我周末交班时先核对入库编号。'}])
