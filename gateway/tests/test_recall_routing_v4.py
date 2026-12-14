@@ -42,8 +42,7 @@ class RecallRoutingV4HTTPTests(test_recall.RecallHTTPFixture):
         result = self.recall('不要参考我的记忆解释巡检会，维修说明我偏好什么？', recall_status=True)
         self.assertFalse(result.get('skipped', False))
         self.assertEqual([item['content'] for item in result['memories']], ['维修说明我偏好短句。'])
-        self.assertTrue(test_recall.RecallUpstream.queries)
-        self.assertTrue(all('巡检会' not in item['query'] for item in test_recall.RecallUpstream.queries))
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
 
     def test_quoted_proper_name_is_not_split_into_unrequested_objects(self):
         self.save([
