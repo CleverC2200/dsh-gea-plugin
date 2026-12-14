@@ -11,6 +11,7 @@ for (const { id, source, expected, persona } of [
     source: "business/inventory-apsplan",
     expected: [
       "plan-operations-weekly-report",
+      "plan-operations-daily-report",
       "answer-visualization",
       "order-satisfaction-analysis",
     ],
