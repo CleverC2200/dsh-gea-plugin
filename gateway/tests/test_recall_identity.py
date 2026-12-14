@@ -3,6 +3,16 @@ from test_generation import GenerationUpstream
 
 
 class IdentityRecallHTTPTests(RecallHTTPFixture):
+    def test_asking_what_the_owned_team_is_called_uses_team_evidence(self):
+        self.save([{'key': 'team', 'category': 'background', 'title': '所属团队',
+                    'content': '我在生鲜运营二组工作。'}])
+        RecallUpstream.hits = []
+        self.assertEqual([item['content'] for item in self.recall('我的所属团队叫什么？')['memories']],
+                         ['我在生鲜运营二组工作。'])
+        self.assertEqual(self.recall('我的同事所属团队叫什么？')['memories'], [])
+        self.assertEqual(self.recall('我的所属团队负责人叫什么？')['memories'], [])
+        self.assertEqual(self.recall('我的所属团队联系电话是什么？')['memories'], [])
+
     def test_department_with_a_do_occupation_statement_supports_role_and_team(self):
         self.save([{'key': 'department-role', 'category': 'background', 'title': '部门岗位',
                     'content': '我在华南配送部做运输调度员。'}])
