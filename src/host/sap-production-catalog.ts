@@ -7,6 +7,25 @@ const principals = new Set([
   "9523fe80f1ba47c90a5ae7c7ca4d8123bb1f4c10a1df5939b1603c91f69f8622",
   "4c570d362b9d8d7680d7dbecfeaa8e5c6e3eaeb49f443633f48ce6298f32ee25",
 ]);
+export const sapQuerySkus = [
+  "10000055",
+  "10002805",
+  "10003243",
+  "10004157",
+  "10004431",
+  "10004807",
+  "10004808",
+  "10004999",
+  "10005604",
+  "10005626",
+  "10005664",
+  "10006286",
+  "10006467",
+  "10006994",
+  "10007061",
+  "10007122",
+  "10007158",
+] as const;
 const products = [
   "755968d1ab17330a2e1b35bc086a62ba6bdb5a89a5faf6ac52e4092c99b78a0c",
   "2d542db4ba20ca1f83e0c02141a05ee0de8c35e46a7daee45830bb77b67feef7",
