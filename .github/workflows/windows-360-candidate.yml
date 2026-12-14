@@ -6,6 +6,8 @@ on:
       - .github/workflows/windows-360-candidate.yml
       - scripts/windows-complete-local/360-candidate.json
       - scripts/windows-complete-local/360-msi.mjs
+      - scripts/windows-complete-local/360-update.mjs
+      - desktop/build/msi-update.nsi
       - scripts/windows-complete-local/360-migration.mjs
       - scripts/windows-complete-local/360-history.mjs
       - scripts/windows-complete-local/360-*.ps1
@@ -21,10 +23,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[migrate]') && '["C","F"]' || contains(github.event.head_commit.message, '[msi]') && '["A","B"]' || contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[update-chain]') && '["F"]' || contains(github.event.head_commit.message, '[migrate]') && '["C","F"]' || contains(github.event.head_commit.message, '[msi]') && '["A","B"]' || contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
     name: GEA candidate ${{ matrix.group }}
     runs-on: windows-2025
-    timeout-minutes: 65
+    timeout-minutes: 120
     env:
       DSH_DESKTOP_TARGET_PLATFORM: win32
       DSH_DESKTOP_TARGET_ARCH: x64
@@ -35,6 +37,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
+      GEA_MSI_UPDATE: ${{ contains(github.event.head_commit.message, '[update-chain]') }}
       GEA_MSI_MIGRATE: ${{ contains(github.event.head_commit.message, '[migrate]') }}
       GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}
     steps:
@@ -76,6 +79,7 @@ jobs:
           $inputPath = Join-Path $env:RUNNER_TEMP 'gea-desktop-input.json'
           $fixed = Get-Content scripts/windows-complete-local/360-candidate.json -Raw | ConvertFrom-Json
           $fixed | Add-Member -NotePropertyName geaSourceSha -NotePropertyValue $env:GITHUB_SHA
+          if ($env:GEA_MSI_UPDATE -eq 'true') { $fixed.desktopVersion = '0.2.0-rc.2.20261214.901' }
           $fixed | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $inputPath -Encoding utf8
           node scripts/windows-complete-local/input.mjs --input $inputPath --source-sha $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -154,7 +158,7 @@ jobs:
       - name: Check the selected Windows case
         id: desktop
         shell: pwsh
-        timeout-minutes: 30
+        timeout-minutes: 85
         env:
           GEA_LAUNCH_WITHOUT_PROCMON: "true"
           GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe

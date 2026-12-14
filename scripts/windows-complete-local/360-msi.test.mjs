@@ -4,7 +4,7 @@ import { mkdir, writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
-import { obsoleteFiles } from "./360-migration.mjs";
+import { obsoleteFiles, installerVersion } from "./360-migration.mjs";
 import { verifyInstalledFiles } from "./360-msi.mjs";
 
 test("MSI acceptance checks every staged file, including nested entries, before launching", async (t) => {
@@ -40,4 +40,13 @@ test("migration retires only superseded files from the previous package", () => 
   assert.deepEqual(obsoleteFiles(listing, ["gea desktop.EXE", "new.dll"]), ["resources\\OLD"]);
   for (const path of ["..\\data", "D:\\data", "resources\\*", "resources\\a?.exe", "a:b"])
     assert.throws(() => obsoleteFiles(file(path), []), /INVALID_LEGACY_FILE/);
+});
+
+test("MSI compares the release date and serial in its first three fields", () => {
+  const build = (suffix) => installerVersion("0.2.0-rc.2." + suffix);
+  assert.equal(build("20261214.901"), "26.12.14901");
+  assert.equal(build("20261214.902"), "26.12.14902");
+  assert.equal(build("20270101.1"), "27.1.1001");
+  for (const suffix of ["20260229.1", "20261214.0", "20261214.1000", "20261214.1+test"])
+    assert.throws(() => build(suffix), /INVALID_MSI_VERSION/);
 });

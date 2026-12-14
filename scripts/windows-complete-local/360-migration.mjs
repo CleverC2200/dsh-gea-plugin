@@ -48,12 +48,33 @@ export async function migrationFiles(path, scratch, incoming) {
   return files;
 }
 
-export async function prepareMigration(project, obsolete) {
+export function installerVersion(version) {
+  const match = /^0\.2\.0-rc\.2\.20(\d\d)(\d\d)(\d\d)\.(\d{1,3})$/.exec(version);
+  if (!match) throw Error("INVALID_MSI_VERSION");
+  const [, year, month, day, serial] = match.map(Number);
+  const date = new Date(Date.UTC(2000 + year, month - 1, day));
+  if (date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day || serial < 1)
+    throw Error("INVALID_MSI_VERSION");
+  return [year, month, day * 1000 + serial].join(".");
+}
+
+export async function prepareMigration(project, obsolete, version) {
   let xml = await readFile(project, "utf8");
   const insert = (anchor, body) => {
     if (xml.split(anchor).length !== 2) throw Error("MSI_TEMPLATE_DRIFT");
     xml = xml.replace(anchor, () => body + "\n" + anchor);
   };
+  if (version) {
+    const product = /(<Product [^>]* Version=")[^"]+"/;
+    const upgrade = '<MajorUpgrade AllowSameVersionUpgrades="yes"';
+    if (!product.test(xml) || !xml.includes(upgrade)) throw Error("MSI_TEMPLATE_DRIFT");
+    xml = xml
+      .replace(product, (_, start) => start + installerVersion(version) + '"')
+      .replace(
+        upgrade,
+        '<MajorUpgrade Schedule="afterInstallExecute" AllowSameVersionUpgrades="no"',
+      );
+  }
   const rules = [...legacy, ...obsolete].map((file, index) => {
     const dir = win32.dirname(file);
     let folder = "APPLICATIONFOLDER";
@@ -88,19 +109,23 @@ export async function prepareMigration(project, obsolete) {
     <Property Id="GEA_OLD_VERSION" Secure="yes">
       <RegistrySearch Id="FindGeaVersion" Root="HKCU" Key="${uninstall}" Name="DisplayVersion" Type="raw" Win64="yes"/>
     </Property>
-    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND (APPLICATIONFOLDER ~= "D:\\GEA" OR APPLICATIONFOLDER ~= "D:\\GEA\\") AND GEA_OLD_VERSION = "0.2.0-rc.2.20261207.3")</Condition>
+    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND (APPLICATIONFOLDER ~= "D:\\GEA" OR APPLICATIONFOLDER ~= "D:\\GEA\\") AND (GEA_OLD_VERSION = "0.2.0-rc.2.20261207.3" OR WIX_UPGRADE_DETECTED))</Condition>
     <Property Id="REINSTALLMODE" Value="amus"/>
-    <CustomAction Id="GeaRollbackTest" Error="GEA_MIGRATION_TEST_ROLLBACK"/>
+    ${
+      version
+        ? ""
+        : `<CustomAction Id="GeaRollbackTest" Error="GEA_MIGRATION_TEST_ROLLBACK"/>
     <InstallExecuteSequence>
       <InstallExecute Sequence="6500">GEA_TEST_ROLLBACK = "1" AND NOT Installed</InstallExecute>
       <Custom Action="GeaRollbackTest" After="InstallExecute">GEA_TEST_ROLLBACK = "1" AND NOT Installed</Custom>
-    </InstallExecuteSequence>`,
+    </InstallExecuteSequence>`
+    }`,
   );
   insert(
     "</ComponentGroup>",
     `
     <Component Id="GeaMigration" Guid="85AB5613-1131-4DD4-8EE4-C43BFC4ACA50">
-      <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="MigratedFrom" Type="string" Value="[GEA_OLD_VERSION]" KeyPath="yes"/>
+      <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="InstallLocation" Type="string" Value="[APPLICATIONFOLDER]" KeyPath="yes"/>
       <RemoveRegistryKey Id="LegacyInstall" Root="HKCU" Key="${install}" Action="removeOnInstall"/>
       <RemoveRegistryKey Id="LegacyUninstall" Root="HKCU" Key="${uninstall}" Action="removeOnInstall"/>
       <RemoveFile Id="LegacyDesktop" Directory="DesktopFolder" Name="Synear GEA.lnk" On="uninstall"/>

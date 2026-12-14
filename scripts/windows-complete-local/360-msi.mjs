@@ -53,21 +53,54 @@ async function buildMsi(desktop, target) {
     receipt.runner.runId !== process.env.GITHUB_RUN_ID
   )
     throw Error("CANDIDATE_REQUIRED");
+  const { file, upgradeCode, obsolete } = await packageMsi({
+    desktop,
+    folder: join(target, "msi-candidate"),
+    application: join(target, "unsigned-artifacts/win-unpacked"),
+    version: receipt.packaged.version,
+    manifest: join(target, "gea-local/gea-application-manifest.txt"),
+    legacy: process.env.GEA_MSI_MIGRATE === "true" ? process.argv[3] : undefined,
+  });
+  const sha256 = createHash("sha256")
+    .update(await readFile(file))
+    .digest("hex");
+  await writeFile(
+    join(target, "msi-candidate/receipt.json"),
+    JSON.stringify({
+      sha256,
+      migrate: Boolean(obsolete),
+      upgradeCode,
+      obsoleteFiles: obsolete?.length,
+      source: receipt.geaSha,
+      run: receipt.runner.runId,
+    }),
+    { flag: "wx" },
+  );
+}
+
+export async function packageMsi({
+  desktop,
+  folder,
+  application,
+  version,
+  manifest,
+  legacy,
+  update = false,
+}) {
   const require = createRequire(join(desktop, "package.json"));
   const { build, Platform, Arch } = require("electron-builder");
-  const folder = join(target, "msi-candidate");
-  const application = join(target, "unsigned-artifacts/win-unpacked");
+  const name = update ? "Synear-GEA-" + version + ".msi" : "Synear-GEA-unsigned.msi";
   const scratch = await mkdtemp(resolve("gea-msi-"));
   const shortPath = join(scratch, "app");
   let file;
   const upgradeCode = "7E98AC80-167F-59F5-BF5A-36E69C34FFED";
-  const migrate = process.env.GEA_MSI_MIGRATE === "true";
+  const migrate = Boolean(legacy);
   let obsolete;
   try {
     if (migrate) {
-      const incoming = await inventory(join(target, "gea-local/gea-application-manifest.txt"));
+      const incoming = await inventory(manifest);
       obsolete = await migrationFiles(
-        process.argv[3],
+        legacy,
         scratch,
         incoming.map((line) => line.slice(66)),
       );
@@ -79,11 +112,16 @@ async function buildMsi(desktop, target) {
       targets: Platform.WINDOWS.createTarget(["msi"], Arch.x64),
       publish: "never",
       config: {
-        ...(migrate ? { msiProjectCreated: (project) => prepareMigration(project, obsolete) } : {}),
+        ...(migrate
+          ? {
+              msiProjectCreated: (project) =>
+                prepareMigration(project, obsolete, update ? version : undefined),
+            }
+          : {}),
         appId: "com.cleverc2200.gea.desktop",
         productName: "Synear GEA",
         executableName: "GEA Desktop",
-        extraMetadata: { version: receipt.packaged.version, author: "思念食品有限公司" },
+        extraMetadata: { version, author: "思念食品有限公司" },
         directories: { output: folder },
         win: { icon: resolve("gea/desktop/build/icon.png"), executableName: "GEA Desktop" },
         msi: {
@@ -94,7 +132,7 @@ async function buildMsi(desktop, target) {
           createDesktopShortcut: !migrate,
           createStartMenuShortcut: !migrate,
           shortcutName: "Synear GEA",
-          artifactName: "Synear-GEA-unsigned.msi",
+          artifactName: name,
         },
         publish: null,
       },
@@ -103,29 +141,16 @@ async function buildMsi(desktop, target) {
     if (existsSync(shortPath)) await rename(shortPath, application);
     await rm(scratch, { recursive: true });
   }
-  if (file !== join(folder, "Synear-GEA-unsigned.msi")) throw Error("UNEXPECTED_MSI_ARTIFACT");
-  const sha256 = createHash("sha256")
-    .update(await readFile(file))
-    .digest("hex");
-  await writeFile(
-    join(folder, "receipt.json"),
-    JSON.stringify({
-      sha256,
-      migrate,
-      upgradeCode,
-      obsoleteFiles: obsolete?.length,
-      source: receipt.geaSha,
-      run: receipt.runner.runId,
-    }),
-    { flag: "wx" },
-  );
+  if (file !== join(folder, name)) throw Error("UNEXPECTED_MSI_ARTIFACT");
+  return { file, upgradeCode, obsolete };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (
     process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
     process.platform !== "win32" ||
-    process.env.GEA_WINDOWS_SIGNED !== "0"
+    (process.env.GEA_WINDOWS_SIGNED !== "0" &&
+      !(process.env.GEA_MSI_UPDATE === "true" && process.argv[2] === "verify"))
   )
     throw Error("ISOLATED_WINDOWS_CANDIDATE_REQUIRED");
   const desktop = resolve("core/apps/desktop");

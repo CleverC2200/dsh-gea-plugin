@@ -14,6 +14,8 @@ $launchUi = !$sourceCheck -and $Group -ne 'OldDll'
 $firstLaunchAfterGuard = $Group -eq 'E'
 $upgrade = $Group -in @('C', 'D', 'F')
 $migrate = $Candidate -and $env:GEA_MSI_MIGRATE -eq 'true'
+$updateChain = $migrate -and $env:GEA_MSI_UPDATE -eq 'true'
+$signedUpdate = $updateChain -and $env:GEA_WINDOWS_SIGNED -eq '1'
 $stage = 'runner'
 $report = [ordered]@{
     schemaVersion = 1
@@ -466,7 +468,11 @@ try {
     if ($Group -in @('B', 'D')) { Install-GeaProbeGuard }
     $publisher = '^CN=思念食品有限公司(?:,|$)'
     if ($migrate -and ($env:GEA_MSI_CHECK -ne 'true' -or $Group -notin 'C','F')) { throw 'migration-case-required' }
-    if ($Candidate) {
+    if ($updateChain) {
+        . (Join-Path $PSScriptRoot '360-candidate.ps1')
+        . (Join-Path $PSScriptRoot '360-update.ps1')
+        $updateRoot = Join-Path $env:RUNNER_TEMP 'gea-updates'
+    } elseif ($Candidate) {
         if (!$launchUi) { throw 'candidate-desktop-required' }
         Set-GeaProbeStage 'candidate'
         . (Join-Path $PSScriptRoot '360-candidate.ps1')
@@ -481,10 +487,13 @@ try {
         $signedInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
         if ($migrate) {
             . (Join-Path $PSScriptRoot '360-migration.ps1')
-            Set-GeaProbeStage 'package-migration'
-            node (Join-Path $PSScriptRoot '360-msi.mjs') package $signedInstaller
-            if ($LASTEXITCODE -ne 0) { throw 'migration-build-failed' }
-            $report.stages[$stage].status = 'passed'
+            if ($updateChain) { New-GeaUpdatePackages }
+            else {
+                Set-GeaProbeStage 'package-migration'
+                node (Join-Path $PSScriptRoot '360-msi.mjs') package $signedInstaller
+                if ($LASTEXITCODE -ne 0) { throw 'migration-build-failed' }
+                $report.stages[$stage].status = 'passed'
+            }
             $oldInstaller = $signedInstaller
             $verifyOld = $signed
         } else {
@@ -517,6 +526,10 @@ try {
         New-GeaPreservationFixture
         if ($migrate) { Test-GeaHistory 'create' }
         if ($Group -eq 'F') { Install-GeaProbeGuard }
+    }
+    if ($updateChain) {
+        Invoke-GeaUpdateChain
+        return
     }
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
     if ($Candidate -and $env:GEA_MSI_CHECK -eq 'true') {
