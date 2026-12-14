@@ -30,6 +30,39 @@ if ('access-denied' -notin $extract.failureKinds -or 'cannot-open-output' -notin
 if ('asar' -notin $extract.fileTypes -or 'exe' -notin $extract.fileTypes) { throw 'Only affected file types should remain' }
 if (($extract | ConvertTo-Json -Depth 6) -match 'private|token|C:|D:') { throw 'Raw extraction paths leaked' }
 'PASS installer failure result and affected file types remain without paths'
+$dll = ConvertTo-GeaInstallerFailure @(
+    'ERROR: Cannot open output file : Access is denied. : D:\GEA.new-{12345678-1234-1234-1234-123456789abc}\resources\vulkan-1.dll',
+    'ERROR: Access is denied : D:\GEA\libEGL.dll',
+    'ERROR: Can not open output file : D:\GEA.new-12345678-1234-1234-1234-123456789abc\_helper.dll'
+)
+if ($dll.dllFailures.Count -ne 3 -or $dll.dllFailures[0].fileName -cne 'vulkan-1.dll' -or $dll.dllFailures[1].fileName -cne 'libEGL.dll' -or $dll.dllFailures[2].fileName -cne '_helper.dll') { throw 'Windows installer paths must retain only DLL basenames on every host' }
+if (($dll.dllFailures[0].failureKinds -join ',') -ne 'access-denied,cannot-open-output' -or ($dll.dllFailures[1].failureKinds -join ',') -ne 'access-denied' -or ($dll.dllFailures[2].failureKinds -join ',') -ne 'cannot-open-output') { throw 'Each DLL must retain only failures from its own output line' }
+if (($dll | ConvertTo-Json -Depth 6) -match 'D:|resources|12345678') { throw 'DLL evidence leaked an installation path' }
+'PASS installer DLL names retain their own failure kinds without paths'
+$filteredDll = ConvertTo-GeaInstallerFailure @(
+    'ERROR: Cannot open output file : Access is denied. : C:\Users\private\secret.dll',
+    'ERROR: Cannot open output file : D:\GEA.new-private\secret.dll',
+    'ERROR: Access is denied : D:\GEA-other\secret.dll',
+    'ERROR: Access is denied : D:\GEA.new-{12345678-1234-1234-1234-123456789abc\secret.dll',
+    'ERROR: Access is denied : D:\GEA\..\private\secret.dll',
+    'ERROR: Access is denied : D:\GEA\.. \private\secret.dll',
+    'ERROR: Access is denied : D:\GEA\resources\private name.dll',
+    'ERROR: Access is denied : D:\GEA\resources\private@name.dll',
+    ('ERROR: Access is denied : D:\GEA\' + ('x' * 125) + '.dll'),
+    'ERROR: Access is denied : D:\GEA\secret.dll:stream',
+    'ERROR: Access is denied : D:\GEA\secret.dll C:\private',
+    'ERROR: Data Error : D:\GEA\unrelated.dll',
+    'ERROR: Access is denied',
+    'D:\GEA\adjacent.dll',
+    'ERROR: D:\GEA\archive.dll',
+    'ERROR: Cannot open output file',
+    'Archive: D:\GEA\header.dll',
+    'ERROR: Cannot open output file : D:\GEA\next-valid.dll'
+)
+if ($filteredDll.dllFailures.Count -ne 1 -or $filteredDll.dllFailures[0].fileName -cne 'next-valid.dll') { throw 'Only bounded DLL names from recognized installation output failures may survive' }
+if (($filteredDll.dllFailures[0].failureKinds -join ',') -ne 'cannot-open-output') { throw 'Adjacent errors must not be attributed to a DLL' }
+if (($filteredDll | ConvertTo-Json -Depth 6) -match 'private|secret|unrelated[.]dll|adjacent|archive[.]dll|header|C:|D:') { throw 'Rejected DLL evidence leaked into the public report' }
+'PASS DLL filtering rejects sensitive paths, invalid names and unrelated lines'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('gea-installer-evidence-' + [Guid]::NewGuid().ToString('N'))
 $previousLocalData = $env:LOCALAPPDATA
 $previousStageDirectory = $env:GEA_DIAG_DIR
