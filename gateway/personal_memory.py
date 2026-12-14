@@ -208,11 +208,13 @@ def recall_skipped(query):
         return all(recall_skipped(part) for part in questions)
     if recall_excluded(query):
         return True
-    subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以)+', '', query)
+    subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以|告诉我|跟我说|向我说明|让我了解)+', '', query)
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
     outside = QUOTED_TEXT.sub('', subject)
     if re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', outside, re.I):
         return False
+    if re.search(r'通常|一般|通用|\b(?:generally|generic|typical)\b', outside, re.I):
+        return True
     return bool(re.search(r'^(?:计算|翻译|解释|推荐|介绍|说明|讲(?:一)?(?:个|段|则))|(?:把|将).{0,100}(?:翻译|解释)|(?:需要|请)(?:解释|翻译)|(?:为|替).{1,12}(?:写|撰写|创作)|写[一条个篇份段首]|撰写|创作|生成|一词|这个词|的定义|是什么意思|行业.{0,40}(?:通常|一般|常见|惯例|做法)|(?:一般|通常)(?:公司|企业|团队).{0,50}(?:流程|做法|规范)|(?:常见|通常|一般).{0,40}(?:框架|隐患|流程|方法|做法|规范|包括|包含|有哪些|是什么|怎么)|行业.{0,12}(?:最佳实践|标准|规范)|(?:英文|英语|中文|汉语).{0,4}(?:怎么说|如何说|译法)|科普|(?i:\b(?:translate|explain|write|compose|recommend|calculate)\b)', subject))
 
 
@@ -349,9 +351,58 @@ def emit_recall_diagnostic(callback, event):
             pass
 
 
+def recall_attribute_object(text, attribute):
+    value = text[:attribute.start()].strip()
+    value = re.sub(r'^(?:请|帮我|告诉我|查(?:询)?|关于|我的?|本人(?:的)?|个人(?:的)?|用户(?:的)?|在)+', '', value)
+    return re.sub(r'[的\s]', '', value)
+
+
+def recall_attribute_object_supported(query, attribute, content, content_attribute):
+    subject = recall_attribute_object(query, attribute)
+    if subject:
+        return bool(recall_terms(subject) & recall_terms(content))
+    if re.search(r'我|本人|个人|用户|\bmy\b', query[:attribute.start()], re.I):
+        return not recall_attribute_object(content, content_attribute)
+    return True
+
+
 def recall_attribute_supported(query, content):
-    if re.search(r'几点|几时|what time', query, re.I):
-        return bool(re.search(r'(?:[0-9一二三四五六七八九十两]{1,3}(?:点|时)|[0-2]?\d[:：][0-5]\d)', content))
+    attribute = re.search(r'姓名|名字|叫什么|叫啥|是谁|\bname\b', query, re.I)
+    if attribute and re.match(r'^(?:请|告诉我)?(?:我|本人)', query) and recall_attribute_object(query, attribute):
+        for statement in re.split(r'[，,。；;\n]', content):
+            evidence = re.search(r'姓名|名字|名叫|名为|叫|\bname\b', statement, re.I)
+            if evidence and recall_attribute_object_supported(query, attribute, statement, evidence):
+                return True
+        return False
+    contact = r'联系方式|联系电话|电话号码|手机号(?:码)?|(?:电话|手机)(?=\s*(?:是|号码|多少|什么|几号|[？?。]?$))|\b(?:phone number|mobile number|contact details?)\b'
+    attribute = re.search(contact, query, re.I)
+    if attribute:
+        for statement in re.split(r'[，,。；;\n]', content):
+            evidence = re.search(r'(?:联系方式|联系电话|电话|手机|号码|\b(?:phone|mobile|contact)\b).{0,12}(?:\+?\d[\d ()-]{4,}\d|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})', statement, re.I)
+            if evidence and recall_attribute_object_supported(query, attribute, statement, evidence):
+                return True
+        return False
+    expiration = r'到期|有效期|有效至|有效到|截止日期|\b(?:expir(?:e|es|y|ation)|valid until)\b'
+    if re.search(expiration, query, re.I):
+        attribute = re.search(r'什么时候|何时|\bwhen\b|' + expiration, query, re.I)
+        for statement in re.split(r'[，,。；;\n]', content):
+            evidence = re.search(expiration, statement, re.I)
+            if (evidence and recall_attribute_object_supported(query, attribute, statement, evidence) and
+                re.search(r'(?:\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?|[零〇一二三四五六七八九十两\d]{1,4}年|[一二三四五六七八九十两\d]{1,2}月(?:[一二三四五六七八九十两\d]{1,3}[日号])?|(?:今|明|后)年)', statement)):
+                return True
+        return False
+    schedule = r'几点|几时|\bwhat time\b|时间(?=\s*(?:是|为|什么|多少|[？?。]?$))|(?:什么时候|何时|\bwhen\b)(?=.{0,8}(?:开始|举行|召开|结束|开会|汇报))'
+    attribute = re.search(schedule, query, re.I)
+    if attribute:
+        clock = r'(?:[0-9一二三四五六七八九十两]{1,3}(?:点|时)(?:[0-9一二三四五六七八九十两]{1,3}分)?|[0-2]?\d[:：][0-5]\d)'
+        value = clock if re.search(r'几点|几时|what time', query, re.I) else r'(?:' + clock + r'|(?:每)?(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}[日号])'
+        for statement in re.split(r'[，,。；;\n]', content):
+            evidence = re.search(value, statement)
+            if (evidence and recall_attribute_object_supported(query, attribute, statement, evidence) and
+                (re.search(value + r'\s*(?:开始|举行|召开|结束|参加|开会|汇报|开|$)', statement) or
+                 re.search(r'时间.{0,6}' + value, statement))):
+                return True
+        return False
     if re.search(r'(?:哪里|哪儿|在哪|何处).{0,5}(?:生活|居住)|(?:生活|居住|住在).{0,5}(?:哪里|哪儿|何处)', query):
         return bool(re.search(r'生活|居住|住在|家住|住所|住址', content))
     return True
