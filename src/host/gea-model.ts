@@ -27,6 +27,7 @@ import {
 } from "../shared/model-failure.ts";
 import { transportSignal } from "../shared/transport-signal.ts";
 import { geaTextStream, UnofferedToolCall } from "../shared/gea-stream.ts";
+import { CORE_TOOLS } from "./prompt-policy.ts";
 import { WORKBENCH_AGENT_CODE } from "./shared-agent.ts";
 import type { AiObservation } from "./ai-observation.ts";
 
@@ -52,7 +53,44 @@ const GEA_MODEL_RETRY_POLICY = resolveRetryPolicy(
 );
 const MPS_PAGE_TOOLS = ["gea_page", "gea_plugin_page_apply"];
 
-class MpsPageToolRetry extends Error {}
+type ToolFallback = "mps" | "personal";
+
+class AnswerWithoutTools extends Error {
+  constructor(
+    readonly reason: ToolFallback,
+    cause: unknown,
+  ) {
+    super(reason, { cause });
+  }
+}
+
+function personalToolStatus(options: GenerateOptions, messages: GeaMessage[]) {
+  const instructions = new Set(
+    messages.flatMap((message) =>
+      message.role === "system" ? (message.content?.match(/[\w-]+/g) ?? []) : [],
+    ),
+  );
+  const offered = new Set(options.tools?.map((tool) => tool.name));
+  const missing = new Set<string>();
+  const guidance: string[] = [];
+  const prefix = "mcp__gea-gateway__";
+  for (const fullName of CORE_TOOLS) {
+    if (!fullName.startsWith(prefix)) continue;
+    const name = fullName.slice(prefix.length);
+    if (offered.has(name)) continue;
+    if (offered.has(fullName)) {
+      if (!instructions.has(name)) continue;
+      missing.add(name);
+      guidance.push(`请用 ${fullName} 调用 ${name}。`);
+      continue;
+    }
+    if (!instructions.has(name) && !instructions.has(fullName)) continue;
+    missing.add(name);
+    missing.add(fullName);
+    guidance.push(`本轮不可用的工具为 ${name}，请勿调用或声称已查询。`);
+  }
+  return { missing, guidance: guidance.join("\n") };
+}
 
 function geaExtraParams(options: GenerateOptions): Record<string, string> | undefined {
   const effort = options.reasoningEffort;
@@ -168,7 +206,9 @@ export class GeaModelAdapter extends LlmAdapter {
     private readonly htmlAccess: (
       session?: string,
       signal?: AbortSignal,
-    ) => Promise<{ consumerCode: string; signal: AbortSignal } | undefined> = async () => undefined,
+    ) => Promise<
+      { consumerCode: string; signal: AbortSignal; personalAgent?: boolean } | undefined
+    > = async () => undefined,
     private readonly readImage?: ReadImage,
     private readonly observation?: Pick<AiObservation, "modelRequest">,
   ) {
@@ -212,10 +252,10 @@ export class GeaModelAdapter extends LlmAdapter {
       try {
         yield* this.streamAttempt({ ...options, signal });
       } catch (error) {
-        if (!(error instanceof MpsPageToolRetry)) throw error;
+        if (!(error instanceof AnswerWithoutTools)) throw error;
         signal.throwIfAborted();
         this.requestOwners.get(signal)?.throwIfAborted();
-        yield* this.streamAttempt({ ...options, signal, tools: [] }, true);
+        yield* this.streamAttempt({ ...options, signal, tools: [] }, error.reason);
       }
       return;
     }
@@ -270,7 +310,7 @@ export class GeaModelAdapter extends LlmAdapter {
   }
   private async *streamAttempt(
     options: GenerateOptions,
-    answerWithoutTools = false,
+    answerWithoutTools?: ToolFallback,
   ): AsyncIterable<StreamChunk> {
     const identity =
       (options.signal && this.requestOwners.get(options.signal)) ?? this.business.identitySignal();
@@ -284,6 +324,7 @@ export class GeaModelAdapter extends LlmAdapter {
     let responseDetails: ModelFailureDetails = {};
     let modelSecret = "";
     let unavailableMpsTools: string[] = [];
+    let personal: ReturnType<typeof personalToolStatus> | undefined;
     const cancellation = new AbortController();
     let releaseSource: (() => void) | undefined;
     using watchdog = idleWatchdog(
@@ -329,20 +370,28 @@ export class GeaModelAdapter extends LlmAdapter {
         );
       const images = await prepareImages(options, route, readImage, signal);
       const requestBody = toGeaRequest(options, images);
+      if (access?.personalAgent && options.purpose === undefined && !answerWithoutTools)
+        personal = personalToolStatus(options, requestBody.messages);
       if (answerWithoutTools)
         requestBody.messages = requestBody.messages.flatMap((message): GeaMessage[] => {
           if (message.role === "tool") return [];
           if (message.role !== "assistant") return [message];
           return message.content ? [{ role: "assistant", content: message.content }] : [];
         });
-      if (answerWithoutTools || unavailableMpsTools.length) {
-        const pageStatus = answerWithoutTools
-          ? "当前只用对话里已有的结果回答，不调用工具。若不能核实实时进度，请给出最后确认的状态，并说明目前无法查看页面。"
-          : `本次请求暂不可用的 MPS 页面工具是 ${unavailableMpsTools.join("、")}。已有工具调用记录只代表当时的页面。查询不到当前状态时，直接回答最后确认的进度，区分文件已生成和页面计算已完成。`;
+      let toolStatus = personal?.guidance;
+      if (answerWithoutTools === "personal")
+        toolStatus =
+          "本轮无法调用工具。仅依据对话中已提供的信息回答，如需实时数据，请说明缺少的查询能力，不得编造结果。";
+      else if (answerWithoutTools === "mps")
+        toolStatus =
+          "当前只用对话里已有的结果回答，不调用工具。若不能核实实时进度，请给出最后确认的状态，并说明目前无法查看页面。";
+      else if (unavailableMpsTools.length)
+        toolStatus = `本次请求暂不可用的 MPS 页面工具是 ${unavailableMpsTools.join("、")}。已有工具调用记录只代表当时的页面。查询不到当前状态时，直接回答最后确认的进度，区分文件已生成和页面计算已完成。`;
+      if (toolStatus) {
         const system = requestBody.messages[0];
         if (system?.role === "system")
-          system.content = [system.content, pageStatus].filter(Boolean).join("\n\n");
-        else requestBody.messages.unshift({ role: "system", content: pageStatus });
+          system.content = [system.content, toolStatus].filter(Boolean).join("\n\n");
+        else requestBody.messages.unshift({ role: "system", content: toolStatus });
       }
       appendOrderCardModelContext(
         business,
@@ -420,6 +469,7 @@ export class GeaModelAdapter extends LlmAdapter {
         signal,
         {
           names: options.tools?.map((tool) => tool.name) ?? [],
+          unavailable: personal?.missing,
         },
         () => watchdog.pulse(),
         {
@@ -449,7 +499,8 @@ export class GeaModelAdapter extends LlmAdapter {
             }),
           );
         }
-        if (unavailableMpsTools.length || answerWithoutTools) unpublished.push(chunk);
+        if (unavailableMpsTools.length || personal?.missing.size || answerWithoutTools)
+          unpublished.push(chunk);
         else yield chunk;
       }
       if (!reportedUsage)
@@ -531,11 +582,18 @@ export class GeaModelAdapter extends LlmAdapter {
           (error instanceof UnofferedToolCall && unavailableMpsTools.includes(error.toolName)))
       ) {
         signal.throwIfAborted();
-        throw new MpsPageToolRetry(failure.originalCode, { cause: error });
+        throw new AnswerWithoutTools("mps", error);
+      }
+      if (!idle && error instanceof UnofferedToolCall && personal?.missing.has(error.toolName)) {
+        signal.throwIfAborted();
+        throw new AnswerWithoutTools("personal", error);
       }
       if (!idle && answerWithoutTools && (toolText || code === "GEA_MODEL_UNSUPPORTED_TOOL_CALL")) {
         signal.throwIfAborted();
-        const text = "我目前无法核实 MPS 是否跑完。请重新连接 MPS 页面后再查看当前状态。";
+        const text =
+          answerWithoutTools === "personal"
+            ? "当前智能体无法使用所需的查询工具，本轮未执行查询。请检查智能体的数据源配置和工具授权。"
+            : "我目前无法核实 MPS 是否跑完。请重新连接 MPS 页面后再查看当前状态。";
         yield { type: "block-start", index: 0, blockType: "text" };
         yield { type: "text-delta", index: 0, text };
         yield { type: "block-end", index: 0, block: { type: "text", text } };
