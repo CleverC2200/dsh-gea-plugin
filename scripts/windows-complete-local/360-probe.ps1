@@ -71,6 +71,7 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
     $isGeaInstaller = $Name -ne 'install-360'
     $beforePids = if ($isGeaInstaller) { @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id) } else { @() }
     try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
         $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
         $report.stages[$Name].installerPid = $process.Id
         if (!$process.WaitForExit($TimeoutMs)) {
@@ -82,6 +83,7 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
             $report.stages[$Name].installerAutoLaunch = @{ status = 'observed-at-installer-exit'; newPids = @($afterPids | Where-Object { $_ -notin $beforePids }); observedCount = @($afterPids | Where-Object { $_ -notin $beforePids }).Count }
         }
         $report.stages[$Name].exitCode = $process.ExitCode
+        $report.stages[$Name].elapsedMs = $timer.ElapsedMilliseconds
         if ($process.ExitCode -notin $AllowedExitCodes) { throw 'installer-nonzero-exit' }
         $report.stages[$Name].status = 'passed'
         Save-GeaReport
@@ -451,7 +453,7 @@ try {
         if ($Group -eq 'F') { Install-GeaProbeGuard }
     }
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
-    Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" 240000
+    Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" $(if ($Candidate) { 600000 } else { 240000 })
     Assert-GeaProbeInstalled 'verify-new' @verifyNew
     if ($sourceCheck) {
         if ($guardRequired) { Install-GeaProbeGuard } else { Test-GeaCompilerOrigin }

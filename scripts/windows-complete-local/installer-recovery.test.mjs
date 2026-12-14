@@ -39,6 +39,7 @@ test("adapts the public extraction hook to one native extraction with complete-f
     "utf8",
   );
   assert.equal(extraction.match(/Nsis7z::Extract /gu)?.length, 1);
+  assert.doesNotMatch(extraction, /Function \.onInstFailed\b/u);
   assert.match(extraction, /StdUtils.HashFile[\s\S]+SHA2-256/u);
   assert.match(extraction, /FileReadUTF16LE/u);
   assert.doesNotMatch(

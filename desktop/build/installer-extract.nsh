@@ -1,8 +1,4 @@
 !macro GEA_EXTRACT_APPLICATION Archive
-  StrCpy $GeaNativeExtractionActive 1
-  StrCpy $R0 2
-  StrCpy $R1 "GEA_NATIVE_EXTRACTION_STARTED"
-  Call GeaWriteExtractionLog
   File "/oname=$PLUGINSDIR\gea-application-manifest.txt" "${GEA_APPLICATION_MANIFEST}"
   SetOutPath $INSTDIR
   ClearErrors
@@ -14,12 +10,9 @@
     Call GeaValidateExtractedApplication
   ${EndIf}
   Call GeaWriteExtractionLog
-  StrCpy $GeaNativeExtractionActive ""
 !macroend
 
 !macro GEA_INSTALLER_EXTRACTION_FUNCTIONS
-Var GeaNativeExtractionActive
-
 Function GeaWriteExtractionLog
   Push $0
   Push $1
@@ -124,15 +117,4 @@ Function GeaValidateExtractedApplication
     Pop $0
 FunctionEnd
 
-Function .onInstFailed
-  ${If} $GeaNativeExtractionActive == 1
-    StrCpy $R0 2
-    StrCpy $R1 "GEA_NATIVE_EXTRACTION_ABORTED: $OUTDIR"
-    Call GeaWriteExtractionLog
-    Call dshRollbackDirectories
-    !insertmacro customInstallerExtractFailed "native-application-payload"
-  ${EndIf}
-  Call dshCleanupDirectories
-  SetErrorLevel 2
-FunctionEnd
 !macroend
