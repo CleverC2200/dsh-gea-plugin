@@ -11,7 +11,7 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import namedtuple
+from collections import Counter, namedtuple
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -609,21 +609,31 @@ def recall_instruction_text(query):
 
 
 def recall_local_instructions(query):
+    if recall_context_topic(query) != query:
+        _, followup = query.split('\n当前追问：', 1)
+        context, previous_denied, previous_global = recall_local_instructions(recall_context_topic(query))
+        current, current_denied, current_global = recall_local_instructions(followup)
+        if previous_global or current_global or not context:
+            return '', [], True
+        if previous_denied or current_denied:
+            return '当前会话最近明确的用户主题：' + context + '\n当前追问：' + current, previous_denied + current_denied, False
+        return query, [], False
     if re.search(r'即使', recall_instruction_text(query)) and recall_excluded(query):
         return '', [], True
     allowed = []
     denied = []
     denial = r'(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝|不)'
-    lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用|使用|结合|依赖|考虑|用)'
-    prefix = r'(?:请|先|暂时|这次|本次|我|也|都|再)*'
+    lookup = r'(?:查(?:询|阅|看)?|检索|读取|调用|调取?|翻找?|找|参考|引用|使用|结合|依赖|考虑|用)'
+    prefix = r'(?:请|先|暂时|这次|本次|本轮|这轮|我|也|都|再)*'
     for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取|说|看|核对|给))'):
-        if any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]')):
-            if re.search(r'记忆|个人资料|个人历史|关于我的|存|保存|以前|之前|过去|原来|自己的', recall_instruction_text(clause)):
-                return '', [], True
         value = recall_instruction_text(clause).strip()
+        standalone = any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]'))
+        if standalone and re.search(r'记忆|个人资料|个人历史|关于我的|存|保存|以前|之前|过去|原来|自己的', value):
+            return '', [], True
         match = re.fullmatch(prefix + denial + r'(?:再)?' + lookup + r'\s*[:：]?\s*(.+)', value)
         inverted = re.fullmatch(r'(.+?)(?:先|也|都)?' + denial + r'(?:再)?' + lookup + r'(?:了|吧)?', value)
-        excluded = re.fullmatch(prefix + r'排除\s*[:：]?\s*(.+)', value)
+        excluded = (re.fullmatch(prefix + r'排除\s*[:：]?\s*(.+)', value)
+                    or re.fullmatch(prefix + r'(?:把|将)(.+?)(?:先|也|都)?排除(?:掉)?', value))
         scope = re.fullmatch(prefix + r'不是(?:在)?问\s*[:：]?\s*(.+)', value)
         target = (match or inverted or excluded or scope)
         if not target:
@@ -640,18 +650,19 @@ def recall_local_instructions(query):
             allowed.append(clause)
             continue
         generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|全部|任何|所有|以前|之前|过去|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|的|自己)+', '', target)
-        if (generic == '记忆' or
-            generic in ('背景', '偏好', '习惯', '资料', '信息', '要求', '约定', '规则', '格式')
+        if (generic in ('记忆', '资料', '信息', '内容') or re.fullmatch(prefix + r'(?:什么|任何东西|一切|所有|全部)', target) or
+            generic in ('背景', '偏好', '习惯', '要求', '约定', '规则', '格式')
             and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
                  or re.search(r'以前|之前|过去|历史|保存|存过', target))):
             return '', [], True
-        if (recall_excluded(clause, standalone=True)
-            and re.search(r'记忆|历史|个性化|资料|信息|内容|要求|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target)):
+        if standalone and re.search(r'记忆|历史|个性化|要求|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target):
             return '', [], True
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)(?:来)?(?:解释|说明)', '', target)
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)', '', target)
-        targets = recall_split(target, r'以及|和|与|、|\band\b')
-        denied.extend(item.strip(' ：:') for item in targets if item.strip(' ：:'))
+        targets = recall_split(target, r'以及|或者|或|和|与|、|\b(?:and|or)\b')
+        for item in targets:
+            subject = re.sub(r'(?:的)?(?:资料|信息|档案|那套)$', '', item.strip(' ：:'))
+            denied.append(subject or item)
     return ('，'.join(allowed) if denied else query), list(dict.fromkeys(denied)), False
 
 
@@ -659,10 +670,21 @@ def recall_denied_objects(queries):
     return [value for query in queries for value in recall_local_instructions(query)[1]]
 
 
+def recall_profile_fields(text):
+    fields = recall_identity_topics('我的' + text) or set()
+    if recall_name('我的' + text) or re.search(r'姓名|名字|称呼', text):
+        fields.add('name')
+    return fields
+
+
 def recall_denied_document(row, denied, content=''):
+    if not denied:
+        return False
     title = row['title'].casefold()
     topic = (row['topic_key'] or '').replace('-', ' ').replace('_', ' ').casefold()
+    fields = recall_profile_fields(title) if row['category'] == 'background' else set()
     return any(recall_category(value) == row['category'] or
+               (fields and (value in ('身份', '个人身份') or fields & recall_profile_fields(value))) or
                (len(title) >= 2 and title in value.casefold()) or
                value.casefold() in (title + ' ' + topic + ' ' + content).casefold()
                for value in denied)
@@ -672,29 +694,27 @@ def recall_metadata_subject(row):
     return re.sub(r'(?:的)?(?:表达偏好|工作习惯|个人背景)$', '', row['title']).casefold()
 
 
-def recall_document_allowed(row, query, denied, rows):
-    if not denied:
-        return True
-    if recall_denied_document(row, denied):
+def recall_document_allowed(row, query, denied, subjects):
+    if row['manually_edited'] or not row['topic_key'] or recall_denied_document(row, denied):
         return False
     title = row['title'].casefold()
-    topic = (row['topic_key'] or '').replace('-', ' ').replace('_', ' ').casefold()
-    value = query.casefold()
-    if len(title) >= 2 and title in value:
-        return True
-    if len(topic) >= 2 and topic in value:
-        return True
     subject = recall_metadata_subject(row)
-    if (len(subject) >= 3 and subject != title and subject in value
-        and sum(recall_metadata_subject(other) == subject for other in rows) == 1):
-        return True
-    topics = recall_identity_topics(query)
-    if topics and row['category'] == 'background' and any(identity_topic_matches(row, item) for item in topics):
-        return True
     category = recall_category(query)
     denied_categories = {recall_category(item) for item in denied}
-    return bool(category and row['category'] == category and None not in denied_categories
-                and category not in denied_categories)
+    if category and row['category'] == category and None not in denied_categories and category not in denied_categories:
+        return True
+    if not subject or subjects[subject] != 1:
+        return False
+    value = query.casefold()
+    if len(title) >= 2 and title in value or len(subject) >= 3 and subject in value:
+        return True
+    if row['category'] != 'background':
+        return False
+    fields = recall_profile_fields(title)
+    if not fields or not fields <= recall_profile_fields(query):
+        return False
+    return bool(re.fullmatch(r'(?:(?:我的|本人|个人|当前|目前|工作|所属|所在|任职|办公|常驻|的)*'
+                             r'(?:岗位|职务|职位|职业|角色|部门|团队|地点|城市|工位|姓名|名字|称呼)[、与和/]?)+', title))
 
 
 def recall_fact_applicable(query, content):
@@ -1141,12 +1161,18 @@ class Gateway:
         full_hits = []
         queries = recall_queries(request_query, rows)
         denied.extend(recall_denied_objects(queries))
+        subjects = Counter(recall_metadata_subject(row) for row in rows) if denied else None
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
-        if len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
+        if not denied and len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
             full_hits = self.recall_hits(scope, state['bankGeneration'], request_query, [], deadline, requests)
         for query in queries:
             if recall_skipped(query):
+                continue
+            if denied:
+                hits = [{'document_id': row['backend_id'] or row['id']} for row in rows
+                        if recall_document_allowed(row, query, denied, subjects)]
+                groups.append((query, hits, True))
                 continue
             category = recall_category(query)
             name_query = recall_name(query)
@@ -1184,10 +1210,12 @@ class Gateway:
         disputed_groups = []
         review_error = False
         directory_ids = set()
-        identity_rechecked = False
+        identity_rechecked = bool(denied)
         topic_rechecks = 0
         topic_recheck_limited = False
-        privacy_limited = False
+        privacy_limited = bool(denied) and (not candidate_ids or any(
+            identifier not in candidate_ids and not recall_denied_document(row, denied)
+            for identifier, row in by_id.items()))
         for query, hits, directory in groups:
             group_index = len(selected_groups)
             identity_topics = recall_identity_topics(query)
@@ -1261,11 +1289,8 @@ class Gateway:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
-                             else 'forbidden_topic' if not recall_document_allowed(by_id[doc_id], query, denied, rows)
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
-                    if rejection == 'forbidden_topic' and not recall_denied_document(by_id[doc_id], denied):
-                        privacy_limited = True
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
                     continue
                 if len(documents) >= 500 and doc_id not in documents:
@@ -1303,7 +1328,7 @@ class Gateway:
             diagnostics = []
             selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
             reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
-            if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
+            if (not denied and self.recall_reviewer and diagnostics and candidates and not reliable_ids
                 and (len(groups) == 1 or query != request_query)):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
                             and recall_attribute_supported(query, candidate[1]['content'])]
@@ -2043,8 +2068,10 @@ class Gateway:
 
     def dispatch_result(self, endpoint, headers, body):
         scope = self.identity(headers)
-        if endpoint == 'recall' and isinstance(body.get('query'), str) and recall_skipped(body['query']):
-            return self.recall(scope, body)
+        if endpoint == 'recall' and isinstance(body.get('query'), str) and len(body['query']) <= 2000:
+            query, denied, global_denial = recall_local_instructions(body['query'])
+            if global_denial or denied or not query or recall_skipped(query):
+                return self.recall(scope, body)
         if endpoint in ('state', 'list', 'get', 'recall', 'generate', 'update', 'operations'):
             with self.metadata.transaction() as db:
                 pending_generations = db.execute("SELECT id,result FROM operations WHERE scope=? AND kind='generate' AND id IN (SELECT operation_id FROM pending_retains WHERE scope=?)",
