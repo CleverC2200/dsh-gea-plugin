@@ -61,3 +61,86 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.assertEqual([item['content'] for item in result['memories']], [facts[2]['content']])
         self.assertTrue(result['partial'])
         self.assertEqual(reviews, [])
+
+    def test_local_commands_are_scoped_before_any_document_or_review(self):
+        facts = [
+            {'key': 'inspection', 'category': 'habit', 'title': '巡检会',
+             'content': '巡检会上我汇报停机数量。'},
+            {'key': 'handover', 'category': 'habit', 'title': '交接会',
+             'content': '交接会上我汇报待办数量。'},
+            {'key': 'wording', 'category': 'preference', 'title': '维修说明',
+             'content': '维修说明我偏好短句。'},
+        ]
+        self.save(facts)
+        reads = []
+        reviews = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        self.gateway.recall_reviewer = lambda payload, **kwargs: reviews.append(payload) or {'selected': []}
+        allowed = test_recall.GenerationUpstream.writes[2]['items'][0]['document_id']
+        queries = [
+            '不要查巡检会和交接会，维修说明我偏好什么？',
+            '巡检会不要查，维修说明我偏好什么？',
+            '维修说明我偏好什么，不要查“巡检会”。',
+            '先排除巡检会，维修说明我偏好什么？',
+            '不要检索：巡检会、交接会。维修说明我偏好什么？',
+            '不要查巡检会，交接会也不要查，维修说明我偏好什么？',
+            '不要查我的习惯，只问维修说明我偏好什么？',
+            '不要查巡检会。只问维修说明，我偏好什么？',
+        ]
+        for query in queries:
+            with self.subTest(query=query):
+                reads.clear()
+                reviews.clear()
+                test_recall.RecallUpstream.queries.clear()
+                result = self.recall(query, recall_status=True)
+                self.assertFalse(result.get('skipped', False))
+                self.assertEqual(reads, [allowed])
+                self.assertEqual([item['content'] for item in result['memories']], [facts[2]['content']])
+                self.assertEqual(reviews, [])
+                self.assertTrue(all('巡检会' not in item['query'] and '交接会' not in item['query']
+                                    for item in test_recall.RecallUpstream.queries))
+
+    def test_colloquial_local_denials_and_colon_scope_do_not_reach_retrieval(self):
+        self.save([
+            {'key': 'roster', 'category': 'habit', 'title': '轮值安排',
+             'content': '轮值安排我先确认替班人员。'},
+            {'key': 'format', 'category': 'preference', 'title': '检修通知',
+             'content': '检修通知我偏好列表。'},
+        ])
+        forbidden, allowed = [write['items'][0]['document_id']
+                              for write in test_recall.GenerationUpstream.writes]
+        reads = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        for query in ['不要找轮值安排，只查检修通知我偏好什么？',
+                      '不必调轮值安排：只问检修通知我偏好什么？',
+                      '不是在问轮值安排，只问检修通知我偏好什么？',
+                      '轮值安排不必找，检修通知我偏好什么？']:
+            with self.subTest(query=query):
+                reads.clear()
+                test_recall.RecallUpstream.queries.clear()
+                result = self.recall(query)
+                self.assertNotIn(forbidden, reads)
+                self.assertIn(allowed, reads)
+                self.assertEqual([item['content'] for item in result['memories']], ['检修通知我偏好列表。'])
+                self.assertTrue(all('轮值安排' not in item['query'] for item in test_recall.RecallUpstream.queries))
+
+    def test_fact_negation_and_quoted_denial_statement_still_allow_the_question(self):
+        self.save([{'key': 'duty', 'category': 'background', 'title': '值岗职责',
+                    'content': '我的值岗职责不负责备料。'}])
+        for query in ['我的值岗职责是否不负责备料？',
+                      '说明“不要查值岗职责”这句话；我的值岗职责是什么？',
+                      '不是不要查值岗职责；我的值岗职责是什么？',
+                      '不要修改“值岗职责”；我的值岗职责是什么？']:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']],
+                                 ['我的值岗职责不负责备料。'])
