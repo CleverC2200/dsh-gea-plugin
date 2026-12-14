@@ -60,6 +60,7 @@ async function buildMsi(desktop, target) {
   const scratch = await mkdtemp(resolve("gea-msi-"));
   const shortPath = join(scratch, "app");
   let file;
+  const upgradeCode = "7E98AC80-167F-59F5-BF5A-36E69C34FFED";
   const migrate = process.env.GEA_MSI_MIGRATE === "true";
   let obsolete;
   try {
@@ -86,6 +87,7 @@ async function buildMsi(desktop, target) {
         directories: { output: folder },
         win: { icon: resolve("gea/desktop/build/icon.png"), executableName: "GEA Desktop" },
         msi: {
+          upgradeCode,
           perMachine: false,
           oneClick: true,
           runAfterFinish: false,
@@ -110,6 +112,7 @@ async function buildMsi(desktop, target) {
     JSON.stringify({
       sha256,
       migrate,
+      upgradeCode,
       obsoleteFiles: obsolete?.length,
       source: receipt.geaSha,
       run: receipt.runner.runId,

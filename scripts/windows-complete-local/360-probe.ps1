@@ -607,6 +607,10 @@ try {
         Test-GeaMsiRemoval
     }
     Assert-GeaProbeGuard 'final-security-state'
+    if ($migrate -and $report.preservation.workspaceHistory -ne 'passed') {
+        Set-GeaProbeStage 'history-verification'
+        throw 'history-check-failed'
+    }
     $report.execution = @{ status = 'passed' }
     $report.acceptance = @{ status = 'partial'; reasons = @('windows-10-not-tested', 'employee-device-not-tested') }
     if ($migrate) { $report.acceptance.reasons += 'workspace-draft-not-verified' }
