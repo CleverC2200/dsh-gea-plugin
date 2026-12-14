@@ -25,6 +25,7 @@ else:
     import fcntl
 
 CATEGORIES = ('background', 'preference', 'habit')
+PreferenceScope = namedtuple('PreferenceScope', 'object_length disjoint_versions')
 RecallRestriction = namedtuple('RecallRestriction', 'topic application_only', defaults=(False,))
 RecallRecheck = namedtuple('RecallRecheck', 'query stage')
 RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query disputed')
@@ -946,7 +947,34 @@ STYLE_VALUES = '短句|列表|表格|分点|大写|小写|文字|图片|中文|�
 SINGLE_STYLE = '(?:' + STYLE_ACTIONS + '){0,2}(?:' + STYLE_VALUES + ')(?:形式|格式)?'
 
 
-def recall_single_topic(row, content):
+def recall_preference_scope(subject, value, rows):
+    choice = re.fullmatch(r'(?:我|本人|用户)([\u3400-\u9fff]{3,12})时[，,]([\u3400-\u9fff]{2,6}?)'
+                          r'(?:(?:喜欢|习惯|通常|偏好|爱|只)?(?:用|选)|不用[\u3400-\u9fff]{2,6}[，,]只用)'
+                          r'[\u3400-\u9fff]{2,8}', value)
+    if not choice or not subject.endswith(choice[2]):
+        return None
+    target = subject[:-len(choice[2])]
+    if len(target) < 2 or not choice[1].endswith(target) or not 1 <= len(choice[1]) - len(target) <= 3:
+        return None
+    if re.search(r'和|与|及|或|另|还|兼|同时|并|都|也|再|且|但|而|又|其他|同事|他|她|的', value):
+        return None
+    attribute = choice[2]
+    disjoint = set()
+    for other in rows:
+        if other['category'] != 'preference' or other['manually_edited'] or not other['backend_id']:
+            continue
+        sibling = recall_metadata_subject(other)
+        if sibling.startswith(target) == sibling.endswith(attribute):
+            continue
+        exclusion = sibling[len(target):] if sibling.startswith(target) else sibling[:-len(attribute)]
+        if len(exclusion) >= 2 and exclusion not in value:
+            disjoint.add(other['backend_id'])
+            if len(disjoint) > 32:
+                return None
+    return PreferenceScope(len(target), frozenset(disjoint))
+
+
+def recall_single_topic(row, content, rows=()):
     subject = recall_metadata_subject(row)
     if not subject or re.search(r'和|与|及|或|另|还|兼|同时|并|都|以及|[^\u3400-\u9fffA-Za-z0-9]', subject):
         return False
@@ -966,17 +994,29 @@ def recall_single_topic(row, content):
     if row['category'] == 'preference':
         if subject in ('回复方式', '回答方式', '表达方式') and re.fullmatch(owner + SINGLE_STYLE + '(?:回复|回答|表达)', value):
             return True
-        return bool(re.fullmatch('(?:' + topic + owner + '|' + owner + '(?:希望|要求|写|给)?' + topic + '(?:时)?)' + SINGLE_STYLE, value))
+        return (bool(re.fullmatch('(?:' + topic + owner + '|' + owner + '(?:希望|要求|写|给)?' + topic + '(?:时)?)' + SINGLE_STYLE, value))
+                or recall_preference_scope(subject, value, rows))
     return bool(re.fullmatch('(?:' + owner + '在' + topic + '|' + topic + '(?:上|前|后)?' + owner + ')'
                              + r'(?:先)?(?:汇报|核对|检查|同步|确认)[\u3400-\u9fff]{1,6}(?:数量|记录|人员|名单|清单|进度|差异)', value)
                 and not re.search(r'和|与|兼|另|还|同时|并|会|项目', value.replace(subject, '')))
 
 
-def recall_document_allowed(row, query, denied, subjects, lookup_denied):
+def recall_document_allowed(row, query, denied, subjects, lookup_denied, proof, preferences):
     if row['manually_edited'] or not row['topic_key'] or recall_denied_document(row, denied):
         return False
     title = row['title'].casefold()
     subject = recall_metadata_subject(row)
+    if isinstance(proof, PreferenceScope):
+        target, attribute = subject[:proof.object_length], subject[proof.object_length:]
+        explicit = re.escape(target) + '(?:选的|的)?' + re.escape(attribute)
+        if subjects[subject] != 1 or not re.search(explicit, QUOTED_TEXT.sub('', query).casefold()):
+            return False
+        for item in denied:
+            topic = item.casefold().removeprefix(target + '的')
+            adjacent = [preferences[pair] for pair in ((topic, attribute), (target, topic)) if pair in preferences]
+            if len(adjacent) != 1 or adjacent[0] not in proof.disjoint_versions:
+                return False
+        return True
     if row['category'] == 'preference':
         possible = set(title + STYLE_ACTIONS + STYLE_VALUES + '我本人用户写给时形式格式回复回答表达')
         if any(set(item.casefold()) <= possible for item in denied):
@@ -1327,18 +1367,18 @@ class Gateway:
             raise MemoryError('MEMORY_IDENTITY_UNAVAILABLE', 503)
         return {'environment': environment, 'tenantId': tenant, 'userId': str(user_id)}
 
-    def record_topic_scope(self, scope, generation, identifier, version, row, content):
+    def record_topic_scope(self, scope, generation, identifier, version, row, content, rows):
         key = (bank_id(scope, generation), identifier, version)
-        proven = recall_single_topic(row, content)
+        proven = recall_single_topic(row, content, rows)
         with self.metadata.lock:
             if not proven:
                 self.single_topic_versions.pop(key, None)
                 return
-            self.single_topic_versions[key] = True
+            self.single_topic_versions[key] = proven
             if len(self.single_topic_versions) > 4096:
                 self.single_topic_versions.pop(next(iter(self.single_topic_versions)))
 
-    def document(self, scope, generation, row, deadline=None):
+    def document(self, scope, generation, row, deadline=None, rows=None):
         path = '/v1/default/banks/' + bank_id(scope, generation) + '/documents/' + urllib.parse.quote(row['backend_id'] or row['id'], safe='')
         remaining = self.timeout if deadline is None else deadline - time.monotonic()
         if remaining <= 0:
@@ -1351,8 +1391,8 @@ class Gateway:
         content = doc.get('original_text')
         if not isinstance(content, str) or len(content) > 6000:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
-        if not row['manually_edited'] and row['topic_key']:
-            self.record_topic_scope(scope, generation, doc['id'], row['version'], row, content)
+        if rows is not None and not row['manually_edited'] and row['topic_key']:
+            self.record_topic_scope(scope, generation, doc['id'], row['version'], row, content, rows)
         return {'id': row['id'], 'category': row['category'], 'title': row['title'], 'content': content,
                 'version': row['version'], 'manuallyEdited': bool(row['manually_edited']),
                 'source': json.loads(row['source']), 'updatedAt': row['updated_at']}
@@ -1501,7 +1541,14 @@ class Gateway:
             subjects = Counter(recall_metadata_subject(row) for row in rows)
             bank = bank_id(scope, state['bankGeneration'])
             with self.metadata.lock:
-                proven = {row['backend_id'] for row in rows if (bank, row['backend_id'], row['version']) in self.single_topic_versions}
+                proven = {row['backend_id']: proof for row in rows
+                          if (proof := self.single_topic_versions.get((bank, row['backend_id'], row['version'])))}
+            preferences = {}
+            for row in rows:
+                proof = proven.get(row['backend_id'])
+                subject = recall_metadata_subject(row)
+                if isinstance(proof, PreferenceScope) and subjects[subject] == 1:
+                    preferences[subject[:proof.object_length], subject[proof.object_length:]] = row['backend_id']
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
         if not denied and len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
@@ -1522,7 +1569,8 @@ class Gateway:
                            and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
             if denied:
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches
-                        if row['backend_id'] in proven and recall_document_allowed(row, query, denied, subjects, lookup_denied)]
+                        if row['backend_id'] in proven and recall_document_allowed(
+                            row, query, denied, subjects, lookup_denied, proven[row['backend_id']], preferences)]
                 if not hits or any(
                     row['backend_id'] not in proven and not recall_denied_document(row, denied)
                     and (directory or recall_metadata_subject(row) in query.casefold()
@@ -1586,7 +1634,7 @@ class Gateway:
                     if identifier in documents or identifier in failed_documents or identifier in scheduled:
                         continue
                     scheduled.add(identifier)
-                    task = workers.submit(self.document, scope, state['bankGeneration'], by_id[identifier], read_deadline)
+                    task = workers.submit(self.document, scope, state['bankGeneration'], by_id[identifier], read_deadline, rows)
                     pending[task] = identifier
 
             try:
@@ -1652,7 +1700,7 @@ class Gateway:
                     raise MemoryError('MEMORY_LIST_LIMIT', 409)
                 if doc_id not in documents:
                     try:
-                        documents[doc_id] = self.document(scope, state['bankGeneration'], by_id[doc_id], read_deadline)
+                        documents[doc_id] = self.document(scope, state['bankGeneration'], by_id[doc_id], read_deadline, None if denied else rows)
                     except MemoryError as error:
                         if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
                             raise
@@ -1689,7 +1737,7 @@ class Gateway:
         for group_index, (query, hits, directory) in enumerate(groups):
             identity_topics = recall_identity_topics(query)
             if not hits:
-                reason = 'directory_empty' if directory else 'native_empty'
+                reason = 'restricted' if group_index in restricted_groups else 'directory_empty' if directory else 'native_empty'
                 emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic({}, None, False, 'candidate_filter', reason, self.recall_ranking_source), group=group_index))
             if directory and not identity_topics:
                 directory_ids.update(hit['document_id'] for hit in hits)
@@ -1852,6 +1900,7 @@ class Gateway:
             incomplete = True
             if len(groups) > 1 or requirement.subject or denied or index in timed_out:
                 reason = ('timeout' if index in timed_out else
+                          'document_unavailable' if denied and any(identifier in failed_documents for identifier in current_hit_ids(hits)) else
                           'restricted' if index in restricted_groups else
                           'truncated' if len(group) > len(available) else
                           'recheck_limit' if index in topic_recheck_limited else
@@ -1908,7 +1957,7 @@ class Gateway:
             existing = []
             safe_text = extraction_text(text)
             if safe_text:
-                existing = [dict(self.document(scope, state['bankGeneration'], row), key=row['topic_key']) for row in rows]
+                existing = [dict(self.document(scope, state['bankGeneration'], row, rows=rows), key=row['topic_key']) for row in rows]
                 stage = 'extract'
                 candidates, rejected = self.extract(scope, body, safe_text, existing)
                 protected = [item for item in existing if item['manuallyEdited']]
@@ -1970,7 +2019,7 @@ class Gateway:
                     time.sleep(0.05)
                 stage = 'commit_retain'
                 self.adopt_retain(scope, op, doc_id)
-                self.record_topic_scope(scope, state['bankGeneration'], physical_id, version, candidate, candidate['content'])
+                self.record_topic_scope(scope, state['bankGeneration'], physical_id, version, candidate, candidate['content'], rows)
                 submitted = False
                 if previous:
                     updated_count += 1
@@ -2600,7 +2649,7 @@ class Gateway:
                     continue
                 if category and row['category'] != category:
                     continue
-                item = self.document(scope, state['bankGeneration'], row, deadline)
+                item = self.document(scope, state['bankGeneration'], row, deadline, rows)
                 if query.casefold() in (item['title'] + '\n' + item['content']).casefold():
                     total_bytes += len(json.dumps(item, ensure_ascii=False).encode('utf-8'))
                     if total_bytes > 220000:
