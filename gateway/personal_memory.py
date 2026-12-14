@@ -614,7 +614,7 @@ def recall_local_instructions(query):
     allowed = []
     denied = []
     denial = r'(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝|不)'
-    lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用|使用|结合|依赖|用)'
+    lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用|使用|结合|依赖|考虑|用)'
     prefix = r'(?:请|先|暂时|这次|本次|我|也|都|再)*'
     for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取|说|看|核对|给))'):
         if any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]')):
@@ -639,6 +639,12 @@ def recall_local_instructions(query):
         if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
             allowed.append(clause)
             continue
+        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|全部|任何|所有|以前|之前|过去|历史|长期|已|保存|存|过|的|自己)+', '', target)
+        if (generic == '记忆' or
+            generic in ('背景', '偏好', '习惯', '资料', '信息', '要求', '约定', '规则', '格式')
+            and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
+                 or re.search(r'以前|之前|过去|历史|保存|存过', target))):
+            return '', [], True
         if (recall_excluded(clause, standalone=True)
             and re.search(r'记忆|历史|个性化|资料|信息|内容|要求|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target)):
             return '', [], True

@@ -13,12 +13,14 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
             '请勿翻找存过的偏好', '不引用以前所有关于我的信息',
             '别翻过去的信息', '即使你记得我的信息，也不查或引用',
             '即使你记得我的岗位，也别查或引用', '即使记得我的部门也不查询',
+            '本次不要查历史记忆', '不用结合我的习惯', '不用考虑我的习惯',
         ]
         for exclusion in exclusions:
             with self.subTest(exclusion=exclusion):
-                result = self.recall(exclusion + '；我的岗位是什么？', recall_status=True)
-                self.assertTrue(result.get('skipped'))
-                self.assertEqual(result['memories'], [])
+                for query in [exclusion + '；我的岗位是什么？', '我的岗位是什么？' + exclusion]:
+                    result = self.recall(query, recall_status=True)
+                    self.assertTrue(result.get('skipped'))
+                    self.assertEqual(result['memories'], [])
         self.assertEqual(test_recall.RecallUpstream.queries, [])
 
     def test_quoted_local_and_edit_exclusions_keep_the_personal_question(self):
@@ -30,6 +32,8 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
                       '请勿修改我的个人资料；我的岗位是什么？',
                       '不要修改我的记忆；我的岗位是什么？',
                       '不是不使用我的记忆；我的岗位是什么？',
+                      '不是不参考我的习惯；我的岗位是什么？',
+                      '请按我以前的偏好回答；我的岗位是什么？',
                       '不确定怎么使用记忆；我的岗位是什么？',
                       '不是关闭个人记忆；我的岗位是什么？']:
             with self.subTest(query=query):
