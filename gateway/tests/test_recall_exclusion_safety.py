@@ -25,7 +25,7 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
             '即使你记得我的岗位，也别查或引用', '即使记得我的部门也不查询',
             '本次不要查历史记忆', '不用结合我的习惯', '不用考虑我的习惯',
             '不考虑我上次的习惯', '不参考我前一轮的偏好',
-            '这轮什么都别查', '不要调取任何信息', '不要用我的任何资料',
+            '这轮什么都别查', '不要调取任何信息', '不要用我的任何资料', '不要查我的任何相关信息',
         ]
         for exclusion in exclusions:
             with self.subTest(exclusion=exclusion):
@@ -175,7 +175,7 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         reads = self.observe_document_reads()
         allowed = test_recall.GenerationUpstream.writes[2]['items'][0]['document_id']
         for query in ['不必调我的部门或姓名资料：仅说我的岗位是什么？',
-                      '把我的部门和姓名排除，只问我的岗位是什么？',
+                      '不要查我的部门信息。我的岗位是什么？', '把我的部门和姓名排除，只问我的岗位是什么？',
                       '别查部门。我的岗位是什么？我的工位在哪？']:
             with self.subTest(query=query):
                 reads.clear()
@@ -221,3 +221,81 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.assertEqual([item['title'] for item in result['memories']], ['复盘纪要'])
         self.assertTrue(result['partial'])
         self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_identity_query_rejects_matching_preference_before_document_access(self):
+        self.save([{'key': 'signature', 'category': 'preference', 'title': '姓名',
+                    'content': '姓名我偏好大写。'}])
+        reads = self.observe_document_reads()
+        result = self.recall('别查部门，我的姓名是什么？')
+        self.assertEqual(reads, [])
+        self.assertEqual(result['memories'], [])
+        self.assertTrue(result['partial'])
+
+    def test_automatic_update_loses_scope_proof_when_another_topic_is_added(self):
+        format_fact = {'key': 'format', 'category': 'preference', 'title': '检修通知',
+                       'content': '检修通知我偏好短句。'}
+        self.save([format_fact, {'key': 'wording', 'category': 'preference', 'title': '维修说明',
+                                 'content': '维修说明我偏好列表。'}])
+        allowed = test_recall.GenerationUpstream.writes[1]['items'][0]['document_id']
+        self.save([dict(format_fact, content='检修通知和巡检会纪要我都偏好短句。')])
+        reads = self.observe_document_reads()
+        result = self.recall('别查巡检会，检修通知我偏好什么？维修说明我偏好什么？')
+        self.assertEqual(reads, [allowed])
+        self.assertEqual([item['content'] for item in result['memories']], ['维修说明我偏好列表。'])
+        self.assertTrue(result['partial'])
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_unrelated_records_do_not_change_the_coverage_of_an_allowed_question(self):
+        self.save([{'key': 'format', 'category': 'preference', 'title': '检修通知',
+                    'content': '检修通知我偏好短句。'},
+                   {'key': 'site', 'category': 'background', 'title': '办公地点',
+                    'content': '我在北仓工作。'}])
+        result = self.recall('别查巡检会，检修通知我偏好什么？')
+        self.assertEqual([item['content'] for item in result['memories']], ['检修通知我偏好短句。'])
+        self.assertFalse(result['partial'])
+
+    def test_gap_diagnostics_distinguish_restriction_from_missing_evidence(self):
+        self.save([{'key': 'format', 'category': 'preference', 'title': '检修通知',
+                    'content': '检修通知和巡检会纪要我都偏好短句。'}])
+        events = []
+        self.gateway.recall_diagnostics = events.append
+        self.recall('别查巡检会，检修通知我偏好什么？')
+        test_recall.RecallUpstream.hits = []
+        self.recall('我的姓名是什么？我的工位在哪？')
+        self.assertEqual([(item['group'], item['reason']) for item in events if item['branch'] == 'coverage'],
+                         [(0, 'restricted'), (0, 'no_evidence'), (1, 'no_evidence')])
+        self.assertNotIn('检修', str(events))
+
+    def test_denied_attribute_or_value_inside_a_single_topic_is_never_opened(self):
+        self.save([{'key': 'format', 'category': 'preference', 'title': '检修通知',
+                    'content': '检修通知我偏好短句。'},
+                   {'key': 'name', 'category': 'background', 'title': '姓名', 'content': '我叫林遥。'}])
+        reads = self.observe_document_reads()
+        for query in ('别查短句，检修通知我偏好什么？', '别查林遥，我的姓名是什么？'):
+            with self.subTest(query=query):
+                self.assertTrue(self.recall(query)['partial'])
+                self.assertEqual(reads, [])
+
+    def test_denied_requests_defer_pending_cleanup_until_the_next_eligible_request(self):
+        fact = self.save([{'key': 'role', 'category': 'background', 'title': '岗位',
+                           'content': '我的岗位是采购员。'}])[0]
+        paths = []
+        class Unavailable(test_recall.RecallUpstream):
+            def do_DELETE(handler):
+                paths.append(handler.path)
+                handler.reply(503, {})
+            def do_GET(handler):
+                if '/banks/' in handler.path:
+                    paths.append(handler.path)
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Unavailable
+        result = self.request('delete', {'operationId': 'delete-before-denial', 'id': fact['id'],
+                              'expectedVersion': fact['version'], 'expectedRevision': 1, 'bankGeneration': 0})
+        self.assertEqual(result[1]['result']['status'], 'unknown')
+        paths.clear()
+        self.recall('不要查我的任何相关信息；我的岗位是什么？')
+        self.recall('别查部门，我的岗位是什么？')
+        self.assertEqual(paths, [])
+        self.upstream.RequestHandlerClass = test_recall.RecallUpstream
+        self.request('state')
+        self.assertEqual(test_recall.GenerationUpstream.memories, {})

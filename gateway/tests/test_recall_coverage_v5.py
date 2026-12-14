@@ -215,3 +215,37 @@ class RecallCoverageV5HTTPTests(test_recall.RecallHTTPFixture):
         result = self.recall('我的两种写作偏好分别是什么？')
         self.assertEqual([item['content'] for item in result['memories']], [content])
         self.assertTrue(result['partial'])
+
+    def test_times_do_not_supply_the_preparation_required_for_each_meeting(self):
+        self.save([
+            {'key': 'north', 'category': 'habit', 'title': '北仓例会',
+             'content': '北仓例会每天九点开始。'},
+            {'key': 'south', 'category': 'habit', 'title': '南仓例会',
+             'content': '南仓例会每周三上午十点开始。'},
+            {'key': 'name', 'category': 'background', 'title': '姓名',
+             'content': '我叫林遥。'},
+        ])
+        for attribute in ('会前准备', '主持人', '会场地址'):
+            with self.subTest(attribute=attribute):
+                result = self.recall(f'我的姓名是什么？两场会各自的{attribute}是什么？')
+                self.assertEqual([item['content'] for item in result['memories']], ['我叫林遥。'])
+                self.assertTrue(result['partial'])
+
+    def test_meeting_count_uses_a_shared_name_in_the_fact_even_if_titles_differ(self):
+        facts = [
+            {'key': 'north', 'category': 'habit', 'title': '北仓例会',
+             'content': '北仓例会前我先核对库位差异。'},
+            {'key': 'copy', 'category': 'habit', 'title': '每日北仓例会',
+             'content': '我每天在北仓例会前核对库位差异。'},
+            {'key': 'south', 'category': 'habit', 'title': '南仓例会',
+             'content': '南仓例会前我先整理调拨清单。'},
+        ]
+        self.save(facts)
+        hits = [{'document_id': write['items'][0]['document_id']} for write in test_recall.GenerationUpstream.writes]
+        for count in (2, 3):
+            with self.subTest(count=count):
+                test_recall.RecallUpstream.hits = hits[:count]
+                result = self.recall('两场会各自的会前准备是什么？')
+                self.assertEqual([item['content'] for item in result['memories']],
+                                 [fact['content'] for fact in facts[:count:2]])
+                self.assertEqual(result['partial'], count < 3)
