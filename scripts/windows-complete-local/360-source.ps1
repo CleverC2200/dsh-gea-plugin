@@ -27,6 +27,37 @@ function Test-GeaCompilerOrigin {
     Save-GeaReport
 }
 
+function Get-GeaPnpmObservation([string]$TargetHome) {
+    try {
+        $path = $TargetHome
+        foreach ($part in '.', 'profiles', 'desktop', '.plugin-manager', 'logs') {
+            $path = Join-Path $path $part
+            if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return @{ status = 'unexpected-path' } }
+        }
+        $operations = @(Get-ChildItem -LiteralPath $path -Directory -Force | Where-Object Name -Match '^operation-[a-zA-Z0-9_-]+$')
+        if ($operations.Count -ne 1) { return @{ status = 'no-unique-operation' } }
+        if ($operations[0].Attributes -band [IO.FileAttributes]::ReparsePoint) { return @{ status = 'unexpected-path' } }
+        $log = Get-Item -LiteralPath (Join-Path $operations[0].FullName 'pnpm.log') -Force
+        if ($log.PSIsContainer -or ($log.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return @{ status = 'unexpected-path' } }
+        $lines = @(Get-Content -LiteralPath $log.FullName -Tail 120)
+        $markers = @(Get-Gea360UiRecoveryMarkers $lines)
+        foreach ($label in 'EBUSY','ENOSPC','EEXIST','ETIMEDOUT','EINVAL','ENOTEMPTY','ENOEXEC','EIO','ENOTDIR','EXDEV','EISDIR','ERR_PNPM_LINKING_FAILED','ERR_PNPM_EPERM','ERR_PNPM_EACCES','ERR_PNPM_ENOENT','ERR_PNPM_EBUSY','ERR_PNPM_TARBALL_INTEGRITY','ERR_PNPM_OUTDATED_LOCKFILE','ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL','ERR_PNPM_META_FETCH_FAIL','ERR_PNPM_FETCH_403','ERR_PNPM_UNSUPPORTED_ENGINE','ERR_PNPM_IGNORED_BUILDS','ERR_PNPM_PEER_DEP_ISSUES') {
+            if ($lines -match "\b$label\b") { $markers += $label }
+        }
+        if ($lines -match 'pnpm printed nothing for') { $markers += 'idle-timeout' }
+        if ($lines -match 'operation not permitted, symlink .*?node_modules.*? -> .*?node_modules') { $markers += 'dependency-link' }
+        return @{ status = 'observed'; markers = $markers; modifiedUtc = $log.LastWriteTimeUtc.ToString('o'); bytes = $log.Length }
+    } catch { return @{ status = 'unavailable' } }
+}
+
+function Test-GeaBootReceipt([string]$OutputText) {
+    $line = $OutputText -split '\r?\n' | Where-Object { $_.StartsWith('GEA_INSTALLATION_BOOT ') } | Select-Object -Last 1
+    if (!$line) { return $false }
+    try { $boot = $line.Substring('GEA_INSTALLATION_BOOT '.Length) | ConvertFrom-Json -ErrorAction Stop -NoEnumerate }
+    catch { return $false }
+    return $boot.schema -is [long] -and $boot.schema -eq 1 -and $boot.profile -is [string] -and $boot.coreHead -is [string] -and $boot.graphId -is [string] -and $boot.trial -is [bool]
+}
+
 function Test-GeaSourceBootstrap {
     Set-GeaProbeStage 'source-bootstrap'
     $result = $report.stages['source-bootstrap']
@@ -45,22 +76,34 @@ function Test-GeaSourceBootstrap {
     foreach ($arg in '--expose-internals', $source, "$install\resources\app.asar", "$install\resources\runtime", "$install\resources\company-seed", '--workspace=production') {
         $start.ArgumentList.Add($arg)
     }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)
     $result.pid = $process.Id
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
     Save-GeaReport
     try {
-        if (!$process.WaitForExit(240000)) { throw 'bootstrap-observation-timeout' }
+        $result.desktopLimitMs = 150000
+        $result.exitedWithinDesktopLimit = $process.WaitForExit([Math]::Max(0, [int]($result.desktopLimitMs - $timer.ElapsedMilliseconds)))
+        if (!$result.exitedWithinDesktopLimit) {
+            $result.atDesktopLimit = Get-GeaBootstrapObservation
+            Save-GeaReport
+            if (!$process.WaitForExit(90000)) { throw 'bootstrap-observation-timeout' }
+        }
         $result.exitCode = $process.ExitCode
         $result.markers = @(Get-Gea360UiRecoveryMarkers @($stderr.GetAwaiter().GetResult()))
-        $result.bootReported = $stdout.GetAwaiter().GetResult() -match '(?m)^GEA_INSTALLATION_BOOT '
+        $result.bootReported = Test-GeaBootReceipt ($stdout.GetAwaiter().GetResult())
     } finally {
+        $result.observedMs = $timer.ElapsedMilliseconds
         $result.receipt = Get-GeaBootstrapObservation
+        $result.pnpm = Get-GeaPnpmObservation $targetHome
         $result.cache = Get-GeaSeedObservation
+        try { $result.activeDefenseAtEnd = (Get-GeaProbeGuardState).activeDefenseRunning }
+        catch { $result.activeDefenseAtEnd = $null }
         $process.Dispose()
         Save-GeaReport
     }
+    if (!$result.exitedWithinDesktopLimit) { throw 'desktop-bootstrap-timeout' }
     if ($result.exitCode -ne 0 -or !$result.bootReported -or $result.receipt.status -ne 'installed') { throw 'bootstrap-incomplete' }
     $result.status = 'passed'
     Save-GeaReport
