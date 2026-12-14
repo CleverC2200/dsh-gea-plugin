@@ -16,7 +16,6 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { isQualityBuildOutput, verifyQualityBuildInventory } from "./quality-ci-stages.mjs";
-import { isPreparedWorkbenchOutput } from "./quality-workbench.mjs";
 import { readSystemChrome, restoreSystemChromeDirectories } from "./quality-system-chrome.mjs";
 import { readRunnerEnvironment, verifyRunnerCompatibility } from "./quality-runner-environment.mjs";
 
@@ -66,8 +65,6 @@ function safePath(file) {
 }
 function generated(file) {
   if (desktopOutputs.includes(file) || isQualityBuildOutput(file)) return true;
-  const workbench = "candidate/dsh-agent-workbench/";
-  if (file.startsWith(workbench)) return isPreparedWorkbenchOutput(file.slice(workbench.length));
   return (
     /^(?:\.quality-system-chrome\/|official-latest-standard\/(?:packages|vendor|apps|native)\/.+\/lib\/|official-latest-standard\/apps\/web\/dist\/|quality-upstreams\/upstream-reference\/dsh-better-sidebar\/lib\/|quality-upstreams\/upstream-assets\/genui-0\.16\.0-company\.1\/|\.quality-browser\/)/.test(
       file,
@@ -370,11 +367,6 @@ function enumerate(root, binding) {
               })),
           ),
       );
-    for (const [file, expected] of Object.entries(prepared.files)) {
-      if (!isPreparedWorkbenchOutput(file) || file.startsWith("lib/")) continue;
-      add("candidate/dsh-agent-workbench/" + safePath(file));
-      if (entries.at(-1).sha256 !== expected) refuse("Workbench HTML changed");
-    }
   }
 
   const fixed = json(join(root, "candidate/dsh-gea-plugin/scripts/quality-upstreams.json"));

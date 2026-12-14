@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "./fixtures/source-test.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -12,7 +13,7 @@ test(
     timeout: 60000,
   },
   async (t) => {
-    const root = resolve("../dsh-agent-workbench/lib/business/inventory-fc");
+    const root = workbenchOutput("business/inventory-fc");
     const declared = JSON.parse(await readFile(resolve(root, "plugin.json"), "utf8"));
     const skillText = await readFile(resolve(root, declared.skills[0]), "utf8");
     const app = await profile(t, { beforeStart: prepareWorkbenchHtmlRoots([root]) });

@@ -185,6 +185,55 @@ try {
     };
   });
 
+  checkpoint("installed-exports");
+  const installedRequire = createRequire(join(v.profile, "package.json"));
+  projected.installedVersions = {};
+  for (const artifact of owner.artifacts) {
+    const module = await import(pathToFileURL(installedRequire.resolve(artifact.name)));
+    assert.equal(
+      module.pluginPackageVersion?.name,
+      artifact.name,
+      "INSTALLED_HOST_IDENTITY_MISMATCH",
+    );
+    assert.equal(
+      module.pluginPackageVersion.version,
+      artifact.version,
+      "INSTALLED_HOST_VERSION_MISMATCH",
+    );
+    projected.installedVersions[artifact.name] = module.pluginPackageVersion.version;
+  }
+  projected.workbenchExports = {};
+  for (const [entry, required] of Object.entries({
+    "sales-plan": [
+      "salesPlanPeriodMonthForPlanId",
+      "salesPlanCanResubmit",
+      "salesPlanReturnDestination",
+      "isSalesPlanSkuCode",
+    ],
+    "configured-query": ["businessDay", "createQueryClient", "immutableQueryConfig"],
+    "configured-facts": [
+      "readBaseInventoryMetrics",
+      "readBaseCurrentShortage",
+      "readSalesPlanDashboard",
+      "readConfiguredFacts",
+    ],
+    notifications: ["notificationPage", "notificationDetail"],
+    "page-interaction/reference": ["hasPageReferences"],
+    "page-interaction/payload-budget": ["compressForModel", "truncateText"],
+  })) {
+    const api = await import(
+      pathToFileURL(installedRequire.resolve("@cleverc2200/dsh-agent-workbench/" + entry))
+    );
+    for (const name of required)
+      assert.equal(
+        typeof api[name],
+        "function",
+        "INSTALLED_WORKBENCH_EXPORT_MISSING:" + entry + "/" + name,
+      );
+    if (entry === "sales-plan")
+      assert.equal(api.salesPlanPeriodMonthForPlanId("p-jxs-2026-12-00001"), "2026-12");
+    projected.workbenchExports[entry] = required;
+  }
   checkpoint("sdk");
   projected.sdk = [];
   for (const artifact of owner.artifacts) {

@@ -463,6 +463,11 @@ test("Workbench keeps its copied Manage resources, compute sources and provenanc
   assert.equal((await developmentTask("build", {}, path)).status, "built");
   manage.write("src/inventory-compute/calculate.ts", "changed compute");
   assert.equal((await developmentTask("build", {}, path)).status, "built");
+  manage.write("src/mps-compute/workflow.ts", "new MPS input");
+  assert.equal((await developmentTask("build", {}, path)).status, "built");
+  assert.equal((await developmentTask("build", {}, path)).status, "reused");
+  manage.write("src/mps-compute/workflow.ts", "changed MPS input");
+  assert.equal((await developmentTask("build", {}, path)).status, "built");
   manage.manifest.description = "changed provenance";
   manage.write("package.json", JSON.stringify(manage.manifest));
   assert.equal((await developmentTask("build", {}, path)).status, "built");

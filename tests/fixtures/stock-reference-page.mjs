@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./workbench-output.mjs";
 import { branchStockAcceptance } from "./branch-stock-acceptance.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fixtureEnvironment } from "./business-session.mjs";
@@ -62,7 +63,7 @@ export async function stockReferencePage(
             id: "agent-workbench",
             config: {
               cwd: runtime + "/workspace",
-              htmlRoots: [resolve("../dsh-agent-workbench/lib/business/inventory-fc")],
+              htmlRoots: [workbenchOutput("business/inventory-fc")],
             },
           },
         ]),

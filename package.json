@@ -26,6 +26,7 @@
     "observe": "node scripts/dev-observe.mjs",
     "observe:report": "node scripts/dev-observe-report.mjs",
     "test:observe": "node --test scripts/dev-observe.test.mjs",
+    "test:source": "node --import ./tests/fixtures/workbench-source.mjs --expose-internals --test --test-concurrency=1",
     "test": "node --test --test-concurrency=1 --test-reporter=./scripts/quality-test-reporter.mjs tests/*.test.mjs scripts/gea-error.test.mjs",
     "test:desktop:complete-input": "node --test scripts/windows-complete-local/input.test.mjs",
     "release:desktop": "node scripts/desktop-release.mjs",

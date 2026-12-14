@@ -614,7 +614,9 @@ try {
       await prepareWorkbenchGeaAuthority({ workbench: workbench.path, gea: own.path });
     profileTestsSelected = plan.runtime;
     const fullWorkbench =
-      plan.runtime || plan.files.includes("scripts/page-interaction-package.test.mjs");
+      plan.runtime ||
+      plan.build ||
+      plan.files.includes("scripts/page-interaction-package.test.mjs");
 
     const needsCoreWeb =
       values.phase === "macos-isolation" ||
@@ -931,7 +933,10 @@ try {
       }
       run("corepack", ["pnpm", "build"], manage.path);
       run("corepack", ["pnpm", "build:plugin"]);
-      if (fullWorkbench) {
+      if (
+        profileTestsSelected ||
+        plan.files.includes("scripts/page-interaction-package.test.mjs")
+      ) {
         const prepared = await readPreparedWorkbench({
           source: workbench.path,
           prepared: preparedWorkbench,
@@ -950,7 +955,7 @@ try {
         });
       }
     }
-    if (fullWorkbench) {
+    if (profileTestsSelected || plan.files.includes("scripts/page-interaction-package.test.mjs")) {
       const workbenchAssets = await verifyPreparedWorkbench({
         source: workbench.path,
         prepared: preparedWorkbench,
@@ -1176,9 +1181,12 @@ try {
                 reporter: resolve("scripts/quality-test-reporter.mjs"),
                 buildSha256: executionDigest(stages.record.artifacts),
                 verifyUnchanged: () => finalGroup.verifyUnchanged(),
-                nodeArgs: plan.files.some((file) => file.endsWith(".contract.mjs"))
-                  ? ["--expose-internals"]
-                  : [],
+                nodeArgs: [
+                  ...(plan.files.some((file) => file.endsWith(".contract.mjs"))
+                    ? ["--expose-internals"]
+                    : []),
+                  ...(!fullWorkbench ? ["--import", "./tests/fixtures/workbench-source.mjs"] : []),
+                ],
               }),
           },
         ]);

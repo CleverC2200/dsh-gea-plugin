@@ -1,3 +1,4 @@
+import "./fixtures/workbench-source.mjs";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import assert from "node:assert/strict";

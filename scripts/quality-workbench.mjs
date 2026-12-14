@@ -23,14 +23,6 @@ const git = (root, ...args) =>
     encoding: "utf8",
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
   }).trim();
-const generatedHtml = new Set([
-  "static/category/index.html",
-  "static/mps/index.html",
-  "static/regional/index.html",
-]);
-export const isPreparedWorkbenchOutput = (file) =>
-  file.startsWith("lib/") || generatedHtml.has(file);
-
 async function frozenFileBytes(root, head, file) {
   const entry = git(root, "ls-tree", head, "--", file);
   if (!/^100644 blob [a-f0-9]{40}\t/.test(entry)) return;
@@ -44,7 +36,7 @@ async function frozenFileBytes(root, head, file) {
   if (entry.split("\t")[0].endsWith(" " + blob)) return bytes;
 }
 
-async function orderSqlBytes(source, head) {
+async function orderSqlBytes(source, head, aps = false) {
   const producer = "business/inventory-orderworkbench/source-config.mjs";
   const files = [
     "business/inventory-apsplan/sql.config.json",
@@ -60,9 +52,10 @@ async function orderSqlBytes(source, head) {
       "-e",
       `import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const { orderWorkbenchSourceConfig } = await import(pathToFileURL(process.argv[1]).href);
-process.stdout.write(JSON.stringify(orderWorkbenchSourceConfig(JSON.parse(readFileSync(0, 'utf8'))), null, 2) + '\\n');`,
+const { orderWorkbenchSourceConfig, withOrderStockQueries } = await import(pathToFileURL(process.argv[1]).href);
+process.stdout.write(JSON.stringify((process.argv[2] === "aps" ? withOrderStockQueries : orderWorkbenchSourceConfig)(JSON.parse(readFileSync(0, 'utf8'))), null, 2) + '\\n');`,
       join(source, producer),
+      aps ? "aps" : "order",
     ],
     { input: inputs[0], timeout: 10000, maxBuffer: 5 * 1024 * 1024 },
   );
@@ -120,104 +113,73 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
     ["-C", prepared, "status", "--porcelain", "--untracked-files=all", "-z"],
     { encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
   );
-  for (const line of status.split("\0").filter(Boolean)) {
-    const file = line.slice(3);
-    if (line.startsWith(" M ") && isPreparedWorkbenchOutput(file)) continue;
+  if (status) throw Error("QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED: " + status);
+  const files = await preparedResourceDigests(prepared);
+  const invalid = (file) => {
+    throw Error("QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED: " + file);
+  };
+  const checked = new Set();
+  async function checkCopy(file, owner, ref, resource) {
+    const bytes = await frozenFileBytes(owner, ref, resource);
+    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== files[file]) invalid(file);
+  }
+  for (const [file, hash] of Object.entries(files)) {
+    if (file !== "lib" && !file.startsWith("lib/")) continue;
+    if (hash.startsWith("link:")) invalid(file);
+    const resource = file.slice(4);
     if (
-      line.startsWith(" D ") &&
-      /^lib\/types\/.+\.d\.ts$/.test(file) &&
-      /^100644 blob [a-f0-9]{40}\t/.test(git(source, "ls-tree", head, "--", file))
-    )
-      continue;
-    if (line.startsWith("?? ") && file.startsWith("lib/types/") && file.endsWith(".d.ts")) {
-      if ((await lstat(join(prepared, file))).isFile()) continue;
-    }
-    if (line.startsWith("?? ") && file === "lib/query-scheduler.js") {
-      const output = join(prepared, file);
-      const expected = await frozenFileBytes(source, head, "business/shared/query-scheduler.js");
-      if (
-        expected &&
-        (await lstat(output)).isFile() &&
-        (await realpath(output)) === output &&
-        expected.equals(await readFile(output))
+      resource === "query-scheduler.js" ||
+      /^configured-query-client\.(?:mjs|d\.mts)$/.test(resource)
+    ) {
+      await checkCopy(file, source, head, "business/shared/" + resource);
+    } else if (resource === "business/inventory-orderworkbench/sql.config.json") {
+      const expected = await orderSqlBytes(source, head);
+      if (!expected?.equals(await readFile(join(prepared, file)))) invalid(file);
+    } else if (resource === "static/mps/sql.config.json") {
+      const expected =
+        (await mpsSqlBytes(source, head)) ?? (await frozenFileBytes(source, head, resource));
+      if (!expected?.equals(await readFile(join(prepared, file)))) invalid(file);
+    } else if (
+      /^business\/inventory-(?:aqkc|fc|apsplan)\/insight-prompt\.md$|^business\/inventory-(?:aqkc|fc|qll|dealer)\/sql\.config\.json$/.test(
+        resource,
       )
-        continue;
-    }
-    if (
-      line.startsWith("?? ") &&
-      (/^lib\/business\/inventory-(?:aqkc|fc|apsplan)\/insight-prompt\.md$/.test(file) ||
-        /^lib\/(?:business\/inventory-(?:aqkc|fc|qll|apsplan|dealer|orderfulfillment)|static\/mps)\/sql\.config\.json$/.test(
-          file,
-        ))
     ) {
-      const resource = file.slice(4);
-      const entry = git(source, "ls-tree", head, "--", resource);
-      const original = join(source, resource),
-        output = join(prepared, file);
-      if (
-        /^100644 blob [a-f0-9]{40}\t/.test(entry) &&
-        (await lstat(output)).isFile() &&
-        (await realpath(output)) === output &&
-        (await lstat(original)).isFile() &&
-        (await realpath(original)) === original
-      ) {
-        const bytes = await readFile(original);
-        const blob = createHash("sha1")
-          .update("blob " + bytes.length + "\0")
-          .update(bytes)
-          .digest("hex");
-        if (entry.split("\t")[0].endsWith(" " + blob) && bytes.equals(await readFile(output)))
-          continue;
-        if (file === "lib/static/mps/sql.config.json") {
-          const expected = await mpsSqlBytes(source, head);
-          if (expected?.equals(await readFile(output))) continue;
-        }
+      await checkCopy(file, source, head, resource);
+    } else if (/^business\/inventory-apsplan\/sql\.config\.json$/.test(resource)) {
+      const raw = await frozenFileBytes(source, head, resource);
+      if (!raw) invalid(file);
+      if (!raw.equals(await readFile(join(prepared, file)))) {
+        const expected = await orderSqlBytes(source, head, true);
+        if (!expected?.equals(await readFile(join(prepared, file)))) invalid(file);
       }
-    }
-    if (
-      line.startsWith("?? ") &&
-      file === "lib/business/inventory-orderworkbench/sql.config.json"
+    } else if (
+      /^business\/(?:inventory-(?:aqkc|apsplan|fc|qll|customer|orderfulfillment|orderworkbench|dealer|personal)\/skills\/|inventory-qll\/insight-prompt\.md$|inventory-orderfulfillment\/(?:agent-prompt\.md|SOURCE\.json|README\.md)$)/.test(
+        resource,
+      )
     ) {
-      const output = join(prepared, file);
-      if ((await lstat(output)).isFile() && (await realpath(output)) === output) {
-        const expected = await orderSqlBytes(source, head);
-        if (expected?.equals(await readFile(output))) continue;
+      if (!manage) invalid(file);
+      if (!checked.has(manage.path)) {
+        if (
+          !/^[a-f0-9]{40}$/.test(manage.head) ||
+          git(manage.path, "rev-parse", "HEAD") !== manage.head
+        )
+          throw Error("QUALITY_WORKBENCH_MANAGE_SOURCE_MISMATCH");
+        checked.add(manage.path);
       }
-    }
-    if (
-      line.startsWith("?? ") &&
-      /^lib\/business\/(?:inventory-(?:aqkc|apsplan|fc|qll|customer|orderfulfillment|orderworkbench)\/skills\/|inventory-qll\/insight-prompt\.md$|inventory-orderfulfillment\/(?:agent-prompt\.md|SOURCE\.json|README\.md)$)/.test(
+      await checkCopy(
         file,
-      ) &&
-      manage
-    ) {
-      const owner = await realpath(manage.path);
-      if (!/^[a-f0-9]{40}$/.test(manage.head) || git(owner, "rev-parse", "HEAD") !== manage.head)
-        throw Error("QUALITY_WORKBENCH_MANAGE_SOURCE_MISMATCH");
-      const resource =
-        file === "lib/business/inventory-qll/insight-prompt.md"
+        await realpath(manage.path),
+        manage.head,
+        resource === "business/inventory-qll/insight-prompt.md"
           ? "business-resources/inventory-qll/skills/qll/insight-rules.md"
-          : file.replace(/^lib\/business\//, "business-resources/");
-      const entry = git(owner, "ls-tree", manage.head, "--", resource);
-      const original = join(owner, resource),
-        output = join(prepared, file);
-      if (
-        /^100644 blob [a-f0-9]{40}\t/.test(entry) &&
-        (await lstat(output)).isFile() &&
-        (await realpath(output)) === output &&
-        (await lstat(original)).isFile() &&
-        (await realpath(original)) === original
-      ) {
-        const bytes = await readFile(original);
-        const blob = createHash("sha1")
-          .update("blob " + bytes.length + "\0")
-          .update(bytes)
-          .digest("hex");
-        if (entry.split("\t")[0].endsWith(" " + blob) && bytes.equals(await readFile(output)))
-          continue;
-      }
-    }
-    throw Error("QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED: " + line);
+          : resource.replace(/^business\//, "business-resources/"),
+      );
+    } else if (
+      !/^(?:types\/.+\.d\.ts|(?:host|client|native|page-picker|sales-plan)\.js|native\.css|configured-facts\.(?:d\.mts|mjs)|(?:theme|page-interaction|shared|samples|prototypes|static)\/.+|business\/inventory-[\w-]+\/(?:index\.html|(?:mcp|capability|page|plugin|prompt|build-inputs|SOURCE)\.json|(?:metric|cube)-runtime\.mjs|sales-window\/.+|sql\.config\.json))$/.test(
+        resource,
+      )
+    )
+      invalid(file);
   }
   const sourceFiles = git(source, "ls-tree", "-r", "-z", head)
     .split("\0")
@@ -226,9 +188,9 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
       const at = entry.indexOf("\t");
       const [mode, , expected] = entry.slice(0, at).split(" ");
       return { file: entry.slice(at + 1), mode, expected };
-    })
-    .filter((entry) => !isPreparedWorkbenchOutput(entry.file));
+    });
   for (const { file, mode, expected } of sourceFiles) {
+    if (file.startsWith("lib/")) invalid(file);
     const bytes =
       mode === "120000"
         ? Buffer.from(await readlink(join(prepared, file)))
@@ -248,14 +210,12 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
     "lib/types/client.d.ts",
   ])
     await readFile(join(prepared, file));
-  const files = await preparedResourceDigests(prepared);
   return {
     source,
     prepared,
     head,
     status: "prepared",
     sourceFiles: sourceFiles.length,
-    trackedOutputDiff: status,
     files,
   };
 }

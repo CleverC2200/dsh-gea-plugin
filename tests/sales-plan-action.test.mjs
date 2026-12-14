@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { workbenchRoot } from "./fixtures/workbench-source.mjs";
 
 const output = await build({
   stdin: {
@@ -25,7 +25,6 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module.exports,
 );
 
-const workbenchRoot = resolve(process.env.DSH_TEST_WORKBENCH ?? "../dsh-agent-workbench");
 const models = await build({
   stdin: {
     resolveDir: workbenchRoot,

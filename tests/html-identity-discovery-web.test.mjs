@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "./fixtures/source-test.mjs";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
@@ -14,9 +15,7 @@ test(
   },
   async (t) => {
     const app = await profile(t, {
-      beforeStart: prepareWorkbenchHtmlRoots([
-        resolve("../dsh-agent-workbench/lib/business/inventory-fc"),
-      ]),
+      beforeStart: prepareWorkbenchHtmlRoots([workbenchOutput("business/inventory-fc")]),
     });
     await app.login();
     const browser = await chromium.launch({ headless: true });
