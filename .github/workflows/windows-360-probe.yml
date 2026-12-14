@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [A, B, C, D, E]
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[controls-only]') && '["A","C"]' || '["A","B","C","D","E"]') }}
     name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 35
