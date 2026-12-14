@@ -71,6 +71,11 @@ class RecallRoutingV4HTTPTests(test_recall.RecallHTTPFixture):
             {'key': 'first', 'category': 'habit', 'title': '习惯', 'content': '我以前在铸造会不报设备数。'},
             {'key': 'second', 'category': 'habit', 'title': '习惯', 'content': '我以前在喷涂会不报缺陷数。'},
         ])
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        test_recall.RecallUpstream.hits = {
+            '我以前在铸造会上各不报什么？': [{'document_id': identifiers[0]}],
+            '我以前在喷涂会上各不报什么？': [{'document_id': identifiers[1]}],
+        }
         self.recall('我以前在铸造会和喷涂会上各不报什么？')
         queries = [item['query'] for item in test_recall.RecallUpstream.queries]
         self.assertIn('我以前在铸造会上各不报什么？', queries)

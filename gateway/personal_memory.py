@@ -11,7 +11,7 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter, namedtuple
+from collections import namedtuple
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -227,7 +227,7 @@ def recall_skipped(query):
     context = recall_context_topic(query)
     if context != query:
         return recall_excluded(query) or recall_skipped(context)
-    if any(recall_excluded(part, standalone=True) for pattern in (r'[。？?！!；;\n]', r'[，,。？?！!；;\n]')
+    if any(recall_excluded(part, standalone=True) for pattern in (r'[。？?！!；;\n]', r'[，,。？?！!；;：:\n]')
            for part in recall_split(query, pattern)):
         return True
     questions = recall_query_groups(query)
@@ -365,7 +365,7 @@ def identity_content_supports(content, topic, query=''):
     return False
 
 
-RECALL_QUESTION = r'什么|哪些|哪里|哪儿|哪个|哪份|哪张|哪类|哪种|几点|何时|怎么|如何|怎样|是否|是不是|是谁|要不要|还是|多[长少久]|几[号行点]|周几|\b(?:what|when|where|how|which|who)\b'
+RECALL_QUESTION = r'什么|哪些|哪里|哪儿|哪个|哪份|哪张|哪类|哪种|几点|何时|何处|谁|吗|怎么|如何|怎样|是否|是不是|是谁|要不要|还是|多[长少久]|几[号行点]|周几|\b(?:what|when|where|how|which|who)\b'
 
 
 def recall_protected_spans(query, rows):
@@ -388,6 +388,12 @@ def recall_split(query, pattern, rows=()):
         start = match.end()
     result.append(query[start:].strip())
     return [part for part in result if part]
+
+
+def recall_implicit_question(first, following):
+    value = re.sub(r'^(?:我|本人)(?:的)?', '', following)
+    return bool((re.match(r'^会[上前后中里]', value) and '会' in first)
+                or re.match(r'^(?:哪些|什么)(?:内容|部分|信息|事项)(?:必须|需要|应该|要|应|须)', value))
 
 
 def recall_query_groups(query, rows=()):
@@ -417,6 +423,8 @@ def recall_query_groups(query, rows=()):
             return recall_query_groups(subject + '分别是什么？', rows)
         meaningful = [part for part in clauses if re.search(RECALL_QUESTION, part, re.I) or recall_excluded(part) or recall_topic_excluded(part)]
         if len(meaningful) > 1:
+            if all(recall_implicit_question(meaningful[0], part) for part in meaningful[1:]):
+                return [query]
             parts = [part for clause in meaningful for part in recall_query_groups(clause, rows)]
             owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:的)?|本人(?:的)?)', parts[0])
             return [part if index == 0 or not owner or re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I)
@@ -425,6 +433,8 @@ def recall_query_groups(query, rows=()):
     if len(parts) < 2:
         return [query]
     last = parts[-1]
+    if all(recall_implicit_question(parts[0], part) for part in parts[1:]):
+        return [query]
     independent = all(re.search(RECALL_QUESTION, part, re.I) for part in parts)
     suffix = re.search(r'(?:上|前|后|中|里)?(?:我|本人)?(?:的)?(?:各|分别|都|均).*(?:' + RECALL_QUESTION + r').*$', last, re.I)
     shared_head = re.search(r'[两二三四五六七八九十][场个份项次]([^的，,？?]{1,4}的[^，,？?]+)', last)
@@ -563,9 +573,16 @@ def recall_attribute_supported(query, content):
     schedule = r'几点|几时|\bwhat time\b|时间(?=\s*(?:是|为|什么|多少|[？?。]?$))|(?:什么时候|何时|\bwhen\b)(?=.{0,8}(?:开始|举行|召开|结束|开会|汇报))'
     attribute = re.search(schedule, query, re.I)
     if attribute:
-        clock = r'(?:[0-9一二三四五六七八九十两]{1,3}(?:点|时)(?:[0-9一二三四五六七八九十两]{1,3}分)?|[0-2]?\d[:：][0-5]\d)'
+        clock = r'(?:[0-9一二三四五六七八九十两]{1,3}(?:点|时)(?:半|[0-9一二三四五六七八九十两]{1,3}分)?|[0-2]?\d[:：][0-5]\d)'
         value = clock if re.search(r'几点|几时|what time', query, re.I) else r'(?:' + clock + r'|(?:每)?(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}[日号])'
-        for statement in re.split(r'[，,。；;\n]', content):
+        statements = []
+        for sentence in re.split(r'[。；;\n]', content):
+            clauses = re.split(r'[，,]', sentence)
+            statements.extend(clauses)
+            for first, following in zip(clauses, clauses[1:]):
+                if re.fullmatch(r'(?:(?:每|个|工作日|天|周[一二三四五六日天]|星期[一二三四五六日天]|早上|上午|中午|下午|晚上|早|晚)\s*)*' + clock, first.strip()):
+                    statements.append(following + '，时间' + first.strip())
+        for statement in statements:
             evidence = re.search(value, statement)
             if (evidence and recall_attribute_object_supported(query, attribute, statement, evidence) and
                 (re.search(value + r'\s*(?:开始|举行|召开|结束|参加|开会|汇报|开|$)', statement) or
@@ -574,6 +591,50 @@ def recall_attribute_supported(query, content):
         return False
     if re.search(r'(?:哪里|哪儿|在哪|何处).{0,5}(?:生活|居住)|(?:生活|居住|住在).{0,5}(?:哪里|哪儿|何处)', query):
         return bool(re.search(r'生活|居住|住在|家住|住所|住址', content))
+    return True
+
+
+def recall_denied_objects(queries):
+    result = []
+    for query in queries:
+        if not (recall_excluded(query) or recall_topic_excluded(query)):
+            continue
+        value = QUOTED_TEXT.sub('', query).strip()
+        value = re.sub(r'^(?:请|先|暂时|这次|本次|我)*(?:不要|别|勿|无需|不用|不需要|禁止|不)(?:再)?(?:查(?:询)?|检索|读取|调用|翻找|参考|引用|使用|用)', '', value)
+        value = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)?', '', value)
+        value = re.split(r'解释|说明', value)[-1].strip(' ，,。；;？?：:')
+        if len(value) >= 2:
+            result.append(value)
+    return result
+
+
+def recall_denied_document(row, denied, content=''):
+    return any((len(row['title']) >= 2 and row['title'].casefold() in value.casefold())
+               or value.casefold() in (row['title'] + ' ' + content).casefold() for value in denied)
+
+
+def recall_fact_applicable(query, content):
+    value = QUOTED_TEXT.sub('', content)
+    others = r'(?:领导|家人|同事|主管|上司|老板|朋友|客户|他|她)'
+    personal = bool(re.search(r'我(?!们)|本人|\b(?:my|me)\b', query, re.I))
+    other_question = bool(re.search(others, query))
+    if personal and not other_question:
+        own = any(not re.search(r'(?:不是|并非|不属于|而非)\s*$', value[:match.start()])
+                  for match in re.finditer(r'(?:我(?!的?' + others + r'|们)|本人|用户)(?!的?' + others + r')', value))
+        named = re.search(r'(?:^|[，,。；;\n])(?:我的?)?' + others + r'|^[\u3400-\u9fff]{2,4}(?:在|的|负责|汇报|报告|偏好)', value)
+        if named and not own:
+            return False
+    period = r'(?:(?:我|本人|用户)(?:的)?|^)(?:以前|之前|曾经|过去|原来|此前|当时|原先|上一(?:份|个)(?:岗位|职务|工作)|前一(?:份|个)(?:岗位|职务|工作))'
+    historical = bool(re.search(period, query, re.I))
+    prior_fact = bool(re.search(period, value, re.I))
+    current_fact = bool(re.search(r'现在|目前|当前|如今', value))
+    if not historical and prior_fact and not current_fact:
+        return False
+    if historical and current_fact and not prior_fact:
+        return False
+    negated = re.search(r'不(?:再|会|用|需要)?([\u3400-\u9fff]{1,4}?)(?=什么|哪些)', query)
+    if negated and not re.search(r'(?:不|未|没有)(?:再|会|用|需要)?' + re.escape(negated[1]), value):
+        return False
     return True
 
 
@@ -586,7 +647,8 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
     branch = 'unsupported'
     unsupported_attribute = False
     matched_titles = {row['title'].casefold() for row, item, hit in candidates
-                      if len(row['title']) >= 2 and row['title'].casefold() in query.casefold() and recall_terms(row['title'])}
+                      if len(row['title']) >= 2 and row['title'].casefold() in query.casefold() and recall_terms(row['title'])
+                      and recall_attribute_supported(query, item['content'])}
     for candidate in candidates:
         row, item, hit = candidate
         title = row['title'].casefold()
@@ -613,15 +675,19 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
         distinct_shared = {term for term in shared if not any(term in other for other in competing_titles)}
         separate_words = any(left[-1] != right[0] and right[-1] != left[0]
                              for left, right in zip(sorted(distinct_shared), sorted(distinct_shared)[1:]))
-        body_phrase = any(phrase[index:index + 6] in query and
-                          not any(phrase[index:index + 6] in other[1]['content'] for other in candidates if other is not candidate)
+        phrase_size = 3 if specific_attribute else 6
+        body_phrase = any(phrase[index:index + phrase_size] in query and
+                          not any(phrase[index:index + phrase_size] in other[1]['content'] for other in candidates
+                                  if other is not candidate and recall_attribute_supported(query, other[1]['content']))
                           for phrase in re.findall(r'[\u3400-\u9fff]+', text)
-                          for index in range(len(phrase) - 5)
-                          if not re.search('[我你他她它]', phrase[index:index + 6]))
+                          for index in range(len(phrase) - phrase_size + 1)
+                          if not re.search('[我你他她它]', phrase[index:index + phrase_size]))
         if (distinct_shared and not specific_attribute and recall_semantic(hit) is not None
             and (distinct_shared & recall_terms(item['content']) or recall_requested_category(query) == item['category'])):
             topic_candidates.append(candidate)
-        if (title_match or strong_phrase or separate_words or body_phrase) and (not specific_attribute or evidence):
+        grounded_topic = (personal and bool(re.search(RECALL_QUESTION, query, re.I))
+                          and any(title.startswith(term) and term in item['content'] for term in distinct_shared))
+        if (title_match or strong_phrase or separate_words or body_phrase or grounded_topic) and (not specific_attribute or evidence):
             selected.append(candidate)
         elif title_match:
             unsupported_attribute = True
@@ -985,8 +1051,8 @@ class Gateway:
         groups = []
         requests = {}
         full_hits = []
-        title_terms = Counter(term for row in rows for term in recall_terms(row['title']))
         queries = recall_queries(body['query'], rows)
+        denied = recall_denied_objects(queries)
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
         if len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
@@ -1009,23 +1075,11 @@ class Gateway:
                 if directory:
                     self.recall_metric('directory', 'completed' if hits else 'empty', len(hits), started)
             if not directory:
-                full_ids = {hit.get('document_id') for hit in full_hits if isinstance(hit, dict)}
-                covered = query != body['query'] and any(
-                    (row['backend_id'] or row['id']) in full_ids and
-                    any(title_terms[term] == 1 for term in recall_terms(query) & recall_terms(row['title']))
-                    for row in rows)
-                if covered:
-                    hits = [dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
-                else:
-                    hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests)
-                    if not hits and not full_hits and len(queries) > 1:
-                        titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
-                        if len(titles) == 1:
-                            hits = self.recall_hits(scope, state['bankGeneration'], next(iter(titles)), rows, deadline, requests)
+                hits = ([dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
+                        if len(queries) > 1 and query != body['query'] and not identity_topics
+                        else self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests))
                 if query == body['query']:
                     full_hits = hits
-                elif not hits:
-                    hits = [dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
 
             groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
@@ -1041,6 +1095,7 @@ class Gateway:
         review_error = False
         directory_ids = set()
         identity_rechecked = False
+        topic_rechecks = 0
         for query, hits, directory in groups:
             group_index = len(selected_groups)
             identity_topics = recall_identity_topics(query)
@@ -1054,8 +1109,39 @@ class Gateway:
             directory_size = 0
             pending_hits = list(hits)
             next_index = 0
-            while next_index < len(pending_hits) or identity_topics and not identity_rechecked:
+            topic_rechecked = directory or bool(identity_topics) or query == body['query'] or len(queries) == 1
+            while next_index < len(pending_hits) or identity_topics and not identity_rechecked or not topic_rechecked:
                 if next_index == len(pending_hits):
+                    if not topic_rechecked:
+                        topic_rechecked = True
+                        if (recall_related(query, candidates, self.recall_ranking_source)
+                            or topic_rechecks >= 4 or time.monotonic() >= deadline):
+                            break
+                        topic_rechecks += 1
+                        try:
+                            supplement_hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests, 'topic_recheck')
+                            if not supplement_hits and not full_hits and time.monotonic() < deadline:
+                                titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
+                                if len(titles) == 1:
+                                    supplement_hits = self.recall_hits(scope, state['bankGeneration'], next(iter(titles)), rows, deadline, requests, 'topic_recheck')
+                            candidate_ids.update(hit['document_id'] for hit in supplement_hits
+                                                 if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+                            for original_hit in supplement_hits:
+                                hit = dict(original_hit, _topic_recheck=True) if isinstance(original_hit, dict) else original_hit
+                                identifier = hit.get('document_id') if isinstance(hit, dict) else None
+                                matched = next((index for index, candidate in enumerate(candidates) if candidate[1]['id'] == (by_id[identifier]['id'] if identifier in by_id else None)), None)
+                                if matched is None:
+                                    pending_hits.append(hit)
+                                else:
+                                    row, item, previous = candidates[matched]
+                                    candidates[matched] = (row, item, dict(hit, _recall_rank=previous['_recall_rank']))
+                        except MemoryError as error:
+                            if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
+                                raise
+                            backend_error = error
+                        continue
+                    if not identity_topics:
+                        break
                     missing = identity_topics - {topic for topic in identity_topics if any(identity_content_supports(item['content'], topic, query) for row, item, hit in candidates)}
                     if not missing or time.monotonic() >= deadline:
                         break
@@ -1083,6 +1169,7 @@ class Gateway:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
+                             else 'forbidden_topic' if recall_denied_document(by_id[doc_id], denied)
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
@@ -1101,6 +1188,12 @@ class Gateway:
                             break
                         continue
                 item = documents[doc_id]
+                if recall_denied_document(by_id[doc_id], denied, item['content']):
+                    emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'forbidden_topic', self.recall_ranking_source), group=group_index))
+                    continue
+                if not recall_fact_applicable(query, item['content']):
+                    emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'inapplicable_fact', self.recall_ranking_source), group=group_index))
+                    continue
                 if (directory or identity_topics) and not recall_attribute_supported(query, item['content']):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'unsupported_attribute', self.recall_ranking_source), group=group_index))
                     continue
