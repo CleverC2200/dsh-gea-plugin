@@ -1126,6 +1126,7 @@ class Gateway:
                 emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=group_index))
         if backend_error and not documents:
             raise backend_error
+        review_limited_groups = set()
         if disputed_groups:
             review_slots = [1] * min(len(disputed_groups), 6)
             remaining = 6 - len(review_slots)
@@ -1133,6 +1134,8 @@ class Gateway:
                 if remaining and len(disputed_groups[index].disputed) > 1:
                     review_slots[index] += 1
                     remaining -= 1
+            review_limited_groups = {group.group for index, group in enumerate(disputed_groups)
+                                     if index >= len(review_slots) or len(group.disputed) > review_slots[index]}
             disputed_groups = [group._replace(disputed=group.disputed[:slots])
                                for group, slots in zip(disputed_groups, review_slots)]
             payload = {'groups': []}
@@ -1181,7 +1184,8 @@ class Gateway:
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or review_error or bool(memories) and any(not group for group in selected_groups)
+                'partial': bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
+                           or bool(memories) and any(not group for group in selected_groups)
                            or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
     def generate(self, scope, body, headers=None):

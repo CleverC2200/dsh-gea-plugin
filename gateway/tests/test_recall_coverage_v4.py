@@ -14,26 +14,37 @@ class RecallCoverageV4HTTPTests(test_recall.RecallHTTPFixture):
              'content': '我休假期间只接紧急电话。'},
             {'key': 'damage', 'category': 'habit', 'title': '破损处理',
              'content': '我发现破损时先拍照片。'},
+            {'key': 'supplies', 'category': 'habit', 'title': '物料准备',
+             'content': '我准备物料时先核对编号。'},
+            {'key': 'travel', 'category': 'habit', 'title': '差旅准备',
+             'content': '我出差前整理行程。'},
+            {'key': 'weekly', 'category': 'habit', 'title': '周报整理',
+             'content': '我整理周报时先写结论。'},
         ]
-        self.save(facts)
+        self.save(facts[:4])
+        self.save(facts[4:])
         identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
         questions = ['轮班通知给我发照片行不行', '我上班先做什么', '我下班先做什么', '我休息时如何联系']
         test_recall.RecallUpstream.hits = {
-            question: [{'document_id': identifiers[index]}, {'document_id': identifiers[-1]}]
+            question: [{'document_id': identifiers[index]}, {'document_id': identifiers[index + 4]}]
             for index, question in enumerate(questions)
         }
         calls = []
         def review(payload, **kwargs):
             calls.append(payload)
-            return {'selected': [group['candidates'][0]['id'] for group in payload['groups']]}
+            return {'selected': [candidate['id'] for group in payload['groups']
+                                 for candidate in (group['candidates'] if accept_all else group['candidates'][:1])]}
         self.gateway.recall_reviewer = review
-        result = self.recall('？'.join(questions) + '？')
-        self.assertEqual(len(calls), 1)
-        self.assertLessEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
-        self.assertEqual(len(calls[0]['groups']), 4)
-        self.assertEqual({item['content'] for item in result['memories']},
-                         {fact['content'] for fact in facts[:4]})
-        self.assertFalse(result['partial'])
+        for accept_all in [False, True]:
+            with self.subTest(accept_all=accept_all):
+                calls.clear()
+                result = self.recall('？'.join(questions) + '？')
+                self.assertEqual(len(calls), 1)
+                self.assertLessEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
+                self.assertEqual(len(calls[0]['groups']), 4)
+                self.assertTrue({fact['content'] for fact in facts[:4]} <= {item['content'] for item in result['memories']})
+                self.assertEqual(len(result['memories']), 5 if accept_all else 4)
+                self.assertEqual(result['partial'], accept_all)
 
     def test_confirmed_fact_and_rejected_personal_question_return_partial(self):
         self.save([
@@ -80,10 +91,13 @@ class RecallCoverageV4HTTPTests(test_recall.RecallHTTPFixture):
         calls = []
         def review(payload, **kwargs):
             calls.append(payload)
-            return {'selected': [group['candidates'][0]['id'] for group in payload['groups']]}
+            return {'selected': [group['candidates'][0]['id'] for group in payload['groups']] if accept else []}
         self.gateway.recall_reviewer = review
-        result = self.recall('？'.join(questions) + '？')
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
-        self.assertEqual(len(result['memories']), 5)
-        self.assertTrue(result['partial'])
+        for accept in [True, False]:
+            with self.subTest(accept=accept):
+                calls.clear()
+                result = self.recall('？'.join(questions) + '？')
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
+                self.assertEqual(len(result['memories']), 5 if accept else 0)
+                self.assertTrue(result['partial'])
