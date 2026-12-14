@@ -53,29 +53,29 @@ function Get-GeaNoticeLabels([string[]]$Names) {
     foreach ($key in $terms.Keys) { if ($text -match $terms[$key]) { $key } }
 }
 
-function Read-GeaNoticeWindow($Window, $Process) {
+function Read-GeaNoticeWindow($Window, $Process, [int]$TrayPid) {
     if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:GEA_NOTICE_CHECK -ne 'true') { return }
-    if (!$Process.Path -or $Process.Path -notmatch '\\360\\360safe\\') { return }
-    $signature = Get-AuthenticodeSignature -LiteralPath $Process.Path
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Qihu|Qihoo|360') { return }
+    if ($Process.ProcessName -ne '360Tray' -or $Process.Id -ne $TrayPid -or $Process.SessionId -ne (Get-Process -Id $PID).SessionId) { return 'unmatched-window' }
     $box = $Window.Current.BoundingRectangle
-    if ($box.Width -lt 200 -or $box.Height -lt 90 -or $box.Width -gt 1200 -or $box.Height -gt 950) { return }
+    if ($box.Width -lt 200 -or $box.Height -lt 90 -or $box.Width -gt 1200 -or $box.Height -gt 950) { return 'other-window-size' }
     Add-Type -AssemblyName System.Drawing
     $bitmap = [Drawing.Bitmap]::new([int]$box.Width, [int]$box.Height)
     $stream = [IO.MemoryStream]::new()
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        if ($Window.Current.IsOffscreen -or $Window.Current.ProcessId -ne $Process.Id) { return }
+        if ($Window.Current.IsOffscreen -or $Window.Current.ProcessId -ne $Process.Id) { return 'no-visible-window' }
         $graphics.CopyFromScreen([int]$box.Left,[int]$box.Top,0,0,$bitmap.Size)
         $bitmap.Save($stream,[Drawing.Imaging.ImageFormat]::Png)
         $content = [Convert]::ToBase64String($stream.ToArray()) | node (Join-Path $PSScriptRoot '360-notice.mjs') 2>$null
-        if (!$LASTEXITCODE) { 'read'; Get-GeaNoticeLabels @($content) }
+        if (!$LASTEXITCODE) { 'read'; Get-GeaNoticeLabels @($content) } else { 'read-failed' }
     } finally { $graphics.Dispose(); $bitmap.Dispose(); $stream.Dispose() }
 }
 
 function Start-GeaNoticeObservation {
-    Start-Job -ArgumentList $PSScriptRoot -ScriptBlock {
-        param($Directory)
+    if ($report.stages['verify-360'].status -ne 'passed' -or $report.guard.signature -ne 'Valid') { throw 'unverified-guard' }
+    $tray = $report.stages['guard-ready'].processes | Where-Object ProcessName -eq '360Tray' | Select-Object -First 1
+    Start-Job -ArgumentList $PSScriptRoot, ([int]$tray.Id) -ScriptBlock {
+        param($Directory, $TrayPid)
         $ErrorActionPreference = 'Stop'
         . (Join-Path $Directory '360-ui.ps1')
         . (Join-Path $Directory '360-install-watch.ps1')
@@ -90,18 +90,22 @@ function Start-GeaNoticeObservation {
                     $owner = Get-Process -Id $id
                     $name = $owner.ProcessName
                     if ($name -notmatch '^(360|ZhuDongFangYu|QHSafe)' -or $window.Current.IsOffscreen) { continue }
-                    $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-                    $labels = @(Get-GeaNoticeLabels (@($window.Current.Name) + @($nodes | ForEach-Object { $_.Current.Name })))
+                    $time = [datetime]::UtcNow.ToString('o')
+                    $labels = @()
                     $handleKey = "window-$($window.Current.NativeWindowHandle)"
                     if (!$seen[$handleKey] -and $seen.Count -lt 16) {
                         $seen[$handleKey] = $true
                         Start-Sleep -Milliseconds 750
-                        try { $labels += @(Read-GeaNoticeWindow $window $owner) } catch { $labels += 'read-unavailable' }
+                        try { $labels += @(Read-GeaNoticeWindow $window $owner $TrayPid) } catch { $labels += 'read-unavailable' }
                     }
+                    try {
+                        $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                        $labels += @(Get-GeaNoticeLabels (@($window.Current.Name) + @($nodes | ForEach-Object { $_.Current.Name })))
+                    } catch {}
                     $key = "$id-" + ($labels -join ',')
                     if (!$seen[$key] -and $seen.Count -lt 20) {
                         $seen[$key] = $true
-                        [pscustomobject]@{ timeUtc = [datetime]::UtcNow.ToString('o'); pid = $id; labels = $labels }
+                        [pscustomobject]@{ timeUtc = $time; pid = $id; labels = $labels }
                     }
                 } catch {}
             }
