@@ -186,7 +186,8 @@ def recall_context_topic(query):
     return match[1] if match else query
 
 
-RECALL_DENIAL = r'(?:请勿|勿|不要|(?<!分)别|甭|无需|不用|不需要|不必|禁止|不准|不许|不允许|不希望|拒绝)'
+RECALL_COMMAND_PREFIX = r'(?:请|先|暂时|今天|今日|目前|现在|全程|(?:这|本)一?(?:次|轮|回|天|周|月|局|段时间)(?:内)?|我|也|都|再)*'
+RECALL_DENIAL = r'(?:请勿|勿|不要|别|甭|无需|不用|不需要|不必|禁止|不准|不许|不允许|不希望|拒绝)'
 RECALL_LOOKUP = r'(?:查(?:询|阅|看|找)?|检索|读取?|调用|调取?|翻(?:找|阅|看)?|搜(?:索)?|找|看|参考|引用|使用|结合|依赖|根据|考虑|用)'
 RECALL_MODIFIER = r'(?:\s|去|来|再|又|先|特意|随便|顺手|专门|继续|直接|擅自|帮我|给我)*'
 RECALL_ACTION = re.compile('(?:' + RECALL_DENIAL + RECALL_MODIFIER + '|不(?:再|去)?)' + RECALL_LOOKUP)
@@ -196,14 +197,25 @@ RECALL_UNCLEAR_ACTION = re.compile(RECALL_DENIAL + r'[^，,。；;！？!?\n]*?'
 def recall_prohibition(value):
     for pattern in (RECALL_ACTION, RECALL_UNCLEAR_ACTION):
         for action in pattern.finditer(value):
-            if not re.search(r'(?:不是|并非)\s*$', value[:action.start()]):
-                return action
+            before = value[:action.start()]
+            if re.search(r'(?:不是|并非)\s*$', before):
+                continue
+            if action[0].startswith('别') and before.endswith('分') and re.fullmatch(RECALL_COMMAND_PREFIX, before[:-1]):
+                continue
+            if action[0] == '不用':
+                subject = re.split(r'[，,。；;！？!?\n]', before)[-1].strip()
+                obj = re.split(r'[，,。；;！？!?\n]', value[action.end():], maxsplit=1)[0].strip()
+                descriptive = re.search(r'用$|(?:记得|记着|印象中|是不是|是否).+', subject)
+                if descriptive and obj and not re.search(RECALL_LOOKUP + r'|记忆|历史|保存|过往|资料|记录|信息|偏好|习惯|背景|记下|记住|以前|过去|之前|曾经|存过|存下', obj):
+                    continue
+            return action
     return None
 
 
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
     boundary = r'[^，,。；;！？!?\n]'
+    value = re.sub('^' + RECALL_COMMAND_PREFIX + '分别(?=' + RECALL_LOOKUP + ')', '', value)
     denial = r'(?:我)?' + RECALL_DENIAL
     verb = RECALL_LOOKUP
     action = r'(?:' + denial + boundary + r'{0,8}?' + verb + '|不' + verb + ')'
@@ -232,9 +244,6 @@ def recall_excluded(query, standalone=False):
         if not re.sub(r'(?:这次|本次|本轮|全程|请|先|暂时|麻烦|帮我|吧|啊|呀|呢|但|也)|[\s，,。；;：:！？!?]', '', remainder):
             return True
     return False
-
-
-RECALL_COMMAND_PREFIX = r'(?:请|先|暂时|今天|今日|目前|现在|全程|(?:这|本)一?(?:次|轮|回|天|周|月|局|段时间)(?:内)?|我|也|都|再)*'
 
 
 def recall_topic_excluded(query):
@@ -740,7 +749,7 @@ def recall_local_instructions(query):
     allowed = []
     denied = []
     prefix = RECALL_COMMAND_PREFIX
-    demonstrative = r'(?:这|那)(?:些|(?:[一两二三四五六七八九十\d]+)?(?:个|项|场|份|条|类|种|套|件|段|张|次))'
+    demonstrative = r'(?:这|那)(?:些|(?:[一两二三四五六七八九十\d]+)?(?:个|项|场|份|条|类|种|套|件|段|张|次|部分))'
     for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取|说|看|核对|给))'):
         value = recall_instruction_text(clause).strip()
         standalone = any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]'))
@@ -782,7 +791,7 @@ def recall_local_instructions(query):
                 return '', [], True
             target = allowed.pop()
         target = re.sub('^' + demonstrative + r'(?=.{2,})|' + demonstrative + r'(?:内容|记录|资料|信息|会议|会|问题|要求)?$', '', target)
-        if not target:
+        if not target or re.fullmatch(r'它们?(?:的)?(?:相关)?(?:资料|记忆|内容|记录|信息)?', target):
             return '', [], True
         if target.endswith('的记忆') and not re.search(r'我|本人|个人|全部|任何|所有|已存|保存|曾经|以前|之前|过去|过往|历史|原来|自己|上次|此前|一切|相关|原先|长期', target):
             target = target.removesuffix('的记忆')
@@ -801,7 +810,7 @@ def recall_local_instructions(query):
         if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
             allowed.append(clause)
             continue
-        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|相关|全部|任何|所有|以前|之前|过去|过往|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|下|来|的|自己)+', '', target)
+        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|相关|全部|任何|所有|以前|之前|过去|过往|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|帮我|给我|记下|记住|记录过|过|下|来|的|自己)+', '', target)
         if (generic in ('', '记忆', '资料', '信息', '内容', '记录', '东西') or standalone and re.search(r'(?:任何|所有|全部).*信息', target) or re.fullmatch(prefix + r'(?:什么|任何东西|一切|所有|全部)', target) or
             generic in ('背景', '偏好', '习惯', '要求', '约定', '规则', '格式')
             and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
