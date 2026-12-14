@@ -350,3 +350,17 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
                 self.assertTrue(result.get('skipped'))
                 self.assertEqual(reads, [])
                 self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_restricting_an_explanation_keeps_direct_lookup_scoped_to_the_other_question(self):
+        self.save([{'key': 'brief', 'category': 'habit', 'title': '调度会',
+                    'content': '调度会我汇报在途差异。'},
+                   {'key': 'review', 'category': 'habit', 'title': '复盘会',
+                    'content': '复盘会我汇报异常数量。'}])
+        reads = self.observe_document_reads()
+        result = self.recall('调度会我汇报什么？解释复盘会的定义；不要根据我的习惯解释复盘会。')
+        self.assertEqual(reads, [test_recall.GenerationUpstream.writes[0]['items'][0]['document_id']])
+        self.assertEqual([item['content'] for item in result['memories']], ['调度会我汇报在途差异。'])
+        reads.clear()
+        self.recall('调度会我汇报什么？不要查我的习惯解释复盘会。')
+        self.assertEqual(reads, [])
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
