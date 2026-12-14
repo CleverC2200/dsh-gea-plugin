@@ -144,3 +144,30 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
             with self.subTest(query=query):
                 self.assertEqual([item['content'] for item in self.recall(query)['memories']],
                                  ['我的值岗职责不负责备料。'])
+
+    def test_unique_complete_topic_with_generic_metadata_suffix_remains_allowed(self):
+        self.save([
+            {'key': 'inspection', 'category': 'habit', 'title': '巡检会的工作习惯',
+             'content': '巡检会上我先核对停机记录。'},
+            {'key': 'wording', 'category': 'preference', 'title': '检修通知的表达偏好',
+             'content': '检修通知我偏好列表。'},
+            {'key': 'unknown', 'category': 'preference', 'title': '其他表达偏好',
+             'content': '巡检会纪要我偏好短句。'},
+        ])
+        reads = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        allowed = test_recall.GenerationUpstream.writes[1]['items'][0]['document_id']
+        for query in ['也不是问巡检会：只说检修通知我偏好什么？',
+                      '不要查巡检会：仅核对检修通知我偏好什么？',
+                      '巡检会不要调，只给检修通知我偏好什么？']:
+            with self.subTest(query=query):
+                reads.clear()
+                result = self.recall(query)
+                self.assertEqual(reads, [allowed])
+                self.assertEqual([item['content'] for item in result['memories']], ['检修通知我偏好列表。'])
+                self.assertTrue(result['partial'])

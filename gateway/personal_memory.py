@@ -662,7 +662,11 @@ def recall_denied_document(row, denied, content=''):
                for value in denied)
 
 
-def recall_document_allowed(row, query, denied):
+def recall_metadata_subject(row):
+    return re.sub(r'(?:的)?(?:表达偏好|工作习惯|个人背景)$', '', row['title']).casefold()
+
+
+def recall_document_allowed(row, query, denied, rows):
     if not denied:
         return True
     if recall_denied_document(row, denied):
@@ -673,6 +677,10 @@ def recall_document_allowed(row, query, denied):
     if len(title) >= 2 and title in value:
         return True
     if len(topic) >= 2 and topic in value:
+        return True
+    subject = recall_metadata_subject(row)
+    if (len(subject) >= 3 and subject != title and subject in value
+        and sum(recall_metadata_subject(other) == subject for other in rows) == 1):
         return True
     topics = recall_identity_topics(query)
     if topics and row['category'] == 'background' and any(identity_topic_matches(row, item) for item in topics):
@@ -1154,8 +1162,10 @@ class Gateway:
 
             groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
-        candidate_ids = {hit['document_id'] for query, hits, directory in groups for hit in hits
-                         if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
+        def current_hit_ids(hits):
+            return {hit['document_id'] for hit in hits if isinstance(hit, dict)
+                    and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
+        candidate_ids = current_hit_ids(hit for query, hits, directory in groups for hit in hits)
         memories = []
         size = 0
         documents = {}
@@ -1199,8 +1209,7 @@ class Gateway:
                                 titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
                                 if len(titles) == 1:
                                     supplement_hits = self.recall_hits(scope, state['bankGeneration'], next(iter(titles)), rows, deadline, requests, 'topic_recheck')
-                            candidate_ids.update(hit['document_id'] for hit in supplement_hits
-                                                 if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+                            candidate_ids.update(current_hit_ids(supplement_hits))
                             for original_hit in supplement_hits:
                                 hit = dict(original_hit, _topic_recheck=True) if isinstance(original_hit, dict) else original_hit
                                 identifier = hit.get('document_id') if isinstance(hit, dict) else None
@@ -1230,8 +1239,7 @@ class Gateway:
                     try:
                         supplement_hits = self.recall_hits(scope, state['bankGeneration'], retry_query, [], deadline, requests, 'identity_recheck')
                         pending_hits.extend(supplement_hits)
-                        candidate_ids.update(hit['document_id'] for hit in supplement_hits
-                                             if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+                        candidate_ids.update(current_hit_ids(supplement_hits))
                     except MemoryError as error:
                         if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
                             raise
@@ -1244,7 +1252,7 @@ class Gateway:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
-                             else 'forbidden_topic' if not recall_document_allowed(by_id[doc_id], query, denied)
+                             else 'forbidden_topic' if not recall_document_allowed(by_id[doc_id], query, denied, rows)
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
                     if rejection == 'forbidden_topic' and not recall_denied_document(by_id[doc_id], denied):
