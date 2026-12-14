@@ -1,3 +1,4 @@
+import { isSapOperator, sapProductIndex } from "./sap-production-catalog.ts";
 import {
   readSapPlantStatus,
   sapPlantStatusQuery,
@@ -107,7 +108,10 @@ export function createFreezeStatusScope(
   operator?: string,
   request: typeof fetch = fetch,
   authorizeOperator?: (signal: AbortSignal) => Promise<boolean>,
+  environment?: Environment,
 ) {
+  const production = environment === "production";
+  if (production) config = { p01: config?.p01, p99: config?.p99, mode: "catalog" };
   const admitted = new Map<string, string>();
   const catalogMode = config?.mode === "catalog";
   const products = new Map<string, Product>();
@@ -157,6 +161,7 @@ export function createFreezeStatusScope(
   }
   async function canOperate(signal: AbortSignal) {
     if (!operator) return false;
+    if (production && (!isSapOperator(operator) || !authorizeOperator)) return false;
     if (config?.operators !== undefined || !authorizeOperator) {
       if (!Array.isArray(config?.operators) || !config.operators.includes(operator)) return false;
     }
@@ -177,7 +182,19 @@ export function createFreezeStatusScope(
         if (!row || typeof row !== "object") continue;
         const { base, sku, category } = row as Record<string, unknown>;
         if (typeof base !== "string" || typeof sku !== "string" || !skuFormat.test(sku)) continue;
-        const key = keyOf({ base: normalizedBase(base), sku });
+        const normalized = normalizedBase(base);
+        const key = keyOf({ base: normalized, sku });
+        if (production && p01Plants.has(normalized) && sapProductIndex(normalized, sku) >= 0) {
+          const name = (row as Record<string, unknown>).material_name;
+          const visible =
+            result.returnedColumns?.includes("material_name") &&
+            !result.rejectedColumns?.includes("material_name");
+          products.set(key, {
+            base: normalized,
+            sku,
+            name: visible && typeof name === "string" ? name : sku,
+          });
+        }
         if (catalogMode && !products.has(key)) continue;
         if (admitted.size >= 50000 && !admitted.has(key))
           admitted.delete(admitted.keys().next().value!);
@@ -186,18 +203,26 @@ export function createFreezeStatusScope(
     },
     async read(input: unknown, signal: AbortSignal) {
       signal.throwIfAborted();
+      if (production && !(await canOperate(signal)))
+        throw Error("当前账号无权查看周转天数冻结产品");
+      signal.throwIfAborted();
       if (
         input &&
         typeof input === "object" &&
         "operation" in input &&
         input.operation === "catalog"
       ) {
-        if (!catalogMode) return { mode: "turnover" };
+        if (!catalogMode)
+          return { mode: "turnover", ...(environment === "test" && { visible: true }) };
         return {
           mode: "catalog",
+          ...(environment && { visible: true }),
           products: [...products]
             .filter(([key]) => admitted.has(key))
-            .map(([, product]) => product),
+            .map(([, product]) => product)
+            .sort((a, b) =>
+              production ? sapProductIndex(a.base, a.sku) - sapProductIndex(b.base, b.sku) : 0,
+            ),
         };
       }
       if (!Array.isArray(input) || input.length > 10) throw Error("SAP 状态查询范围无效");
@@ -243,7 +268,7 @@ export function createFreezeStatusScope(
       if (
         catalogMode &&
         result.some(({ plants }) => plants.some(actionable)) &&
-        (await canOperate(signal))
+        (production || (await canOperate(signal)))
       ) {
         for (const row of result) {
           row.plants = row.plants.map((status) =>

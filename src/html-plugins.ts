@@ -427,6 +427,7 @@ export async function registerHtmlPlugins(
                       business.status().environment === "production"
                         ? business.authorizeSapOperator.bind(business)
                         : undefined,
+                      business.status().environment,
                     )
                   : undefined;
               return {
