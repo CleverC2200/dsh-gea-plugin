@@ -18,9 +18,9 @@ const legacy = {
   url: "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/8a14fd8a4261a8896bbea07a6d5e9e84b8f11596/desktop/GEA-Desktop-0.2.0-rc.2.20261028.1-win-x64-complete-local-unsigned.exe",
 };
 const current = {
-  version: "0.2.0-rc.2.20261207.3",
-  sha256: "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b",
-  source: "255eaa9294db7c6375c56660f95cc900cf94c2f9",
+  version: "0.2.0-rc.2.20261211.2",
+  sha256: "4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283",
+  source: "1dd85d67b7039ed85c5b1df53bdf8fa86dea6ca2",
 };
 current.url = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/" + current.source
   + "/desktop/Synear-GEA-" + current.version + "-win-x64-signed.exe";
