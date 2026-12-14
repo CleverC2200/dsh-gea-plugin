@@ -186,8 +186,8 @@ def recall_context_topic(query):
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
     boundary = r'[^，,。；;！？!?\n]'
-    denial = r'(?:我)?(?:请勿|勿|不要|别|无需|不用|不需要|禁止|不准|不允许|不希望|拒绝)'
-    verb = r'(?:用|使用|调用|读取|查询|检索|查|翻|参考|结合|依赖|根据|考虑|引用)'
+    denial = r'(?:我)?(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝)'
+    verb = r'(?:用|使用|调用|读取|查询|检索|查|找|调|翻|参考|结合|依赖|根据|考虑|引用)'
     action = r'(?:' + denial + boundary + r'{0,8}?' + verb + '|不' + verb + ')'
     personal = r'(?:我的?|本人|个人|关于我)'
     targets = '|'.join([
@@ -219,7 +219,7 @@ def recall_excluded(query, standalone=False):
 def recall_topic_excluded(query):
     value = QUOTED_TEXT.sub('', query).strip()
     denial = r'(?:不要|别|勿|无需|不用|不需要|禁止)'
-    lookup = r'(?:查(?:询)?|检索|读取|调用|翻找|参考|引用)'
+    lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用)'
     return bool(re.search(r'^(?:请|先|暂时|这次|本次|我)*' + denial + r'(?:再)?' + lookup + r'\S+|^[^，,。；;？?]+?' + denial + lookup + r'[。？?]?$', value))
 
 
@@ -426,9 +426,16 @@ def recall_query_groups(query, rows=()):
             if all(recall_implicit_question(meaningful[0], part) for part in meaningful[1:]):
                 return [query]
             parts = [part for clause in meaningful for part in recall_query_groups(clause, rows)]
-            owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:的)?|本人(?:的)?)', parts[0])
-            return [part if index == 0 or not owner or re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I)
-                    else owner[1] + part for index, part in enumerate(parts)]
+            owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:(?:现在|目前|当前|以前|之前)?(?:每[日周月年天])?在|的)?|本人(?:的)?)', parts[0])
+            result = []
+            for index, part in enumerate(parts):
+                if index and owner and not re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I):
+                    head = owner[1]
+                    if re.search(r'现在|目前|当前|如今|以前|之前|过去|曾经|原来|上一|前一', part):
+                        head = re.sub(r'现在|目前|当前|以前|之前', '', head)
+                    part = head + part
+                result.append(part)
+            return result
     parts = recall_split(query, r'以及|和|与|、|\band\b', rows)
     if len(parts) < 2:
         return [query]
@@ -594,23 +601,100 @@ def recall_attribute_supported(query, content):
     return True
 
 
-def recall_denied_objects(queries):
-    result = []
-    for query in queries:
-        if not (recall_excluded(query) or recall_topic_excluded(query)):
+def recall_instruction_text(query):
+    def unquote(match):
+        value = next(item for item in match.groups() if item is not None)
+        return '' if recall_excluded(value) or recall_topic_excluded(value) else value
+    return QUOTED_TEXT.sub(unquote, query)
+
+
+def recall_local_instructions(query):
+    if re.search(r'即使', recall_instruction_text(query)) and recall_excluded(query):
+        return '', [], True
+    allowed = []
+    denied = []
+    denial = r'(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝|不)'
+    lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用|使用|结合|依赖|考虑|用)'
+    prefix = r'(?:请|先|暂时|这次|本次|我|也|都|再)*'
+    for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取|说|看|核对|给))'):
+        if any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]')):
+            if re.search(r'记忆|个人资料|个人历史|关于我的|存|保存|以前|之前|过去|原来|自己的', recall_instruction_text(clause)):
+                return '', [], True
+        value = recall_instruction_text(clause).strip()
+        match = re.fullmatch(prefix + denial + r'(?:再)?' + lookup + r'\s*[:：]?\s*(.+)', value)
+        inverted = re.fullmatch(r'(.+?)(?:先|也|都)?' + denial + r'(?:再)?' + lookup + r'(?:了|吧)?', value)
+        excluded = re.fullmatch(prefix + r'排除\s*[:：]?\s*(.+)', value)
+        scope = re.fullmatch(prefix + r'不是(?:在)?问\s*[:：]?\s*(.+)', value)
+        target = (match or inverted or excluded or scope)
+        if not target:
+            allowed.append(clause)
             continue
-        value = QUOTED_TEXT.sub('', query).strip()
-        value = re.sub(r'^(?:请|先|暂时|这次|本次|我)*(?:不要|别|勿|无需|不用|不需要|禁止|不)(?:再)?(?:查(?:询)?|检索|读取|调用|翻找|参考|引用|使用|用)', '', value)
-        value = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)?', '', value)
-        value = re.split(r'解释|说明', value)[-1].strip(' ，,。；;？?：:')
-        if len(value) >= 2:
-            result.append(value)
-    return result
+        target = target[1].strip(' ：:')
+        if re.fullmatch(r'(?:外部|网络|互联网)(?:资料|信息|来源)|工具', target) or target.endswith('字段'):
+            allowed.append(clause)
+            continue
+        if re.search(r'(?:解释|说明)(?:一般|通用)', target):
+            allowed.append(clause)
+            continue
+        if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
+            allowed.append(clause)
+            continue
+        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|全部|任何|所有|以前|之前|过去|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|的|自己)+', '', target)
+        if (generic == '记忆' or
+            generic in ('背景', '偏好', '习惯', '资料', '信息', '要求', '约定', '规则', '格式')
+            and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
+                 or re.search(r'以前|之前|过去|历史|保存|存过', target))):
+            return '', [], True
+        if (recall_excluded(clause, standalone=True)
+            and re.search(r'记忆|历史|个性化|资料|信息|内容|要求|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target)):
+            return '', [], True
+        target = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)(?:来)?(?:解释|说明)', '', target)
+        target = re.sub(r'^(?:我的?|本人(?:的)?|个人)', '', target)
+        targets = recall_split(target, r'以及|和|与|、|\band\b')
+        denied.extend(item.strip(' ：:') for item in targets if item.strip(' ：:'))
+    return ('，'.join(allowed) if denied else query), list(dict.fromkeys(denied)), False
+
+
+def recall_denied_objects(queries):
+    return [value for query in queries for value in recall_local_instructions(query)[1]]
 
 
 def recall_denied_document(row, denied, content=''):
-    return any((len(row['title']) >= 2 and row['title'].casefold() in value.casefold())
-               or value.casefold() in (row['title'] + ' ' + content).casefold() for value in denied)
+    title = row['title'].casefold()
+    topic = (row['topic_key'] or '').replace('-', ' ').replace('_', ' ').casefold()
+    return any(recall_category(value) == row['category'] or
+               (len(title) >= 2 and title in value.casefold()) or
+               value.casefold() in (title + ' ' + topic + ' ' + content).casefold()
+               for value in denied)
+
+
+def recall_metadata_subject(row):
+    return re.sub(r'(?:的)?(?:表达偏好|工作习惯|个人背景)$', '', row['title']).casefold()
+
+
+def recall_document_allowed(row, query, denied, rows):
+    if not denied:
+        return True
+    if recall_denied_document(row, denied):
+        return False
+    title = row['title'].casefold()
+    topic = (row['topic_key'] or '').replace('-', ' ').replace('_', ' ').casefold()
+    value = query.casefold()
+    if len(title) >= 2 and title in value:
+        return True
+    if len(topic) >= 2 and topic in value:
+        return True
+    subject = recall_metadata_subject(row)
+    if (len(subject) >= 3 and subject != title and subject in value
+        and sum(recall_metadata_subject(other) == subject for other in rows) == 1):
+        return True
+    topics = recall_identity_topics(query)
+    if topics and row['category'] == 'background' and any(identity_topic_matches(row, item) for item in topics):
+        return True
+    category = recall_category(query)
+    denied_categories = {recall_category(item) for item in denied}
+    return bool(category and row['category'] == category and None not in denied_categories
+                and category not in denied_categories)
 
 
 def recall_fact_applicable(query, content):
@@ -638,7 +722,7 @@ def recall_fact_applicable(query, content):
     return True
 
 
-def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
+def recall_related(query, candidates, ranking_source='rrf', diagnostics=None, allow_grounded=False):
     subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以)+', '', query)
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
     personal = bool(re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', subject, re.I))
@@ -685,7 +769,7 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
         if (distinct_shared and not specific_attribute and recall_semantic(hit) is not None
             and (distinct_shared & recall_terms(item['content']) or recall_requested_category(query) == item['category'])):
             topic_candidates.append(candidate)
-        grounded_topic = (personal and bool(re.search(RECALL_QUESTION, query, re.I))
+        grounded_topic = (allow_grounded and personal and bool(re.search(RECALL_QUESTION, query, re.I))
                           and any(title.startswith(term) and term in item['content'] for term in distinct_shared))
         if (title_match or strong_phrase or separate_words or body_phrase or grounded_topic) and (not specific_attribute or evidence):
             selected.append(candidate)
@@ -1036,7 +1120,8 @@ class Gateway:
         exact_fields(body, ('query',))
         if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
             raise MemoryError('MEMORY_INVALID_REQUEST')
-        if recall_skipped(body['query']):
+        request_query, denied, global_denial = recall_local_instructions(body['query'])
+        if global_denial or not request_query or recall_skipped(request_query):
             self.recall_metric('request', 'skipped', 0, time.monotonic())
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True}
         with self.metadata.transaction() as db:
@@ -1051,12 +1136,12 @@ class Gateway:
         groups = []
         requests = {}
         full_hits = []
-        queries = recall_queries(body['query'], rows)
-        denied = recall_denied_objects(queries)
+        queries = recall_queries(request_query, rows)
+        denied.extend(recall_denied_objects(queries))
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
         if len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
-            full_hits = self.recall_hits(scope, state['bankGeneration'], body['query'], [], deadline, requests)
+            full_hits = self.recall_hits(scope, state['bankGeneration'], request_query, [], deadline, requests)
         for query in queries:
             if recall_skipped(query):
                 continue
@@ -1076,15 +1161,17 @@ class Gateway:
                     self.recall_metric('directory', 'completed' if hits else 'empty', len(hits), started)
             if not directory:
                 hits = ([dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
-                        if len(queries) > 1 and query != body['query'] and not identity_topics
+                        if len(queries) > 1 and query != request_query and not identity_topics
                         else self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests))
-                if query == body['query']:
+                if query == request_query:
                     full_hits = hits
 
             groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
-        candidate_ids = {hit['document_id'] for query, hits, directory in groups for hit in hits
-                         if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
+        def current_hit_ids(hits):
+            return {hit['document_id'] for hit in hits if isinstance(hit, dict)
+                    and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
+        candidate_ids = current_hit_ids(hit for query, hits, directory in groups for hit in hits)
         memories = []
         size = 0
         documents = {}
@@ -1096,6 +1183,8 @@ class Gateway:
         directory_ids = set()
         identity_rechecked = False
         topic_rechecks = 0
+        topic_recheck_limited = False
+        privacy_limited = False
         for query, hits, directory in groups:
             group_index = len(selected_groups)
             identity_topics = recall_identity_topics(query)
@@ -1109,13 +1198,15 @@ class Gateway:
             directory_size = 0
             pending_hits = list(hits)
             next_index = 0
-            topic_rechecked = directory or bool(identity_topics) or query == body['query'] or len(queries) == 1
+            topic_rechecked = directory or bool(identity_topics) or query == request_query or len(queries) == 1
             while next_index < len(pending_hits) or identity_topics and not identity_rechecked or not topic_rechecked:
                 if next_index == len(pending_hits):
                     if not topic_rechecked:
                         topic_rechecked = True
-                        if (recall_related(query, candidates, self.recall_ranking_source)
-                            or topic_rechecks >= 4 or time.monotonic() >= deadline):
+                        if recall_related(query, candidates, self.recall_ranking_source, allow_grounded=len(queries) > 1 and query != request_query):
+                            break
+                        if topic_rechecks >= 4 or time.monotonic() >= deadline:
+                            topic_recheck_limited = True
                             break
                         topic_rechecks += 1
                         try:
@@ -1124,8 +1215,7 @@ class Gateway:
                                 titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
                                 if len(titles) == 1:
                                     supplement_hits = self.recall_hits(scope, state['bankGeneration'], next(iter(titles)), rows, deadline, requests, 'topic_recheck')
-                            candidate_ids.update(hit['document_id'] for hit in supplement_hits
-                                                 if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+                            candidate_ids.update(current_hit_ids(supplement_hits))
                             for original_hit in supplement_hits:
                                 hit = dict(original_hit, _topic_recheck=True) if isinstance(original_hit, dict) else original_hit
                                 identifier = hit.get('document_id') if isinstance(hit, dict) else None
@@ -1155,8 +1245,7 @@ class Gateway:
                     try:
                         supplement_hits = self.recall_hits(scope, state['bankGeneration'], retry_query, [], deadline, requests, 'identity_recheck')
                         pending_hits.extend(supplement_hits)
-                        candidate_ids.update(hit['document_id'] for hit in supplement_hits
-                                             if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+                        candidate_ids.update(current_hit_ids(supplement_hits))
                     except MemoryError as error:
                         if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
                             raise
@@ -1169,9 +1258,11 @@ class Gateway:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
-                             else 'forbidden_topic' if recall_denied_document(by_id[doc_id], denied)
+                             else 'forbidden_topic' if not recall_document_allowed(by_id[doc_id], query, denied, rows)
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
+                    if rejection == 'forbidden_topic' and not recall_denied_document(by_id[doc_id], denied):
+                        privacy_limited = True
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
                     continue
                 if len(documents) >= 500 and doc_id not in documents:
@@ -1207,10 +1298,10 @@ class Gateway:
                     directory_ids.add(doc_id)
                 directory_size += len(item['content'])
             diagnostics = []
-            selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics))
+            selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
             reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
             if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
-                and (len(groups) == 1 or query != body['query'])):
+                and (len(groups) == 1 or query != request_query)):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
                             and recall_attribute_supported(query, candidate[1]['content'])]
                 disputed = sorted(disputed, key=lambda candidate: not candidate[2].get('_topic_recheck'))[:2]
@@ -1278,7 +1369,7 @@ class Gateway:
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
+                'partial': privacy_limited or topic_recheck_limited or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
                            or bool(memories) and any(not group for group in selected_groups)
                            or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
