@@ -1,5 +1,5 @@
 import hashlib
-import fcntl
+import errno
 import json
 import logging
 import os
@@ -15,6 +15,11 @@ from collections import Counter, namedtuple
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 CATEGORIES = ('background', 'preference', 'habit')
 RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query candidates disputed')
@@ -1784,10 +1789,16 @@ class Gateway:
 def make_server(address, gateway):
     owner = os.fdopen(os.open(os.path.realpath(gateway.metadata.path) + '.owner', os.O_CREAT | os.O_RDWR, 0o600), 'a+b')
     try:
-        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        if os.name == 'nt':
+            owner.seek(0)
+            msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
         owner.close()
-        raise MemoryError('MEMORY_GATEWAY_ALREADY_RUNNING', 503)
+        if error.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            raise MemoryError('MEMORY_GATEWAY_ALREADY_RUNNING', 503) from error
+        raise
 
     class Server(ThreadingHTTPServer):
         def server_close(self):
