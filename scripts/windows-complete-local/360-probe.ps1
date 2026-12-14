@@ -294,6 +294,23 @@ function Assert-GeaPreservationFixture([string]$Phase) {
     if (!$preserved) { throw 'synthetic-file-preservation-failed' }
 }
 
+function Get-GeaBootstrapObservation {
+    $path = Join-Path $env:APPDATA 'Synear GEA\DSH\profiles\desktop\gea\bootstrap\receipt.json'
+    try {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return @{ status = 'missing' } }
+        $receipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $state = switch -CaseSensitive ($receipt.status) {
+            installed { 'installed' }
+            installing { 'installing' }
+            failed { 'failed' }
+            default { 'unknown' }
+        }
+        $markers = @('GEA_COMPANY_INSTALL_FAILED', 'GEA_COMPANY_INSTALL_INCOMPLETE', 'EPERM', 'EACCES', 'ENOENT', 'EBUSY', 'ETIMEDOUT', 'ENOSPC') |
+            Where-Object { [string]$receipt.diagnostic -match "\b$_\b" }
+        return @{ status = $state; markers = @($markers); modifiedUtc = (Get-Item -LiteralPath $path).LastWriteTimeUtc.ToString('o') }
+    } catch { return @{ status = 'unknown' } }
+}
+
 function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     Assert-GeaProbeGuard "guard-before-$Phase"
     Set-GeaProbeStage $Phase
@@ -310,6 +327,7 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
         Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null
     }
     finally {
+        if ($Phase -ne 'old') { $report.stages[$Phase].bootstrapReceipt = Get-GeaBootstrapObservation }
         try { Stop-GeaProcmon | Out-Null }
         catch { $report.procmonCaptures[$Phase].status = 'unknown'; $report.procmonCaptures[$Phase].reason = 'stop-failed' }
     }
