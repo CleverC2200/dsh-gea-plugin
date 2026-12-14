@@ -94,3 +94,9 @@ Assert-UiResult $report.stages.old.status 'ui-error'
 if ((ConvertTo-Json $report -Depth 12) -match 'secret content') { throw 'Raw error content leaked' }
 if (!$report.stages.old.errorLine) { throw 'Safe error location missing' }
 Write-Host '360 UI public entry tests passed'
+
+$state = Get-Gea360UiState -Names @('Welcome to Synear GEA') -Controls @{ sidebar = $true; newSession = $false } -Running $true -NodeCount 3
+Assert-UiResult $state 'workspace'
+$state = Get-Gea360UiState -Names @('GEA_BOOTSTRAP_FAILED') -Controls @{ sidebar = $true } -Running $true -NodeCount 3
+Assert-UiResult $state 'recovery'
+'PASS operable sidebar identifies workspace while recovery remains authoritative'

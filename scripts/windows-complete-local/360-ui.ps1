@@ -82,17 +82,25 @@ function Invoke-Gea360UiControl($Node, [switch]$RightClick) {
     return $true
 }
 
+function Get-Gea360UiState([string[]]$Names, [hashtable]$Controls, [bool]$Running, [int]$NodeCount) {
+    if ($Names -match '启动恢复|GEA_BOOTSTRAP_FAILED|Startup recovery') { return 'recovery' }
+    if ($Controls.sidebar -or $Controls.newSession) { return 'workspace' }
+    if ($Names -match '无法使用|无法启动|工作台已停止|not available|failed to start') { return 'failed' }
+    if ($Names -match '欢迎使用|Welcome to|添加 API Key|稍后配置|Sign in|Add API Key') { return 'welcome' }
+    if ($NodeCount) { return 'unknown-window' }
+    if ($Running) { return 'background' }
+    return 'absent'
+}
+
 function Get-Gea360UiSnapshot {
     $processes = @(Get-Gea360UiProcesses)
     $nodes = @(Get-Gea360UiNodes)
     $names = @($nodes | ForEach-Object { $_.Current.Name })
-    $state = if ($names -match '启动恢复|GEA_BOOTSTRAP_FAILED|Startup recovery') { 'recovery' }
-        elseif (Find-Gea360UiControl '^(新建会话|New session)$' $nodes) { 'workspace' }
-        elseif ($names -match '欢迎使用|Welcome to|添加 API Key|稍后配置|Sign in|Add API Key') { 'welcome' }
-        elseif ($names -match '无法使用|无法启动|工作台已停止|not available|failed to start') { 'failed' }
-        elseif ($nodes.Count) { 'unknown-window' }
-        elseif ($processes.Count) { 'background' }
-        else { 'absent' }
+    $controls = @{
+        newSession = [bool](Find-Gea360UiControl '^(新建会话|New session)$' $nodes)
+        sidebar = [bool](Find-Gea360UiControl '^(打开侧边栏|收起侧边栏|Open sidebar|Collapse sidebar)$' $nodes)
+    }
+    $state = Get-Gea360UiState -Names $names -Controls $controls -Running ([bool]$processes.Count) -NodeCount $nodes.Count
     $window = $nodes | Where-Object {
         $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
     } | Select-Object -First 1
@@ -142,16 +150,6 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
         snapshot { return Get-Gea360UiSnapshot }
         wait { Start-Sleep -Seconds 1 }
         shortcut { Start-Process -FilePath $Value | Out-Null }
-        welcome {
-            $later = Find-Gea360UiControl '^(稍后配置|Set up later|Configure later)$'
-            if (!$later) {
-                $key = Find-Gea360UiControl '^(添加 API Key|Add API Key|Add an API key)$'
-                if (!(Invoke-Gea360UiControl $key)) { return $false }
-                Start-Sleep -Milliseconds 500
-                $later = Find-Gea360UiControl '^(稍后配置|Set up later|Configure later)$'
-            }
-            return Invoke-Gea360UiControl $later
-        }
         menu {
             $toggle = Find-Gea360UiControl '^(打开侧边栏|收起侧边栏|Open sidebar|Collapse sidebar)$'
             if ($toggle) {
@@ -212,7 +210,10 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
 function Wait-Gea360Ui([scriptblock]$Driver, [string[]]$States, [int]$Attempts) {
     for ($i = 0; $i -lt $Attempts; $i++) {
         $snapshot = & $Driver snapshot
-        if ($snapshot.state -in $States) { return $snapshot }
+        if ($snapshot.state -in $States) {
+            if ($snapshot.state -ne 'workspace' -or $previousState -eq 'workspace') { return $snapshot }
+        }
+        $previousState = $snapshot.state
         & $Driver wait | Out-Null
     }
     return $snapshot
@@ -244,13 +245,7 @@ function Invoke-GeaDesktop {
             & $Driver shortcut $Shortcut | Out-Null
             $result.launch.source = 'original-shortcut'
         }
-        $snapshot = Wait-Gea360Ui $Driver @('workspace', 'welcome', 'recovery', 'failed') 165
-        if ($snapshot.state -eq 'welcome') {
-            $result.welcome = @{ observed = $true; publicContinue = [bool](& $Driver welcome) }
-            if ($result.welcome.publicContinue) {
-                $snapshot = Wait-Gea360Ui $Driver @('workspace', 'recovery', 'failed') 60
-            }
-        }
+        $snapshot = Wait-Gea360Ui $Driver @('workspace', 'recovery', 'failed') 165
         $result.launch = @{ status = $snapshot.state; source = $result.launch.source; pid = $snapshot.pid }
         $result.observation = $snapshot
         if ($snapshot.state -ne 'workspace') {

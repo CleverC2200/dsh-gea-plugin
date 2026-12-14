@@ -65,17 +65,24 @@ function Receive-GeaProbeInstaller([string]$Url, [string]$Name, [string]$Hash, [
 function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Arguments, [int]$TimeoutMs, [int[]]$AllowedExitCodes = @(0)) {
     Set-GeaProbeStage $Name
     $beforePids = @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id)
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
-    if (!$process.WaitForExit($TimeoutMs)) {
-        $report.stages[$Name].status = 'timeout'
-        throw 'installer-timeout'
+    try {
+        $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+        $report.stages[$Name].installerPid = $process.Id
+        if (!$process.WaitForExit($TimeoutMs)) {
+            $report.stages[$Name].status = 'timeout'
+            throw 'installer-timeout'
+        }
+        $afterPids = @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id)
+        $report.stages[$Name].installerAutoLaunch = @{ status = 'observed-at-installer-exit'; newPids = @($afterPids | Where-Object { $_ -notin $beforePids }); observedCount = @($afterPids | Where-Object { $_ -notin $beforePids }).Count }
+        $report.stages[$Name].exitCode = $process.ExitCode
+        if ($process.ExitCode -notin $AllowedExitCodes) { throw 'installer-nonzero-exit' }
+        $report.stages[$Name].status = 'passed'
+        Save-GeaReport
+    } finally {
+        try { $report.stages[$Name].installerEvidence = Get-GeaInstallerEvidence $report.stages[$Name].startedUtc }
+        catch { $report.stages[$Name].installerEvidence = @{ status = 'unknown'; reason = 'installer-evidence-unavailable' } }
+        Save-GeaReport
     }
-    $afterPids = @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id)
-    $report.stages[$Name].installerAutoLaunch = @{ status = 'observed-at-installer-exit'; newPids = @($afterPids | Where-Object { $_ -notin $beforePids }); observedCount = @($afterPids | Where-Object { $_ -notin $beforePids }).Count }
-    $report.stages[$Name].exitCode = $process.ExitCode
-    if ($process.ExitCode -notin $AllowedExitCodes) { throw 'installer-nonzero-exit' }
-    $report.stages[$Name].status = 'passed'
-    Save-GeaReport
 }
 
 function Get-GeaProbeGuardState {
@@ -171,18 +178,42 @@ function Get-GeaProbeShortcutRecord([string]$Path) {
     return $record
 }
 
+function New-GeaPreservationFixture {
+    $directory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'GEA Desktop'
+    $report.preservation = @{ status = 'partial'; scope = 'synthetic-file-only'; created = $false; checks = [ordered]@{}; workspaceDraft = 'not-verified'; workspaceHistory = 'not-verified' }
+    if (!(Test-Path -LiteralPath $directory -PathType Container)) {
+        $report.preservation.reason = 'application-data-directory-not-created'
+        Save-GeaReport
+        return
+    }
+    $script:geaPreservationPath = Join-Path $directory ('360-file-preservation-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $script:geaPreservationContent = '{"fixture":"synthetic-file-only","purpose":"overwrite-and-reopen-preservation"}'
+    [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
+    $report.preservation.created = $true
+    Save-GeaReport
+}
+
+function Assert-GeaPreservationFixture([string]$Phase) {
+    if (!$report.preservation.created) {
+        $report.preservation.checks[$Phase] = @{ status = 'unknown'; reason = 'file-fixture-not-created' }
+        Save-GeaReport
+        return
+    }
+    $preserved = (Test-Path -LiteralPath $script:geaPreservationPath) -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
+    $report.preservation.checks[$Phase] = @{ status = if ($preserved) { 'passed' } else { 'failed' } }
+    Save-GeaReport
+    if (!$preserved) { throw 'synthetic-file-preservation-failed' }
+}
+
 function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     Assert-GeaProbeGuard "guard-before-$Phase"
     Set-GeaProbeStage $Phase
-    $capture = $Phase -eq $(if ($upgrade) { 'old' } else { 'new' })
-    if ($capture) {
-        try { Start-GeaProcmon | Out-Null } catch { $report.procmon = @{ status = 'unknown'; reason = 'start-failed' } }
-    }
+    try { Start-GeaProcmon $Phase | Out-Null }
+    catch { $report.procmonCaptures[$Phase] = @{ status = 'unknown'; reason = 'start-failed' } }
     try { Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null }
     finally {
-        if ($capture) {
-            try { Stop-GeaProcmon | Out-Null } catch { $report.procmon = @{ status = 'unknown'; reason = 'stop-failed' } }
-        }
+        try { Stop-GeaProcmon | Out-Null }
+        catch { $report.procmonCaptures[$Phase].status = 'unknown'; $report.procmonCaptures[$Phase].reason = 'stop-failed' }
     }
     Save-GeaReport
     if ($report.stages[$Phase].status -ne 'passed') { throw 'desktop-stage-not-passed' }
@@ -254,6 +285,7 @@ try {
         $report.originalShortcut = Get-GeaProbeShortcutRecord $shortcut
         $report.stages['shortcut-old'].status = 'passed'
         Invoke-GeaProbeDesktop 'old' $shortcut
+        New-GeaPreservationFixture
     }
     Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" 240000
     Assert-GeaProbeInstalled 'verify-new' '0.2.0-rc.2.20261207.3' '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540' 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4'
@@ -265,10 +297,16 @@ try {
     if (!(Test-Path -LiteralPath $shortcut)) { throw 'original-shortcut-missing-after-install' }
     $report.shortcutAfterInstall = Get-GeaProbeShortcutRecord $shortcut
     $report.stages['shortcut-new'].status = 'passed'
+    if ($upgrade) { Assert-GeaPreservationFixture 'after-overwrite' }
     Invoke-GeaProbeDesktop 'new' $shortcut
     Invoke-GeaProbeDesktop 'reopen' $shortcut
+    if ($upgrade) { Assert-GeaPreservationFixture 'after-reopen' }
     Assert-GeaProbeGuard 'final-security-state'
-    $report.status = 'passed'
+    $report.execution = @{ status = 'passed' }
+    $report.acceptance = @{ status = 'partial'; reasons = @('windows-10-not-tested', 'employee-device-not-tested') }
+    if ($upgrade) { $report.acceptance.reasons += 'workspace-draft-and-history-not-verified' }
+    if ($guardRequired) { $report.acceptance.reasons += @('default-protection-not-verified', 'existing-exceptions-not-verified') }
+    $report.status = 'partial'
 } catch {
     $report.status = 'failed'
     $failureCode = if ($_.Exception.Message -match '^[a-z][a-z0-9-]{1,79}$') { $_.Exception.Message } else { 'probe-stage-failed' }
@@ -287,5 +325,5 @@ try {
     Save-GeaReport
     Write-Host "GEA probe group $Group status: $($report.status); terminal stage: $stage"
 }
-if ($report.status -eq 'passed') { exit 0 }
+if ($report.status -in @('passed', 'partial')) { exit 0 }
 exit 1

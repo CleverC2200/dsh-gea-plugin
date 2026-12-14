@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '360-trace.ps1')
 . (Join-Path $PSScriptRoot '360-procmon.ps1')
 $exe = 'D:\GEA\GEA Desktop.exe'
 $records = @(
@@ -32,3 +33,16 @@ $emptyPath = [pscustomobject]@{ 'Time of Day' = '11:53:14.1260000'; 'Process Nam
 $startedWithEmptyPath = ConvertTo-GeaProcmonEvents -Records @($emptyPath) -Executable $exe
 if ($startedWithEmptyPath.events.Count -ne 1 -or $startedWithEmptyPath.events[0].role -ne 'bootstrap') { throw 'An empty start path must be checked against the exact command executable' }
 'PASS empty start path can be verified from the command executable'
+
+$roles = @(
+    @('"D:\GEA\GEA Desktop.exe" company-bootstrap.mjs', 'bootstrap'),
+    @('"D:\GEA\GEA Desktop.exe" company-bootstrap.mjs --recover-installation', 'bootstrap-recovery'),
+    @('"D:\GEA\GEA Desktop.exe" --inspect', 'untyped'),
+    @('', 'unknown')
+)
+foreach ($case in $roles) {
+    $row = [pscustomobject]@{ Operation = 'Process Create'; Path = $exe; Detail = ('Command line: ' + $case[0]); Result = 'SUCCESS'; PID = '1' }
+    $actual = ConvertTo-GeaProcmonEvents -Records @($row) -Executable $exe
+    if ($actual.events[0].role -ne $case[1]) { throw "Expected role $($case[1])" }
+}
+'PASS shared roles distinguish recovery bootstrap and untyped processes'

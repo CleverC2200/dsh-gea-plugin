@@ -1,3 +1,17 @@
+function Get-GeaProcessRole([string]$Command) {
+    if (-not $Command) { return 'unknown' }
+    if ($Command -match '(?:^|\s)--type=gpu-process(?:\s|$)') { return 'gpu' }
+    if ($Command -match '(?:^|\s)--type=renderer(?:\s|$)') { return 'renderer' }
+    if ($Command -match '--utility-sub-type=network\.mojom\.NetworkService(?:\s|$)') { return 'network' }
+    if ($Command -match '(?:^|\s)--type=utility(?:\s|$)') { return 'utility' }
+    if ($Command -match 'company-bootstrap\.mjs') {
+        if ($Command -match '(?:^|\s)--recover-installation(?:\s|$)') { return 'bootstrap-recovery' }
+        return 'bootstrap'
+    }
+    if ($Command -notmatch '(?:^|\s)--type=') { return 'untyped' }
+    return 'unknown'
+}
+
 function Start-GeaTrace {
     $script:geaTraceJob = $null
     $report.trace = [ordered]@{
@@ -13,13 +27,14 @@ function Start-GeaTrace {
     $report.trace.guard.reason = 'not-collected'
     $report.trace.crashes.reason = 'not-collected'
     try {
-        $script:geaTraceJob = Start-Job -ArgumentList $exe -ScriptBlock {
-            param($Executable)
+        $script:geaTraceJob = Start-Job -ArgumentList $exe, ${function:Get-GeaProcessRole}.ToString() -ScriptBlock {
+            param($Executable, $RoleReader)
+            Set-Item Function:Get-GeaProcessRole ([scriptblock]::Create($RoleReader))
             $ErrorActionPreference = 'Stop'
             $subscriptions = @()
             try {
                 foreach ($entry in @(@('create', 'Win32_ProcessStartTrace'), @('exit', 'Win32_ProcessStopTrace'))) {
-                    $subscriptions += Register-CimIndicationEvent -Query ("SELECT * FROM " + $entry[1] + " WHERE ProcessName = 'GEA Desktop.exe'") -SourceIdentifier ('gea-trace-' + $entry[0])
+                    $subscriptions += Register-CimIndicationEvent -Query ("SELECT * FROM " + $entry[1] + " WHERE ProcessName = 'GEA Desktop.exe' OR ProcessName = 'dsh-7za.exe'") -SourceIdentifier ('gea-trace-' + $entry[0])
                 }
                 [pscustomobject]@{ kind = 'ready' }
                 $known = @{}
@@ -36,16 +51,12 @@ function Start-GeaTrace {
                         if ($event.SourceIdentifier -eq 'gea-trace-create') {
                             $parentId = [int]$item.ParentProcessID
                             $process = Get-CimInstance Win32_Process -Filter "ProcessId=$processId" -OperationTimeoutSec 2 -ErrorAction SilentlyContinue
-                            if ($process -and $process.ExecutablePath -eq $Executable) {
+                            if ($item.ProcessName -eq 'dsh-7za.exe') {
+                                $role = 'installer-extractor'
+                                $known[$processId] = $role
+                            } elseif ($process -and $process.ExecutablePath -eq $Executable) {
                                 $command = [string]$process.CommandLine
-                                $role = if (-not $command) { 'unknown' }
-                                elseif ($command -match '(?:^|\s)--type=gpu-process(?:\s|$)') { 'gpu' }
-                                elseif ($command -match '(?:^|\s)--type=renderer(?:\s|$)') { 'renderer' }
-                                elseif ($command -match '--utility-sub-type=network\.mojom\.NetworkService(?:\s|$)') { 'network' }
-                                elseif ($command -match '(?:^|\s)--type=utility(?:\s|$)') { 'utility' }
-                                elseif ($command -match 'company-bootstrap\.mjs') { 'bootstrap' }
-                                elseif ($command -notmatch '(?:^|\s)--type=') { 'main' }
-                                else { 'unknown' }
+                                $role = Get-GeaProcessRole $command
                                 $known[$processId] = $role
                             }
                         } elseif ($known.ContainsKey($processId)) { $role = $known[$processId] }
@@ -198,5 +209,74 @@ function Stop-GeaTrace {
     } finally {
         $report.trace.stoppedUtc = [DateTime]::UtcNow.ToString('o')
         try { Save-GeaReport } catch {}
+    }
+}
+
+
+function ConvertTo-GeaInstallerFailure([string[]]$Lines) {
+    $summary = @{ resultKind = 'unknown'; resultCode = $null; failureKinds = @(); fileTypes = @() }
+    foreach ($line in $Lines) {
+        if ($line -match '^Result: 7-Zip exit code (\d{1,3})(?: |$)') { $summary.resultKind = 'sevenzip-exit'; $summary.resultCode = [int]$Matches[1] }
+        elseif ($line -match '^Result: Windows error (\d{1,5}) while running 7-Zip') { $summary.resultKind = 'windows-error'; $summary.resultCode = [int]$Matches[1] }
+        elseif ($line -match '^Result: 7-Zip terminated with status (0x[0-9A-Fa-f]{8})$') { $summary.resultKind = 'process-status'; $summary.resultCode = $Matches[1].ToLowerInvariant() }
+        if ($line -match 'Access is denied|Access denied|拒绝访问') { $summary.failureKinds += 'access-denied' }
+        if ($line -match 'Cannot open output file|无法打开输出文件') { $summary.failureKinds += 'cannot-open-output' }
+        if ($line -match 'Data Error|CRC Failed|数据错误') { $summary.failureKinds += 'archive-data-error' }
+        if ($line -match 'Unsupported Method|不支持的') { $summary.failureKinds += 'unsupported-method' }
+        if ($line -match 'Not enough space|空间不足') { $summary.failureKinds += 'disk-space' }
+        if ($line -match 'being used by another process|另一个程序|另一个进程') { $summary.failureKinds += 'file-in-use' }
+        if ($line -match 'ERROR|错误') {
+            $summary.fileTypes += @([regex]::Matches($line, '\.(exe|asar|dll|pak|bin|dat|json|node|7z)(?=[\s"'':]|$)') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() })
+        }
+    }
+    $summary.failureKinds = @($summary.failureKinds | Select-Object -Unique)
+    $summary.fileTypes = @($summary.fileTypes | Select-Object -Unique)
+    return $summary
+}
+
+function Get-GeaInstallerEvidence([string]$StartedUtc) {
+    return Invoke-GeaTraceBoundedJob -Seconds 8 -Arguments @($StartedUtc, $install, $env:LOCALAPPDATA, $env:GEA_DIAG_DIR, ${function:ConvertTo-GeaInstallerFailure}.ToString()) -Collector {
+        param($StartedUtc, $Install, $LocalData, $StageDirectory, $Summarizer)
+        $ErrorActionPreference = 'Stop'
+        Set-Item Function:ConvertTo-GeaInstallerFailure ([scriptblock]::Create($Summarizer))
+        $started = [DateTime]::Parse($StartedUtc).ToUniversalTime()
+        $result = @{ status = 'observed'; extraction = @{ status = 'unknown'; reason = 'no-current-failure-report'; events = @() }; stageMarkers = @{ status = 'unknown'; reason = 'no-current-stage-markers'; events = @() }; directories = @() }
+        $caches = @(Get-ChildItem -LiteralPath $LocalData -Filter '*-updater' -Directory | Select-Object -First 50)
+        $result.extraction.cacheDirectoryLimit = 50
+        foreach ($cache in $caches) {
+            $directory = Join-Path $cache.FullName 'installer-logs'
+            if (!(Test-Path -LiteralPath $directory)) { continue }
+            $files = @(Get-ChildItem -LiteralPath $directory -Filter 'extract-failure-*.log' -File | Where-Object { $_.LastWriteTimeUtc -ge $started } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 5)
+            foreach ($file in $files) {
+                if ($file.Length -gt 1048576) { $result.extraction.reason = 'failure-report-over-size-limit'; continue }
+                $lines = @(Get-Content -LiteralPath $file.FullName -TotalCount 500)
+                $event = ConvertTo-GeaInstallerFailure $lines
+                $event.modifiedUtc = $file.LastWriteTimeUtc.ToString('o')
+                $event.readLimitLines = 500
+                $result.extraction.events += $event
+                $result.extraction.status = 'observed'
+                $result.extraction.reason = 'current-failure-report-redacted'
+            }
+        }
+        if ($StageDirectory -and (Test-Path -LiteralPath $StageDirectory)) {
+            $files = @(Get-ChildItem -LiteralPath $StageDirectory -Filter 'stages-*.log' -File | Where-Object { $_.LastWriteTimeUtc -ge $started } | Select-Object -First 5)
+            foreach ($file in $files) {
+                foreach ($line in (Get-Content -LiteralPath $file.FullName -TotalCount 200)) {
+                    if ($line -match '^(\d{4}-\d{1,2}-\d{1,2}T\d{2}:\d{2}:\d{2}) \[GEA-INSTALL-DIAG\] pid=\d+ tickMs=\d+ errors=([01]) ([a-z][a-z0-9-]{0,79})(?: |$)') {
+                        $result.stageMarkers.events += @{ timeLocal = $Matches[1]; errors = [int]$Matches[2]; stage = $Matches[3] }
+                    }
+                }
+            }
+            if ($result.stageMarkers.events.Count) { $result.stageMarkers.status = 'observed'; $result.stageMarkers.reason = 'current-stage-markers' }
+        }
+        $paths = @($Install)
+        $parent = Split-Path -Parent $Install
+        if (Test-Path -LiteralPath $parent) {
+            $paths += @(Get-ChildItem -LiteralPath $parent -Filter 'GEA.new-*' -Directory | Where-Object { $_.LastWriteTimeUtc -ge $started } | Select-Object -First 10 | ForEach-Object FullName)
+        }
+        foreach ($path in $paths) {
+            $result.directories += @{ kind = if ($path -eq $Install) { 'install' } else { 'staging' }; exists = [bool](Test-Path -LiteralPath $path); exeExists = [bool](Test-Path -LiteralPath (Join-Path $path 'GEA Desktop.exe')); appAsarExists = [bool](Test-Path -LiteralPath (Join-Path $path 'resources\app.asar')) }
+        }
+        return $result
     }
 }
