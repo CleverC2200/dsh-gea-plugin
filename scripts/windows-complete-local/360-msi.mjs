@@ -54,7 +54,7 @@ async function buildMsi(desktop, target) {
   const { build, Platform, Arch } = require("electron-builder");
   const folder = join(target, "msi-candidate");
   const application = join(target, "unsigned-artifacts/win-unpacked");
-  const scratch = await mkdtemp(join(tmpdir(), "gea-"));
+  const scratch = await mkdtemp(resolve("gea-msi-"));
   const shortPath = join(scratch, "app");
   let file;
   await rename(application, shortPath);
