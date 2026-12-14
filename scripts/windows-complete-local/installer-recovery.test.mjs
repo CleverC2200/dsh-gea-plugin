@@ -74,8 +74,10 @@ test("refuses payload links rather than following external files into the applic
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const app = join(scratch, "app");
   await mkdir(app);
-  await writeFile(join(scratch, "outside.dll"), "outside");
-  await symlink(join(scratch, "outside.dll"), join(app, "link.dll"));
+  const outside = join(scratch, "outside");
+  await mkdir(outside);
+  await writeFile(join(outside, "file.dll"), "outside");
+  await symlink(outside, join(app, "link"), "junction");
   await assert.rejects(
     writeApplicationManifest(app, join(scratch, "manifest.txt")),
     /APPLICATION_MANIFEST_ENTRY_UNSUPPORTED/u,
