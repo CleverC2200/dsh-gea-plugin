@@ -256,3 +256,133 @@ test("empty scheduler configuration never registers the company endpoint for a c
   );
   assert.equal(calls, 0);
 });
+
+function warningFixture(t, reply) {
+  const { business, login } = fixture(t, {
+    warningSchedulerEnvironments: { production: "https://production.fixture/warning" },
+  });
+  business.setCapabilities(
+    createCapabilityRegistry([
+      {
+        id: "aps",
+        label: "APS",
+        enabled: true,
+        maxEffect: "view",
+        skills: [],
+        routing: { keywords: [], summary: "APS" },
+        data: { consumerCode: "aps", tables: [], rules: [] },
+      },
+    ]),
+  );
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    const input = JSON.parse(init.body);
+    calls.push(input);
+    return reply(input);
+  });
+  const send = (operation, params = {}) =>
+    business.warningScheduler({ operation, ...params }, new AbortController().signal);
+  return { send, calls, login, business };
+}
+const denied = () => Response.json({ ok: false, reason: "AGENT_ACCESS_DENIED" }, { status: 403 });
+const allowed = (value = { job: null }) => Response.json({ ok: true, value });
+test("explicit APS denial blocks both timers for five simulated minutes and rechecks once", async (t) => {
+  let granted = false;
+  const { send, calls } = warningFixture(t, () => (granted ? allowed() : denied()));
+  const both = () => Promise.all([send("poll"), send("feishu-status")]);
+  assert.ok((await both()).every((x) => x.paused));
+  for (let i = 0; i < 20; i++) await both();
+  assert.equal(calls.length, 1);
+  granted = true;
+  await send("complete", { logId: 1 });
+  await send("feishu-status", { manual: true });
+  assert.equal(calls.length, 3);
+  const check = () => send("feishu-status", { recheck: true });
+  const results = await Promise.all([check(), check()]);
+  assert.equal(results.filter((x) => x.resumed).length, 1);
+  assert.equal(calls.length, 4);
+  await both();
+  assert.equal(calls.length, 6);
+  granted = false;
+  await both();
+  const after = calls.length;
+  await both();
+  assert.equal(calls.length, after);
+});
+test("legacy 403, network failure and 5xx do not disable background operations", async (t) => {
+  const replies = [
+    () => Response.json({ ok: false }, { status: 403 }),
+    () => {
+      throw Error("timeout");
+    },
+    () => Response.json({ ok: false, reason: "AGENT_ACCESS_DENIED" }, { status: 503 }),
+    () => allowed(),
+  ];
+  const { send, calls } = warningFixture(t, () => replies.shift()());
+  for (let i = 0; i < 3; i++) await assert.rejects(send("poll"));
+  assert.deepEqual(await send("poll"), { job: null });
+  assert.equal(calls.length, 4);
+});
+test("late denial and receipts cannot cross login epochs", async (t) => {
+  let unblock;
+  const pending = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  let first = true;
+  const { send, calls, login } = warningFixture(t, () => {
+    if (first) {
+      first = false;
+      return pending;
+    }
+    return allowed({ job: { logId: 1 } });
+  });
+  const stale = send("poll");
+  login("production");
+  unblock(denied());
+  await assert.rejects(stale);
+  const { receiptSession } = await send("poll");
+  assert.ok(receiptSession);
+  login("test");
+  await assert.rejects(send("poll"));
+  login("production");
+  await assert.rejects(send("complete", { receiptSession, logId: 1 }), /STALE_LOGIN/);
+  await send("poll");
+  assert.equal(calls.length, 3);
+});
+
+test("allowed first requests serialize without sharing their business results", async (t) => {
+  let release;
+  const wait = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { send, calls } = warningFixture(t, ({ operation }) =>
+    operation === "poll" ? wait : allowed({ enabled: true }),
+  );
+  const first = send("poll");
+  const second = send("feishu-status");
+  assert.equal(calls.length, 1);
+  release(allowed());
+  assert.deepEqual(await first, { job: null });
+  assert.deepEqual(await second, { enabled: true });
+  assert.equal(calls.length, 2);
+});
+test("a paused session still completes a claimed job and does not resume on ordinary errors", async (t) => {
+  let reply = () => allowed({ job: { logId: 27 } });
+  const { send, calls } = warningFixture(t, () => reply());
+  const { receiptSession } = await send("poll");
+  reply = denied;
+  await send("feishu-status");
+  reply = () => allowed();
+  await send("complete", { logId: 27, receiptSession });
+  assert.deepEqual(calls.at(-1), { operation: "complete", logId: 27 });
+  reply = () => Response.json({ ok: false }, { status: 503 });
+  await assert.rejects(send("feishu-status", { recheck: true }));
+  assert.equal((await send("poll")).paused, true);
+  assert.equal(calls.length, 4);
+});
+test("401 invalidates the current identity and prevents further requests", async (t) => {
+  const { send, calls } = warningFixture(t, () => Response.json({ ok: false }, { status: 401 }));
+  await assert.rejects(send("poll"));
+  await assert.rejects(send("feishu-status"));
+  assert.equal(calls.length, 1);
+});
