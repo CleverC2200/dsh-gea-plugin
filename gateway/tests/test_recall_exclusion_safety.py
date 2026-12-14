@@ -35,3 +35,29 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
             with self.subTest(query=query):
                 self.assertEqual([item['content'] for item in self.recall(query)['memories']],
                                  ['我担任质量工程师。'])
+
+    def test_local_denial_blocks_unknown_documents_before_read_and_keeps_allowed_title(self):
+        facts = [
+            {'key': 'inspection', 'category': 'habit', 'title': '巡检会',
+             'content': '巡检会上我汇报停机数量。'},
+            {'key': 'unknown', 'category': 'habit', 'title': '例会安排',
+             'content': '巡检会上我先核对停机记录。'},
+            {'key': 'wording', 'category': 'preference', 'title': '维修说明',
+             'content': '维修说明我偏好短句。'},
+        ]
+        self.save(facts)
+        reads = []
+        reviews = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        self.gateway.recall_reviewer = lambda payload, **kwargs: reviews.append(payload) or {'selected': []}
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        result = self.recall('不要查巡检会，维修说明我偏好什么？', recall_status=True)
+        self.assertEqual(reads, [identifiers[2]])
+        self.assertEqual([item['content'] for item in result['memories']], [facts[2]['content']])
+        self.assertTrue(result['partial'])
+        self.assertEqual(reviews, [])

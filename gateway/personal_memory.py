@@ -613,6 +613,27 @@ def recall_denied_document(row, denied, content=''):
                or value.casefold() in (row['title'] + ' ' + content).casefold() for value in denied)
 
 
+def recall_document_allowed(row, query, denied):
+    if not denied:
+        return True
+    if recall_denied_document(row, denied):
+        return False
+    title = row['title'].casefold()
+    topic = (row['topic_key'] or '').replace('-', ' ').replace('_', ' ').casefold()
+    value = query.casefold()
+    if len(title) >= 2 and title in value:
+        return True
+    if len(topic) >= 2 and topic in value:
+        return True
+    topics = recall_identity_topics(query)
+    if topics and row['category'] == 'background' and any(identity_topic_matches(row, item) for item in topics):
+        return True
+    category = recall_category(query)
+    denied_categories = {recall_requested_category(item) for item in denied}
+    return bool(category and row['category'] == category and None not in denied_categories
+                and category not in denied_categories)
+
+
 def recall_fact_applicable(query, content):
     value = QUOTED_TEXT.sub('', content)
     others = r'(?:领导|家人|同事|主管|上司|老板|朋友|客户|他|她)'
@@ -1169,7 +1190,7 @@ class Gateway:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
-                             else 'forbidden_topic' if recall_denied_document(by_id[doc_id], denied)
+                             else 'forbidden_topic' if not recall_document_allowed(by_id[doc_id], query, denied)
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
@@ -1278,7 +1299,7 @@ class Gateway:
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
+                'partial': bool(denied) or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
                            or bool(memories) and any(not group for group in selected_groups)
                            or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
