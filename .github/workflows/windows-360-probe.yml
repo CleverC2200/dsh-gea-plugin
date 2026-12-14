@@ -10,10 +10,11 @@ permissions:
   contents: read
 jobs:
   compare:
+    if: "!contains(github.event.head_commit.message, '[package-check]')"
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[old-control]') && '["D"]' || contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
     name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 35
