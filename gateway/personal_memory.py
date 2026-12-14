@@ -172,7 +172,35 @@ def validate_candidates(response, text, original_text):
     return result
 
 
+def recall_context_topic(query):
+    match = re.fullmatch(r'当前会话最近明确的用户主题：([^\n]+)\n当前追问：(.+)', query, re.S)
+    return match[1] if match else query
+
+
+def recall_excluded(query):
+    value = QUOTED_TEXT.sub('', query)
+    return bool(re.search(r'(?:不要|别|无需|不用|不需要|禁止|不准|不允许)\s*(?:再|去)?\s*(?:用|使用|调用|读取|查询|查|参考|结合|依赖|根据|考虑|引用)\s*(?:我的|本人|个人|历史|长期|已保存的|已有的|之前的|过往|的|\s)*(?:记忆|背景|偏好|习惯|个人信息)|(?:不要|别|无需|不用|不需要|禁止)\s*(?:(?:个人|长期|历史)记忆|个性化)|\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b', value, re.I))
+
+
+def recall_skipped(query):
+    context = recall_context_topic(query)
+    if context != query:
+        return recall_excluded(query) or recall_skipped(context)
+    questions = [part.strip() for part in re.split(r'[？?；;\n]', query) if part.strip()]
+    if len(questions) > 1 and not re.search(r'(?:这次|本次|本轮|全程).{0,8}(?:不要|别|无需|不用|不需要|禁止)', query):
+        return all(recall_skipped(part) for part in questions)
+    if recall_excluded(query):
+        return True
+    subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以)+', '', query)
+    subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
+    outside = QUOTED_TEXT.sub('', subject)
+    if re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', outside, re.I):
+        return False
+    return bool(re.search(r'^(?:计算|翻译|解释|推荐)|(?:把|将).{0,100}(?:翻译|解释)|(?:需要|请)(?:解释|翻译)|(?:为|替).{1,12}(?:写|撰写|创作)|写[一条个篇份段首]|撰写|创作|生成|一词|这个词|的定义|是什么意思|行业.{0,40}(?:通常|一般|常见|惯例|做法)|(?:一般|通常)(?:公司|企业|团队).{0,50}(?:流程|做法|规范)|(?:常见|通常|一般).{0,40}(?:框架|隐患|流程|方法|做法|规范|包括|包含|有哪些|是什么|怎么)|行业.{0,12}(?:最佳实践|标准|规范)|(?:英文|英语|中文|汉语).{0,4}(?:怎么说|如何说|译法)|科普|(?i:\b(?:translate|explain|write|compose|recommend|calculate)\b)', subject))
+
+
 def recall_category(query):
+    query = recall_context_topic(query)
     value = re.split(r'[？?。!！;；\n]', query, maxsplit=1)[0]
     value = re.sub(r'[\s,，:：]', '', value.casefold())
     value = re.sub(r'^(?:请)?(?:告诉我|说说|总结)?(?:我|本人)(?:有哪些|有什么)', '', value)
@@ -188,11 +216,13 @@ def recall_category(query):
 
 
 def recall_name(query):
+    query = recall_context_topic(query)
     query = re.sub(r'《[^》]*》|〈[^〉]*〉', '', QUOTED_TEXT.sub('', query))
     return bool(re.search(r'(?:怎么|如何|怎样|该).{0,3}称呼我|我(?:的)?(?:姓名|名字)|我叫什么|我是谁|姓名栏|(?:名字|姓名).{0,4}(?:填|写)|\b(?:my name|call me|who am i)\b', query, re.I))
 
 
 def recall_background_topic(query):
+    query = recall_context_topic(query)
     if not re.search(r'(?:我|本人|个人).*(?:涉及|参加|参与|包含).*哪些', query):
         return None
     match = re.search(r'哪些([\u3400-\u9fff]{1,8})', query)
@@ -202,7 +232,41 @@ def recall_background_topic(query):
     return '会' if noun == '会议' else noun
 
 
+def recall_identity_topics(query):
+    query = QUOTED_TEXT.sub('', recall_context_topic(query))
+    if re.search(r'(?:我|本人)的?(?:领导|家人|同事|主管|上司|老板|朋友|客户)', query):
+        return None
+    topics = set()
+    owned = bool(re.search(r'(?:我的|本人(?:的)?|\bmy\b)', query, re.I))
+    if ((owned and re.search(r'岗位|职务|职位|职业|\b(?:job|role|occupation|position)\b', query, re.I)) or
+        re.search(r'我(?:现在|目前|当前)?(?:在[^，。；？?]{1,12})?(?:做|从事|担任|任|是).{0,8}(?:工作|职业|岗位|职务|职位|角色)', query)):
+        topics.add('role')
+    if ((owned and re.search(r'团队|部门|\b(?:team|department)\b', query, re.I)) or
+        re.search(r'我(?:现在|目前|当前)?(?:在|属于|所在|任职于).{0,8}(?:部门|团队)', query)):
+        topics.add('team')
+    if ((owned and re.search(r'(?:工作|办公)地点|工位|常驻地|所在城市|工作城市|\b(?:location|city)\b', query, re.I)) or
+        re.search(r'我(?:现在|目前|当前)?(?:在哪里|在哪儿|在哪个城市|在什么城市|常驻哪里|在哪)(?:工作|办公|生活)?[？?。]?$', query)):
+        topics.add('location')
+    if re.search(r'(?:公司|单位|办公室).{0,8}(?:哪里|哪儿).{0,8}找到我', query):
+        topics.add('location')
+    return topics
+
+
+def identity_topic_matches(row, topic):
+    titles = {'role': r'(?:岗位|职务|职位|职业|工作角色)',
+              'team': r'(?:部门|团队)',
+              'location': r'(?:工作地点|办公地点|常驻地|城市|工作城市|所在城市)'}
+    keys = {'role': {'role', 'job', 'job-role', 'job-title', 'position', 'occupation', 'work-role'},
+            'team': {'team', 'department', 'work-team', 'work-department'},
+            'location': {'location', 'work-location', 'office-location', 'city', 'work-city', 'base-location'}}
+    title = re.sub(r'\s+', '', row['title'])
+    key = (row['topic_key'] or '').casefold().replace('_', '-')
+    return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or key in keys[topic]
+
+
 def recall_queries(query, rows):
+    if recall_context_topic(query) != query:
+        return [query]
     questions = [part.strip() for part in re.split(r'[？?；;\n]', query) if part.strip()]
     if 1 < len(questions) <= 3:
         return questions
@@ -547,6 +611,8 @@ class Gateway:
         exact_fields(body, ('query',))
         if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
             raise MemoryError('MEMORY_INVALID_REQUEST')
+        if recall_skipped(body['query']):
+            return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True}
         with self.metadata.transaction() as db:
             state = self.metadata.state(db, scope)
             rows = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND ' + VISIBLE_DOCUMENTS,
@@ -556,13 +622,17 @@ class Gateway:
         deadline = time.monotonic() + self.timeout
         groups = []
         for query in recall_queries(body['query'], rows):
+            if recall_skipped(query):
+                continue
             category = recall_category(query)
             name_query = recall_name(query)
             background_topic = recall_background_topic(query)
-            directory = bool(category or name_query or background_topic)
+            identity_topics = recall_identity_topics(query)
+            directory = bool(category or name_query or background_topic or identity_topics)
             if directory:
                 matches = [row for row in rows if row['category'] == (category or 'background')
-                           and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])]
+                           and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])
+                           and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches]
             else:
                 hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline)
@@ -1284,6 +1354,8 @@ class Gateway:
     def dispatch(self, endpoint, headers, body):
         result = dict(self.dispatch_result(endpoint, headers, body))
         extended = headers.get('X-GEA-Memory-Protocol') == '2'
+        if not (extended and headers.get('X-GEA-Memory-Recall-Status') == '1'):
+            result.pop('skipped', None)
         if extended:
             if endpoint == 'state':
                 result['protocolVersion'] = 2
@@ -1301,6 +1373,8 @@ class Gateway:
 
     def dispatch_result(self, endpoint, headers, body):
         scope = self.identity(headers)
+        if endpoint == 'recall' and isinstance(body.get('query'), str) and recall_skipped(body['query']):
+            return self.recall(scope, body)
         if endpoint in ('state', 'list', 'get', 'recall', 'generate', 'update', 'operations'):
             with self.metadata.transaction() as db:
                 pending_generations = db.execute("SELECT id,result FROM operations WHERE scope=? AND kind='generate' AND id IN (SELECT operation_id FROM pending_retains WHERE scope=?)",

@@ -10,7 +10,7 @@
 | list       | `{query?:string,category?:background/preference/habit}`                                | `{scope,state,items,activity?}`                          |
 | get        | `{id}`                                                                                 | `{scope,item}`                                           |
 | settings   | `{generationEnabled,expectedRevision,operationId}`                                     | MemoryOperation                                          |
-| recall     | `{query}`                                                                              | `{scope,memories:MemoryItem[],candidateCount?,partial?}` |
+| recall     | `{query}`                                                                              | `{scope,memories:MemoryItem[],candidateCount?,partial?,skipped?}` |
 | generate   | `{operationId,expectedRevision,bankGeneration,source:{sessionId,messageId,time},text}` | MemoryOperation                                          |
 | update     | `{id,category,content,expectedVersion,expectedRevision,bankGeneration,operationId}`    | MemoryOperation                                          |
 | delete     | `{id,expectedVersion,expectedRevision,bankGeneration,operationId}`                     | MemoryOperation                                          |
@@ -23,6 +23,10 @@ scope 为 `{environment,tenantId,userId}`。state 为 `{scope,generationEnabled,
 ## 协议协商与当轮结果
 
 Host 向公司网关发送 `X-GEA-Memory-Protocol: 2`。新版网关只对协商请求输出扩展字段，旧请求保持原结构。`state.protocolVersion === 2` 表示支持新版主题查询；无该字段时插件保持旧补查。Host 严格校验可选字段并剥离未登记字段，旧网关回执仍可解析。`candidateCount` 为非负整数，`partial` 为布尔值；两者不出现时不推算候选总数或完整性。`outcome` 限 created、updated、unchanged、no_candidate、partial、applied_cleanup，区分真实写入结果。`completed` 单独只表示已处理，不能据此声称新增或保存。
+
+Host 另发 `X-GEA-Memory-Recall-Status: 1`。仅同时协商协议 2 和此能力时，网关可在整轮明确无需召回的空结果中给出 `skipped: true`。该字段严格接受可选布尔值。未查、查空和故障保持各自含义，不能以查空或异常冒充跳过；组合请求只跳过部分子问时也不报告整轮跳过。明确排除个人记忆的请求在读取条目前结束。通用解释、创作、纯翻译及行业一般做法按子问跳过，个人事实翻译、按本人偏好生成和其他个人子问继续召回。
+
+明确本人姓名、岗位、团队或工作地点的问题仅按对应标题或稳定主题元数据读取当前背景条目，不扩展成整个背景分类。插件为相关短追问提供的 `当前会话最近明确的用户主题：…\n当前追问：…` 作为同一查询处理，目录路由沿最近明确主题；没有此上下文时网关不猜测省略的主题。
 
 Host-only `geaMemory.reportActivity(identity, event)` 同步接收本机状态，不发送网关请求。`identity` 使用本轮开始时捕获的 `geaMemory.identitySignal()` 原对象，`event.id` 使用本轮随机 UUID，仅用于内存合并。先报告 recall，再以相同 ID 更新 generation。recall 为 `{status,injectedCount,candidateCount?}`，status 限 matched、empty、skipped、unavailable、partial；injectedCount 为实际提供给模型的 0 至 5 条，candidateCount 若可确定则不小于 injectedCount。generation 限 disabled、skipped、processing、created、updated、unchanged、no_candidate、partial、applied_cleanup、completed、failed、unknown、invalidated。多操作聚合出现失败时由插件报告失败或部分完成，不把部分成功报告为整体成功。
 
