@@ -1,7 +1,98 @@
+import threading
 from test_generation import GenerationHTTPFixture, GenerationUpstream
 
 
 class ExtractionHTTPTests(GenerationHTTPFixture):
+    def test_malformed_json_can_be_corrected_but_persistent_errors_are_final(self):
+        self.enabled()
+        GenerationUpstream.model_responses = ['not valid JSON', {'candidates': GenerationUpstream.candidates}]
+        first = self.capture()[1]['result']
+        self.assertEqual(first['status'], 'completed')
+        original = self.request('list')[1]['result']['items']
+        self.assertEqual([item['content'] for item in original], ['偏好简短中文回复。'])
+        self.assertEqual(len(GenerationUpstream.model_inputs), 2)
+        GenerationUpstream.model_responses = ['still not JSON', 'still not JSON', {'candidates': GenerationUpstream.candidates}]
+        result = self.capture(operationId='persistent-model-error')[1]['result']
+        self.assertEqual((result['status'], result.get('errorCode')), ('failed', 'MEMORY_INVALID_MODEL_RESPONSE'))
+        self.assertEqual(self.request('operations', {'operationId': 'persistent-model-error'})[1]['result'], result)
+        self.assertEqual(self.capture(operationId='persistent-model-error')[1]['result'], result)
+        self.assertEqual((len(GenerationUpstream.model_inputs), len(GenerationUpstream.writes)), (4, 1))
+        self.assertEqual(self.request('list')[1]['result']['items'], original)
+
+    def test_corrected_candidate_still_cannot_replace_manually_edited_fact(self):
+        self.enabled()
+        self.capture()
+        original = self.request('list')[1]['result']['items'][0]
+        edited = self.request('update', {'operationId': 'manual-before-correction', 'id': original['id'], 'expectedVersion': 1,
+            'expectedRevision': 1, 'bankGeneration': 0, 'category': 'preference', 'content': '用户偏好详细中文回复。'})[1]['result']
+        revision = edited['state']['revision']
+        candidate = dict(GenerationUpstream.candidates[0], key='different-response-key')
+        GenerationUpstream.model_responses = [{'candidates': [dict(candidate, evidence='我喜欢简短中文回复。')]},
+                                               {'candidates': [candidate]}]
+        GenerationUpstream.guard_keys = []
+        result = self.capture(operationId='corrected-but-protected', expectedRevision=revision)[1]['result']
+        self.assertEqual(result['status'], 'completed')
+        rows = self.request('list')[1]['result']['items']
+        self.assertEqual([(item['content'], item['version'], item['manuallyEdited']) for item in rows], [('用户偏好详细中文回复。', 2, True)])
+        self.assertEqual(len(GenerationUpstream.writes), 2)
+
+    def test_disabling_generation_before_correction_prevents_another_model_request(self):
+        self.enabled()
+        GenerationUpstream.candidates = [{'key': 'response-style', 'category': 'preference', 'title': '表达偏好',
+            'content': '偏好简短中文回复。', 'evidence': '我喜欢简短中文回复。'}]
+        started, release = threading.Event(), threading.Event()
+        GenerationUpstream.model_started = started
+        GenerationUpstream.model_release = release
+        output = []
+        worker = threading.Thread(target=lambda: output.append(self.capture()))
+        worker.start()
+        try:
+            self.assertTrue(started.wait(1))
+            self.request('settings', {'generationEnabled': False, 'expectedRevision': 1, 'operationId': 'off-before-correction'})
+        finally:
+            release.set()
+            worker.join()
+        result = output[0][1]['result']
+        self.assertEqual((result['status'], result.get('errorCode')), ('failed', 'MEMORY_VERSION_CONFLICT'))
+        self.assertEqual(len(GenerationUpstream.model_inputs), 1)
+        self.assertEqual(self.request('list')[1]['result']['items'], [])
+
+    def test_evidence_cannot_join_text_across_removed_code_block(self):
+        self.enabled()
+        GenerationUpstream.candidates = [{'key': 'stock-check', 'category': 'habit', 'title': '库存核对习惯',
+            'content': '习惯使用 SQL 核对库存。', 'evidence': '我习惯使用 SQL 核对库存'}]
+        result = self.capture(text='我习惯```这次请用英文```使用 SQL 核对库存')[1]['result']
+        self.assertEqual((result['status'], result.get('errorCode')), ('failed', 'MEMORY_INVALID_MODEL_RESPONSE'))
+        self.assertEqual(self.request('list')[1]['result']['items'], [])
+        self.assertEqual(GenerationUpstream.writes, [])
+
+    def test_translated_chinese_candidate_is_corrected_without_translating_mixed_names(self):
+        self.enabled()
+        candidate = {'key': 'stock-check', 'category': 'habit', 'title': '库存核对习惯',
+                     'content': '习惯使用 SQL 核对库存。', 'evidence': '我习惯使用 SQL 核对库存'}
+        GenerationUpstream.model_responses = [
+            {'candidates': [dict(candidate, title='Inventory check habit', content='Uses SQL to check inventory.')]},
+            {'candidates': [candidate]},
+        ]
+        result = self.capture(text='我习惯使用 SQL 核对库存')[1]['result']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], ['习惯使用 SQL 核对库存。'])
+        self.assertEqual(len(GenerationUpstream.model_inputs), 2)
+
+    def test_repairable_evidence_error_recovers_once_before_saving_chinese_fact(self):
+        self.enabled()
+        candidate = {'key': 'response-style', 'category': 'preference', 'title': '表达偏好',
+                     'content': '偏好简短中文回复。', 'evidence': '我喜欢简短中文回复'}
+        GenerationUpstream.model_responses = [{'candidates': [dict(candidate, evidence='我喜欢简短中文回复。')]},
+                                               {'candidates': [candidate]}]
+        result = self.capture()[1]['result']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], ['偏好简短中文回复。'])
+        self.assertEqual(len(GenerationUpstream.model_inputs), 2)
+        self.assertEqual(GenerationUpstream.model_inputs[0], GenerationUpstream.model_inputs[1])
+        self.assertEqual(self.capture()[1]['result'], result)
+        self.assertEqual((len(GenerationUpstream.model_inputs), len(GenerationUpstream.writes)), (2, 1))
+
     def test_stable_format_preference_survives_example_and_only_safe_statement_reaches_model(self):
         self.enabled()
         GenerationUpstream.candidates = [{'key': 'weekly-format', 'category': 'preference', 'title': '周报格式',
@@ -24,6 +115,7 @@ class ExtractionHTTPTests(GenerationHTTPFixture):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(GenerationUpstream.model_inputs[0]['input'], '我负责生产。')
         self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], ['我负责生产。'])
+        self.assertEqual(len(GenerationUpstream.model_inputs), 1)
 
     def test_credentials_and_non_user_payload_never_reach_extraction_model(self):
         self.enabled()
@@ -52,8 +144,10 @@ class ExtractionHTTPTests(GenerationHTTPFixture):
             {'key': 'api_key'},
         ]):
             with self.subTest(changes=changes):
+                before = len(GenerationUpstream.model_inputs)
                 GenerationUpstream.candidates = [dict({'key': 'response-style', 'category': 'preference', 'title': '表达偏好',
                     'content': '偏好简短中文回复。', 'evidence': '我喜欢简短中文回复'}, **changes)]
                 result = self.capture(operationId='invalid-candidate-' + str(number))[1]['result']
                 self.assertEqual((result['status'], result['errorCode']), ('failed', 'MEMORY_INVALID_MODEL_RESPONSE'))
                 self.assertEqual(self.request('list')[1]['result']['items'], [])
+                self.assertEqual(len(GenerationUpstream.model_inputs), before + 1)

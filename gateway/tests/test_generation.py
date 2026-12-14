@@ -8,6 +8,7 @@ class GenerationUpstream(Upstream):
     writes = []
     candidates = []
     model_inputs = []
+    model_responses = []
     model_started = None
     model_release = None
     model_failure = False
@@ -28,8 +29,9 @@ class GenerationUpstream(Upstream):
             if self.model_failure:
                 return self.reply(503, {})
             prompt = body['messages'][0]['content']
-            result = {'safeKeys': self.guard_keys} if 'manual-protection' in prompt else {'candidates': self.candidates}
-            return self.reply(200, {'choices': [{'message': {'content': json.dumps(result)}}]})
+            result = ({'safeKeys': self.guard_keys} if 'manual-protection' in prompt else
+                      self.model_responses.pop(0) if self.model_responses else {'candidates': self.candidates})
+            return self.reply(200, {'choices': [{'message': {'content': result if isinstance(result, str) else json.dumps(result)}}]})
         if self.path.endswith('/memories/recall'):
             bank = self.path.split('/')[4]
             return self.reply(200, {'results': [{'document_id': key, 'text': value['original_text']} for (owner, key), value in self.memories.items() if owner == bank]})
@@ -73,6 +75,7 @@ class GenerationHTTPFixture(MemoryHTTPFixture):
         GenerationUpstream.memories = {}
         GenerationUpstream.writes = []
         GenerationUpstream.model_inputs = []
+        GenerationUpstream.model_responses = []
         GenerationUpstream.candidates = [{'key': 'response-style', 'category': 'preference', 'title': '表达偏好', 'content': '偏好简短中文回复。', 'evidence': '我喜欢简短中文回复'}]
         GenerationUpstream.model_started = None
         GenerationUpstream.model_failure = False
