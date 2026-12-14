@@ -609,22 +609,32 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $desktop = [System.Windows.Automation.AutomationElement]::RootElement
 $pidCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $ClientPid)
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class UpdateInput {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr info);
+}
+'@
 function Invoke-Element($element) {
-  $pattern = $null
-  if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); return }
-  if ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand(); return }
-  if ($element.Current.ProcessId -eq $ClientPid -and $element.Current.IsEnabled -and $element.Current.IsKeyboardFocusable) {
-    $element.SetFocus()
-    Start-Sleep -Milliseconds 120
-    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($focused.Current.ProcessId -eq $ClientPid -and $focused.Current.Name -eq $element.Current.Name -and $focused.Current.ControlType -eq $element.Current.ControlType) {
-      Add-Type -AssemblyName System.Windows.Forms
-      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-      return
-    }
-  }
-  $supported = @($element.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName})
-  throw ('LATEST_UI_ACTION_UNAVAILABLE: ' + ($supported -join ', '))
+  try {
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); return $true }
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand(); return $true }
+    $rect = $element.Current.BoundingRectangle
+    if ($element.Current.IsOffscreen -or $rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0) { return $false }
+    $point = $element.GetClickablePoint()
+    $handle = (Get-Process -Id $ClientPid).MainWindowHandle
+    [void][UpdateInput]::SetForegroundWindow($handle)
+    $hit = [System.Windows.Automation.AutomationElement]::FromPoint($point)
+    if (!$hit -or !$hit.Current.Name -or $hit.Current.Name -ne $element.Current.Name -or $hit.Current.ProcessId -ne $element.Current.ProcessId) { return $false }
+    if (![UpdateInput]::SetCursorPos([int]$point.X,[int]$point.Y)) { return $false }
+    [UpdateInput]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    [UpdateInput]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    return $true
+  } catch {return $false}
 }
 function Named-Element($root, [string[]]$names, $controlType = $null) {
   foreach ($name in $names) {
@@ -647,7 +657,7 @@ do {
     $account = Named-Element $window @('账户菜单', 'Account menu')
     if ($null -ne $account) { break }
     $welcome = Named-Element $window @('飞书扫码登录')
-    if ($null -ne $welcome) { Invoke-Element $welcome }
+    if ($null -ne $welcome) { [void](Invoke-Element $welcome) }
   }
   Start-Sleep -Milliseconds 500
 } while ([DateTime]::UtcNow -lt $deadline)
@@ -677,21 +687,19 @@ do {
   }
   $yes = Named-Element $window @('Yes', '是') ([System.Windows.Automation.ControlType]::Button)
   if ($null -ne $yes -and (Named-Element $window @('Check for updates now?', '是否检查更新？'))) {
-    try { Invoke-Element $yes } catch {
-      if ([DateTime]::UtcNow -ge $deadline) { throw }
-      Start-Sleep -Milliseconds 500
-      continue
-    }
+    if (!(Invoke-Element $yes)) { Start-Sleep -Milliseconds 400; continue }
     $confirmed = $true
     $retryAt = [DateTime]::UtcNow.AddSeconds(12)
   } elseif ([DateTime]::UtcNow -ge $retryAt) {
     $check = Named-Element $window @('Check for updates', 'Check for Updates', '检查更新') ([System.Windows.Automation.ControlType]::MenuItem)
     if ($null -ne $check) {
-      Invoke-Element $check
-      $retryAt = [DateTime]::UtcNow.AddSeconds(3)
+      if (Invoke-Element $check) { $retryAt = [DateTime]::UtcNow.AddSeconds(3) } else {
+        $menu = Named-Element $window @('Account menu', '账户菜单')
+        if ($null -ne $menu) { [void](Invoke-Element $menu) }
+      }
     } else {
       $account = Named-Element $window @('Account menu', '账户菜单')
-      if ($null -ne $account) { Invoke-Element $account }
+      if ($null -ne $account) { [void](Invoke-Element $account) }
     }
   }
   Start-Sleep -Milliseconds 350
