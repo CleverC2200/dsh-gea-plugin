@@ -227,7 +227,7 @@ def recall_skipped(query):
     context = recall_context_topic(query)
     if context != query:
         return recall_excluded(query) or recall_skipped(context)
-    if any(recall_excluded(part, standalone=True) for pattern in (r'[。？?！!；;\n]', r'[，,。？?！!；;\n]')
+    if any(recall_excluded(part, standalone=True) for pattern in (r'[。？?！!；;\n]', r'[，,。？?！!；;：:\n]')
            for part in recall_split(query, pattern)):
         return True
     questions = recall_query_groups(query)
@@ -574,6 +574,47 @@ def recall_attribute_supported(query, content):
         return False
     if re.search(r'(?:哪里|哪儿|在哪|何处).{0,5}(?:生活|居住)|(?:生活|居住|住在).{0,5}(?:哪里|哪儿|何处)', query):
         return bool(re.search(r'生活|居住|住在|家住|住所|住址', content))
+    return True
+
+
+def recall_denied_objects(queries):
+    result = []
+    for query in queries:
+        if not (recall_excluded(query) or recall_topic_excluded(query)):
+            continue
+        value = QUOTED_TEXT.sub('', query).strip()
+        value = re.sub(r'^(?:请|先|暂时|这次|本次|我)*(?:不要|别|勿|无需|不用|不需要|禁止|不)(?:再)?(?:查(?:询)?|检索|读取|调用|翻找|参考|引用|使用|用)', '', value)
+        value = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)?', '', value)
+        value = re.split(r'解释|说明', value)[-1].strip(' ，,。；;？?：:')
+        if len(value) >= 2:
+            result.append(value)
+    return result
+
+
+def recall_denied_document(row, denied, content=''):
+    return any((len(row['title']) >= 2 and row['title'].casefold() in value.casefold())
+               or value.casefold() in (row['title'] + ' ' + content).casefold() for value in denied)
+
+
+def recall_fact_applicable(query, content):
+    value = QUOTED_TEXT.sub('', content)
+    others = r'(?:领导|家人|同事|主管|上司|老板|朋友|客户|他|她)'
+    personal = bool(re.search(r'我(?!们)|本人|\b(?:my|me)\b', query, re.I))
+    other_question = bool(re.search(others, query))
+    if personal and not other_question:
+        own = re.search(r'(?:^|[，,。；;\n])[^，,。；;\n]{0,30}?(?:我(?!的?' + others + r'|们)|本人|用户)(?!的?' + others + r')', value)
+        named = re.search(r'(?:^|[，,。；;\n])(?:我的?)?' + others + r'|^[\u3400-\u9fff]{2,4}(?:在|的|负责|汇报|报告|偏好)', value)
+        if named and not own:
+            return False
+    historical = bool(re.search(IDENTITY_HISTORY, query, re.I))
+    if (not historical and re.search(IDENTITY_HISTORY, value, re.I)
+        and not re.search(r'现在|目前|当前|如今', value)):
+        return False
+    if historical and not re.search(IDENTITY_HISTORY, value, re.I):
+        return False
+    negated = re.search(r'不(?:再|会|用|需要)?([\u3400-\u9fff]{1,4}?)(?=什么|哪些)', query)
+    if negated and not re.search(r'(?:不|未|没有)(?:再|会|用|需要)?' + re.escape(negated[1]), value):
+        return False
     return True
 
 
@@ -987,6 +1028,7 @@ class Gateway:
         full_hits = []
         title_terms = Counter(term for row in rows for term in recall_terms(row['title']))
         queries = recall_queries(body['query'], rows)
+        denied = recall_denied_objects(queries)
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
         if len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
@@ -1083,6 +1125,7 @@ class Gateway:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
+                             else 'forbidden_topic' if recall_denied_document(by_id[doc_id], denied)
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
@@ -1101,6 +1144,12 @@ class Gateway:
                             break
                         continue
                 item = documents[doc_id]
+                if recall_denied_document(by_id[doc_id], denied, item['content']):
+                    emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'forbidden_topic', self.recall_ranking_source), group=group_index))
+                    continue
+                if not recall_fact_applicable(query, item['content']):
+                    emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'inapplicable_fact', self.recall_ranking_source), group=group_index))
+                    continue
                 if (directory or identity_topics) and not recall_attribute_supported(query, item['content']):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'unsupported_attribute', self.recall_ranking_source), group=group_index))
                     continue
