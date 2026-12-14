@@ -73,11 +73,15 @@ class RecallLatencyHTTPTests(test_recall.RecallHTTPFixture):
 
         self.upstream.RequestHandlerClass = SlowUpstream
         self.gateway.timeout = 0.25
+        events = []
+        self.gateway.recall_diagnostics = events.append
         try:
             status, response = self.request('recall', {'query': query}, protocol=2)
             self.assertEqual(status, 200)
             self.assertTrue(response['result']['partial'])
             self.assertEqual([item['content'] for item in response['result']['memories']], ['我希望值班提醒只发文字。'])
+            self.assertEqual([(item["group"], item["reason"]) for item in events if item["branch"] == "coverage"],
+                             [(0, "timeout")])
         finally:
             release.set()
 
@@ -89,3 +93,21 @@ class RecallLatencyHTTPTests(test_recall.RecallHTTPFixture):
         self.assertTrue(result['partial'])
         self.assertEqual(len(result['memories']), 5)
         self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_identity_and_retrieval_share_one_timeout(self):
+        self.save([{'key': 'role', 'category': 'background', 'title': '岗位',
+                    'content': '我的岗位是采购员。'}])
+        release = threading.Event()
+        class Delayed(test_recall.RecallUpstream):
+            def reply(handler, status, body):
+                if '/getUserInfo' in handler.path or '/documents/' in handler.path:
+                    release.wait(0.15)
+                if not release.is_set():
+                    super().reply(status, body)
+        self.upstream.RequestHandlerClass = Delayed
+        self.gateway.timeout = 0.22
+        try:
+            status, response = self.request('recall', {'query': '我的岗位是什么？'}, protocol=2)
+            self.assertEqual(status, 503)
+        finally:
+            release.set()

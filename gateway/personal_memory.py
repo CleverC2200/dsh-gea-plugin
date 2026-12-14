@@ -14,6 +14,7 @@ import urllib.request
 from collections import Counter, namedtuple
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -410,6 +411,7 @@ RECALL_ATTRIBUTES = {
     'schedule': (r'时间|几点|何时|时点', None),
     'report': (r'汇报|同步|报告|报什么', r'(?:汇报|报告|同步|会上报)(?!(?:的)?(?:内容|事项|指标)?(?:未定|待定)?(?:[，,。；;\s]|$))[^，,。；;\s]+'),
     'duration': (r'持续多久|时长|几分钟|多少分钟|几小时|多少小时', r'(?:半|[零一二三四五六七八九十两百\d]+)\s*(?:分钟|小时|钟头)'),
+    'preparation': (r'会前准备|会前(?:做|查|核对)什么|提前准备', r'(?:会前|提前)[^，,。；;\s]{0,8}(?:准备|整理|核对|检查|确认|收集|复核|提交|带上)(?!未定|待定|什么|内容)[^，,。；;\s]+'),
     'duty': (r'负责什么|职责', r'(?:负责|职责是|职责为)[^，,。；;\s]+'),
 }
 
@@ -419,7 +421,16 @@ def recall_requirement(query):
     if not match:
         return RecallRequirement(1, None, set())
     count = int(match[1]) if match[1].isdigit() else '一二三四五六七八九十'.index(match[1].replace('两', '二')) + 1
-    attributes = {key for key, (pattern, _) in RECALL_ATTRIBUTES.items() if re.search(pattern, query[match.end():])}
+    tail = recall_context_topic(query)[match.end():]
+    if recall_context_topic(query) != query:
+        tail += query.split('\n当前追问：', 1)[1]
+    attributes = set()
+    for key, (pattern, _) in RECALL_ATTRIBUTES.items():
+        tail, matches = re.subn(pattern, '', tail)
+        if matches:
+            attributes.add(key)
+    if re.sub(r'各自|分别|各|都|的|我|以及|和|与|是|什么|哪些|有|内容|事项|怎么|如何|呢|[？?。，,、；;\s]', '', tail):
+        attributes.add('unverified')
     return RecallRequirement(count, '会' if match[2] == '会议' else match[2], attributes or {'subject'})
 
 
@@ -432,12 +443,15 @@ def recall_evidence(requirement, candidate, reviewed):
         return None, set()
     if subject in title and subject in content:
         name = title[:title.index(subject) + len(subject)]
-    elif reviewed and title:
+        name = re.sub(r'^(?:我的|本人|日常|每日|每天|每周|每月|定期|固定|工作日|上午|下午)+', '', name)
+        if name == subject or name not in content or name in ('例会', '开会', '会议'):
+            return None, set()
+    elif reviewed and title and subject != '会':
         name = title
     else:
         return None, set()
     supported = {'subject'}
-    for attribute in requirement.attributes - supported:
+    for attribute in requirement.attributes - supported - {'unverified'}:
         pattern = RECALL_ATTRIBUTES[attribute][1]
         if (re.search(pattern, content) if pattern else recall_attribute_supported(name + '时间', content)):
             supported.add(attribute)
@@ -510,7 +524,7 @@ def recall_query_groups(query, rows=()):
     parts = recall_split(query, r'以及|和|与|、|\band\b', rows)
     if len(parts) < 2:
         return [query]
-    attribute = r'^(?:各自|我|本人|会上|分别|的)*(?:时间|几点|汇报|同步|报告|职责|语言|结构)'
+    attribute = r'^(?:各自|我|本人|会上|分别|的)*(?:时间|几点|汇报|同步|报告|职责|语言|结构|会前准备|提前准备)'
     for index in range(len(parts) - 1):
         if re.search(RECALL_QUANTITY, parts[index]) and all(re.match(attribute, part) for part in parts[index + 1:]):
             if index == 0:
@@ -724,6 +738,8 @@ def recall_local_instructions(query):
         scope = re.fullmatch(prefix + r'不是(?:在)?问\s*[:：]?\s*(.+)', value)
         target = (match or inverted or excluded or scope)
         if not target:
+            if standalone and '信息' in value:
+                return '', [], True
             allowed.append(clause)
             continue
         target = target[1].strip(' ：:')
@@ -736,8 +752,8 @@ def recall_local_instructions(query):
         if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
             allowed.append(clause)
             continue
-        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|全部|任何|所有|以前|之前|过去|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|的|自己)+', '', target)
-        if (generic in ('记忆', '资料', '信息', '内容') or re.fullmatch(prefix + r'(?:什么|任何东西|一切|所有|全部)', target) or
+        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|相关|全部|任何|所有|以前|之前|过去|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|的|自己)+', '', target)
+        if (generic in ('记忆', '资料', '信息', '内容') or standalone and re.search(r'(?:任何|所有|全部).*信息', target) or re.fullmatch(prefix + r'(?:什么|任何东西|一切|所有|全部)', target) or
             generic in ('背景', '偏好', '习惯', '要求', '约定', '规则', '格式')
             and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
                  or re.search(r'以前|之前|过去|历史|保存|存过', target))):
@@ -781,11 +797,47 @@ def recall_metadata_subject(row):
     return re.sub(r'(?:的)?(?:表达偏好|工作习惯|个人背景)$', '', row['title']).casefold()
 
 
+STYLE_ACTIONS = '喜欢|偏好|希望|要求|采用|用|使用|写成|以'
+STYLE_VALUES = '短句|列表|表格|分点|大写|小写|文字|图片|中文|英文|简体中文|繁体中文'
+SINGLE_STYLE = '(?:' + STYLE_ACTIONS + '){0,2}(?:' + STYLE_VALUES + ')(?:形式|格式)?'
+
+
+def recall_single_topic(row, content):
+    subject = recall_metadata_subject(row)
+    if not subject or re.search(r'和|与|及|或|另|还|兼|同时|并|都|以及|[^\u3400-\u9fffA-Za-z0-9]', subject):
+        return False
+    value = content.strip().removesuffix('。').casefold()
+    owner = r'(?:我|本人|用户)'
+    if row['category'] == 'background':
+        fields = recall_profile_fields(subject)
+        formats = {
+            'role': r'(?:担任|的?(?:工作)?(?:岗位|职务|职位|职业)[是为])[\u3400-\u9fff]{1,10}(?:员|师|经理|主管|总监|负责人|组长|主任|助理|顾问)',
+            'name': r'(?:叫|的?(?:姓名|名字)[是为])[\u3400-\u9fff]{2,4}',
+            'team': r'(?:属于|的?(?:部门|团队)[是为])[\u3400-\u9fff]{1,10}(?:部|组|团队)',
+            'location': r'(?:常驻|的?(?:办公|工作)地点[是为])[\u3400-\u9fff]{2,8}',
+        }
+        return (len(fields) == 1 and not re.search(r'和|与|兼|另|还|同时|并|会|项目', value)
+                and bool(re.fullmatch(owner + formats[next(iter(fields))], value)))
+    topic = re.escape(subject)
+    if row['category'] == 'preference':
+        return bool(re.fullmatch('(?:' + topic + owner + '|' + owner + '(?:希望|要求|写|给)?' + topic + '(?:时)?)' + SINGLE_STYLE, value))
+    return bool(re.fullmatch('(?:' + owner + '在' + topic + '|' + topic + '(?:上|前|后)?' + owner + ')'
+                             + r'(?:先)?(?:汇报|核对|检查|同步|确认)[\u3400-\u9fff]{1,6}(?:数量|记录|人员|名单|清单|进度)', value)
+                and not re.search(r'和|与|兼|另|还|同时|并|会|项目', value.replace(subject, '')))
+
+
 def recall_document_allowed(row, query, denied, subjects):
     if row['manually_edited'] or not row['topic_key'] or recall_denied_document(row, denied):
         return False
     title = row['title'].casefold()
     subject = recall_metadata_subject(row)
+    if row['category'] == 'preference':
+        possible = set(title + STYLE_ACTIONS + STYLE_VALUES + '我本人用户写给时形式格式')
+        if any(set(item.casefold()) <= possible for item in denied):
+            return False
+    elif any(not (recall_category(item) or recall_profile_fields(item) or '会' in item or '项目' in item)
+             for item in denied):
+        return False
     category = recall_category(query)
     denied_categories = {recall_category(item) for item in denied}
     if category and row['category'] == category and None not in denied_categories and category not in denied_categories:
@@ -1056,6 +1108,8 @@ class Gateway:
         self.model_lock = threading.Lock()
         self.http = urllib.request.build_opener(NoRedirect())
         self.retaining = set()
+        self.single_topic_versions = {}
+        self.recall_deadline = ContextVar('recall_deadline', default=None)
         self.generation_wait_timeout = 30
 
     def recover_interrupted(self):
@@ -1073,6 +1127,11 @@ class Gateway:
                     db.execute('UPDATE operations SET result=? WHERE scope=? AND id=?', (json.dumps(result), row['scope'], row['id']))
 
     def upstream(self, url, headers, identity=False, timeout=None, body=None, method=None, allow_missing=False):
+        deadline = self.recall_deadline.get()
+        if deadline is not None:
+            timeout = min(self.timeout if timeout is None else timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         try:
             with self.http.open(urllib.request.Request(url, headers=headers, data=None if body is None else json.dumps(body).encode(), method=method), timeout=self.timeout if timeout is None else timeout) as response:
                 raw = response.read(MAX_BODY + 1)
@@ -1113,6 +1172,17 @@ class Gateway:
             raise MemoryError('MEMORY_IDENTITY_UNAVAILABLE', 503)
         return {'environment': environment, 'tenantId': tenant, 'userId': str(user_id)}
 
+    def record_topic_scope(self, scope, generation, identifier, version, row, content):
+        key = (bank_id(scope, generation), identifier, version)
+        proven = recall_single_topic(row, content)
+        with self.metadata.lock:
+            if not proven:
+                self.single_topic_versions.pop(key, None)
+                return
+            self.single_topic_versions[key] = True
+            if len(self.single_topic_versions) > 4096:
+                self.single_topic_versions.pop(next(iter(self.single_topic_versions)))
+
     def document(self, scope, generation, row, deadline=None):
         path = '/v1/default/banks/' + bank_id(scope, generation) + '/documents/' + urllib.parse.quote(row['backend_id'] or row['id'], safe='')
         remaining = self.timeout if deadline is None else deadline - time.monotonic()
@@ -1126,6 +1196,8 @@ class Gateway:
         content = doc.get('original_text')
         if not isinstance(content, str) or len(content) > 6000:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+        if not row['manually_edited'] and row['topic_key']:
+            self.record_topic_scope(scope, generation, doc['id'], row['version'], row, content)
         return {'id': row['id'], 'category': row['category'], 'title': row['title'], 'content': content,
                 'version': row['version'], 'manuallyEdited': bool(row['manually_edited']),
                 'source': json.loads(row['source']), 'updatedAt': row['updated_at']}
@@ -1235,11 +1307,10 @@ class Gateway:
         self.recall_metric('review', 'completed', len(value['selected']), started)
         return set(value['selected'])
 
-    def recall(self, scope, body):
-        exact_fields(body, ('query',))
-        if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
-            raise MemoryError('MEMORY_INVALID_REQUEST')
-        request_query, denied, global_denial = recall_local_instructions(body['query'])
+    def recall(self, scope, instructions):
+        deadline = self.recall_deadline.get() or time.monotonic() + self.timeout
+        read_deadline = deadline - min(0.05, self.timeout / 8)
+        request_query, denied, global_denial = instructions
         if global_denial or not request_query or recall_skipped(request_query):
             self.recall_metric('request', 'skipped', 0, time.monotonic())
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True}
@@ -1251,35 +1322,48 @@ class Gateway:
             self.recall_metric('request', 'empty', 0, time.monotonic())
             emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic({}, None, False, 'candidate_filter', 'no_current_documents', self.recall_ranking_source), group=0))
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False}
-        deadline = time.monotonic() + self.timeout
         groups = []
         requests = {}
         full_hits = []
+        restricted_groups = set()
         queries = recall_queries(request_query, rows)
         denied.extend(recall_denied_objects(queries))
-        subjects = Counter(recall_metadata_subject(row) for row in rows) if denied else None
+        if denied:
+            subjects = Counter(recall_metadata_subject(row) for row in rows)
+            bank = bank_id(scope, state['bankGeneration'])
+            with self.metadata.lock:
+                proven = {row['backend_id'] for row in rows if (bank, row['backend_id'], row['version']) in self.single_topic_versions}
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
         if not denied and len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
-            full_hits = self.recall_hits(scope, state['bankGeneration'], request_query, [], deadline, requests)
+            full_hits = self.recall_hits(scope, state['bankGeneration'], request_query, [], read_deadline, requests)
         for query in queries:
             if recall_skipped(query):
-                continue
-            if denied:
-                hits = [{'document_id': row['backend_id'] or row['id']} for row in rows
-                        if recall_document_allowed(row, query, denied, subjects)]
-                groups.append((query, hits, True))
                 continue
             category = recall_category(query)
             name_query = recall_name(query)
             background_topic = recall_background_topic(query)
             identity_topics = recall_identity_topics(query)
             directory = bool(category or name_query or background_topic or identity_topics)
+            matches = rows
             if directory:
                 started = time.monotonic()
                 matches = [row for row in rows if row['category'] == (category or 'background')
                            and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])
                            and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
+            if denied:
+                hits = [{'document_id': row['backend_id'] or row['id']} for row in matches
+                        if row['backend_id'] in proven and recall_document_allowed(row, query, denied, subjects)]
+                if not hits or any(
+                    row['backend_id'] not in proven and not recall_denied_document(row, denied)
+                    and (directory or recall_metadata_subject(row) in query.casefold()
+                         or re.match(r'其他|未知|未分类', row['title'])
+                         or any(value.endswith('会') and '会' in row['title'] for value in denied))
+                    for row in matches):
+                    restricted_groups.add(len(groups))
+                groups.append((query, hits, True))
+                continue
+            if directory:
                 directory = bool(matches) or not identity_topics or bool(category or name_query or background_topic)
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches]
                 if directory:
@@ -1287,7 +1371,7 @@ class Gateway:
             if not directory:
                 hits = ([dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
                         if len(queries) > 1 and query != request_query and not identity_topics
-                        else self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests))
+                        else self.recall_hits(scope, state['bankGeneration'], query, rows, read_deadline, requests))
                 if query == request_query:
                     full_hits = hits
 
@@ -1309,14 +1393,13 @@ class Gateway:
         identity_rechecked = bool(denied)
         candidate_groups = []
         rechecks = {}
-        topic_recheck_limited = False
-        privacy_limited = bool(denied) and (not candidate_ids or any(
-            identifier not in candidate_ids and not recall_denied_document(row, denied)
-            for identifier, row in by_id.items()))
+        topic_recheck_limited = set()
+        privacy_limited = bool(restricted_groups)
+        timed_out = set()
 
         def recheck(key):
             return self.recall_hits(scope, state['bankGeneration'], key.query, rows if key.stage == 'topic_recheck' else [],
-                                    deadline, requests, key.stage)
+                                    read_deadline, requests, key.stage)
 
         def read_batch(identifiers=(), checks=()):
             nonlocal backend_error
@@ -1334,7 +1417,7 @@ class Gateway:
                     if identifier in documents or identifier in failed_documents or identifier in scheduled:
                         continue
                     scheduled.add(identifier)
-                    task = workers.submit(self.document, scope, state['bankGeneration'], by_id[identifier], deadline)
+                    task = workers.submit(self.document, scope, state['bankGeneration'], by_id[identifier], read_deadline)
                     pending[task] = identifier
 
             try:
@@ -1342,7 +1425,7 @@ class Gateway:
                 for key in checks:
                     pending[workers.submit(recheck, key)] = key
                 while pending:
-                    ready, _ = wait(pending, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+                    ready, _ = wait(pending, timeout=max(0, read_deadline - time.monotonic()), return_when=FIRST_COMPLETED)
                     if not ready:
                         backend_error = MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
                         failed_documents.update(key for key in pending.values() if isinstance(key, str))
@@ -1375,25 +1458,31 @@ class Gateway:
             seen = {row['backend_id'] or row['id'] for row, item, hit in candidates}
             directory_size = sum(len(item['content']) for row, item, hit in candidates)
             for rank, hit in enumerate(pending_hits, offset + 1):
+                if time.monotonic() >= deadline:
+                    timed_out.add(group_index)
+                    return False
                 if directory and len(candidates) >= 5:
                     return False
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
+                    if rejection == 'document_unavailable' and time.monotonic() >= read_deadline:
+                        timed_out.add(group_index)
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
                     continue
                 if len(documents) >= 500 and doc_id not in documents:
                     raise MemoryError('MEMORY_LIST_LIMIT', 409)
                 if doc_id not in documents:
                     try:
-                        documents[doc_id] = self.document(scope, state['bankGeneration'], by_id[doc_id], deadline)
+                        documents[doc_id] = self.document(scope, state['bankGeneration'], by_id[doc_id], read_deadline)
                     except MemoryError as error:
                         if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
                             raise
                         backend_error = error
                         failed_documents.add(doc_id)
-                        if time.monotonic() >= deadline:
+                        if time.monotonic() >= read_deadline:
+                            timed_out.add(group_index)
                             return False
                         continue
                 item = documents[doc_id]
@@ -1450,8 +1539,11 @@ class Gateway:
                 retry_query, stage = query, 'topic_recheck'
             else:
                 continue
-            if len(rechecks) >= 4 or time.monotonic() >= deadline:
-                topic_recheck_limited = True
+            if len(rechecks) >= 4 or time.monotonic() >= read_deadline:
+                if time.monotonic() >= read_deadline:
+                    timed_out.add(group_index)
+                else:
+                    topic_recheck_limited.add(group_index)
                 continue
             rechecks[group_index] = RecallRecheck(retry_query, stage)
 
@@ -1460,10 +1552,12 @@ class Gateway:
             query, hits, directory = groups[group_index]
             candidates = candidate_groups[group_index]
             if key not in results:
+                if time.monotonic() >= read_deadline:
+                    timed_out.add(group_index)
                 continue
             supplement = results[key]
             if key.stage == 'topic_recheck':
-                if not supplement and not full_hits and time.monotonic() < deadline:
+                if not supplement and not full_hits and time.monotonic() < read_deadline:
                     titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
                     if len(titles) == 1:
                         try:
@@ -1493,9 +1587,17 @@ class Gateway:
             requirement = recall_requirement(query)
             identity_topics = recall_identity_topics(query)
             diagnostics = []
+            if time.monotonic() >= deadline:
+                timed_out.add(group_index)
+                selected_groups.append([])
+                continue
             reliable = (candidates if directory or identity_topics or requirement.subject else
                         recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
             reliable, complete = recall_coverage(requirement, reliable, reviewed=directory)
+            if time.monotonic() >= deadline:
+                timed_out.add(group_index)
+                selected_groups.append([])
+                continue
             selected_groups.append(reliable)
             reliable_ids = {item['id'] for row, item, hit in reliable}
             if (not denied and self.recall_reviewer and not directory and not identity_topics and candidates and not complete
@@ -1510,8 +1612,6 @@ class Gateway:
                     disputed_groups.append(RecallReviewGroup(group_index, query, candidates, disputed))
             for event in diagnostics:
                 emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=group_index))
-        if backend_error and not documents:
-            raise backend_error
         review_limited_groups = set()
         if disputed_groups:
             review_slots = [1] * min(len(disputed_groups), 6)
@@ -1545,6 +1645,8 @@ class Gateway:
                                         if 'g' + str(review_group.group) + 'c' + str(index) in accepted)
                     selected_groups[review_group.group] = [candidate for candidate in review_group.candidates if candidate[1]['id'] in reliable_ids]
             except MemoryError:
+                if time.monotonic() >= deadline:
+                    timed_out.update(group.group for group in disputed_groups)
                 review_error = True
                 accepted = set()
             for review_group in disputed_groups:
@@ -1573,18 +1675,29 @@ class Gateway:
         active = {row['id']: (row['version'], row['backend_id'] or row['id']) for row in current_rows}
         if any(active.get(row['id']) != (row['version'], row['backend_id'] or row['id']) for row, item, hit in selected):
             raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
-        if review_error and not selected:
-            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         delivered = {item['id'] for item in memories}
         incomplete = False
-        for (query, hits, directory), group in zip(groups, selected_groups):
+        for index, ((query, hits, directory), group) in enumerate(zip(groups, selected_groups)):
             requirement = recall_requirement(query)
             available = [candidate for candidate in group if candidate[1]['id'] in delivered]
-            if missing_identity_topics(query, available) or not recall_coverage(requirement, available, reviewed=True)[1]:
-                incomplete = True
-                break
+            missing = missing_identity_topics(query, available) or not recall_coverage(requirement, available, reviewed=True)[1]
+            if not missing and index not in restricted_groups and index not in timed_out:
+                continue
+            incomplete = True
+            if len(groups) > 1 or requirement.subject or denied or index in timed_out:
+                reason = ('timeout' if index in timed_out else
+                          'restricted' if index in restricted_groups else
+                          'truncated' if len(group) > len(available) else
+                          'recheck_limit' if index in topic_recheck_limited else
+                          'review_limit' if index in review_limited_groups else 'no_evidence')
+                event = recall_diagnostic({}, None, False, 'coverage', reason, self.recall_ranking_source)
+                emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=index))
+        if backend_error and not documents:
+            raise backend_error
+        if (timed_out or review_error) and not memories:
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': privacy_limited or topic_recheck_limited or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
+                'partial': bool(timed_out) or privacy_limited or bool(topic_recheck_limited) or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
                            or bool(memories) and incomplete
                            or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
@@ -1691,6 +1804,7 @@ class Gateway:
                     time.sleep(0.05)
                 stage = 'commit_retain'
                 self.adopt_retain(scope, op, doc_id)
+                self.record_topic_scope(scope, state['bankGeneration'], physical_id, version, candidate, candidate['content'])
                 submitted = False
                 if previous:
                     updated_count += 1
@@ -2234,7 +2348,11 @@ class Gateway:
         return self.edit_result(scope, op)
 
     def dispatch(self, endpoint, headers, body):
-        result = dict(self.dispatch_result(endpoint, headers, body))
+        token = self.recall_deadline.set(time.monotonic() + self.timeout if endpoint == 'recall' else None)
+        try:
+            result = dict(self.dispatch_result(endpoint, headers, body))
+        finally:
+            self.recall_deadline.reset(token)
         extended = headers.get('X-GEA-Memory-Protocol') == '2'
         if not (extended and headers.get('X-GEA-Memory-Recall-Status') == '1'):
             result.pop('skipped', None)
@@ -2255,10 +2373,14 @@ class Gateway:
 
     def dispatch_result(self, endpoint, headers, body):
         scope = self.identity(headers)
-        if endpoint == 'recall' and isinstance(body.get('query'), str) and len(body['query']) <= 2000:
-            query, denied, global_denial = recall_local_instructions(body['query'])
+        if endpoint == 'recall':
+            exact_fields(body, ('query',))
+            if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
+                raise MemoryError('MEMORY_INVALID_REQUEST')
+            instructions = recall_local_instructions(body['query'])
+            query, denied, global_denial = instructions
             if global_denial or denied or not query or recall_skipped(query):
-                return self.recall(scope, body)
+                return self.recall(scope, instructions)
         if endpoint in ('state', 'list', 'get', 'recall', 'generate', 'update', 'operations'):
             with self.metadata.transaction() as db:
                 pending_generations = db.execute("SELECT id,result FROM operations WHERE scope=? AND kind='generate' AND id IN (SELECT operation_id FROM pending_retains WHERE scope=?)",
@@ -2275,7 +2397,7 @@ class Gateway:
         if endpoint == 'update':
             return self.update(scope, body)
         if endpoint == 'recall':
-            return self.recall(scope, body)
+            return self.recall(scope, instructions)
         if endpoint == 'generate':
             return self.generate(scope, body, headers)
         if endpoint == 'settings':

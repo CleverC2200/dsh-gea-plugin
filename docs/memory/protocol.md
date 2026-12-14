@@ -28,6 +28,10 @@ Host 另发 `X-GEA-Memory-Recall-Status: 1`。仅同时协商协议 2 和此能�
 
 明确本人姓名、岗位、团队或工作地点的问题仅按对应标题或稳定主题元数据读取当前背景条目，不扩展成整个背景分类。插件为相关短追问提供的 `当前会话最近明确的用户主题：…\n当前追问：…` 作为同一查询处理，目录路由沿最近明确主题；没有此上下文时网关不猜测省略的主题。
 
+全局禁查和整轮跳过时只核身份。局部禁查沿用本人身份目录约束，仅定向读取当前版本中能确认单一主题且符合许可范围的自动条目，不做宽泛检索、补查或复核。单主题标记只在自动写入确认或其他获准读取时生成，按所属 bank、物理文档和版本隔离，进程内至多保留 4096 个，不含正文。冷启动或标记失效时，未经确认的条目保持受限。禁止为补标记额外读取正文。
+
+禁查和整轮跳过的召回不触发外部回执恢复或清理，待办仍保留。下一次同身份允许恢复的请求继续核查。普通召回自身份校验起共用截止时间，包含恢复、清理、读取和复核。只返回截止前已核验且仍有效的事实。逐问缺口原因只用于无正文诊断，HTTP 仍沿用 `partial`。
+
 Host-only `geaMemory.reportActivity(identity, event)` 同步接收本机状态，不发送网关请求。`identity` 使用本轮开始时捕获的 `geaMemory.identitySignal()` 原对象，`event.id` 使用本轮随机 UUID，仅用于内存合并。先报告 recall，再以相同 ID 更新 generation。recall 为 `{status,injectedCount,candidateCount?}`，status 限 matched、empty、skipped、unavailable、partial；injectedCount 为实际提供给模型的 0 至 5 条，candidateCount 若可确定则不小于 injectedCount。generation 限 disabled、skipped、processing、created、updated、unchanged、no_candidate、partial、applied_cleanup、completed、failed、unknown、invalidated。多操作聚合出现失败时由插件报告失败或部分完成，不把部分成功报告为整体成功。
 
 `geaMemory.list` 与浏览器 `memory/list` 返回可选顶层 `activity`，不放入 state。只保留当前身份最近 10 轮，按首次接收时间新在前，每项为 `{at,recall?,generation?}`，at 为 Host 生成的 ISO 时间。更新保留该轮位置和首次时间，不暴露内部 ID、会话编号、正文或任意附加字段；调用方修改返回对象不影响 Host 内存。身份变化立即清空，旧身份和非法报告静默丢弃，已移出最近 10 轮的生成回执不能重建一轮。列表先向网关确认当前身份，失败或身份变更时不返回缓存状态。浏览器只读取列表，无上报或自动生成入口；旧 Host 无 reportActivity 或列表无 activity 时保持旧行为。此状态仅证明已提供给模型的数量，不证明模型采纳。
@@ -55,7 +59,7 @@ update 在 scope 锁内比对条目 version、scope revision 与 bankGeneration�
 
 单删先持久化条目 tombstone，提高 revision 并退出召回。清空先提高 revision 与 bankGeneration，所有分类立即进入新空代次。两者保持生成开关值及聊天记录。已提交的候选与未知人工编辑也加入清理目标。未确认的人工编辑继续从原当前物理指针返回匹配的正文和元数据。
 
-cleanups 逐步持久化后端终态、物理删除及待删除的父/子 operation ID。正在处理的后端任务等待自然 completed/failed；cancelled 不能证明正在执行的 IO 已停止，因此保留 unknown。文档或 bank 删除前后都检查该 bank 的归纳/图维护任务，完成后再清除含原文的 terminal 父/子 operations。删除完成后清除本地旧行的 title/source/topic_key，只保留 tombstone 所需信息。失败或未知保留任务，重启后的 state/list/get/recall 和 operations 会继续核查。新控制操作串行，未知控制操作期间不能切回旧 bank 或重新提交自动生成；查询和同 ID 重试复用同一任务。
+cleanups 逐步持久化后端终态、物理删除及待删除的父/子 operation ID。正在处理的后端任务等待自然 completed/failed；cancelled 不能证明正在执行的 IO 已停止，因此保留 unknown。文档或 bank 删除前后都检查该 bank 的归纳/图维护任务，完成后再清除含原文的 terminal 父/子 operations。删除完成后清除本地旧行的 title/source/topic_key，只保留 tombstone 所需信息。失败或未知保留任务，重启后的 state/list/get、允许恢复的 recall 和对应 operations 会继续核查。新控制操作串行，未知控制操作期间不能切回旧 bank 或重新提交自动生成；查询和同 ID 重试复用同一任务。
 
 控制操作接管候选时，在同一事务把原生成或编辑标为放弃，按代次、物理 ID 和后端 UUID 合并清理目标并继承已确认进度；迟到原请求不能另建第二个清理所有者。清理任务移除和 completed/failed 回执在同一事务提交。旧重复任务的恢复只能使用同一 scope 已持久完成的整 bank 清空凭证，核完整 clear 顺序、回执代次和该代次没有 pending 写入。当前代次已经前进、其他 scope 的回执或后端 not_found 本身都不能证明清理完成。
 
