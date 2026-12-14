@@ -1,4 +1,5 @@
 import socket
+import errno
 import threading
 import time
 from contextlib import contextmanager
@@ -32,17 +33,13 @@ class ModelConnectHTTPTests(GenerationHTTPFixture):
 
     @contextmanager
     def refused_connections(self, port, failures):
-        closed = socket.socket()
-        closed.bind(('127.0.0.1', 0))
-        address_refused = closed.getsockname()
-        closed.close()
         original = socket.create_connection
         attempts = []
         def connect(address, *args, **kwargs):
             if address[1] == port:
                 attempts.append(address)
                 if len(attempts) <= failures:
-                    return original(address_refused, *args, **kwargs)
+                    raise ConnectionRefusedError(errno.ECONNREFUSED, 'synthetic connection refused')
             return original(address, *args, **kwargs)
         with patch('socket.create_connection', connect):
             yield attempts
