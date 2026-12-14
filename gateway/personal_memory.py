@@ -313,55 +313,72 @@ def recall_requested_category(query):
     return None
 
 
-def recall_related(query, candidates):
+def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
     subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以)+', '', query)
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
     personal = bool(re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', subject, re.I))
-    general_task = re.search(r'^(?:计算|翻译|解释|推荐)|(?:把|将).{0,80}(?:翻译|解释)|(?:需要|请)(?:解释|翻译)|(?:为|替).{1,12}(?:写|撰写|创作)|写[一条个篇份段首]|撰写|创作|生成|一词|这个词|的定义|是什么意思|(?i:\b(?:translate|explain|write|compose|recommend|calculate)\b)', subject)
-    if not personal and general_task:
-        return []
-    query_terms = recall_terms(query)
-    terms = [recall_terms(item['title'] + '\n' + item['content'] + '\n' + (row['topic_key'] or ''))
-             for row, item, hit in candidates]
-    counts = {}
-    for values in terms:
-        for term in values:
-            counts[term] = counts.get(term, 0) + 1
-    title_terms = [recall_terms(row['title']) for row, item, hit in candidates]
-    title_counts = Counter(term for values in title_terms for term in values)
-    titled = [candidate for candidate, values in zip(candidates, title_terms)
-              if any(title_counts[term] == 1 for term in query_terms & values)
-              and (personal or len(query_terms & values) > 1 or candidate[0]['title'].casefold() in query.casefold())
-              and not name_topic(candidate[0])]
-    if titled:
-        return titled
-    related = []
-    for candidate, values in zip(candidates, terms):
-        row, item, hit = candidate
-        evidence = {term for term in query_terms & values if counts[term] == 1}
-        if evidence and (personal or len(evidence) > 1) and not name_topic(row):
-            related.append(candidate)
-    if related:
-        return related
-    scored = []
+    selected = []
+    branch = 'unsupported'
+    specific_query = bool(re.search(r'谁|哪.{0,1}(?:位|个|家|里|儿|天|年|月|层|种|趟)|何时|几(?:点|楼|层|号|日|岁)|多少|多久|多大|什么[\u3400-\u9fff]{1,6}', query))
+    unsupported_attribute = specific_query
+    matched_titles = {row['title'].casefold() for row, item, hit in candidates
+                      if len(row['title']) >= 2 and row['title'].casefold() in query.casefold() and recall_terms(row['title'])}
     for candidate in candidates:
-        hit = candidate[2]
-        score = hit.get('scores', {}).get('semantic') if isinstance(hit.get('scores'), dict) else None
-        if type(score) in (int, float) and 0 <= score <= 1:
-            scored.append((score, candidate))
-    if len(scored) >= 2:
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        gaps = [left[0] - right[0] for left, right in zip(scored, scored[1:])]
-        best = scored[0][1]
-        relative_lead = gaps[0] / scored[0][0] if scored[0][0] else 0
-        separated = relative_lead >= (0.1 if personal else 0.5) and (gaps[0] > max(gaps[1:]) if len(gaps) > 1 else personal)
-        if separated and not name_topic(best[0]):
-            return [best]
-    if len(scored) == 1:
-        score, candidate = scored[0]
-        if score > 0 and personal and recall_requested_category(query) == candidate[1]['category'] and not name_topic(candidate[0]):
-            return [candidate]
-    return []
+        row, item, hit = candidate
+        title = row['title'].casefold()
+        title_match = len(title) >= 2 and title in query.casefold() and bool(recall_terms(title))
+        if name_topic(row) or (matched_titles and (not title_match or any(title != other and title in other for other in matched_titles))):
+            continue
+        remainder = query.casefold().replace(title, '')
+        remainder = re.sub(r'我的|本人|个人|我|需要|应该|请|告诉|[\s，,。？?！!]', '', remainder)
+        text = re.sub(r'我的|本人|个人|我|[\s，,。？?！!]', '', item['content'].casefold().replace(title, ''))
+        evidence = recall_terms(remainder) & recall_terms(text)
+        evidence = {term for term in evidence if not re.search('[你他她它的了在是要有]', term)}
+        specific_attribute = bool(re.search(r'谁|哪.{0,1}(?:位|个|家|里|儿|天|年|月|层|种|趟)|何时|几(?:点|楼|层|号|日|岁)|多少|多久|多大', remainder))
+        query_terms = recall_terms(query)
+        title_terms = recall_terms(title)
+        shared = {term for term in query_terms & title_terms if not re.search('[我你他她它的了在是要有]', term)}
+        strong_phrase = any(phrase[index:index + 3] in query for phrase in re.findall(r'[\u3400-\u9fff]+', title)
+                            for index in range(len(phrase) - 2) if not re.search('[我你他她它的了在是要有]', phrase[index:index + 3]))
+        separate_words = any(left[-1] != right[0] and right[-1] != left[0]
+                             for left, right in zip(sorted(shared), sorted(shared)[1:]))
+        if (title_match or strong_phrase or separate_words) and (not specific_attribute or evidence):
+            selected.append(candidate)
+        elif title_match:
+            unsupported_attribute = True
+    if selected:
+        branch = 'lexical'
+    elif not unsupported_attribute:
+        scored = []
+        for candidate in candidates:
+            scores = candidate[2].get('scores')
+            score = scores.get('semantic') if isinstance(scores, dict) else None
+            if type(score) in (int, float) and 0 <= score <= 1:
+                scored.append((score, candidate))
+        if len(scored) >= 2:
+            ordered = sorted(scored, key=lambda pair: pair[0], reverse=True)
+            gaps = [left[0] - right[0] for left, right in zip(ordered, ordered[1:])]
+            best = ordered[0][1]
+            relative_lead = gaps[0] / ordered[0][0] if ordered[0][0] else 0
+            separated = relative_lead >= (0.1 if personal else 0.5) and (gaps[0] > max(gaps[1:]) if len(gaps) > 1 else personal)
+            if separated and not name_topic(best[0]) and (ranking_source == 'rrf' or best is candidates[0]):
+                selected = [best]
+                branch = 'semantic_lead'
+        elif len(scored) == 1 and len(candidates) == 1:
+            score, candidate = scored[0]
+            if score > 0 and personal and recall_requested_category(query) == candidate[1]['category'] and not name_topic(candidate[0]):
+                selected = [candidate]
+                branch = 'semantic_singleton'
+    if diagnostics is not None:
+        selected_ids = {item['id'] for row, item, hit in selected}
+        for rank, candidate in enumerate(candidates, 1):
+            scores = candidate[2].get('scores')
+            score = scores.get('semantic') if isinstance(scores, dict) else None
+            diagnostics.append({'rank': candidate[2].get('_recall_rank', rank), 'semantic': score if type(score) in (int, float) and 0 <= score <= 1 else None,
+                                'selected': candidate[1]['id'] in selected_ids, 'branch': branch,
+                                'reason': 'supported' if candidate[1]['id'] in selected_ids else 'insufficient_evidence',
+                                'rankingSource': ranking_source})
+    return selected
 
 
 class Metadata:
@@ -468,7 +485,13 @@ def resolve_identity_environments(environments, allow_loopback=True):
 
 
 class Gateway:
-    def __init__(self, metadata, environments, hindsight_url, hindsight_key, timeout=8, model_url=None, model_key=None, model_name=None):
+    def __init__(self, metadata, environments, hindsight_url, hindsight_key, timeout=8, model_url=None, model_key=None, model_name=None,
+                 recall_ranking_source='rrf', recall_diagnostics=None, recall_reviewer=None):
+        if recall_ranking_source not in ('rrf', 'decision', 'cross_encoder'):
+            raise ValueError('Invalid recall ranking source')
+        self.recall_ranking_source = recall_ranking_source
+        self.recall_diagnostics = recall_diagnostics
+        self.recall_reviewer = recall_reviewer
         self.metadata = metadata
         self.environments = resolve_identity_environments(environments)
         self.hindsight_url = hindsight_url.rstrip('/')
@@ -607,6 +630,34 @@ class Gateway:
             payload.pop('tags')
             payload.pop('tags_match')
 
+    def review_recall(self, payload, deadline):
+        completed = threading.Event()
+        allowed = {candidate['id'] for group in payload['groups'] for candidate in group['candidates']}
+        result = []
+        def request(url, headers, body=None, method=None):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+            return self.upstream(url, headers, body=body, method=method, timeout=remaining)
+        def run():
+            try:
+                result.append(self.recall_reviewer(payload, deadline=deadline, request=request))
+            except Exception:
+                result.append(None)
+            finally:
+                completed.set()
+        if time.monotonic() >= deadline:
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+        threading.Thread(target=run, daemon=True).start()
+        if not completed.wait(max(0, deadline - time.monotonic())) or time.monotonic() > deadline:
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+        value = result[0]
+        if (not isinstance(value, dict) or set(value) != {'selected'} or not isinstance(value['selected'], list)
+            or any(not isinstance(identifier, str) or identifier not in allowed for identifier in value['selected'])
+            or len(set(value['selected'])) != len(value['selected'])):
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+        return set(value['selected'])
+
     def recall(self, scope, body):
         exact_fields(body, ('query',))
         if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
@@ -646,6 +697,8 @@ class Gateway:
         failed_documents = set()
         backend_error = None
         selected_groups = []
+        disputed_groups = []
+        review_error = False
         directory_ids = set()
         for query, hits, directory in groups:
             if directory:
@@ -653,7 +706,7 @@ class Gateway:
             candidates = []
             seen = set()
             directory_size = 0
-            for hit in hits:
+            for rank, hit in enumerate(hits, 1):
                 if directory and len(candidates) >= 5:
                     break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
@@ -678,11 +731,54 @@ class Gateway:
                 if directory and directory_size + len(item['content']) > 6000:
                     break
                 seen.add(doc_id)
-                candidates.append((by_id[doc_id], item, hit))
+                candidates.append((by_id[doc_id], item, dict(hit, _recall_rank=rank)))
                 directory_size += len(item['content'])
-            selected_groups.append(candidates if directory else recall_related(query, candidates))
+            diagnostics = []
+            selected_groups.append(candidates if directory else recall_related(query, candidates, self.recall_ranking_source, diagnostics))
+            reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
+            if self.recall_reviewer and diagnostics and candidates and (not reliable_ids or candidates[0][1]['id'] not in reliable_ids):
+                disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_topic(candidate[0])][:2]
+                if disputed:
+                    disputed_groups.append((len(selected_groups) - 1, query, candidates, disputed))
+            if self.recall_diagnostics:
+                for event in diagnostics:
+                    try:
+                        self.recall_diagnostics(dict(event, group=len(selected_groups) - 1))
+                    except Exception:
+                        pass
         if backend_error and not documents:
             raise backend_error
+        if disputed_groups:
+            payload = {'groups': []}
+            for group, query, candidates, disputed in disputed_groups:
+                values = []
+                for index, candidate in enumerate(disputed):
+                    identifier = 'g' + str(group) + 'c' + str(index)
+                    values.append({'id': identifier, 'title': candidate[1]['title'], 'content': candidate[1]['content']})
+                payload['groups'].append({'id': 'g' + str(group), 'query': query, 'candidates': values})
+            try:
+                accepted = self.review_recall(payload, deadline)
+                for group, query, candidates, disputed in disputed_groups:
+                    reliable_ids = {item['id'] for row, item, hit in selected_groups[group]}
+                    reliable_ids.update(candidate[1]['id'] for index, candidate in enumerate(disputed)
+                                        if 'g' + str(group) + 'c' + str(index) in accepted)
+                    selected_groups[group] = [candidate for candidate in candidates if candidate[1]['id'] in reliable_ids]
+            except MemoryError:
+                review_error = True
+                accepted = set()
+            if self.recall_diagnostics:
+                for group, query, candidates, disputed in disputed_groups:
+                    for index, candidate in enumerate(disputed):
+                        identifier = 'g' + str(group) + 'c' + str(index)
+                        scores = candidate[2].get('scores')
+                        score = scores.get('semantic') if isinstance(scores, dict) else None
+                        event = {'group': group, 'rank': candidate[2]['_recall_rank'], 'semantic': score if type(score) in (int, float) and 0 <= score <= 1 else None,
+                                 'selected': identifier in accepted, 'branch': 'review', 'rankingSource': self.recall_ranking_source,
+                                 'reason': 'review_unavailable' if review_error else 'review_accepted' if identifier in accepted else 'review_rejected'}
+                        try:
+                            self.recall_diagnostics(event)
+                        except Exception:
+                            pass
         selected = []
         seen = set()
         for index in range(max((len(group) for group in selected_groups), default=0)):
@@ -703,8 +799,10 @@ class Gateway:
         active = {row['id']: (row['version'], row['backend_id'] or row['id']) for row in current_rows}
         if any(active.get(row['id']) != (row['version'], row['backend_id'] or row['id']) for row, item, hit in selected):
             raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+        if review_error and not selected:
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
+                'partial': bool(backend_error) or review_error or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
     def generate(self, scope, body, headers=None):
         exact_fields(body, ('operationId', 'expectedRevision', 'bankGeneration', 'source', 'text'))
