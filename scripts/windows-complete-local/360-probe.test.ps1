@@ -3,6 +3,21 @@ $probe = Join-Path $PSScriptRoot '360-probe.ps1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('gea-probe-test-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
+    . (Join-Path $PSScriptRoot '360-candidate.ps1')
+    $fixture = Join-Path $root 'candidate'
+    $null = New-Item -ItemType Directory -Path "$fixture/gea-local","$fixture/unsigned-artifacts"
+    $build = @{ status = 'packaged-and-runtime-smoke-passed'; geaSha = ('a' * 40); runner = @{runId = '123'}; packaged = @{version = '0.2.0-rc.2.20261214.3601'; geaBrandingCommit = ('a' * 40); dshLocalTestBuild = $true}; unsigned = $true; publish = $false; artifact = 'Synear-GEA-0.2.0-rc.2.20261214.3601-win-x64-complete-local-unsigned.exe'; executable = @{sha256 = ('e' * 64)}; appAsar = @{sha256 = ('c' * 64)} }
+    $installer = Join-Path "$fixture/unsigned-artifacts" $build.artifact
+    Set-Content -LiteralPath $installer -Value 'fixture'
+    $build.sha256 = (Get-FileHash $installer).Hash
+    $build | ConvertTo-Json | Set-Content "$fixture/gea-local/result.json"
+    if ((Read-GeaCandidate $fixture $build.geaSha '123').sha256 -ne $build.sha256) { throw 'Valid build rejected' }
+    foreach ($bad in 'run','commit','bytes') {
+        if ($bad -eq 'bytes') { Set-Content -LiteralPath $installer -Value 'changed' }
+        try { Read-GeaCandidate $fixture $(if ($bad -eq 'commit') { 'wrong' } else { $build.geaSha }) $(if ($bad -eq 'run') { 'other' } else { '123' }) }
+        catch { if ($_.Exception.Message -eq 'invalid-candidate-build') { continue }; throw }
+        throw 'Unbound test build accepted'
+    }
     . (Join-Path $PSScriptRoot '360-source.ps1')
     . (Join-Path $PSScriptRoot '360-ui.ps1')
     $logs = Join-Path $root 'profiles/desktop/.plugin-manager/logs'
