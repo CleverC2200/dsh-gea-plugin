@@ -4533,6 +4533,10 @@ export class Business {
       const shipQty = (orderType === "M" ? row.shipQty : null) ?? quantities.get(key) ?? null;
       const shipAmount = (orderType === "M" ? row.shipAmount : null) ?? amounts.get(key) ?? null;
       const progress = decimalSources([shipAmount, row.targetAmount]);
+      const missing = [
+        shipQty == null && "发货数量未取得",
+        shipAmount == null && "发货金额未取得",
+      ].filter(Boolean);
       return {
         ...row,
         shipQty,
@@ -4543,11 +4547,10 @@ export class Business {
             : "values" in progress && progress.values[1].gt(0)
               ? progress.values[0].div(progress.values[1]).times(100).toFixed()
               : null,
+        shipmentQueryFailed: failures.has(key),
         shipmentError:
           failures.get(key) ??
-          (shipQty == null || shipAmount == null
-            ? `未取得该客户 ${month ?? "当前期间"} 的发货数据`
-            : null),
+          (missing.length ? `${month ?? "当前期间"} ${missing.join("、")}` : null),
       };
     });
   }
