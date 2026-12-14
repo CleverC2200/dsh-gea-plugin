@@ -1212,14 +1212,26 @@ class Gateway:
             if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
                 and (len(groups) == 1 or query != body['query'])):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
-                            and recall_attribute_supported(query, candidate[1]['content'])][:2]
+                            and recall_attribute_supported(query, candidate[1]['content'])]
+                disputed = sorted(disputed, key=lambda candidate: not candidate[2].get('_topic_recheck'))[:2]
                 if disputed:
                     disputed_groups.append(RecallReviewGroup(group_index, query, candidates, disputed))
             for event in diagnostics:
                 emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=group_index))
         if backend_error and not documents:
             raise backend_error
+        review_limited_groups = set()
         if disputed_groups:
+            review_slots = [1] * min(len(disputed_groups), 6)
+            remaining = 6 - len(review_slots)
+            for index in range(len(review_slots)):
+                if remaining and len(disputed_groups[index].disputed) > 1:
+                    review_slots[index] += 1
+                    remaining -= 1
+            review_limited_groups = {group.group for index, group in enumerate(disputed_groups)
+                                     if index >= len(review_slots) or len(group.disputed) > review_slots[index]}
+            disputed_groups = [group._replace(disputed=group.disputed[:slots])
+                               for group, slots in zip(disputed_groups, review_slots)]
             payload = {'groups': []}
             for review_group in disputed_groups:
                 values = []
@@ -1266,7 +1278,9 @@ class Gateway:
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': bool(backend_error) or review_error or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
+                'partial': bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
+                           or bool(memories) and any(not group for group in selected_groups)
+                           or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
     def generate(self, scope, body, headers=None):
         exact_fields(body, ('operationId', 'expectedRevision', 'bankGeneration', 'source', 'text'))
