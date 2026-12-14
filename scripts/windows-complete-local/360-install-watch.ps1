@@ -25,7 +25,11 @@ function Stop-GeaInstallWatch($Watch, $Record) {
     $Watch.watcher.Dispose()
     $Record.status = 'observed'
     $Record.events = @(foreach ($event in @(Get-Event | Where-Object SourceIdentifier -Like "$($Watch.source)-*")) {
-        if ($event.SourceIdentifier -like '*-Error') { $Record.status = 'partial' }
+        if ($event.SourceIdentifier -like '*-Error') {
+            $Record.status = 'partial'
+            $Record.interruptedUtc = $event.TimeGenerated.ToUniversalTime().ToString('o')
+            $Record.interruption = $event.SourceEventArgs.GetException().GetType().Name
+        }
         elseif ($event.SourceEventArgs.Name -in $geaObservedNames) {
             @{ file = $event.SourceEventArgs.Name; action = [string]$event.SourceEventArgs.ChangeType; timeUtc = $event.TimeGenerated.ToUniversalTime().ToString('o') }
         }
@@ -35,15 +39,38 @@ function Stop-GeaInstallWatch($Watch, $Record) {
 }
 
 function Get-GeaNoticeLabels([string[]]$Names) {
-    $text = $Names -join ' '
+    $text = ($Names -join ' ') -replace '\s+', ''
     $terms = [ordered]@{
-        compiler = 'd3dcompiler_47\.dll'; package = 'Synear.GEA|GEA Desktop|D:\\GEA|gea-new\.exe'
+        compiler = 'd3dcompiler_47\.dll'; package = 'Synear.?GEA|GEADesktop|D:\\GEA|gea-new\.exe'
         extractor = 'dsh-7za\.exe'; library = '\.dll\b|动态链接库'; hijacking = '劫持'
         creation = '创建|新建'; writing = '写入|修改文件'; risk = '风险|可疑|危险'
         block = '阻止|拦截'; allow = '允许|放行'; quarantine = '隔离'
         install = '安装软件|软件安装'; trust = '信任'; notification = '安全提示|防护提醒|安全警告'
+        systemFile = '系统文件|系统组件'; replace = '替换|覆盖'; sensitive = '敏感|关键位置'
+        suspiciousProgram = '可疑程序|未知程序'; programDirectory = '程序目录|安装目录'
+        unsigned = '无数字签名|没有数字签名|未经签名'; automaticBlock = '自动阻止'
     }
     foreach ($key in $terms.Keys) { if ($text -match $terms[$key]) { $key } }
+}
+
+function Read-GeaNoticeWindow($Window, $Process) {
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:GEA_NOTICE_CHECK -ne 'true') { return }
+    if (!$Process.Path -or $Process.Path -notmatch '\\360\\360safe\\') { return }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Process.Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Qihu|Qihoo|360') { return }
+    $box = $Window.Current.BoundingRectangle
+    if ($box.Width -lt 200 -or $box.Height -lt 90 -or $box.Width -gt 1200 -or $box.Height -gt 950) { return }
+    Add-Type -AssemblyName System.Drawing
+    $bitmap = [Drawing.Bitmap]::new([int]$box.Width, [int]$box.Height)
+    $stream = [IO.MemoryStream]::new()
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        if ($Window.Current.IsOffscreen -or $Window.Current.ProcessId -ne $Process.Id) { return }
+        $graphics.CopyFromScreen([int]$box.Left,[int]$box.Top,0,0,$bitmap.Size)
+        $bitmap.Save($stream,[Drawing.Imaging.ImageFormat]::Png)
+        $content = [Convert]::ToBase64String($stream.ToArray()) | node (Join-Path $PSScriptRoot '360-notice.mjs') 2>$null
+        if (!$LASTEXITCODE) { 'read'; Get-GeaNoticeLabels @($content) }
+    } finally { $graphics.Dispose(); $bitmap.Dispose(); $stream.Dispose() }
 }
 
 function Start-GeaNoticeObservation {
@@ -60,10 +87,17 @@ function Start-GeaNoticeObservation {
             foreach ($window in $windows) {
                 try {
                     $id = $window.Current.ProcessId
-                    $name = (Get-Process -Id $id).ProcessName
+                    $owner = Get-Process -Id $id
+                    $name = $owner.ProcessName
                     if ($name -notmatch '^(360|ZhuDongFangYu|QHSafe)' -or $window.Current.IsOffscreen) { continue }
                     $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
                     $labels = @(Get-GeaNoticeLabels (@($window.Current.Name) + @($nodes | ForEach-Object { $_.Current.Name })))
+                    $handleKey = "window-$($window.Current.NativeWindowHandle)"
+                    if (!$seen[$handleKey] -and $seen.Count -lt 16) {
+                        $seen[$handleKey] = $true
+                        Start-Sleep -Milliseconds 750
+                        try { $labels += @(Read-GeaNoticeWindow $window $owner) } catch { $labels += 'read-unavailable' }
+                    }
                     $key = "$id-" + ($labels -join ',')
                     if (!$seen[$key] -and $seen.Count -lt 20) {
                         $seen[$key] = $true

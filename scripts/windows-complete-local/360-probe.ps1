@@ -74,7 +74,7 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
     if ($observe) {
         $sample = @{ status = 'stage-not-observed'; notices = @() }
         $report.stages[$Name].files = $sample
-        if ($guardRequired) {
+        if ($guardRequired -and !($Group -eq 'F' -and $Name -eq 'install-old')) {
             try { $noticeJob = Start-GeaNoticeObservation } catch { $sample.noticeStatus = 'unavailable' }
         }
     }
@@ -104,6 +104,18 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
         $report.stages[$Name].status = 'passed'
         Save-GeaReport
     } finally {
+        if ($Name -eq 'overwrite' -and $report.stages[$Name].status -ne 'passed') {
+            $rollback = @{ status = 'unknown' }
+            $report.stages[$Name].retained = $rollback
+            try {
+                $old = $report.stages['verify-old']
+                $rollback.exe = (Get-FileHash -LiteralPath $exe).Hash -eq $old.exeSha256
+                $rollback.asar = (Get-FileHash -LiteralPath (Join-Path $install 'resources\app.asar')).Hash -eq $old.appAsarSha256
+                $rollback.shortcut = (Get-FileHash -LiteralPath $shortcut).Hash -eq $report.originalShortcut.sha256
+                $rollback.fixture = $report.preservation.created -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
+                $rollback.status = 'observed'
+            } catch { $rollback.status = 'partial' }
+        }
         if ($watch) {
             try { Stop-GeaInstallWatch $watch $sample } catch { $sample.status = 'partial' }
         }
