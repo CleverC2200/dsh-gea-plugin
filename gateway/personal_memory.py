@@ -1212,7 +1212,8 @@ class Gateway:
             if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
                 and (len(groups) == 1 or query != body['query'])):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
-                            and recall_attribute_supported(query, candidate[1]['content'])][:2]
+                            and recall_attribute_supported(query, candidate[1]['content'])]
+                disputed = sorted(disputed, key=lambda candidate: not candidate[2].get('_topic_recheck'))[:2]
                 if disputed:
                     disputed_groups.append(RecallReviewGroup(group_index, query, candidates, disputed))
             for event in diagnostics:

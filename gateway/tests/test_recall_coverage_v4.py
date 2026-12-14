@@ -63,6 +63,38 @@ class RecallCoverageV4HTTPTests(test_recall.RecallHTTPFixture):
         self.assertEqual([item['content'] for item in result['memories']], ['北仓例会我汇报库位差异。'])
         self.assertTrue(result['partial'])
 
+    def test_topic_recheck_candidates_take_priority_over_the_shared_pool_for_review(self):
+        facts = [
+            {'key': 'north-review', 'category': 'habit', 'title': '北仓例会',
+             'content': '北仓例会我汇报库位差异。'},
+            {'key': 'damage', 'category': 'habit', 'title': '破损处理',
+             'content': '我发现破损时先拍照片。'},
+            {'key': 'supplies', 'category': 'habit', 'title': '物料准备',
+             'content': '我准备物料时先核对编号。'},
+            {'key': 'shift-alert', 'category': 'preference', 'title': '值班提醒',
+             'content': '我的值班提醒只发文字，不发图片。'},
+        ]
+        self.save(facts)
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        query = '北仓例会上我汇报什么？轮班通知给我发照片行不行？'
+        calls = []
+        def review(payload, **kwargs):
+            calls.append(payload)
+            return {'selected': [group['candidates'][0]['id'] for group in payload['groups']]}
+        self.gateway.recall_reviewer = review
+        for initial_count in [3, 4]:
+            with self.subTest(initial_count=initial_count):
+                calls.clear()
+                test_recall.RecallUpstream.hits = {
+                    query: [{'document_id': identifier} for identifier in identifiers[:initial_count]],
+                    '轮班通知给我发照片行不行': [{'document_id': identifiers[-1]}],
+                }
+                result = self.recall(query)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]['groups'][0]['candidates'][0]['content'], facts[-1]['content'])
+                self.assertEqual({item['content'] for item in result['memories']},
+                                 {facts[0]['content'], facts[-1]['content']})
+
     def test_unanswered_questions_are_empty_only_when_no_personal_answer_is_available(self):
         self.save([{'key': 'shift-alert', 'category': 'preference', 'title': '值班提醒',
                     'content': '我的值班提醒只发文字，不发图片。'}])
@@ -88,6 +120,9 @@ class RecallCoverageV4HTTPTests(test_recall.RecallHTTPFixture):
         test_recall.RecallUpstream.hits = {
             question: [{'document_id': identifiers[index]}] for index, question in enumerate(questions)
         }
+        query = '？'.join(questions) + '？'
+        test_recall.RecallUpstream.hits[query] = [
+            {'document_id': identifier} for identifier in [identifiers[4], *identifiers[:4], *identifiers[5:]]]
         calls = []
         def review(payload, **kwargs):
             calls.append(payload)
@@ -96,7 +131,7 @@ class RecallCoverageV4HTTPTests(test_recall.RecallHTTPFixture):
         for accept in [True, False]:
             with self.subTest(accept=accept):
                 calls.clear()
-                result = self.recall('？'.join(questions) + '？')
+                result = self.recall(query)
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
                 self.assertEqual(len(result['memories']), 5 if accept else 0)
