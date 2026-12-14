@@ -89,6 +89,25 @@ test("Host preserves negotiated capability, recall counts and generation outcome
   });
 });
 
+test("Host negotiates recall status and preserves only an optional boolean skipped", async (t) => {
+  let skipped = true;
+  const { gateway } = await fixture(t, (req) => {
+    assert.equal(req.headers["x-gea-memory-protocol"], "2");
+    assert.equal(req.headers["x-gea-memory-recall-status"], "1");
+    return { body: { success: true, result: { scope, memories: [], candidateCount: 0, partial: false, skipped } } };
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await gateway.recall("不要用个人记忆", signal)).skipped, true);
+  skipped = false;
+  assert.equal((await gateway.recall("我的岗位是什么", signal)).skipped, false);
+  for (const invalid of ["true", 1, null]) {
+    skipped = invalid;
+    await assert.rejects(gateway.recall("我的岗位是什么", signal), /MEMORY_INVALID_RESPONSE/);
+  }
+  skipped = undefined;
+  assert.equal((await gateway.recall("我的岗位是什么", signal)).skipped, undefined);
+});
+
 test("Host rejects cross-scope result and backend failures never expire GEA", async (t) => {
   const { gateway, expired } = await fixture(t, () => ({
     body: {

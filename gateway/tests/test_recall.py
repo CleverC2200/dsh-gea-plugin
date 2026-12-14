@@ -44,10 +44,12 @@ class RecallHTTPFixture(GenerationHTTPFixture):
         self.assertEqual(response[1]['result']['status'], 'completed')
         return self.request('list')[1]['result']['items']
 
-    def recall(self, query):
+    def recall(self, query, recall_status=False, protocol='2'):
         request = urllib.request.Request('http://127.0.0.1:' + str(self.server.server_port) + '/v1/memory/recall',
             data=json.dumps({'query': query}).encode(), headers={'X-Access-Token': 'a', 'X-GEA-Environment': 'production',
-                'Content-Type': 'application/json', 'X-GEA-Memory-Protocol': '2'}, method='POST')
+                'Content-Type': 'application/json', 'X-GEA-Memory-Protocol': protocol}, method='POST')
+        if recall_status:
+            request.add_header('X-GEA-Memory-Recall-Status', '1')
         with urllib.request.urlopen(request) as response:
             self.assertEqual(response.status, 200)
             return json.load(response)['result']
@@ -323,6 +325,88 @@ class RecallHTTPTests(RecallHTTPFixture):
         self.assertEqual(len(result['memories']), 2)
         self.assertEqual(result['candidateCount'], 3)
         self.assertTrue(result['partial'])
+
+    def test_explicit_exclusion_skips_before_reading_documents_and_requires_capability(self):
+        self.save([{'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'}])
+        for query in ['这次不要用个人记忆，我的回复偏好是什么？', '不需要查我的历史偏好，直接解释格式的含义。',
+                      '不用考虑我的习惯，讲讲一般清点流程。', '不要引用个人信息，给我一个通用模板。']:
+            with self.subTest(query=query):
+                result = self.recall(query, recall_status=True)
+                self.assertEqual(result, {'scope': result['scope'], 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True})
+        self.assertEqual(RecallUpstream.queries, [])
+        self.assertNotIn('skipped', self.recall('不要使用个人记忆', recall_status=False))
+        self.assertNotIn('skipped', self.recall('不要使用个人记忆', recall_status=True, protocol='1'))
+        self.assertNotIn('skipped', self.recall('我的回复偏好是什么？', recall_status=True))
+
+    def test_general_tasks_skip_but_personal_generation_and_negation_scope_remain_recallable(self):
+        self.save([
+            {'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+            {'key': 'stock-count', 'category': 'habit', 'title': '库存清点', 'content': '我进行库存清点时先核对库位。'},
+        ])
+        for query in ['请帮我解释库存清点的定义。', '请给我写一首库存清点的诗。', '把库存清点翻译成英文。',
+                      '行业里库存清点通常怎么做？', '不要个性化，解释库存清点。',
+                      '行业里常见的库存清点方法有哪些？', '讲讲库存清点的定义和科普知识。', '一般公司库存清点流程是什么？',
+                      '库存清点的英文怎么说？', '常见的库存清点框架有哪些？', '库存清点通常有哪些隐患？',
+                      '库存清点的行业最佳实践有哪些？']:
+            with self.subTest(query=query):
+                result = self.recall(query, recall_status=True)
+                self.assertEqual(result['memories'], [])
+                self.assertTrue(result.get('skipped'))
+        self.assertEqual(RecallUpstream.queries, [])
+        for query in ['按我的回复方式写一封通知。', '不要修改我的回复方式，按我的回复方式写一封通知。',
+                      '不要引用外部资料，我的回复方式是什么？']:
+            with self.subTest(query=query):
+                result = self.recall(query, recall_status=True)
+                self.assertEqual([item['content'] for item in result['memories']], ['我偏好短句回复。'])
+                self.assertNotIn('skipped', result)
+
+    def test_combined_query_skips_only_the_general_or_locally_excluded_question(self):
+        self.save([
+            {'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+            {'key': 'stock-count', 'category': 'habit', 'title': '库存清点', 'content': '我进行库存清点时先核对库位。'},
+        ])
+        for query in ['解释库存清点的定义；我的回复偏好是什么？', '不要根据我的习惯解释库存清点；我的回复偏好是什么？']:
+            with self.subTest(query=query):
+                result = self.recall(query, recall_status=True)
+                self.assertEqual([item['content'] for item in result['memories']], ['我偏好短句回复。'])
+                self.assertNotIn('skipped', result)
+        self.assertEqual(RecallUpstream.queries, [])
+
+    def test_personal_identity_attributes_read_only_the_matching_stable_topic(self):
+        self.save([
+            {'key': 'job-role', 'category': 'background', 'title': '当前岗位', 'content': '我现在担任仓储协调员。'},
+            {'key': 'team', 'category': 'background', 'title': '所属团队', 'content': '我在运输协调组工作。'},
+            {'key': 'work-location', 'category': 'background', 'title': '工作地点', 'content': '我在南区办公室工作。'},
+            {'key': 'leader-role', 'category': 'background', 'title': '领导岗位', 'content': '我的领导担任配送经理。'},
+        ])
+        RecallUpstream.hits = []
+        for query, expected in [('我做什么职业的？', '我现在担任仓储协调员。'),
+                                ('我的工作岗位是什么？', '我现在担任仓储协调员。'),
+                                ('我在公司担任什么职务？', '我现在担任仓储协调员。'),
+                                ('把我的岗位翻译成英文。', '我现在担任仓储协调员。'),
+                                ('我属于什么团队？', '我在运输协调组工作。'),
+                                ('我在哪个部门工作？', '我在运输协调组工作。'),
+                                ('我的办公地点在哪里？', '我在南区办公室工作。'),
+                                ('我的工位在南区吗？', '我在南区办公室工作。'),
+                                ('到公司哪里能找到我？', '我在南区办公室工作。')]:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']], [expected])
+        for query in ['我的领导是什么岗位？', '我的家人在哪个部门？', '我的办公电脑在哪里？']:
+            with self.subTest(query=query):
+                self.assertEqual(self.recall(query)['memories'], [])
+        self.assertEqual({item['content'] for item in self.recall('我的岗位、团队和工作地点是什么？')['memories']},
+                         {'我现在担任仓储协调员。', '我在运输协调组工作。', '我在南区办公室工作。'})
+
+    def test_contextual_followup_uses_the_recent_topic_as_one_query(self):
+        self.save([
+            {'key': 'job-role', 'category': 'background', 'title': '当前岗位', 'content': '我现在担任仓储协调员。'},
+            {'key': 'team', 'category': 'background', 'title': '所属团队', 'content': '我在运输协调组工作。'},
+        ])
+        RecallUpstream.hits = []
+        query = '当前会话最近明确的用户主题：我的工作岗位是什么？\n当前追问：那英文怎么说？'
+        self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['我现在担任仓储协调员。'])
+        self.assertEqual(RecallUpstream.queries, [])
+
 
 
 if __name__ == '__main__':

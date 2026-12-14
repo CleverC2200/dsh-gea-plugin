@@ -127,6 +127,7 @@ export class PersonalMemoryGateway {
           "X-Access-Token": identity.token,
           "X-GEA-Environment": identity.scope.environment,
           "X-GEA-Memory-Protocol": "2",
+          "X-GEA-Memory-Recall-Status": "1",
         },
         body: JSON.stringify(body),
       });

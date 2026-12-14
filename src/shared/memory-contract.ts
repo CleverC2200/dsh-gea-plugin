@@ -147,16 +147,28 @@ export const memoryActivityEventSchema = strict(
 export type MemoryActivityEvent = ReturnType<typeof memoryActivityEventSchema>;
 export type MemoryActivity = Omit<MemoryActivityEvent, "id"> & { at: string };
 
-export const memoryRecallSchema = strict(
+const memoryRecallResultSchema = strict(
   z
     .object({
       scope: memoryScopeSchema,
       memories: z.array(memoryItemSchema).max(5).required(),
       candidateCount: z.natural(),
       partial: z.boolean(),
+      skipped: z.boolean(),
     })
     .required(),
 );
+export const memoryRecallSchema = z.transform(z.any<unknown>(), (value) => {
+  if (
+    value &&
+    typeof value === "object" &&
+    "skipped" in value &&
+    value.skipped !== undefined &&
+    typeof value.skipped !== "boolean"
+  )
+    throw Error("MEMORY_INVALID_RESPONSE");
+  return z.resolve(value, memoryRecallResultSchema, {}, true)[0];
+});
 export type MemoryGenerateInput = {
   operationId: string;
   expectedRevision: number;
