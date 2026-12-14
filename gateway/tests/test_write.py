@@ -287,6 +287,14 @@ class WriteHTTPTests(GenerationHTTPFixture):
         rows = self.request('list')[1]['result']['items']
         self.assertCountEqual([(row['content'], row['version']) for row in rows], [(c['content'], 1) for c in candidates])
 
+        exact = self.sort_preference('loans-sort-asc', '降序')
+        GenerationUpstream.candidates = [exact]
+        result = self.v2_capture('exact-order', exact['evidence'] + '，之前的排序作废。')
+        self.assertEqual(result[1]['result']['outcome'], 'updated')
+        rows = self.request('list')[1]['result']['items']
+        self.assertCountEqual([(row['content'], row['version']) for row in rows],
+                              [(exact['content'], 2)] + [(c['content'], 1) for c in candidates[1:]])
+
     def test_sort_correction_accepts_explicit_new_direction_and_keeps_ordinary_same_key_updates(self):
         self.enabled()
         original = self.sort_preference('loans-sort-asc', '升序')
@@ -339,3 +347,51 @@ class WriteHTTPTests(GenerationHTTPFixture):
         rows = self.request('list')[1]['result']['items']
         self.assertEqual([(row['content'], row['version'], row['manuallyEdited']) for row in rows],
                          [('借阅记录按日期升序显示。', 2, True)])
+
+        amount = self.sort_preference(proposed['key'], '降序', field='金额')
+        GenerationUpstream.candidates = [amount]
+        self.capture(operationId='new-field-after-edit', expectedRevision=edit[1]['result']['state']['revision'],
+                     text=amount['evidence'])
+        rows = self.request('list')[1]['result']['items']
+        self.assertCountEqual([(row['content'], row['manuallyEdited']) for row in rows],
+                              [('借阅记录按日期升序显示。', True), (amount['content'], False)])
+
+    def test_sort_alias_does_not_guess_scope_or_create_a_second_version_of_the_same_subject(self):
+        self.enabled()
+        original = self.sort_preference('loans-sort-asc', '升序')
+        GenerationUpstream.candidates = [original]
+        self.v2_capture('first-loan-order', original['evidence'])
+        for i, subject in enumerate(['我的借阅记录', '借阅相关记录', '借阅记录']):
+            candidate = dict(original, key='loans-sort-desc', title='我的借阅记录排序' if i == 2 else subject + '排序',
+                             content=subject + '按日期降序展示。', evidence=subject + '改为按日期降序展示。')
+            GenerationUpstream.candidates = [candidate]
+            with self.subTest(subject=subject):
+                result = self.v2_capture('uncertain-subject-' + str(i), candidate['evidence'])
+                self.assertEqual(result[1]['result']['outcome'], 'no_candidate')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_same_direction_key_cannot_replace_the_object_field_or_negated_statement(self):
+        self.enabled()
+        original = self.sort_preference('loans-sort-asc', '升序')
+        GenerationUpstream.candidates = [original]
+        self.v2_capture('first-loan-order', original['evidence'])
+        proposed = self.sort_preference(original['key'], '降序')
+        for i, (candidate, prefix) in enumerate([
+            (self.sort_preference(original['key'], '从高到低', target='归档的借阅记录', field='金额'), ''),
+            (self.sort_preference(original['key'], '从高到低', field='金额'), ''),
+            (proposed, '我没有说'),
+            (dict(proposed, evidence=proposed['evidence'].replace('日期', '金额')), ''),
+        ]):
+            GenerationUpstream.candidates = [candidate]
+            with self.subTest(i=i):
+                result = self.v2_capture('same-key-unsafe-' + str(i), prefix + candidate['evidence'])
+                self.assertEqual(result[1]['result']['outcome'], 'no_candidate')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_non_sort_duplicates_still_use_the_first_valid_candidate(self):
+        self.enabled()
+        candidate = GenerationUpstream.candidates[0]
+        GenerationUpstream.candidates = [candidate, dict(candidate, content='用户偏好简洁中文。')]
+        result = self.v2_capture('ordinary-duplicate')[1]['result']
+        self.assertEqual(result['outcome'], 'partial')
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], [candidate['content']])

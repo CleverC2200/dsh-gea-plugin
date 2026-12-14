@@ -179,7 +179,7 @@ def validate_candidates(response, text, original_text):
 
 
 def sort_preference(text, require_change=False):
-    clause = re.fullmatch(r'(?:请记住[，,]?)?(?:(?:用户|我)(?:长期)?(?:偏好|喜欢|希望)|偏好|我的)?(?:把|将)?'
+    clause = re.fullmatch(r'(?:请记住[，,]?)?(?:(?:用户|我)(?:长期)?(?:偏好|喜欢|希望)|偏好)?(?:把|将)?'
                           r'([^，,。；、!?？按]{1,100}?)(改为|改成|以后|今后)?(?:都)?按([^，,。；、!?？按]{1,50}?)'
                           r'(升序|降序|倒序)(?:展示|显示|排列|排序)?'
                           r'([，,](?:以前|之前|原来)的?排序(?:方式)?(?:不用了|作废|取消))?。?', text)
@@ -187,31 +187,49 @@ def sort_preference(text, require_change=False):
         return clause[1], clause[3], clause[4] == '升序'
 
 
-def sort_correction_key(candidate, existing, text):
+def sort_correction_key(candidate, existing, text, duplicate):
     key = candidate['key']
-    topic = re.fullmatch(r'(.+-sort)(?:-asc|-desc)?', key)
+    topic = re.fullmatch(r'(.+-sort)(-asc|-desc)?', key)
     if not topic or candidate['category'] != 'preference':
         return key
-    matches = [item for item in existing if item['key'] in (topic[1], topic[1] + '-asc', topic[1] + '-desc')]
+    aliases = (topic[1], topic[1] + '-asc', topic[1] + '-desc')
+    matches = [item for item in existing if item['key'] in aliases]
+    if not topic[2] and all(item['key'] == key for item in matches):
+        return key
+    if duplicate:
+        return None
     if not matches:
         return key
-    if len(matches) != 1:
+    exact = [item for item in matches if item['key'] == key]
+    if len(exact or matches) != 1:
         return None
-    previous = matches[0]
-    if previous['manuallyEdited'] or previous['category'] != candidate['category']:
-        return None
+    previous = (exact or matches)[0]
     before = sort_preference(previous['content'])
     after = sort_preference(candidate['content'])
-    if key == previous['key']:
-        return None if before and after and before[:2] != after[:2] else key
-    if not before or not after or sort_preference(candidate['evidence']) != after:
+    sources = [line for line in text.splitlines() if candidate['evidence'] in line]
+    if not before or len(sources) != 1 or previous['category'] != candidate['category']:
         return None
-    if before[:2] != after[:2]:
-        return key
-    if before[2] != after[2] and any(candidate['evidence'] in line and sort_preference(line, require_change=True) == after
-                                     for line in text.splitlines()):
-        return previous['key']
-    return None
+    source = sources[0]
+    if not after:
+        if (exact and not previous['manuallyEdited'] and previous['title'] == candidate['title']
+                and re.fullmatch(re.escape(before[0]) + r'(?:使用|采用)自定义顺序。?', candidate['content'])
+                and source == candidate['evidence']
+                and re.fullmatch(r'我(?:长期)?(?:偏好|喜欢|希望)' + re.escape(candidate['content']), source)):
+            return key
+        return None
+    evidence = sort_preference(candidate['evidence'])
+    if not evidence or sort_preference(source, require_change=not exact and before[:2] == after[:2]) != evidence:
+        return None
+    if evidence != after and not (previous['title'] == candidate['title'] and after[0] in candidate['title']
+                                  and evidence == ('我的' + after[0], after[1], after[2])):
+        return None
+    if before[0] != after[0]:
+        return None
+    if before[1] != after[1]:
+        return None if exact else key
+    if previous['manuallyEdited'] or previous['title'] != candidate['title']:
+        return None
+    return previous['key'] if exact or before[2] != after[2] else None
 
 
 def recall_context_topic(query):
@@ -1340,10 +1358,17 @@ class Gateway:
                 response = self.model(EXTRACTION_PROMPT + ('\n' + EXTRACTION_CORRECTION if attempt else ''), data)
                 candidates = validate_candidates(response, text, body['text'])
                 proposed = Counter(item['key'] for item in candidates)
-                keys = [sort_correction_key(item, existing, text) for item in candidates]
-                resolved = Counter(keys)
-                selected = [dict(item, key=key) for item, key in zip(candidates, keys)
-                            if key and proposed[item['key']] == 1 and resolved[key] == 1]
+                selected = []
+                seen = set()
+                for item in candidates:
+                    if item['key'] in seen:
+                        continue
+                    seen.add(item['key'])
+                    key = sort_correction_key(item, existing, text, proposed[item['key']] > 1)
+                    if key:
+                        selected.append(dict(item, key=key))
+                resolved = Counter(item['key'] for item in selected)
+                selected = [item for item in selected if resolved[item['key']] == 1]
                 return selected, len(response['candidates']) - len(selected)
             except MemoryError as error:
                 if attempt or error.code != 'MEMORY_INVALID_MODEL_RESPONSE' or not getattr(error, 'repairable', True):
