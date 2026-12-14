@@ -828,7 +828,7 @@ export async function apply(
                     break;
                   case "memory/list":
                     keys(payload, ["query", "category"]);
-                    value = await business.memory.list(payload, request.signal);
+                    value = await memory.list(payload, request.signal);
                     break;
                   case "memory/update":
                     keys(payload, [

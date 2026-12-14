@@ -7,6 +7,7 @@ class GenerationUpstream(Upstream):
     memories = {}
     writes = []
     candidates = []
+    model_inputs = []
     model_started = None
     model_release = None
     model_failure = False
@@ -20,6 +21,7 @@ class GenerationUpstream(Upstream):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path == '/chat/completions':
+            self.model_inputs.append(json.loads(body['messages'][1]['content']))
             if self.model_started:
                 self.model_started.set()
                 self.model_release.wait(3)
@@ -70,6 +72,7 @@ class GenerationHTTPFixture(MemoryHTTPFixture):
         self.upstream.RequestHandlerClass = GenerationUpstream
         GenerationUpstream.memories = {}
         GenerationUpstream.writes = []
+        GenerationUpstream.model_inputs = []
         GenerationUpstream.candidates = [{'key': 'response-style', 'category': 'preference', 'title': '表达偏好', 'content': '偏好简短中文回复。', 'evidence': '我喜欢简短中文回复'}]
         GenerationUpstream.model_started = None
         GenerationUpstream.model_failure = False

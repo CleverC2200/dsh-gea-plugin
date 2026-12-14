@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { PersonalMemoryGateway } from "../src/host/memory-service.ts";
+import { PersonalMemoryGateway, createGeaMemoryService } from "../src/host/memory-service.ts";
 const scope = { environment: "production", tenantId: "10", userId: "alice" };
 const state = {
   scope,
@@ -41,6 +41,7 @@ test("Host forwards only owned credentials to fixed gateway and accepts scoped s
     assert.deepEqual(body, {});
     assert.equal(req.headers["x-access-token"], "host-secret");
     assert.equal(req.headers["x-gea-environment"], "production");
+    assert.equal(req.headers["x-gea-memory-protocol"], "2");
     return {
       body: {
         success: true,
@@ -53,6 +54,39 @@ test("Host forwards only owned credentials to fixed gateway and accepts scoped s
     };
   });
   assert.deepEqual(await gateway.state(new AbortController().signal), state);
+});
+
+test("Host preserves negotiated capability, recall counts and generation outcomes without backend fields", async (t) => {
+  const { gateway } = await fixture(t, (req) => ({
+    body: {
+      success: true,
+      result: req.url.endsWith("/state")
+        ? { ...state, protocolVersion: 2, backendKey: "hidden" }
+        : req.url.endsWith("/recall")
+          ? { scope, memories: [], candidateCount: 7, partial: true, rawQuery: "hidden" }
+          : {
+              scope,
+              operationId: "operation-123",
+              status: "completed",
+              outcome: "unchanged",
+              rawText: "hidden",
+            },
+    },
+  }));
+  const signal = new AbortController().signal;
+  assert.deepEqual(await gateway.state(signal), { ...state, protocolVersion: 2 });
+  assert.deepEqual(await gateway.recall("工作习惯", signal), {
+    scope,
+    memories: [],
+    candidateCount: 7,
+    partial: true,
+  });
+  assert.deepEqual(await gateway.operation("operation-123", signal), {
+    scope,
+    operationId: "operation-123",
+    status: "completed",
+    outcome: "unchanged",
+  });
 });
 
 test("Host rejects cross-scope result and backend failures never expire GEA", async (t) => {
@@ -270,4 +304,151 @@ test("a transport that ignores abort cannot use an old 401 to expire the replace
   release();
   await assert.rejects(pending, /STALE_SELECTION/);
   assert.equal(expired, 0);
+});
+
+test("Host merges safe same-turn activity into the current identity list without exposing IDs or text", async (t) => {
+  const { gateway } = await fixture(t, () => ({
+    body: { success: true, result: { scope, state, items: [] } },
+  }));
+  const epoch = new AbortController();
+  const business = {
+    memory: gateway,
+    identitySignal: () => epoch.signal,
+    status: () => ({ authenticated: true }),
+  };
+  const service = createGeaMemoryService(business, {});
+  const identity = service.identitySignal();
+  service.reportActivity(identity, {
+    id: "3aeebdaf-a850-4f8e-a931-bf84f92275ef",
+    recall: { status: "matched", injectedCount: 1, candidateCount: 4, content: "secret" },
+    text: "secret",
+  });
+  const initial = await service.list({}, identity);
+  assert.equal(initial.activity.length, 1);
+  assert.match(initial.activity[0].at, /^\d{4}-\d{2}-\d{2}T/);
+  service.reportActivity(identity, {
+    id: "3aeebdaf-a850-4f8e-a931-bf84f92275ef",
+    generation: "updated",
+  });
+  const final = await service.list({}, identity);
+  assert.deepEqual(final.activity, [
+    {
+      at: initial.activity[0].at,
+      recall: { status: "matched", injectedCount: 1, candidateCount: 4 },
+      generation: "updated",
+    },
+  ]);
+  final.activity[0].recall.injectedCount = 5;
+  assert.equal((await service.list({}, identity)).activity[0].recall.injectedCount, 1);
+});
+
+test("Host keeps ten distinct rounds and ignores evicted, invalid or previous-identity reports", async (t) => {
+  const { gateway } = await fixture(t, () => ({
+    body: { success: true, result: { scope, state, items: [] } },
+  }));
+  let epoch = new AbortController();
+  let authenticated = true;
+  const service = createGeaMemoryService(
+    {
+      memory: gateway,
+      identitySignal: () => epoch.signal,
+      status: () => ({ authenticated }),
+    },
+    {},
+  );
+  const firstIdentity = service.identitySignal();
+  const ids = Array.from(
+    { length: 11 },
+    (_, index) => `3aeebdaf-a850-4f8e-a931-${String(index).padStart(12, "0")}`,
+  );
+  for (const [index, id] of ids.entries())
+    service.reportActivity(firstIdentity, {
+      id,
+      recall: { status: "empty", injectedCount: 0, candidateCount: index },
+    });
+  service.reportActivity(firstIdentity, { id: ids[0], generation: "created" });
+  const rounds = (await service.list({}, firstIdentity)).activity;
+  assert.equal(rounds.length, 10);
+  assert.deepEqual(
+    rounds.map((round) => round.recall.candidateCount),
+    [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+  );
+  for (const recall of [
+    { status: "matched", injectedCount: 6 },
+    { status: "matched", injectedCount: -1 },
+    { status: "matched", injectedCount: 1.5 },
+    { status: "matched", injectedCount: 2, candidateCount: 1 },
+    { status: "invented", injectedCount: 0 },
+  ])
+    assert.doesNotThrow(() => service.reportActivity(firstIdentity, { id: ids[1], recall }));
+  assert.doesNotThrow(() =>
+    service.reportActivity(firstIdentity, { id: ids[1], generation: "secret text" }),
+  );
+  assert.deepEqual((await service.list({}, firstIdentity)).activity, rounds);
+  epoch = new AbortController();
+  service.reportActivity(firstIdentity, {
+    id: ids[1],
+    recall: { status: "matched", injectedCount: 1 },
+  });
+  assert.equal((await service.list({}, epoch.signal)).activity, undefined);
+  service.reportActivity(epoch.signal, {
+    id: ids[1],
+    recall: { status: "skipped", injectedCount: 0 },
+  });
+  assert.equal((await service.list({}, epoch.signal)).activity.length, 1);
+  authenticated = false;
+  await assert.rejects(service.list({}, epoch.signal), /MEMORY_UNAUTHENTICATED/);
+});
+
+test("a list in flight cannot return old activity after an identity change", async (t) => {
+  let release, entered;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const ready = new Promise((resolve) => {
+    entered = resolve;
+  });
+  let epoch = new AbortController();
+  const { gateway } = await fixture(t, async () => {
+    entered();
+    await gate;
+    return { body: { success: true, result: { scope, state, items: [] } } };
+  });
+  const service = createGeaMemoryService(
+    {
+      memory: gateway,
+      identitySignal: () => epoch.signal,
+      status: () => ({ authenticated: true }),
+    },
+    {},
+  );
+  service.reportActivity(epoch.signal, {
+    id: "3aeebdaf-a850-4f8e-a931-bf84f92275ef",
+    recall: { status: "matched", injectedCount: 1 },
+  });
+  const pending = service.list({}, new AbortController().signal);
+  await ready;
+  epoch.abort();
+  epoch = new AbortController();
+  release();
+  await assert.rejects(pending, /STALE_SELECTION/);
+  assert.equal((await service.list({}, epoch.signal)).activity, undefined);
+});
+
+test("Host rejects malformed extension fields while preserving old receipts", async (t) => {
+  let result = state;
+  const { gateway } = await fixture(t, () => ({ body: { success: true, result } }));
+  const signal = new AbortController().signal;
+  for (const protocolVersion of ["2", 3]) {
+    result = { ...state, protocolVersion };
+    await assert.rejects(gateway.state(signal), /MEMORY_INVALID_RESPONSE/);
+  }
+  for (const fields of [{ candidateCount: -1 }, { candidateCount: 1.5 }, { partial: "true" }]) {
+    result = { scope, memories: [], ...fields };
+    await assert.rejects(gateway.recall("工作习惯", signal), /MEMORY_INVALID_RESPONSE/);
+  }
+  result = { scope, operationId: "operation-123", status: "completed", outcome: "saved" };
+  await assert.rejects(gateway.operation("operation-123", signal), /MEMORY_INVALID_RESPONSE/);
+  delete result.outcome;
+  assert.deepEqual(await gateway.operation("operation-123", signal), result);
 });

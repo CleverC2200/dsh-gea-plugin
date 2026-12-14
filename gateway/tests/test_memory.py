@@ -71,11 +71,13 @@ class MemoryHTTPFixture(unittest.TestCase):
         self.upstream.server_close()
         self.tmp.cleanup()
 
-    def request(self, endpoint, body=None, token='a', environment='production'):
+    def request(self, endpoint, body=None, token='a', environment='production', protocol=None):
         req = urllib.request.Request('http://127.0.0.1:' + str(self.server.server_port) + '/v1/memory/' + endpoint,
             data=json.dumps(body).encode() if body is not None else None,
             headers={'X-Access-Token': token, 'X-GEA-Environment': environment, 'Content-Type': 'application/json'},
             method='POST')
+        if protocol is not None:
+            req.add_header('X-GEA-Memory-Protocol', str(protocol))
         if body is None:
             req.data = b'{}'
         try:

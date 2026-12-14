@@ -4,21 +4,29 @@
 
 普通客户端的 Host schema 与部署解析共用公司 HTTPS 默认入口，定义在 `src/shared/memory-gateway.js`。缺省配置仅在读取时补齐，已有 `gea.config.json` 不会被重写。显式自定义 URL 优先，空 URL 保持禁用；私网 HTTP 仍需显式开启。Desktop 将已安装的 `dsh-personal-memory` 沿现有可选插件流程装配，禁用选择继续保存在原 optional state。
 
-| endpoint   | 请求                                                                                   | 响应                            |
-| ---------- | -------------------------------------------------------------------------------------- | ------------------------------- |
-| state      | `{}`                                                                                   | MemoryState                     |
-| list       | `{query?:string,category?:background/preference/habit}`                                | `{scope,state,items}`           |
-| get        | `{id}`                                                                                 | `{scope,item}`                  |
-| settings   | `{generationEnabled,expectedRevision,operationId}`                                     | MemoryOperation                 |
-| recall     | `{query}`                                                                              | `{scope,memories:MemoryItem[]}` |
-| generate   | `{operationId,expectedRevision,bankGeneration,source:{sessionId,messageId,time},text}` | MemoryOperation                 |
-| update     | `{id,category,content,expectedVersion,expectedRevision,bankGeneration,operationId}`    | MemoryOperation                 |
-| delete     | `{id,expectedVersion,expectedRevision,bankGeneration,operationId}`                     | MemoryOperation                 |
-| clear      | `{confirmation:"清空",expectedRevision,bankGeneration,operationId}`                    | MemoryOperation                 |
-| source     | Host 浏览器路由 `{id}`，公司网关无此入口                                               | `{scope,sessionId}`             |
-| operations | `{operationId}`                                                                        | MemoryOperation                 |
+| endpoint   | 请求                                                                                   | 响应                                                     |
+| ---------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| state      | `{}`                                                                                   | MemoryState                                              |
+| list       | `{query?:string,category?:background/preference/habit}`                                | `{scope,state,items,activity?}`                          |
+| get        | `{id}`                                                                                 | `{scope,item}`                                           |
+| settings   | `{generationEnabled,expectedRevision,operationId}`                                     | MemoryOperation                                          |
+| recall     | `{query}`                                                                              | `{scope,memories:MemoryItem[],candidateCount?,partial?}` |
+| generate   | `{operationId,expectedRevision,bankGeneration,source:{sessionId,messageId,time},text}` | MemoryOperation                                          |
+| update     | `{id,category,content,expectedVersion,expectedRevision,bankGeneration,operationId}`    | MemoryOperation                                          |
+| delete     | `{id,expectedVersion,expectedRevision,bankGeneration,operationId}`                     | MemoryOperation                                          |
+| clear      | `{confirmation:"清空",expectedRevision,bankGeneration,operationId}`                    | MemoryOperation                                          |
+| source     | Host 浏览器路由 `{id}`，公司网关无此入口                                               | `{scope,sessionId}`                                      |
+| operations | `{operationId}`                                                                        | MemoryOperation                                          |
 
-scope 为 `{environment,tenantId,userId}`。state 为 `{scope,generationEnabled,revision,bankGeneration,count,updatedAt,pendingCleanup?}`，其中 pendingCleanup 为 `{operationId,kind:settings/delete/clear}`，初始关闭，revision 与 bankGeneration 初始为 0。item 为 `{id,category,title,content,version,manuallyEdited,source:{sessionId,messageId,time},updatedAt}`。operation 为 `{scope,operationId,status,state?,errorCode?}`。status 限 completed/processing/failed/unknown。写操作 ID 为 8–128 位字母、数字、下划线或连字符；同 scope 同 ID 同请求回读同一操作；处理中或未知结果可随后端核查转为最终回执，不同请求返回 MEMORY_OPERATION_CONFLICT。版本不符返回 MEMORY_VERSION_CONFLICT。
+scope 为 `{environment,tenantId,userId}`。state 为 `{scope,generationEnabled,revision,bankGeneration,count,updatedAt,pendingCleanup?,protocolVersion?}`，其中 pendingCleanup 为 `{operationId,kind:settings/delete/clear}`，初始关闭，revision 与 bankGeneration 初始为 0。item 为 `{id,category,title,content,version,manuallyEdited,source:{sessionId,messageId,time},updatedAt}`。operation 为 `{scope,operationId,status,state?,errorCode?,outcome?}`。status 限 completed/processing/failed/unknown。写操作 ID 为 8–128 位字母、数字、下划线或连字符；同 scope 同 ID 同请求回读同一操作；处理中或未知结果可随后端核查转为最终回执，不同请求返回 MEMORY_OPERATION_CONFLICT。版本不符返回 MEMORY_VERSION_CONFLICT。
+
+## 协议协商与当轮结果
+
+Host 向公司网关发送 `X-GEA-Memory-Protocol: 2`。新版网关只对协商请求输出扩展字段，旧请求保持原结构。`state.protocolVersion === 2` 表示支持新版主题查询；无该字段时插件保持旧补查。Host 严格校验可选字段并剥离未登记字段，旧网关回执仍可解析。`candidateCount` 为非负整数，`partial` 为布尔值；两者不出现时不推算候选总数或完整性。`outcome` 限 created、updated、unchanged、no_candidate、partial、applied_cleanup，区分真实写入结果。`completed` 单独只表示已处理，不能据此声称新增或保存。
+
+Host-only `geaMemory.reportActivity(identity, event)` 同步接收本机状态，不发送网关请求。`identity` 使用本轮开始时捕获的 `geaMemory.identitySignal()` 原对象，`event.id` 使用本轮随机 UUID，仅用于内存合并。先报告 recall，再以相同 ID 更新 generation。recall 为 `{status,injectedCount,candidateCount?}`，status 限 matched、empty、skipped、unavailable、partial；injectedCount 为实际提供给模型的 0 至 5 条，candidateCount 若可确定则不小于 injectedCount。generation 限 disabled、skipped、processing、created、updated、unchanged、no_candidate、partial、applied_cleanup、completed、failed、unknown、invalidated。多操作聚合出现失败时由插件报告失败或部分完成，不把部分成功报告为整体成功。
+
+`geaMemory.list` 与浏览器 `memory/list` 返回可选顶层 `activity`，不放入 state。只保留当前身份最近 10 轮，按首次接收时间新在前，每项为 `{at,recall?,generation?}`，at 为 Host 生成的 ISO 时间。更新保留该轮位置和首次时间，不暴露内部 ID、会话编号、正文或任意附加字段；调用方修改返回对象不影响 Host 内存。身份变化立即清空，旧身份和非法报告静默丢弃，已移出最近 10 轮的生成回执不能重建一轮。列表先向网关确认当前身份，失败或身份变更时不返回缓存状态。浏览器只读取列表，无上报或自动生成入口；旧 Host 无 reportActivity 或列表无 activity 时保持旧行为。此状态仅证明已提供给模型的数量，不证明模型采纳。
 
 `gateway/personal_memory.py` 的 Metadata 是持久化元数据 owner，SQLite FULL synchronous。`transaction()` 使用一个 RLock 与 BEGIN IMMEDIATE；短事务只读取或写入元数据，不在全局 DB 锁内等待 HTTP/模型。列表先取元数据快照，释放事务后在总时限内读取正文，返回前重核 revision/generation。自动任务捕获 scope 的 revision 和 generation；按 scope 串行锁只登记候选及重核 enabled/revision/generation 后切换当前版本。候选的远端 retain/轮询不占控制操作的锁，SQLite transaction 仅包短元数据操作。手工编辑、删除、清空沿该 scope 锁串行，提高 revision；清空先提高 generation，旧任务不再进入当前 bank。Hindsight 是正文唯一存储，documents 表登记稳定条目 ID 与当前物理 document 指针、分类、标题、版本、人工编辑、来源、时间与删除标识。`bank_id(scope,generation)` 是唯一映射。列表仅回读当前代次未删除的登记 document，不能从后端枚举重建已删除条目。
 
