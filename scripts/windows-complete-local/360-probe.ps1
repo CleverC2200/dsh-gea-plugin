@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E')][string]$Group
+    [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E', 'OldDll', 'Seed', 'GuardedSeed')][string]$Group
 )
 
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,9 @@ $evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
 $exe = 'D:\GEA\GEA Desktop.exe'
-$guardRequired = $Group -in @('B', 'D', 'E')
+$guardRequired = $Group -in @('B', 'D', 'E', 'GuardedSeed')
+$sourceCheck = $Group -in @('Seed', 'GuardedSeed')
+$launchUi = !$sourceCheck -and $Group -ne 'OldDll'
 $firstLaunchAfterGuard = $Group -eq 'E'
 $upgrade = $Group -in @('C', 'D')
 $stage = 'runner'
@@ -28,8 +30,8 @@ $report = [ordered]@{
     stages = [ordered]@{
         runner = @{ status = 'started' }
         old = @{ status = $(if ($upgrade) { 'not-run' } else { 'not-applicable' }) }
-        new = @{ status = 'not-run' }
-        reopen = @{ status = 'not-run' }
+        new = @{ status = $(if ($launchUi) { 'not-run' } else { 'not-applicable' }) }
+        reopen = @{ status = $(if ($launchUi) { 'not-run' } else { 'not-applicable' }) }
     }
 }
 
@@ -320,6 +322,7 @@ function Get-GeaSeedObservation {
             $link = Join-Path $store.FullName 'v11\files'
             if (!(Test-Path -LiteralPath $link)) { 'missing-or-unresolved' }
             elseif ((Get-Item -LiteralPath $link).LinkType -eq 'Junction') { 'junction' }
+            elseif ((Test-Path -LiteralPath $link -PathType Container) -and !((Get-Item -LiteralPath $link).Attributes -band [IO.FileAttributes]::ReparsePoint)) { 'directory' }
             else { 'other' }
         })
         return @{ status = 'observed'; contentExists = (Test-Path -LiteralPath $content -PathType Container); storeLinks = $links }
@@ -382,17 +385,26 @@ try {
     . (Join-Path $PSScriptRoot '360-procmon.ps1')
     $report.stages.modules.status = 'passed'
     Assert-GeaProbeGuard 'initial-security-state' $false
-    if ($guardRequired -and !$firstLaunchAfterGuard) { Install-GeaProbeGuard }
+    if ($Group -in @('B', 'D')) { Install-GeaProbeGuard }
     $publisher = '^CN=思念食品有限公司(?:,|$)'
-    $newInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
-    if ($upgrade) {
+    if ($Group -ne 'OldDll') {
+        $newInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
+    }
+    if ($upgrade -or $Group -eq 'OldDll') {
         $oldInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-0.2.0-rc.2.20261130.2-win-x64-signed.exe' 'gea-old' '5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819' $publisher
     }
     try { Start-GeaTrace | Out-Null } catch { $report.trace = @{ status = 'unavailable'; reason = 'trace-start-failed' } }
     Save-GeaReport
-    if ($upgrade) {
+    if (!$launchUi) { . (Join-Path $PSScriptRoot '360-source.ps1') }
+    if ($upgrade -or $Group -eq 'OldDll') {
         Install-GeaProbePackage $oldInstaller 'install-old' "/S /D=$install" 240000
         Assert-GeaProbeInstalled 'verify-old' '0.2.0-rc.2.20261130.2' 'f558bddb55e7ad7cf68b1dfd8c6ece6815f24d0723ea62639917099ada031cfb' '79e55a7c63c7f923983054ed90868d64797a6e7a429858257a9ef601f15bd819'
+        if ($Group -eq 'OldDll') {
+            Test-GeaCompilerOrigin
+            if ($report.stages['compiler-origin'].status -ne 'passed') { throw 'compiler-origin-not-verified' }
+            $report.status = 'partial'
+            return
+        }
         Set-GeaProbeStage 'shortcut-old'
         $shortcut = Get-GeaProbeShortcut
         $report.originalShortcut = Get-GeaProbeShortcutRecord $shortcut
@@ -403,6 +415,15 @@ try {
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
     Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" 240000
     Assert-GeaProbeInstalled 'verify-new' '0.2.0-rc.2.20261207.3' '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540' 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4'
+    if ($sourceCheck) {
+        if ($guardRequired) { Install-GeaProbeGuard } else { Test-GeaCompilerOrigin }
+        Assert-GeaProbeGuard 'guard-before-source'
+        Test-GeaSourceBootstrap
+        Assert-GeaProbeGuard 'guard-after-source'
+        if (!$guardRequired -and $report.stages['compiler-origin'].status -ne 'passed') { throw 'compiler-origin-not-verified' }
+        $report.status = 'partial'
+        return
+    }
     Set-GeaProbeStage 'shortcut-new'
     if (!$upgrade) {
         $shortcut = Get-GeaProbeShortcut

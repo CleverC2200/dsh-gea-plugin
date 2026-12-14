@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-360-probe.yml
       - scripts/windows-complete-local/360-*.ps1
+      - desktop/company-bootstrap.mjs
 permissions:
   contents: read
 jobs:
@@ -12,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
     name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 35
@@ -20,7 +21,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Check the signed desktop with its original shortcut
+      - name: Prepare the source bootstrap dependency
+        if: matrix.group == 'Seed' || matrix.group == 'GuardedSeed'
+        run: npm install --prefix desktop --ignore-scripts --no-save --no-package-lock --no-audit --no-fund semver@7.7.4
+      - name: Check the selected Windows case
         shell: pwsh
         timeout-minutes: 30
         env:

@@ -16,6 +16,13 @@ try {
         if ($result.failure.PSObject.Properties.Name -contains 'message') { throw 'Raw failure messages must not enter the public report' }
     }
     Write-Host 'PASS unsupported runner preserves failure and blocks dependent launches'
+    foreach ($case in 'OldDll', 'Seed', 'GuardedSeed') {
+        & $probe -Group $case
+        $result = Get-Content (Join-Path $root 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
+        if ($result.group -ne $case -or $result.failure.stage -ne 'runner') { throw 'Candidate checks require an isolated hosted VM' }
+        if ($result.guard.expected -ne ($case -eq 'GuardedSeed')) { throw 'Wrong default protection expectation' }
+        if ($result.stages.new.status -ne 'not-applicable' -or $result.stages.reopen.status -ne 'not-applicable') { throw 'Source checks cannot assert desktop acceptance' }
+    }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
