@@ -8,6 +8,7 @@ from test_generation import GenerationHTTPFixture, GenerationUpstream
 class RecallUpstream(GenerationUpstream):
     hits = None
     queries = []
+    strict_misses = False
 
     def do_POST(self):
         if self.path.endswith('/memories/recall'):
@@ -19,6 +20,8 @@ class RecallUpstream(GenerationUpstream):
                 hits = hits.get(body['query'], [])
             if hits is None:
                 hits = [{'document_id': key} for owner, key in self.memories if owner == bank]
+            if self.strict_misses and body.get('tags'):
+                hits = []
             return self.reply(200, {'results': hits})
         super().do_POST()
 
@@ -29,6 +32,7 @@ class RecallHTTPTests(GenerationHTTPFixture):
         self.upstream.RequestHandlerClass = RecallUpstream
         RecallUpstream.hits = None
         RecallUpstream.queries = []
+        RecallUpstream.strict_misses = False
         self.enabled()
 
     def save(self, facts):
@@ -66,6 +70,11 @@ class RecallHTTPTests(GenerationHTTPFixture):
         RecallUpstream.hits = []
         for query in ['该怎么称呼我？', '我是谁？', '给我准备一个胸牌，姓名栏应该写什么？']:
             self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['用户姓名为林杉。'])
+
+    def test_quoted_identity_question_does_not_read_the_users_name(self):
+        self.save([{'key': 'preferred-name', 'category': 'background', 'title': '姓名', 'content': '用户姓名为林杉。'}])
+        for query in ['请分析电影《我是谁》。', '解释“我叫什么”这句话。', '翻译 "my name"。']:
+            self.assertEqual(self.recall(query)['memories'], [])
 
     def test_single_topic_keeps_original_fact_and_excludes_other_topics_without_scores(self):
         self.save([
@@ -113,9 +122,74 @@ class RecallHTTPTests(GenerationHTTPFixture):
                                    for identifier, score, final in zip(identifiers, scores, [1, 0.8, 0.7])]
             self.assertEqual(self.recall('推荐一款咖啡？')['memories'], [])
 
+    def test_unscored_graph_hit_does_not_erase_other_candidates_semantic_evidence(self):
+        self.save([
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
+            {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+            {'key': 'review-duty', 'category': 'background', 'title': '例会职责', 'content': '我负责汇报调拨进度。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
+        for scores in [[None, 0.71, 0.23, 0.18], [None, 0.69, 0.48, None]]:
+            RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score}}
+                                   for identifier, score in zip(identifiers, scores)]
+            self.assertEqual([item['content'] for item in self.recall('我的文字该精炼还是冗长？')['memories']],
+                             ['我偏好短句回复。'])
+
+    def test_nearly_equal_semantic_scores_do_not_select_an_unsupported_personal_topic(self):
+        self.save([
+            {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
+        for scores in [[0.44, 0.43, 0.429], [0.44, 0.43, None]]:
+            RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score}}
+                                   for identifier, score in zip(identifiers, scores)]
+            self.assertEqual(self.recall('我的输出应选择哪种字体？')['memories'], [])
+
     def test_preference_word_does_not_make_an_unrelated_singleton_a_coffee_preference(self):
         self.save([{'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'}])
         self.assertEqual(self.recall('我最喜欢喝什么咖啡？')['memories'], [])
+
+    def test_requested_category_alone_does_not_make_an_unsupported_singleton_relevant(self):
+        self.save([{'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'}])
+        self.assertEqual(self.recall('我的输出应选择哪种字体？')['memories'], [])
+
+    def test_single_semantic_candidate_can_answer_a_matching_personal_habit_question(self):
+        self.save([{'key': 'daily-sequence', 'category': 'habit', 'title': '做事方式',
+                    'content': '我开始工作先核对异常单号。'}])
+        identifier = GenerationUpstream.writes[0]['items'][0]['document_id']
+        RecallUpstream.hits = [{'document_id': identifier}]
+        self.assertEqual(self.recall('我平时优先关注什么？')['memories'], [])
+        RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': 0.68}}]
+        self.assertEqual([item['content'] for item in self.recall('我平时优先关注什么？')['memories']],
+                         ['我开始工作先核对异常单号。'])
+
+    def test_shared_short_title_word_does_not_turn_general_tasks_into_personal_queries(self):
+        self.save([{'key': 'stock-count', 'category': 'habit', 'title': '库存清点',
+                    'content': '我进行库存清点时先核对库位。'}])
+        for query in ['为新员工写一段库存入门短文。', '把“库存”翻译成英文。', '团队培训需要解释库存这个词。',
+                      '库存一词是什么意思？', '我想写一篇库存入门短文。', '我需要解释库存这个词。']:
+            with self.subTest(query=query):
+                self.assertEqual(self.recall(query)['memories'], [])
+        self.assertEqual([item['content'] for item in self.recall('我进行库存清点时要先核对什么？')['memories']],
+                         ['我进行库存清点时先核对库位。'])
+
+    def test_topic_question_about_writing_keeps_the_users_existing_work_rule(self):
+        self.save([{'key': 'weekly-report', 'category': 'habit', 'title': '周报',
+                    'content': '我写周报时先列待解决事项。'}])
+        self.assertEqual([item['content'] for item in self.recall('周报应该怎么写？')['memories']],
+                         ['我写周报时先列待解决事项。'])
+
+    def test_legacy_backend_without_category_tags_still_returns_the_known_topic(self):
+        self.save([{'key': 'stock-count', 'category': 'habit', 'title': '库存清点',
+                    'content': '我进行库存清点时先核对库位。'}])
+        RecallUpstream.strict_misses = True
+        result = self.recall('我进行库存清点时要先核对什么？')
+        self.assertEqual([item['content'] for item in result['memories']], ['我进行库存清点时先核对库位。'])
+        self.assertEqual(RecallUpstream.queries[0]['tags_match'], 'all_strict')
+        self.assertNotIn('tags', RecallUpstream.queries[-1])
 
     def test_category_query_with_answer_instructions_still_reads_only_that_category(self):
         self.save([
@@ -171,6 +245,46 @@ class RecallHTTPTests(GenerationHTTPFixture):
         self.assertEqual(result['candidateCount'], 6)
         self.assertTrue(result['partial'])
         self.assertLessEqual(sum(len(item['content']) for item in result['memories']), 6000)
+
+    def test_directory_does_not_fetch_body_after_the_injection_limit(self):
+        for start in [0, 3]:
+            self.save([{'key': 'route-' + str(index), 'category': 'habit', 'title': '路径' + str(index),
+                        'content': '我按路径' + str(index) + '核对库位。'} for index in range(start, start + 3)])
+        class UnavailableBeyondBudget(RecallUpstream):
+            body_reads = 0
+
+            def do_GET(self):
+                if '/documents/' in self.path:
+                    type(self).body_reads += 1
+                    if self.body_reads > 5:
+                        return self.reply(503, {})
+                super().do_GET()
+
+        self.upstream.RequestHandlerClass = UnavailableBeyondBudget
+        result = self.recall('我的工作习惯有哪些？')
+        self.assertEqual(len(result['memories']), 5)
+        self.assertEqual(result['candidateCount'], 6)
+        self.assertTrue(result['partial'])
+
+    def test_directory_keeps_available_facts_when_one_body_is_unavailable(self):
+        self.save([{'key': 'route-' + str(index), 'category': 'habit', 'title': '路径' + str(index),
+                    'content': '我按路径' + str(index) + '核对库位。'} for index in range(3)])
+
+        class OneUnavailableBody(RecallUpstream):
+            body_reads = 0
+
+            def do_GET(self):
+                if '/documents/' in self.path:
+                    type(self).body_reads += 1
+                    if self.body_reads == 2:
+                        return self.reply(503, {})
+                super().do_GET()
+
+        self.upstream.RequestHandlerClass = OneUnavailableBody
+        result = self.recall('我的工作习惯有哪些？')
+        self.assertEqual(len(result['memories']), 2)
+        self.assertEqual(result['candidateCount'], 3)
+        self.assertTrue(result['partial'])
 
 
 if __name__ == '__main__':

@@ -11,6 +11,7 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -175,6 +176,7 @@ def recall_category(query):
 
 
 def recall_name(query):
+    query = re.sub(r'《[^》]*》|〈[^〉]*〉', '', QUOTED_TEXT.sub('', query))
     return bool(re.search(r'(?:怎么|如何|怎样|该).{0,3}称呼我|我(?:的)?(?:姓名|名字)|我叫什么|我是谁|姓名栏|(?:名字|姓名).{0,4}(?:填|写)|\b(?:my name|call me|who am i)\b', query, re.I))
 
 
@@ -191,7 +193,8 @@ def recall_background_topic(query):
 def recall_queries(query, rows):
     parts = [part.strip() for part in re.split(r'以及|和|与|、|\band\b', query, flags=re.I)]
     titles = [recall_terms(row['title']) for row in rows]
-    distinct = {term for values in titles for term in values if sum(term in other for other in titles) == 1}
+    counts = Counter(term for values in titles for term in values)
+    distinct = {term for term, count in counts.items() if count == 1}
     if 1 < len(parts) <= 3 and all(recall_terms(part) & distinct for part in parts):
         return [query] + parts
     return [query]
@@ -232,7 +235,11 @@ def recall_requested_category(query):
 
 
 def recall_related(query, candidates):
-    if re.search(r'^(?:请|帮我|给我)*(?:计算|翻译|解释|写[一条个篇]|推荐)', query):
+    subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以)+', '', query)
+    subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
+    personal = bool(re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', subject, re.I))
+    general_task = re.search(r'^(?:计算|翻译|解释|推荐)|(?:把|将).{0,80}(?:翻译|解释)|(?:需要|请)(?:解释|翻译)|(?:为|替).{1,12}(?:写|撰写|创作)|写[一条个篇份段首]|撰写|创作|生成|一词|这个词|的定义|是什么意思|(?i:\b(?:translate|explain|write|compose|recommend|calculate)\b)', subject)
+    if not personal and general_task:
         return []
     query_terms = recall_terms(query)
     terms = [recall_terms(item['title'] + '\n' + item['content'] + '\n' + (row['topic_key'] or ''))
@@ -242,31 +249,39 @@ def recall_related(query, candidates):
         for term in values:
             counts[term] = counts.get(term, 0) + 1
     title_terms = [recall_terms(row['title']) for row, item, hit in candidates]
+    title_counts = Counter(term for values in title_terms for term in values)
     titled = [candidate for candidate, values in zip(candidates, title_terms)
-              if any(sum(term in other for other in title_terms) == 1 for term in query_terms & values)
+              if any(title_counts[term] == 1 for term in query_terms & values)
+              and (personal or len(query_terms & values) > 1 or candidate[0]['title'].casefold() in query.casefold())
               and not name_topic(candidate[0])]
     if titled:
         return titled
-    personal = bool(re.search(r'我|本人|个人|\b(?:my|me)\b', query, re.I))
     related = []
     for candidate, values in zip(candidates, terms):
         row, item, hit = candidate
         evidence = {term for term in query_terms & values if counts[term] == 1}
-        if evidence and (personal or len(evidence) > 1 or evidence & recall_terms(row['title'])) and not name_topic(row):
+        if evidence and (personal or len(evidence) > 1) and not name_topic(row):
             related.append(candidate)
     if related:
         return related
-    scores = [hit.get('scores', {}).get('semantic') if isinstance(hit.get('scores'), dict) else None
-              for row, item, hit in candidates]
-    requested = recall_requested_category(query)
-    if len(scores) >= 2 and all(type(score) in (int, float) and 0 <= score <= 1 for score in scores):
-        ordered = sorted(scores, reverse=True)
-        gaps = [left - right for left, right in zip(ordered, ordered[1:])]
-        separated = gaps[0] > max(gaps[1:]) if len(gaps) > 1 else requested == candidates[0][1]['category'] and gaps[0] > 0
-        if scores[0] == ordered[0] and separated and not name_topic(candidates[0][0]):
-            return candidates[:1]
-    if len(candidates) == 1 and requested == candidates[0][1]['category']:
-        return candidates
+    scored = []
+    for candidate in candidates:
+        hit = candidate[2]
+        score = hit.get('scores', {}).get('semantic') if isinstance(hit.get('scores'), dict) else None
+        if type(score) in (int, float) and 0 <= score <= 1:
+            scored.append((score, candidate))
+    if len(scored) >= 2:
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        gaps = [left[0] - right[0] for left, right in zip(scored, scored[1:])]
+        best = scored[0][1]
+        relative_lead = gaps[0] / scored[0][0] if scored[0][0] else 0
+        separated = relative_lead >= 0.1 and (gaps[0] > max(gaps[1:]) if len(gaps) > 1 else personal)
+        if separated and not name_topic(best[0]):
+            return [best]
+    if len(scored) == 1:
+        score, candidate = scored[0]
+        if score > 0 and personal and recall_requested_category(query) == candidate[1]['category'] and not name_topic(candidate[0]):
+            return [candidate]
     return []
 
 
@@ -514,40 +529,72 @@ class Gateway:
         if directory:
             matches = [row for row in rows if row['category'] == (category or 'background')
                        and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])]
-            if len(matches) > 500:
-                raise MemoryError('MEMORY_LIST_LIMIT', 409)
             groups.append((body['query'], [{'document_id': row['backend_id'] or row['id']} for row in matches]))
         else:
             for query in recall_queries(body['query'], rows):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+                payload = recall_payload(query, rows)
                 result = self.upstream(self.hindsight_url + '/v1/default/banks/' + bank_id(scope, state['bankGeneration']) + '/memories/recall',
                     {'Authorization': 'Bearer ' + self.hindsight_key, 'Content-Type': 'application/json'}, timeout=remaining,
-                    body=recall_payload(query, rows))
+                    body=payload)
                 if not isinstance(result, dict) or not isinstance(result.get('results'), list):
                     raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+                if not result['results'] and payload.get('tags'):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+                    payload.pop('tags')
+                    payload.pop('tags_match')
+                    result = self.upstream(self.hindsight_url + '/v1/default/banks/' + bank_id(scope, state['bankGeneration']) + '/memories/recall',
+                        {'Authorization': 'Bearer ' + self.hindsight_key, 'Content-Type': 'application/json'}, timeout=remaining, body=payload)
+                    if not isinstance(result, dict) or not isinstance(result.get('results'), list):
+                        raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
                 groups.append((query, result['results']))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
+        candidate_ids = {hit['document_id'] for query, hits in groups for hit in hits
+                         if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
         memories = []
         size = 0
         documents = {}
+        failed_documents = set()
+        backend_error = None
         selected_groups = []
         for query, hits in groups:
             candidates = []
             seen = set()
+            directory_size = 0
             for hit in hits:
+                if directory and len(candidates) >= 5:
+                    break
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 if not isinstance(doc_id, str) or doc_id not in by_id or doc_id in seen:
+                    continue
+                if doc_id in failed_documents:
                     continue
                 if len(documents) >= 500 and doc_id not in documents:
                     raise MemoryError('MEMORY_LIST_LIMIT', 409)
                 if doc_id not in documents:
-                    documents[doc_id] = self.document(scope, state['bankGeneration'], by_id[doc_id], deadline)
+                    try:
+                        documents[doc_id] = self.document(scope, state['bankGeneration'], by_id[doc_id], deadline)
+                    except MemoryError as error:
+                        if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
+                            raise
+                        backend_error = error
+                        failed_documents.add(doc_id)
+                        if time.monotonic() >= deadline:
+                            break
+                        continue
                 item = documents[doc_id]
+                if directory and directory_size + len(item['content']) > 6000:
+                    break
                 seen.add(doc_id)
                 candidates.append((by_id[doc_id], item, hit))
+                directory_size += len(item['content'])
             selected_groups.append(candidates if directory else recall_related(query, candidates))
+        if backend_error and not documents:
+            raise backend_error
         selected = []
         seen = set()
         for index in range(max((len(group) for group in selected_groups), default=0)):
@@ -568,7 +615,8 @@ class Gateway:
         active = {row['id']: (row['version'], row['backend_id'] or row['id']) for row in current_rows}
         if any(active.get(row['id']) != (row['version'], row['backend_id'] or row['id']) for row, item, hit in selected):
             raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
-        return {'scope': scope, 'memories': memories, 'candidateCount': len(documents), 'partial': len(memories) < len(selected)}
+        return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
+                'partial': bool(backend_error) or len(memories) < (len(candidate_ids) if directory else len(selected))}
 
     def generate(self, scope, body, headers=None):
         exact_fields(body, ('operationId', 'expectedRevision', 'bankGeneration', 'source', 'text'))
