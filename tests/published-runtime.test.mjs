@@ -1,6 +1,6 @@
-import test from "node:test";
+import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { readFile, realpath } from "node:fs/promises";
+import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -9,6 +9,38 @@ import { parse } from "yaml";
 import { businessDeploymentPatch, deploymentPatch } from "../scripts/deployment.mjs";
 import { findSupportedCore, readSupportedCore, sdkVersion } from "../scripts/supported-cores.mjs";
 const require = createRequire(import.meta.url);
+// A source checkout no longer contains generated Workbench files.
+let generatedHost;
+before(async () => {
+  const root = dirname(require.resolve("@cleverc2200/dsh-agent-workbench/package.json"));
+  const host = resolve(root, "lib/host.js");
+  try {
+    await realpath(host);
+    return;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  assert.equal(
+    await realpath(root),
+    await realpath(resolve(import.meta.dirname, "../../dsh-agent-workbench")),
+  );
+  const { build } = await import("esbuild");
+  const result = await build({
+    entryPoints: [resolve(root, "src/host.ts")],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    packages: "external",
+    write: false,
+  });
+  await mkdir(dirname(host), { recursive: true });
+  await writeFile(host, result.outputFiles[0].contents, { flag: "wx" });
+  generatedHost = host;
+});
+after(async () => {
+  if (generatedHost) await unlink(generatedHost);
+});
+
 test("fixed Core and workbench resolve while ordinary patches preserve the official layout", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const coreRoot = resolve(root, "../../official-latest-standard");
