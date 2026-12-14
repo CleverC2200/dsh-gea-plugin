@@ -639,6 +639,7 @@ export async function registerHtmlPlugins(
       const source = ctx.agentResources.cubeSource(association?.sourceRef ?? preset);
       return {
         consumerCode: sessionConsumer(ctx, business, session),
+        personalAgent: preset?.startsWith("user-agent-") === true,
         signal: AbortSignal.any([
           business.identitySignal(),
           lifetime.signal,
