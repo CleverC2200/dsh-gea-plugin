@@ -3,9 +3,9 @@ import type { ToolSchema } from "@deepseek-ai/dsh-llm";
 const DECIMAL_DESCRIPTION = "精确十进制字符串；null 或省略表示缺失，不补零。不传 JSON 浮点数。";
 const DISPLAY_DESCRIPTIONS: Readonly<Record<string, string>> = {
   render_ui:
-    "以 dsh-ui 同词汇的白名单组件树渲染工具行交互卡片；协议与组件先读当前原生 genui Skill。客户端 action 返回 [genui-action]，按交互重新渲染。内联 UI 用围栏；简单事实或明确纯文字可用文字。展示不授予业务权限。",
+    "独立卡片用本工具，正文内联用 dsh-ui 围栏。表格、图表、排程、多条件筛选、透视或可编辑试算，先用 skill 加载 genui，按当前版本选择组件，同一内容只展示一次。客户端 action 返回 [genui-action]，按交互重新渲染。本地试算不提交，业务操作仍须授权和确认。",
   validate_dsh_ui:
-    "输出 dsh-ui 围栏前校验复杂 spec（≥3 节点或含表格）；≤2 简单节点可省略。传待输出的原始 JSON 字符串或对象。返回 genui-validation 的状态、诊断、next、reply_language；仅 next=emit_repaired_fence 时输出 repaired_json。warning=block_markdown 时按替代节点重新校验。",
+    "输出 dsh-ui 围栏前校验复杂 spec（≥3 节点或含表格）。传 JSON 字符串或对象。按 next 执行：emit_fence 原样复制 native_fence_json 或 validated_json，emit_repaired_fence 原样复制 repaired_json，fix_and_revalidate 按诊断修正后重验。校验不核实业务数据和公式。",
 };
 
 export function businessToolDisplay(tool: ToolSchema): ToolSchema {
@@ -27,7 +27,7 @@ export function businessToolDisplay(tool: ToolSchema): ToolSchema {
   if (tool.name === "render_ui") {
     const spec = (parameters.properties as Record<string, Record<string, unknown>>).spec;
     spec.description =
-      "工具行卡片的白名单组件树，与 dsh-ui 围栏同协议；内联展示用围栏，独立卡片用此工具。简单事实或明确纯文字可用文字。必须传 JSON 对象，不传序列化字符串；渲染器深层校验并修复。组件参考先读原生 genui Skill。";
+      "白名单组件树，传含 items 的 JSON 对象，不传序列化字符串。简单事实或明确要求纯文字时直接用正文。";
   }
   return {
     ...tool,

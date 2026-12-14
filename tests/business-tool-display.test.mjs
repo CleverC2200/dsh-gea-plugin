@@ -97,6 +97,7 @@ test("business GenUI display keeps protocol and interaction without forcing UI f
   assert.deepEqual(constraints(display), constraints(tool));
   assert.match(display.description, /dsh-ui.*genui/);
   assert.match(display.description, /action.*genui-action.*重新渲染/);
+  assert.match(display.description, /试算.*不提交/);
   assert.match(display.parameters.properties.spec.description, /JSON 对象.*字符串/);
   assert.match(display.parameters.properties.spec.description, /简单事实.*纯文字/);
   assert.equal(display.parameters.properties.spec.properties.gap.description, "gap in px");
@@ -106,4 +107,13 @@ test("business GenUI display keeps protocol and interaction without forcing UI f
   );
   const untouched = { ...tool, name: "another_tool" };
   assert.equal(businessToolDisplay(untouched), untouched);
+});
+
+test("business validation follows the renderer's next step without changing its schema", () => {
+  const tool = { name: "validate_dsh_ui", parameters: { type: "object" } };
+  const display = businessToolDisplay(tool);
+  assert.deepEqual(display.parameters, tool.parameters);
+  assert.match(display.description, /emit_fence.*native_fence_json.*validated_json/);
+  assert.match(display.description, /emit_repaired_fence.*repaired_json/);
+  assert.match(display.description, /fix_and_revalidate.*重验/);
 });
