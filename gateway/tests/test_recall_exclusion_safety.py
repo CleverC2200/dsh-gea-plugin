@@ -83,6 +83,58 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.assertTrue(result['partial'])
         self.assertEqual(reviews, [])
 
+    def test_local_attribute_requires_a_confirmed_current_preference(self):
+        from personal_memory import Gateway, Metadata, make_server
+        from threading import Thread
+
+        cover = '我装订星图册时，封面喜欢用孔雀蓝棉布。'
+        self.save([
+            {'key': 'cover', 'category': 'preference', 'title': '星图册封面', 'content': cover},
+            {'key': 'thread', 'category': 'preference', 'title': '星图册缝线',
+             'content': '我装订星图册时，缝线通常选月白色蜡线。'},
+        ])
+        allowed = test_recall.GenerationUpstream.writes[0]['items'][0]['document_id']
+        query = '星图册的缝线就甭翻了，看看我以前记的星图册封面材料是啥？'
+        reads = self.observe_document_reads()
+        self.server.shutdown()
+        self.server.server_close()
+        base = 'http://127.0.0.1:' + str(self.upstream.server_port)
+        events = []
+        self.gateway = Gateway(Metadata(self.metadata.path), {'production': base}, base, 'backend-secret',
+                               model_url=base, model_key='model-only-secret', model_name='fixture',
+                               recall_diagnostics=events.append)
+        self.server = make_server(('127.0.0.1', 0), self.gateway)
+        Thread(target=self.server.serve_forever, daemon=True).start()
+        cold = self.recall(query)
+        self.assertEqual(reads, [])
+        self.assertEqual(cold['memories'], [])
+        self.assertTrue(cold['partial'])
+        self.assertEqual({event['reason'] for event in events}, {'restricted'})
+        self.assertEqual(self.request('list')[0], 200)
+        reads.clear()
+        warm = self.recall(query)
+        self.assertEqual(reads, [allowed])
+        self.assertEqual([item['content'] for item in warm['memories']], [cover])
+        self.assertFalse(warm['partial'])
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+        class Unavailable(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    return handler.reply(503, {})
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Unavailable
+        events.clear()
+        self.assertEqual(self.request('recall', {'query': query}, protocol=2)[0], 503)
+        self.assertEqual({event['reason'] for event in events}, {'document_unavailable'})
+
+        self.upstream.RequestHandlerClass = test_recall.RecallUpstream
+        self.save([{'key': 'thread', 'category': 'preference', 'title': '星图册缝线',
+                    'content': '我装订星图册时，缝线通常选月白色蜡线，封面喜欢用孔雀蓝棉布。'}])
+        reads = self.observe_document_reads()
+        self.assertTrue(self.recall(query)['partial'])
+        self.assertEqual(reads, [])
+
     def test_local_commands_are_scoped_before_any_document_or_review(self):
         facts = [
             {'key': 'inspection', 'category': 'habit', 'title': '巡检会',
