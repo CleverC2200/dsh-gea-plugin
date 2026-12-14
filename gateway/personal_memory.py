@@ -211,21 +211,29 @@ def recall_excluded(query, standalone=False):
         if not standalone:
             return True
         remainder = value[:match.start()] + value[match.end():]
-        if not re.sub(r'(?:这次|本次|本轮|全程|请|先|暂时|麻烦|帮我|吧|啊|呀|呢)|[\s，,。；;：:！？!?]', '', remainder):
+        if not re.sub(r'(?:这次|本次|本轮|全程|请|先|暂时|麻烦|帮我|吧|啊|呀|呢|但|也)|[\s，,。；;：:！？!?]', '', remainder):
             return True
     return False
+
+
+def recall_topic_excluded(query):
+    value = QUOTED_TEXT.sub('', query).strip()
+    denial = r'(?:不要|别|勿|无需|不用|不需要|禁止)'
+    lookup = r'(?:查(?:询)?|检索|读取|调用|翻找|参考|引用)'
+    return bool(re.search(r'^(?:请|先|暂时|这次|本次|我)*' + denial + r'(?:再)?' + lookup + r'\S+|^[^，,。；;？?]+?' + denial + lookup + r'[。？?]?$', value))
 
 
 def recall_skipped(query):
     context = recall_context_topic(query)
     if context != query:
         return recall_excluded(query) or recall_skipped(context)
-    if any(recall_excluded(part, standalone=True) for part in re.split(r'[。？?！!；;\n]', query)):
+    if any(recall_excluded(part, standalone=True) for pattern in (r'[。？?！!；;\n]', r'[，,。？?！!；;\n]')
+           for part in recall_split(query, pattern)):
         return True
-    questions = [part.strip() for part in re.split(r'[？?；;\n]', query) if part.strip()]
+    questions = recall_query_groups(query)
     if len(questions) > 1 and not re.search(r'(?:这次|本次|本轮|全程).{0,8}(?:不要|别|无需|不用|不需要|禁止)', query):
         return all(recall_skipped(part) for part in questions)
-    if recall_excluded(query):
+    if recall_excluded(query) or recall_topic_excluded(query):
         return True
     subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以|告诉我|跟我说|向我说明|让我了解)+', '', query)
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
@@ -357,21 +365,96 @@ def identity_content_supports(content, topic, query=''):
     return False
 
 
-def recall_queries(query, rows):
+RECALL_QUESTION = r'什么|哪些|哪里|哪儿|哪个|哪份|哪张|哪类|哪种|几点|何时|怎么|如何|怎样|是否|是不是|是谁|要不要|还是|多[长少久]|几[号行点]|周几|\b(?:what|when|where|how|which|who)\b'
+
+
+def recall_protected_spans(query, rows):
+    spans = list(QUOTED_TEXT.finditer(query)) + list(re.finditer(r'《[^》]*》|〈[^〉]*〉', query))
+    for row in rows:
+        title = row['title']
+        if re.search(r'以及|和|与|、|\band\b', title, re.I):
+            spans.extend(re.finditer(re.escape(title), query, re.I))
+    return spans
+
+
+def recall_split(query, pattern, rows=()):
+    masked = list(query)
+    for match in recall_protected_spans(query, rows):
+        masked[match.start():match.end()] = ['\0'] * (match.end() - match.start())
+    result = []
+    start = 0
+    for match in re.finditer(pattern, ''.join(masked), re.I):
+        result.append(query[start:match.start()].strip())
+        start = match.end()
+    result.append(query[start:].strip())
+    return [part for part in result if part]
+
+
+def recall_query_groups(query, rows=()):
     if recall_context_topic(query) != query:
         return [query]
-    questions = [part.strip() for part in re.split(r'[？?；;\n]', query) if part.strip()]
-    if 1 < len(questions) <= 3:
-        if len(re.findall(r'[？?]', query)) >= len(questions) or any(recall_skipped(part) for part in questions):
-            return questions
-        return [query] + questions
-    parts = [part.strip() for part in re.split(r'以及|和|与|、|\band\b', query, flags=re.I)]
-    titles = [recall_terms(row['title']) for row in rows]
-    counts = Counter(term for values in titles for term in values)
-    distinct = {term for term, count in counts.items() if count == 1}
-    if 1 < len(parts) <= 3 and all(recall_terms(part) & distinct for part in parts):
-        return [query] + parts
-    return [query]
+    plural = re.search(r'([^、，,；;？?\n]+?)(?:与|和)([^、，,；;？?\n]+?)[两二三四五六七八九十][场个份项次]([^的、，,；;？?\n]{1,4}的[^、，,；;？?\n]+)', query)
+    if plural and not any(match.start() < plural.end() and match.end() > plural.start()
+                          for match in recall_protected_spans(query, rows)):
+        expanded = plural[1] + plural[3] + '、' + plural[2] + plural[3]
+        return recall_query_groups(query[:plural.start()] + expanded + query[plural.end():], rows)
+    sentences = recall_split(query, r'[？?；;。\n]', rows)
+    if len(sentences) > 1:
+        return [part for sentence in sentences for part in recall_query_groups(sentence, rows)]
+    clauses = recall_split(query, r'[，,]', rows)
+    if len(clauses) > 1:
+        tail = clauses[-1]
+        if (re.search(r'各|分别|都|均', tail) and re.search(RECALL_QUESTION, tail, re.I)
+            and all(not re.search(RECALL_QUESTION, part, re.I) for part in clauses[:-1])):
+            subjects = recall_split('、'.join(clauses[:-1]), r'以及|和|与|、|\band\b', rows)
+            if len(subjects) > 1:
+                owner = re.match(r'^(我|本人)', tail)
+                predicate = re.sub(r'^(?:我|本人)', '', tail)
+                return [(owner[0] + '在' if owner and not re.search(r'我|本人|同事|他|她|客户', subject) else '') + subject + predicate
+                        for subject in subjects]
+        if re.match(r'^(?:请)?(?:分别|分开|一起)(?:回答|说|核对|读回)', tail):
+            subject = '、'.join(re.sub(r'^(?:再)?加上', '', part) for part in clauses[:-1])
+            return recall_query_groups(subject + '分别是什么？', rows)
+        meaningful = [part for part in clauses if re.search(RECALL_QUESTION, part, re.I) or recall_excluded(part) or recall_topic_excluded(part)]
+        if len(meaningful) > 1:
+            parts = [part for clause in meaningful for part in recall_query_groups(clause, rows)]
+            owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:的)?|本人(?:的)?)', parts[0])
+            return [part if index == 0 or not owner or re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I)
+                    else owner[1] + part for index, part in enumerate(parts)]
+    parts = recall_split(query, r'以及|和|与|、|\band\b', rows)
+    if len(parts) < 2:
+        return [query]
+    last = parts[-1]
+    independent = all(re.search(RECALL_QUESTION, part, re.I) for part in parts)
+    suffix = re.search(r'(?:上|前|后|中|里)?(?:我|本人)?(?:的)?(?:各|分别|都|均).*(?:' + RECALL_QUESTION + r').*$', last, re.I)
+    shared_head = re.search(r'[两二三四五六七八九十][场个份项次]([^的，,？?]{1,4}的[^，,？?]+)', last)
+    if not suffix:
+        suffix = re.search(r'(?:是什么|有哪些|有什么|做什么|报什么|几点|何时|怎么|如何|怎样|周几|是否|多长|多少).*$', last, re.I)
+    listing = bool(re.match(r'^(?:请)?(?:列出|按|分别读回)', query))
+    if not suffix and not listing and not independent:
+        return [query]
+    if (not independent and not listing and not shared_head and len(parts) < 3 and not re.search(r'各|分别|都|均', query) and
+        not all(re.search(r'我|本人|的|时间|钟点|姓名|部门|岗位|偏好|习惯|要求|\bmy\b', part, re.I) for part in parts)):
+        return [query]
+    owner = re.match(r'^(?:请|告诉我|说说|列出)*(我(?:现在|目前|当前|以前|之前)?(?:每[日周月年天])?(?:在|的)?|本人(?:的)?)', parts[0])
+    result = []
+    for index, part in enumerate(parts):
+        value = part
+        if suffix and index < len(parts) - 1 and not re.search(RECALL_QUESTION, part, re.I):
+            inherited = (shared_head[1] if shared_head else '') + suffix[0]
+            if inherited[0] in '上前后中里' and value.endswith(inherited[0]):
+                inherited = inherited[1:]
+            value += inherited
+        if owner and index and not re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I):
+            value = owner[1] + value
+        if listing and not re.search(RECALL_QUESTION, value, re.I):
+            value = value.rstrip('。') + '是什么？'
+        result.append(value)
+    return list(dict.fromkeys(result))
+
+
+def recall_queries(query, rows):
+    return recall_query_groups(query, rows)
 
 
 def name_topic(row):
@@ -903,7 +986,12 @@ class Gateway:
         requests = {}
         full_hits = []
         title_terms = Counter(term for row in rows for term in recall_terms(row['title']))
-        for query in recall_queries(body['query'], rows):
+        queries = recall_queries(body['query'], rows)
+        directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
+                             for query in queries)
+        if len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
+            full_hits = self.recall_hits(scope, state['bankGeneration'], body['query'], [], deadline, requests)
+        for query in queries:
             if recall_skipped(query):
                 continue
             category = recall_category(query)
@@ -930,6 +1018,10 @@ class Gateway:
                     hits = [dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
                 else:
                     hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests)
+                    if not hits and not full_hits and len(queries) > 1:
+                        titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
+                        if len(titles) == 1:
+                            hits = self.recall_hits(scope, state['bankGeneration'], next(iter(titles)), rows, deadline, requests)
                 if query == body['query']:
                     full_hits = hits
                 elif not hits:
