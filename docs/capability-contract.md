@@ -79,9 +79,9 @@ Manage 的当前安装与启用状态在模型步骤和工具派发前重新核�
 
 通过受保护的 Host 配置提供 `sapFreezeStatus.production` 和 `sapFreezeStatus.test`。各环境分别填写 `p01`、`p99` 的 `queryUrl`、`username` 和 `password`。配置项仅供 Host 使用，发布包和页面不携带凭据。
 
-环境内设置 `mode: catalog` 时，列表和状态查询共同使用 `products` 中登记的 `base`、`sku`、`name`，并与当前会话可读取的库存明细取交集。设置 `mode: turnover` 后恢复星期门槛和原候选规则。两种模式共用库存和计划来源。
+正式环境按插件内置的基地和 SKU 组合与当前会话可读取的库存明细取交集。清单、状态查询和变更均需匹配正式账号名单并通过 GEA 的 `gea:sap:material-status:operate` 权限校验。缺少配置时不会回退到全量候选。每行同方向操作合并确认，按工厂分别提交和回查，没有跨工厂事务保证。
 
-指定清单的手动冻结和解冻使用独立的页面请求。正式 Host 校验当前页面会话、工厂与 SKU、SAP 工厂路由，并查询当前 GEA 用户的 `gea:sap:material-status:operate` 权限。正式环境的本地 `operators` 如有配置，会进一步限制可操作身份。测试环境沿用本地 `operators`，身份键为序列化后的 `[环境, 租户 ID, 用户 ID]`。仅配置了同系统 `updateUrl` 的工厂才提供操作。更新前确认当前 SAP 状态，提交后回查，失败时由用户重新查询。默认部署可只配置查询权限。
+测试环境可通过 `mode: catalog` 使用本地产品清单，或通过 `mode: turnover` 使用原星期门槛。测试环境沿用本地 `operators`，身份键为序列化后的 `[环境, 租户 ID, 用户 ID]`。仅配置了同系统 `updateUrl` 的工厂才提供操作。更新前确认当前 SAP 状态，提交后回查，失败时由用户重新查询。默认部署可只配置查询权限。
 
 ## 基地看板 AI 洞察
 

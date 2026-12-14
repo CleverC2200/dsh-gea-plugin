@@ -1,0 +1,37 @@
+import { createHash } from "node:crypto";
+
+const principals = new Set([
+  "adf61ef5a67e3d8bd1c4b29de671ed820787f0d0c29576715905aa8524f50ed0",
+  "f559f3e5546a99c9527c4e07b9420d6f3806de89b23c5b46446da901366729fb",
+  "326e1140dcc197592c901241997d222377e4cb9c6f231c18ac207240069ffe55",
+  "9523fe80f1ba47c90a5ae7c7ca4d8123bb1f4c10a1df5939b1603c91f69f8622",
+  "4c570d362b9d8d7680d7dbecfeaa8e5c6e3eaeb49f443633f48ce6298f32ee25",
+]);
+const products = [
+  "755968d1ab17330a2e1b35bc086a62ba6bdb5a89a5faf6ac52e4092c99b78a0c",
+  "2d542db4ba20ca1f83e0c02141a05ee0de8c35e46a7daee45830bb77b67feef7",
+  "929a9e0b526a7a34a94e83c13ae90ea99cedf9f3874c17a7ac1d82b61778cdaa",
+  "fe4192280cc62eb4c30069179e3cd0cfb9f70b28aa8e4e9a76df4bad03285c38",
+  "859f37103b2333c2a56051060cf21ab52c5c5d1a6cc962ed14ec6c04e26fb10f",
+  "aa7d5994ca77fcdce250a2bc3dd8b32e5de8c2afe2359fd7ad82173a41b9654e",
+  "42c5250a234218f5a6e6a624db5e74e1d9ce10b76e32653a765fceb403403e44",
+  "925a1646b24c5b69c956b2d56abd6ea9f26d09f7870a5e806d38d2a14b8931e5",
+  "4d4ae05b049db04b6b594e54342ca71553d12e60767dc9041d877e95c700e4c1",
+  "bb9828da0d11d09d2b642caca8095c58dd4849f9cebb73a79d580369e508516a",
+  "f28c715529a50141783cd63ddc9892a8b49f066a475730aaf34ddd16bbaaace7",
+  "ed53d6e24f2ed501c65f6ab8fc48a6da5847addc2eba2046399f4a5f67227321",
+  "4b6456c1c9670015a48f620df5d3af9ed21aa90fdc8397c0f7634080dfecc27a",
+  "640179b6bd570d4fac02374b5bd76b9d3e75ca5aaf258170ab3d9e0710c97787",
+  "30c50e90f95393ff965cd4f85efcf0172455caedd23004b0f814f094653c5d07",
+  "26b12c5d11c955b8fbbbd742ffbd7c30634059b707b7ca2d352b79beca2795a8",
+  "47e23d859c9b9e4a400e62ee289db9343ad31dd8b646eba0e85a39be769c5f7b",
+];
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export function isSapOperator(principal: string) {
+  return principals.has(digest(principal));
+}
+
+export function sapProductIndex(base: string, sku: string) {
+  return products.indexOf(digest(JSON.stringify([base, sku])));
+}

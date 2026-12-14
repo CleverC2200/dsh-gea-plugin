@@ -228,3 +228,34 @@ test("SAP readonly port separates blank, frozen, other code, unavailable and fai
     { plant: "6001", kind: "failed" },
   );
 });
+
+test("production does not trust local catalog or operator grants even with inherited permission", async () => {
+  const operator = '["production","tenant","other"]';
+  const item = { base: "华东", sku: "10000055", category: "汤圆" };
+  const unknown = { ...item, sku: "OTHER" };
+  for (const config of [
+    undefined,
+    {
+      mode: "turnover",
+      operators: [operator],
+      products: [{ ...unknown, name: "other" }],
+      p01: { ...p01, updateUrl: "https://sap.example/zmm_material_change_mmsta" },
+    },
+  ]) {
+    const scope = createFreezeStatusScope(
+      () => assert.fail("unauthorized query"),
+      config,
+      operator,
+      () => assert.fail("unauthorized change"),
+      async () => true,
+      "production",
+    );
+    scope.observeStock({ rows: [item, unknown], returnedColumns: columns });
+    await assert.rejects(scope.read({ operation: "catalog" }, signal), /无权/);
+    await assert.rejects(scope.read([item], signal), /无权/);
+    const attempt = (row) =>
+      scope.change({ action: "freeze", item: { ...row, plant: "6001" } }, signal);
+    await assert.rejects(attempt(unknown), /不在/);
+    await assert.rejects(attempt(item), /变更权限/);
+  }
+});
