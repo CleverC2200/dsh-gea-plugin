@@ -196,3 +196,15 @@ class ExtractionHTTPTests(GenerationHTTPFixture):
                 self.assertEqual((result['status'], result['errorCode']), ('failed', 'MEMORY_INVALID_MODEL_RESPONSE'))
                 self.assertEqual(self.request('list')[1]['result']['items'], [])
                 self.assertEqual(len(GenerationUpstream.model_inputs), before + 1)
+
+    def test_invalid_topic_key_is_corrected_once_under_the_same_ascii_contract(self):
+        self.enabled()
+        valid = GenerationUpstream.candidates[0]
+        invalid = dict(valid, key='表达偏好')
+        GenerationUpstream.model_responses = [{'candidates': [invalid]}, {'candidates': [valid]}]
+        self.assertEqual(self.capture()[1]['result']['status'], 'completed')
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], [valid['content']])
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        initial, retry = GenerationUpstream.extraction_prompts
+        self.assertIn('[a-z0-9_-]{1,100}', initial)
+        self.assertIn('[a-z0-9_-]{1,100}', retry.removeprefix(initial))
