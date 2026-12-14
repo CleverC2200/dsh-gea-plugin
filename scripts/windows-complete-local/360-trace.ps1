@@ -216,7 +216,7 @@ function Stop-GeaTrace {
 function ConvertTo-GeaInstallerFailure([string[]]$Lines) {
     $summary = @{ resultKind = 'unknown'; resultCode = $null; failureKinds = @(); fileTypes = @(); dllFailures = @() }
     $guid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-    $dllPath = '\s+:\s+D:\\GEA(?:\.new-(?:' + $guid + '|\{' + $guid + '\}))?\\(?:(?![. ]+\\)[^\\/:*?"<>|\r\n]+\\)*(?<file>[a-z0-9._-]{1,120}\.dll)\s*$'
+    $dllPath = '\s+:\s+(?:\\\\\?\\)?D:\\GEA(?:\.new-(?:' + $guid + '|\{' + $guid + '\}))?\\(?:\.\\)?(?:(?![. ]+\\)[^\\/:*?"<>|\r\n]+\\)*(?<file>[a-z0-9._-]{1,120}\.dll)\s*$'
     foreach ($line in $Lines) {
         if ($line -match '^Result: 7-Zip exit code (\d{1,3})(?: |$)') { $summary.resultKind = 'sevenzip-exit'; $summary.resultCode = [int]$Matches[1] }
         elseif ($line -match '^Result: Windows error (\d{1,5}) while running 7-Zip') { $summary.resultKind = 'windows-error'; $summary.resultCode = [int]$Matches[1] }
