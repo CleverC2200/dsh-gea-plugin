@@ -222,6 +222,13 @@ function ConvertTo-GeaInstallerFailure([string[]]$Lines) {
         elseif ($line -match '^Result: Windows error (\d{1,5}) while running 7-Zip') { $summary.resultKind = 'windows-error'; $summary.resultCode = [int]$Matches[1] }
         elseif ($line -match '^Result: 7-Zip terminated with status (0x[0-9A-Fa-f]{8})$') { $summary.resultKind = 'process-status'; $summary.resultCode = $Matches[1].ToLowerInvariant() }
         $dllFailureKinds = @()
+        if ($line -match '\b(GEA_NATIVE_EXTRACTION_ERROR|GEA_APPLICATION_(?:MANIFEST_INVALID|MANIFEST_TRUNCATED|FILE_HASH_MISMATCH|ENTRY_MISSING_OR_UNREADABLE|ENTRY_REPARSE_POINT|DIRECTORY_EXPECTED|FILE_EXPECTED))\b') {
+            $kind = $Matches[1]
+            $summary.resultKind = 'native-extraction'
+            $summary.failureKinds += $kind
+            if ($line -match ':\s*d3dcompiler_47\.dll(?:;|$)') { $summary.dllFailures += @{ fileName = 'd3dcompiler_47.dll'; failureKinds = @($kind) } }
+            continue
+        }
         if ($line -match 'Access is denied|Access denied|拒绝访问') { $dllFailureKinds += 'access-denied' }
         if ($line -match 'Can ?not open output file|无法打开输出文件') { $dllFailureKinds += 'cannot-open-output' }
         $summary.failureKinds += $dllFailureKinds

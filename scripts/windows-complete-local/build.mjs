@@ -138,6 +138,7 @@ const strings = (await readFile(join(desktop, "installer/strings.nsh"), "utf8"))
 );
 await writeFile(join(output, "gea-strings.nsh"), strings);
 const installerDirectories = join(output, "gea-installer-directories.nsh");
+const installerManifest = join(output, "gea-application-manifest.txt");
 await writeFile(
   installerDirectories,
   recoverableDirectoryInstaller(
@@ -157,11 +158,13 @@ await writeFile(
 );
 await writeFile(
   join(output, "gea-installer.nsh"),
-  `!define INSTALLER_STRINGS_FILE "${join(output, "gea-strings.nsh")}"\n!include "${installerPath}"\n`,
+  `!define INSTALLER_STRINGS_FILE "${join(output, "gea-strings.nsh")}"\n!define GEA_APPLICATION_MANIFEST "${installerManifest}"\n!include "${installerPath}"\n`,
 );
 const config = `import { createElectronBuilderConfig } from './builder-factory.mjs';
+import { installNativeInstallerExtraction } from ${JSON.stringify(new URL("./installer-recovery.mjs", import.meta.url).href)};
 import { officialGeaBranding } from ${JSON.stringify(pathToFileURL(join(gea, "desktop/official-branding.mjs")).href)};
 import { execFileSync } from 'node:child_process';
+installNativeInstallerExtraction(${JSON.stringify(desktop)}, ${JSON.stringify(installerManifest)});
 const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { companySeed: ${JSON.stringify(join(target, "company-seed"))}, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
 if (config.extraMetadata.dshMandatoryUpdatePolicy !== undefined || ${signedUpdate ? "config.publish?.[0]?.url !== " + JSON.stringify(signedUpdate.publicUrl) : "config.publish !== null"}) throw Error('COMPANY_DESKTOP_ADAPTER_DRIFT');
 config.artifactName = 'Synear-GEA-\${version}-win-\${arch}-${signed ? "signed" : "complete-local-unsigned"}.\${ext}';
