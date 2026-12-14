@@ -428,6 +428,7 @@ export async function registerHtmlPlugins(
                         ? business.authorizeSapOperator.bind(business)
                         : undefined,
                       business.status().environment,
+                      business.sapFreezeChange.bind(business),
                     )
                   : undefined;
               return {

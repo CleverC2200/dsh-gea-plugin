@@ -109,9 +109,15 @@ export function createFreezeStatusScope(
   request: typeof fetch = fetch,
   authorizeOperator?: (signal: AbortSignal) => Promise<boolean>,
   environment?: Environment,
+  changeProxy?: (
+    plant: string,
+    sku: string,
+    action: "freeze" | "unfreeze",
+    signal: AbortSignal,
+  ) => Promise<{ kind: "updated" | "unchanged"; plant: string; sku: string; code: string }>,
 ) {
   const production = environment === "production";
-  if (production) config = { p01: config?.p01, p99: config?.p99, mode: "catalog" };
+  if (production) config = { mode: "catalog" };
   const admitted = new Map<string, string>();
   const catalogMode = config?.mode === "catalog";
   const products = new Map<string, Product>();
@@ -264,7 +270,9 @@ export function createFreezeStatusScope(
       ): status is Extract<PlantStatus, { kind: "confirmed" }> =>
         status.kind === "confirmed" &&
         (status.code === "" || status.code === "04") &&
-        Boolean(writeEndpoint(status.plant));
+        (production
+          ? Boolean(changeProxy && status.canChange)
+          : Boolean(writeEndpoint(status.plant)));
       if (
         catalogMode &&
         result.some(({ plants }) => plants.some(actionable)) &&
@@ -296,12 +304,12 @@ export function createFreezeStatusScope(
       )
         throw Error("工厂与产品组合不在当前授权的 SAP 清单");
       const destination = writeEndpoint(plant);
-      if (!destination || !(await canOperate(signal)))
+      if (!(production ? changeProxy : destination) || !(await canOperate(signal)))
         throw Error("当前账号未配置该 SAP 工厂的变更权限");
       const next = action === "freeze" ? "04" : "";
       const previous = action === "freeze" ? "" : "04";
       const material = { plant, sku };
-      const key = `${destination.write.origin}/${plant}/${sku}`;
+      const key = `${destination?.write.origin ?? "proxy"}/${plant}/${sku}`;
       if (pendingChanges.has(key)) throw Error("这条 SAP 物料正在处理，请稍后查询");
       pendingChanges.add(key);
       try {
@@ -310,6 +318,12 @@ export function createFreezeStatusScope(
         if (current.code === next) return { kind: "unchanged", ...material, code: next };
         if (current.code !== previous) throw Error("SAP 当前状态不允许此操作");
         signal.throwIfAborted();
+        if (production) {
+          if (!changeProxy || !current.canChange)
+            throw Error("当前账号未配置该 SAP 工厂的变更权限");
+          return await changeProxy(plant, sku, action, signal);
+        }
+        if (!destination) throw Error("SAP 服务不可用");
         const { endpoint, write } = destination;
         try {
           const response = await request(write, {

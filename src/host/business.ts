@@ -1,3 +1,4 @@
+import { sapRequest } from "./sap-proxy.ts";
 import {
   querySapFreezeStatus,
   sapFreezeOperatePermission,
@@ -1915,9 +1916,48 @@ export class Business {
     }
   }
 
+  private async sapProxy(
+    plant: string,
+    sku: string,
+    caller: AbortSignal,
+    action?: "freeze" | "unfreeze",
+  ) {
+    this.assertExecutionAllowed("base-safety-stock");
+    if (this.environment !== "production" || this.base !== "https://gea.synear.cn/gea-boot")
+      throw Error("SAP 服务环境无效");
+    const auth = this.authenticated();
+    const signal = AbortSignal.any([caller, this.identitySignal()]);
+    const result = await sapRequest(
+      this.transport.warningUrl(),
+      auth,
+      plant,
+      sku,
+      signal,
+      this.transport.fetch,
+      action,
+    );
+    signal.throwIfAborted();
+    if (this.auth !== auth) throw Error("STALE_LOGIN");
+    return result;
+  }
+  async sapFreezeChange(
+    plant: string,
+    sku: string,
+    action: "freeze" | "unfreeze",
+    caller: AbortSignal,
+  ) {
+    const result = await this.sapProxy(plant, sku, caller, action);
+    if (result.kind !== "updated" && result.kind !== "unchanged") throw Error("SAP 未确认变更");
+    return result;
+  }
   async sapFreezeStatus(plant: string, sku: string, caller: AbortSignal) {
     this.assertExecutionAllowed("base-safety-stock");
     const signal = AbortSignal.any([caller, this.identitySignal()]);
+    if (this.environment === "production") {
+      const result = await this.sapProxy(plant, sku, signal);
+      if (result.kind === "confirmed" || result.kind === "failed") return result;
+      throw Error("SAP 未确认状态");
+    }
     return querySapFreezeStatus(
       this.config.sapFreezeStatus?.[this.environment],
       plant,
