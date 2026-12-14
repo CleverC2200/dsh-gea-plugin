@@ -180,13 +180,21 @@ def recall_context_topic(query):
 
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
-    match = re.search(r'(?:不要|别|无需|不用|不需要|禁止|不准|不允许|不)\s*(?:再|去)?\s*(?:用|使用|调用|读取|查询|查|参考|结合|依赖|根据|考虑|引用)\s*(?:我的|我(?:以前|之前|上次|过去|原来)的|本人|个人|历史|长期|已保存的|已有的|之前的|过往|的|\s)*(?:记忆|背景|偏好|习惯|个人信息)|(?:不要|别|无需|不用|不需要|禁止)\s*(?:(?:个人|长期|历史)记忆|个性化)|\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b', value, re.I)
-    if match and re.search(r'(?:不是|并非)\s*$', value[:match.start()]):
-        return False
-    if not match or not standalone:
-        return bool(match)
-    remainder = value[:match.start()] + value[match.end():]
-    return not re.sub(r'(?:这次|本次|本轮|全程)|[\s，,。；;：:！？!?]', '', remainder)
+    action = r'(?:不要|别|无需|不用|不需要|禁止|不准|不允许|不)\s*(?:再|去)?\s*(?:用|使用|调用|读取|查询|查|参考|结合|依赖|根据|考虑|引用)\s*'
+    personal = r'(?:我的|我(?:以前|之前|上次|过去|原来)的|本人(?:的)?|个人(?:的)?)'
+    targets = r'(?:我的|我(?:以前|之前|上次|过去|原来)的|本人|个人|历史|长期|已保存的|已有的|之前的|过往|的|\s)*(?:记忆|背景|偏好|习惯|个人信息)'
+    pattern = (action + r'(?:' + targets + '|' + personal + r'(?:要求|约定|规则|格式))|'
+               r'(?:不要|别|无需|不用|不需要|禁止)\s*(?:(?:个人|长期|历史)记忆|个性化)|'
+               r"\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b")
+    for match in re.finditer(pattern, value, re.I):
+        if re.search(r'(?:不是|并非)\s*$', value[:match.start()]):
+            continue
+        if not standalone:
+            return True
+        remainder = value[:match.start()] + value[match.end():]
+        if not re.sub(r'(?:这次|本次|本轮|全程|请|先|暂时|麻烦|帮我|吧|啊|呀|呢)|[\s，,。；;：:！？!?]', '', remainder):
+            return True
+    return False
 
 
 def recall_skipped(query):
