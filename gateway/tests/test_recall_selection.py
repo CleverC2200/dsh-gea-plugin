@@ -119,6 +119,26 @@ class SelectionHTTPTests(test_recall.RecallHTTPFixture):
             with self.subTest(query=query):
                 self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['我偏好短句回复。'])
 
+    def test_polite_standalone_exclusions_and_owned_requirements_keep_their_scope(self):
+        self.save([
+            {'key': 'reply', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+            {'key': 'role', 'category': 'background', 'title': '岗位', 'content': '我的岗位是协调员。'},
+            {'key': 'delivery', 'category': 'habit', 'title': '配送早会', 'content': '配送早会我讲次日路线。'},
+        ])
+        for query in ['先不结合个人记忆；配送早会讲什么？', '请不要参考个人记忆；我的岗位是什么？',
+                      '不参考我原来的要求，提供一个通用格式。', '不参考我以前的约定；我的岗位是什么？',
+                      '先不使用我之前的规则；配送早会讲什么？', '请不结合我以前的格式；我的岗位是什么？',
+                      '不是不使用个人记忆，但不要参考我的习惯，我的岗位是什么？']:
+            with self.subTest(query=query):
+                self.assertTrue(self.recall(query, recall_status=True).get('skipped'))
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+        for query in ['不参考我原来的要求解释一般流程；我的回复偏好是什么？',
+                      '不是不使用个人记忆，我的回复方式是什么？',
+                      '不参考要求字段；我的回复偏好是什么？',
+                      '不要修改我的回复方式，我的回复方式是什么？']:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['我偏好短句回复。'])
+
     def test_single_shared_pair_does_not_prove_an_unrelated_topic(self):
         self.save([{'key': 'weekend-handover', 'category': 'habit', 'title': '周末交班',
                     'content': '我周末交班时先核对入库编号。'}])
