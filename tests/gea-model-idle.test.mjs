@@ -500,6 +500,24 @@ test("personal agents answer without executing a stale knowledge tool from their
   assert.match(JSON.stringify(chunks), /分析库存/);
 });
 
+test("an empty personal tool list recovers only for a referenced missing tool", async (t) => {
+  const { adapter, requests } = personalToolFixture(t, (attempt) =>
+    attempt === 2
+      ? event({ content: "无法查询实时库存。" }, "stop")
+      : missingTool("inspect_cube_model"),
+  );
+  const empty = { ...options, tools: [] };
+  const chunks = await collect(adapter.stream({ ...empty, system: "调用 inspect_cube_model" }));
+  assert.match(JSON.stringify(chunks), /无法查询实时库存/);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((request) => request.tools === undefined));
+  await assert.rejects(
+    collect(adapter.stream({ ...empty, system: "调用 weknora_ask" })),
+    /GEA_MODEL_UNSUPPORTED_TOOL_CALL/,
+  );
+  assert.equal(requests.length, 3);
+});
+
 test("personal tool recovery stops after one retry and ignores unrelated calls", async (t) => {
   const { adapter, requests } = personalToolFixture(t, () =>
     missingTool("mcp__gea-gateway__weknora_ask"),

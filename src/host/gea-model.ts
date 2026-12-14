@@ -469,6 +469,7 @@ export class GeaModelAdapter extends LlmAdapter {
         signal,
         {
           names: options.tools?.map((tool) => tool.name) ?? [],
+          unavailable: personal?.missing,
         },
         () => watchdog.pulse(),
         {
