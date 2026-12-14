@@ -255,7 +255,7 @@ def recall_identity_topics(query):
         return None
     topics = set()
     owned = bool(re.search(r'(?:我(?:现在|目前|当前)?的|本人(?:的)?|\bmy\b)', query, re.I))
-    if ((owned and re.search(r'岗位|职务|职位|职业|\b(?:job|role|occupation|position)\b', query, re.I)) or
+    if ((owned and re.search(r'岗位|职务|职位|职业|职责|\b(?:job|role|occupation|position)\b', query, re.I)) or
         re.search(r'我(?:现在|目前|当前)?(?:在[^，。；？?]{1,12})?(?:做|从事|担任|任|是).{0,8}(?:工作|职业|岗位|职务|职位|角色)', query) or
         re.search(r'我(?:现在|目前|当前)?负责(?:什么|哪些)(?:工作|职责)[？?。]?$', query)):
         topics.add('role')
@@ -283,7 +283,8 @@ def identity_topic_matches(row, topic):
     return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or key in keys[topic] or combined and topic in {'role', 'team'}
 
 
-def identity_content_supports(content, topic):
+def identity_content_supports(content, topic, query=''):
+    duties = bool(re.search(r'职责|负责(?:什么|哪些)(?:工作|事项)?', recall_context_topic(query)))
     statements = []
     for sentence in re.split(r'[。；;！？!?\n]', QUOTED_TEXT.sub('', content)):
         owned = False
@@ -301,9 +302,13 @@ def identity_content_supports(content, topic):
         if re.search(r'^(?:我|本人|用户)(?:的)?(?:领导|家人|同事|主管|上司|老板|朋友|客户)', value):
             continue
         subject = r'^(?:我|本人|用户)(?:现在|目前|当前)?'
-        if topic == 'role' and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:担任|从事|负责|的?(?:工作)?(?:岗位|职务|职位|职业|职责)(?:是|为|包括|[:：]))\S+', value):
+        if topic == 'role' and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:担任|从事|的?(?:工作)?(?:岗位|职务|职位|职业)(?:是|为|包括|[:：]))\S+', value):
             return True
-        if topic == 'team' and re.search(subject + r'(?:的?(?:所属)?(?:部门|团队)(?:是|为|[:：])\S+|(?:属于|任职于|在|所在)[^，。；？?]{1,30}(?:部门|团队|部|组|中心|科|处|室)(?:工作|任职|担任|负责|$))', value):
+        if topic == 'role' and duties and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:负责|的?(?:工作)?职责(?:是|为|包括|[:：]))\S+', value):
+            return True
+        if topic == 'role' and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:做|是)[^，。；？?]{1,30}(?:员|师|经理|主管|总监|负责人|组长|主任|助理|顾问)$', value):
+            return True
+        if topic == 'team' and re.search(subject + r'(?:的?(?:所属)?(?:部门|团队)(?:是|为|[:：])\S+|(?:属于|任职于|在|所在)[^，。；？?]{1,30}(?:部门|团队|部|组|中心|科|处|室)(?:工作|任职|担任|做|负责|$))', value):
             return True
         if topic == 'location':
             if re.search(subject + r'(?:的)?(?:(?:工作|办公)地点|工位|常驻地|所在城市|工作城市)(?:是|为|在|位于|[:：])\S+', value):
@@ -802,7 +807,7 @@ class Gateway:
             next_index = 0
             while next_index < len(pending_hits) or identity_topics and not identity_rechecked:
                 if next_index == len(pending_hits):
-                    missing = identity_topics - {topic for topic in identity_topics if any(identity_content_supports(item['content'], topic) for row, item, hit in candidates)}
+                    missing = identity_topics - {topic for topic in identity_topics if any(identity_content_supports(item['content'], topic, query) for row, item, hit in candidates)}
                     if not missing or time.monotonic() >= deadline:
                         break
                     synonyms = {'role': '岗位、职务和工作职责', 'team': '所属部门和团队', 'location': '工作地点和办公地点'}
@@ -848,7 +853,7 @@ class Gateway:
                             break
                         continue
                 item = documents[doc_id]
-                if identity_topics and (by_id[doc_id]['category'] != 'background' or not any(identity_content_supports(item['content'], topic) for topic in identity_topics)):
+                if identity_topics and (by_id[doc_id]['category'] != 'background' or not any(identity_content_supports(item['content'], topic, query) for topic in identity_topics)):
                     continue
                 if directory and directory_size + len(item['content']) > 6000:
                     break
