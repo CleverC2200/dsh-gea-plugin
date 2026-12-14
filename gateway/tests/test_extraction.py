@@ -3,6 +3,30 @@ from test_generation import GenerationHTTPFixture, GenerationUpstream
 
 
 class ExtractionHTTPTests(GenerationHTTPFixture):
+    def test_scoped_preference_is_saved_with_its_target_and_source(self):
+        self.enabled()
+        text = '以后库存日报都请用中文，我习惯用中文阅读。'
+        GenerationUpstream.candidates = [{'key': 'inventory-report-language', 'category': 'preference', 'title': '库存日报语言',
+            'content': '库存日报使用中文。', 'evidence': text}]
+        result = self.capture(text=text)[1]['result']
+        self.assertEqual(result['status'], 'completed')
+        items = self.request('list')[1]['result']['items']
+        self.assertEqual([(item['title'], item['content']) for item in items], [('库存日报语言', '库存日报使用中文。')])
+        self.assertEqual(items[0]['source']['messageId'], 'message-a')
+        self.assertEqual(len(GenerationUpstream.model_inputs), 1)
+
+    def test_corrected_scoped_preference_keeps_negation_and_exception(self):
+        self.enabled()
+        text = '我长期希望给董事会的经营摘要不要省略风险，但依法不能公开的内容除外'
+        candidate = {'key': 'board-summary-risk', 'category': 'preference', 'title': '董事会经营摘要风险要求',
+            'content': '给董事会的经营摘要不要省略风险，但依法不能公开的内容除外。', 'evidence': text}
+        GenerationUpstream.model_responses = [{'candidates': [dict(candidate, evidence=text + '。')]}, {'candidates': [candidate]}]
+        result = self.capture(text=text)[1]['result']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']],
+                         ['给董事会的经营摘要不要省略风险，但依法不能公开的内容除外。'])
+        self.assertEqual(len(GenerationUpstream.model_inputs), 2)
+
     def test_malformed_json_can_be_corrected_but_persistent_errors_are_final(self):
         self.enabled()
         GenerationUpstream.model_responses = ['not valid JSON', {'candidates': GenerationUpstream.candidates}]
