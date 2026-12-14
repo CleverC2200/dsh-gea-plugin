@@ -49,8 +49,7 @@ function Receive-GeaProbeInstaller([string]$Url, [string]$Name, [string]$Hash, [
     if (!$Url -or $Url -notmatch '^https://' -or $Hash -notmatch '^[a-fA-F0-9]{64}$') { throw 'installer-input-invalid' }
     Set-GeaProbeStage "download-$Name"
     $file = Join-Path $downloads "$Name.exe"
-    & curl.exe --fail --silent --location --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 240 --output $file $Url 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'installer-download-failed' }
+    Invoke-WebRequest -Uri $Url -OutFile $file -TimeoutSec 240 -MaximumRetryCount 1 -RetryIntervalSec 3
     $actualHash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     $signature = Get-AuthenticodeSignature -LiteralPath $file
     $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
@@ -175,7 +174,16 @@ function Get-GeaProbeShortcutRecord([string]$Path) {
 function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     Assert-GeaProbeGuard "guard-before-$Phase"
     Set-GeaProbeStage $Phase
-    Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null
+    $capture = $Phase -eq $(if ($upgrade) { 'old' } else { 'new' })
+    if ($capture) {
+        try { Start-GeaProcmon | Out-Null } catch { $report.procmon = @{ status = 'unknown'; reason = 'start-failed' } }
+    }
+    try { Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null }
+    finally {
+        if ($capture) {
+            try { Stop-GeaProcmon | Out-Null } catch { $report.procmon = @{ status = 'unknown'; reason = 'stop-failed' } }
+        }
+    }
     Save-GeaReport
     if ($report.stages[$Phase].status -ne 'passed') { throw 'desktop-stage-not-passed' }
 }
@@ -206,6 +214,7 @@ try {
     Set-GeaProbeStage 'modules'
     . (Join-Path $PSScriptRoot '360-ui.ps1')
     . (Join-Path $PSScriptRoot '360-trace.ps1')
+    . (Join-Path $PSScriptRoot '360-procmon.ps1')
     $report.stages.modules.status = 'passed'
     Assert-GeaProbeGuard 'initial-security-state' $false
     if ($guardRequired) {
