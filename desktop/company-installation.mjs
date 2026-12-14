@@ -152,7 +152,9 @@ export class CompanyInstallation {
           : {}),
       });
       await rename(stage, this.store.baseline);
-      await rm(join(this.store.baseline, "initialization-attempt.json"), { force: true });
+      await rm(join(this.store.baseline, "initialization-attempt.json"), {
+        force: true,
+      });
     });
   }
   async validate(directory) {
@@ -199,7 +201,10 @@ export class CompanyInstallation {
         if (workspace) await writeFile(join(stage, "pnpm-workspace.yaml"), workspace);
         await install(stage, controls);
         await this.validate(stage);
-        await writePluginStoreJson(join(stage, "activation.json"), { schema: 1, source });
+        await writePluginStoreJson(join(stage, "activation.json"), {
+          schema: 1,
+          source,
+        });
       },
     });
     return receipt;
@@ -435,7 +440,7 @@ export class CompanyInstallation {
     }
     return true;
   }
-  async mount(selected) {
+  async mount(selected, { restoreModules = false } = {}) {
     const directory = await realpath(selected.path);
     if (!inside(await realpath(this.directory), directory))
       throw Error("GEA_INSTALLATION_PATH_INVALID");
@@ -454,7 +459,7 @@ export class CompanyInstallation {
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
-    if (await this.mountedModules(selected, mounted)) return;
+    if (!restoreModules && (await this.mountedModules(selected, mounted))) return;
     const current = await optional(join(this.profile, "package.json"));
     const previousLock = await optional(join(this.profile, "pnpm-lock.yaml"));
     const mountId = randomUUID();
@@ -465,7 +470,11 @@ export class CompanyInstallation {
       ["pnpm-lock.yaml", previousLock],
       ["installation.json", marker],
     ])
-      if (bytes) await writeFile(join(recovery, name), bytes, { flag: "wx", mode: 0o600 });
+      if (bytes)
+        await writeFile(join(recovery, name), bytes, {
+          flag: "wx",
+          mode: 0o600,
+        });
     let replaced;
     let replacedOwned = false;
     if (process.platform === "win32") {
@@ -506,7 +515,9 @@ export class CompanyInstallation {
             throw error;
           }
           try {
-            await relocateVirtualStore(this.profile, { sourceDirectory: directory });
+            await relocateVirtualStore(this.profile, {
+              sourceDirectory: directory,
+            });
           } catch (error) {
             await rename(modules, next);
             if (replaced) await rename(replaced, modules);
@@ -621,6 +632,7 @@ export class CompanyInstallation {
       (repair.files != null &&
         (!Array.isArray(repair.files) ||
           !repair.files.every((file) => typeof file === "string"))) ||
+      (repair.nodeLinker != null && repair.nodeLinker !== "hoisted") ||
       (repair.versionReceipt != null &&
         !restorableReceipt(
           repair.versionReceipt,
@@ -670,9 +682,12 @@ export class CompanyInstallation {
       return null;
     const files = await companyRepairFiles(this.profile, selected.path);
     const require = createRequire(join(root, "dsh/package.json"));
-    const store = require("yaml").parse(
+    const modules = require("yaml").parse(
       await readFile(join(selected.path, "node_modules/.modules.yaml"), "utf8"),
-    ).storeDir;
+    );
+    const store = modules.storeDir;
+    const nodeLinker =
+      process.platform === "win32" && modules.nodeLinker === "hoisted" ? "hoisted" : undefined;
     if (typeof store !== "string" || !isAbsolute(store)) return null;
     return this.withRepairStage(
       async (stage) => {
@@ -683,6 +698,7 @@ export class CompanyInstallation {
           stage,
           store,
           expected: files.hashes,
+          nodeLinker,
         });
         await this.validate(stage);
         const current = Object.fromEntries(
@@ -708,6 +724,7 @@ export class CompanyInstallation {
               value.toString("base64"),
             ),
             files: installedFiles,
+            ...(nodeLinker ? { nodeLinker } : {}),
             ...(restorableReceipt(
               selected.receipt,
               selected.id,
@@ -779,7 +796,9 @@ export class CompanyInstallation {
         const receipt = baseline
           ? await json(receiptPath)
           : (await this.store.selected(repair.id)).receipt;
-        restoreReceipt = !isDeepStrictEqual(receipt, receiptBackup);
+        restoreReceipt = baseline
+          ? receipt.schema !== 1 || receipt.coreHead !== this.coreHead
+          : !isDeepStrictEqual(receipt, receiptBackup);
       } catch (error) {
         if (!damagedSelection(error)) throw error;
         restoreReceipt = true;
@@ -804,7 +823,23 @@ export class CompanyInstallation {
       if (!damagedSelection(error)) throw error;
       damaged = error;
     }
-    if (!damaged && !restoreReceipt && !changedInputs.includes(true) && state) return false;
+    let restoreModules = false;
+    if (
+      process.platform === "win32" &&
+      marker.modules &&
+      repair.files &&
+      (await companyModulesMatch(this.profile, directory, marker.modules))
+    ) {
+      try {
+        const files = new Set(await installedRepairFiles(this.profile));
+        restoreModules = repair.files.some((file) => !files.has(file));
+      } catch (error) {
+        if (!damagedSelection(error)) throw error;
+        restoreModules = true;
+      }
+    }
+    if (!damaged && !restoreReceipt && !changedInputs.includes(true) && state && !restoreModules)
+      return false;
     return this.withRepairStage(async (stage) => {
       const rebuild = damaged || changedInputs.includes(true);
       if (rebuild) {
@@ -816,6 +851,7 @@ export class CompanyInstallation {
           store: repair.store,
           expected: repair.hashes,
           inputs,
+          nodeLinker: repair.nodeLinker,
         });
         if (!isDeepStrictEqual(repair.versions, versions))
           throw Error("GEA_REPAIR_VERSION_CHANGED");
@@ -850,7 +886,10 @@ export class CompanyInstallation {
                 mode: 0o600,
               });
             const restored = join(stage, "restored-" + name);
-            await writeFile(restored, inputs[index], { flag: "wx", mode: 0o600 });
+            await writeFile(restored, inputs[index], {
+              flag: "wx",
+              mode: 0o600,
+            });
             await rename(restored, path);
           }
           if (repair.files)
@@ -891,6 +930,8 @@ export class CompanyInstallation {
             error: null,
           });
         }
+        if (restoreModules && !rebuild)
+          await this.mount({ id: repair.id, path: directory }, { restoreModules: true });
         return true;
       });
     });
@@ -958,7 +999,11 @@ export class CompanyInstallation {
           flag: "wx",
           mode: 0o600,
         });
-        await writePluginStoreJson(path, { ...company, phase: "failed", diagnostic });
+        await writePluginStoreJson(path, {
+          ...company,
+          phase: "failed",
+          diagnostic,
+        });
       }
       const path = join(runtime, "operations", id, "receipt.json");
       const original = await optional(path);

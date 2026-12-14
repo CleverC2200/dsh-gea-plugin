@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs, { cp, mkdtemp, mkdir, writeFile, readFile, readdir, rm, utimes } from "node:fs/promises";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CompanyInstallation, openCompanyInstallation } from "./company-installation.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
+import { installedRepairFiles, installCompanyRepair } from "./company-repair.mjs";
 import { prepareCompanyBoot } from "./company-bootstrap.mjs";
 import { readCoreLayout, readCachedCore } from "./core-layer.mjs";
 import { companyUpdatePath, readCompanyUpdate, companyUpdateActive } from "./company-update.mjs";
@@ -47,7 +48,9 @@ async function fixture(t, { prepare } = {}) {
       "export function apply() {}",
     );
   }
-  const initialModules = await fs.stat(join(profile, "node_modules"), { bigint: true });
+  const initialModules = await fs.stat(join(profile, "node_modules"), {
+    bigint: true,
+  });
   const installation = new CompanyInstallation(profile, core);
   await installation.initialize(prepare);
   const boot = await installation.beginBoot();
@@ -97,14 +100,97 @@ async function fixture(t, { prepare } = {}) {
     await writeFile(join(stage, "package.json"), JSON.stringify(next));
     await writeFile(join(stage, "pnpm-lock.yaml"), "new lock");
   };
-  return { home, profile, installation, boot, proofs, preserved, update, initialModules };
+  return {
+    home,
+    profile,
+    installation,
+    boot,
+    proofs,
+    preserved,
+    update,
+    initialModules,
+  };
 }
 
 function windows(t) {
   const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  Object.defineProperty(process, "platform", {
+    value: "win32",
+    configurable: true,
+  });
   t.after(() => Object.defineProperty(process, "platform", descriptor));
 }
+
+test("Windows offline repair keeps a valid inherited baseline receipt", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const directory = f.installation.store.baseline;
+  await writeFile(join(directory, "node_modules/.modules.yaml"), "{}");
+  const receipt = await readFile(join(directory, "baseline.json"));
+  await writeFile(
+    join(f.installation.directory, "repair.json"),
+    JSON.stringify({
+      schema: 1,
+      coreHead: core,
+      id: "baseline",
+      store: f.home,
+      hashes: Array(3).fill("a".repeat(64)),
+      files: [],
+      versions: Object.fromEntries(companyPackageNames.map((name) => [name, "1.0.0"])),
+    }),
+  );
+  assert.equal(
+    await f.installation.repairDamaged("unused", async () => assert.fail("intact baseline")),
+    false,
+  );
+  assert.deepEqual(await readFile(join(directory, "baseline.json")), receipt);
+  await f.preserved();
+});
+
+for (const damage of ["missing", "external-link"])
+  test(`Windows restores a profile dependency from the verified snapshot without reinstalling (${damage})`, async (t) => {
+    windows(t);
+    const f = await fixture(t);
+    const directory = f.installation.store.baseline;
+    for (const root of [directory, f.profile]) {
+      await writeFile(join(root, "node_modules/.modules.yaml"), "{}");
+      await mkdir(join(root, "node_modules/host-dependency"));
+      await writeFile(join(root, "node_modules/host-dependency/index.mjs"), "export default true;");
+    }
+    await writeFile(
+      join(f.installation.directory, "repair.json"),
+      JSON.stringify({
+        schema: 1,
+        coreHead: core,
+        id: "baseline",
+        store: f.home,
+        hashes: Array(3).fill("a".repeat(64)),
+        files: await installedRepairFiles(directory),
+        versions: Object.fromEntries(companyPackageNames.map((name) => [name, "1.0.0"])),
+      }),
+    );
+    await rm(join(f.profile, "node_modules/host-dependency"), {
+      recursive: true,
+    });
+    const external = join(f.home, "external");
+    await mkdir(external);
+    await writeFile(join(external, "index.mjs"), "private external file");
+    if (damage === "external-link")
+      await fs.symlink(external, join(f.profile, "node_modules/host-dependency"), "junction");
+    assert.equal(
+      await f.installation.repairDamaged("unused", async () => assert.fail("intact snapshot")),
+      true,
+    );
+    assert.equal((await f.installation.beginBoot()).id, "baseline");
+    assert.equal(
+      await readFile(join(f.profile, "node_modules/host-dependency/index.mjs"), "utf8"),
+      "export default true;",
+    );
+    assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+    assert.equal(await f.installation.repairDamaged("unused"), false);
+    assert.equal(await readFile(join(external, "index.mjs"), "utf8"), "private external file");
+    await f.preserved();
+  });
 
 test("Windows starts and reopens the inherited profile using independent ordinary directories", async (t) => {
   windows(t);
@@ -127,7 +213,9 @@ test("Windows starts and reopens the inherited profile using independent ordinar
 
 test("Windows reuses explicitly inherited preparation and preserves an edited source during replacement", async (t) => {
   windows(t);
-  const inherited = await fixture(t, { prepare: async () => ({ inherited: true }) });
+  const inherited = await fixture(t, {
+    prepare: async () => ({ inherited: true }),
+  });
   assert.equal(
     (await fs.stat(join(inherited.profile, "node_modules"), { bigint: true })).ino,
     inherited.initialModules.ino,
@@ -185,7 +273,9 @@ test("Windows rejects a replaced ordinary directory and restores the selected gr
   const f = await fixture(t);
   const modules = join(f.profile, "node_modules");
   await fs.rename(modules, join(f.home, "original-node_modules"));
-  await cp(join(f.installation.store.baseline, "node_modules"), modules, { recursive: true });
+  await cp(join(f.installation.store.baseline, "node_modules"), modules, {
+    recursive: true,
+  });
   assert.equal(await f.installation.ownsModules(modules), false);
   assert.equal(await f.installation.verifiedMounted(), null);
   assert.equal(await f.installation.confirmRuntime(await f.proofs()), false);
@@ -390,10 +480,14 @@ test("managed and company preparation do not overlap before activation is verifi
     ["test-fixture", "company-fixture", true],
     ["company-next", "test-next", false],
   ]) {
-    await f.installation.prepare(first, f.update, undefined, { testPlugin: testFirst });
+    await f.installation.prepare(first, f.update, undefined, {
+      testPlugin: testFirst,
+    });
     assert.equal(await f.installation.pendingTestPluginActivation(), testFirst ? first : null);
     await assert.rejects(
-      f.installation.prepare(second, f.update, undefined, { testPlugin: !testFirst }),
+      f.installation.prepare(second, f.update, undefined, {
+        testPlugin: !testFirst,
+      }),
       /UPDATE_OPERATION_BLOCKED/,
     );
     assert.equal(await f.installation.activationState(first), "pending");
@@ -402,7 +496,9 @@ test("managed and company preparation do not overlap before activation is verifi
     assert.equal(await f.installation.pendingTestPluginActivation(), null);
     assert.equal(await f.installation.hasTestPluginActivation(), testFirst);
     await assert.rejects(
-      f.installation.prepare(second + "-trial", f.update, undefined, { testPlugin: !testFirst }),
+      f.installation.prepare(second + "-trial", f.update, undefined, {
+        testPlugin: !testFirst,
+      }),
       /UPDATE_OPERATION_BLOCKED/,
     );
     assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
@@ -583,7 +679,9 @@ for (const multiple of [false, true])
       completionProof: { processIdentity: "verified-host" },
       ...(multiple
         ? {
-            completionProofs: companyPackageNames.map(() => ({ processIdentity: "verified-host" })),
+            completionProofs: companyPackageNames.map(() => ({
+              processIdentity: "verified-host",
+            })),
             targets: companyPackageNames.map((packageName) => ({
               packageName,
               targetVersion: "2.0.0",
@@ -852,7 +950,10 @@ test("verified mounted graph starts without updating metadata when the disk is f
       seed: "unused",
       manifest: {
         core: { head: core },
-        packages: companyPackageNames.map((name) => ({ name, version: "1.0.0" })),
+        packages: companyPackageNames.map((name) => ({
+          name,
+          version: "1.0.0",
+        })),
       },
     });
     assert.equal(result.graphId, "baseline");
@@ -881,7 +982,10 @@ for (const recover of [false, true])
         recover,
         manifest: {
           core: { head: core },
-          packages: companyPackageNames.map((name) => ({ name, version: "1.0.0" })),
+          packages: companyPackageNames.map((name) => ({
+            name,
+            version: "1.0.0",
+          })),
         },
       }),
       /DATA_SCHEMA_INCOMPATIBLE/,
@@ -923,7 +1027,11 @@ for (const recover of [false, true])
     const updateId = randomUUID();
     const updates = join(f.profile, "gea/plugin-updates");
     await mkdir(join(updates, "operations", updateId), { recursive: true });
-    const oldReceipt = JSON.stringify({ id: updateId, stage: "accepted", processes: [] });
+    const oldReceipt = JSON.stringify({
+      id: updateId,
+      stage: "accepted",
+      processes: [],
+    });
     await writeFile(join(updates, "latest.json"), JSON.stringify({ id: updateId }));
     await writeFile(join(updates, "operations", updateId, "receipt.json"), oldReceipt);
     const packages = companyPackageNames.map((name, index) => ({
@@ -969,7 +1077,10 @@ for (const recover of [false, true])
           await mkdir(directory, { recursive: true });
           await writeFile(
             join(directory, "package.json"),
-            JSON.stringify({ ...row, exports: { ".": "./host.mjs", "./client": "./client.mjs" } }),
+            JSON.stringify({
+              ...row,
+              exports: { ".": "./host.mjs", "./client": "./client.mjs" },
+            }),
           );
           await writeFile(join(directory, "host.mjs"), "export function apply() {}");
           await writeFile(join(directory, "client.mjs"), "export function apply() {}");
@@ -1081,7 +1192,9 @@ test("offline repair verification leaves online preparation free to queue an upd
     join(import.meta.dirname, ".."),
     async ({ stage, directory, expected }) => {
       await cp(join(directory, "package.json"), join(stage, "package.json"));
-      await cp(join(directory, "node_modules"), join(stage, "node_modules"), { recursive: true });
+      await cp(join(directory, "node_modules"), join(stage, "node_modules"), {
+        recursive: true,
+      });
       started.resolve();
       await release.promise;
       return {
@@ -1258,7 +1371,10 @@ for (const damage of ["corrupt", "missing"])
       seed: "unused",
       manifest: {
         core: { head: core },
-        packages: companyPackageNames.map((name) => ({ name, version: "1.0.0" })),
+        packages: companyPackageNames.map((name) => ({
+          name,
+          version: "1.0.0",
+        })),
       },
     });
     await f.installation.confirmRuntime(await f.proofs());
@@ -1326,7 +1442,9 @@ for (const pointer of ["valid", "corrupt", "missing", "missing-receipt"])
         join(updates, "latest.json"),
         pointer === "corrupt"
           ? "{"
-          : JSON.stringify({ id: pointer === "missing-receipt" ? randomUUID() : id }),
+          : JSON.stringify({
+              id: pointer === "missing-receipt" ? randomUUID() : id,
+            }),
       );
     await writeFile(
       join(updates, "operations", id, "receipt.json"),
@@ -1718,4 +1836,149 @@ test("null Core records fail with recognized damage diagnostics", async (t) => {
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, "core.json"), "null");
   await assert.rejects(readCachedCore(f.installation.store.root, id), /CORE_CACHE_INVALID/);
+});
+
+test("Windows offline repair keeps ordinary modules and reads the populated store without changing it", async (t) => {
+  const require = createRequire(import.meta.url);
+  const home = await mkdtemp(join(tmpdir(), "gea-repair-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const profile = join(home, "profiles/desktop");
+  const root = join(home, "app/core");
+  const modules = join(root, "dsh/node_modules");
+  const archives = join(home, "desktop-company-cache/archives");
+  const stage = join(home, "repair-stage");
+  const store = join(profile, ".pnpm-store");
+  const pnpm = join(dirname(require.resolve("pnpm")), "bin/pnpm.mjs");
+  for (const path of [profile, modules, archives, stage, join(home, "app/runtime")])
+    await mkdir(path, { recursive: true });
+  await fs.symlink(dirname(require.resolve("yaml/package.json")), join(modules, "yaml"), "dir");
+  await fs.symlink(dirname(dirname(pnpm)), join(home, "app/runtime/pnpm"), "dir");
+  const operations = join(modules, "@deepseek-ai/dsh-plugin-manager");
+  await mkdir(operations, { recursive: true });
+  await writeFile(
+    join(operations, "package.json"),
+    JSON.stringify({
+      type: "module",
+      exports: { "./operations": "./operations.mjs" },
+    }),
+  );
+  await writeFile(
+    join(operations, "operations.mjs"),
+    `import {spawnSync} from "node:child_process";
+export async function runProfilePnpm(context,args,options) {
+  const child = spawnSync(options.command,[...options.args,...args],{
+    cwd:context.cwd,env:{...process.env,...options.env},encoding:"utf8",timeout:30000
+  });
+  if(child.status !== 0) throw Error(child.stdout + child.stderr);
+  return {exitCode:child.status,timedOut:false};
+}
+`,
+  );
+  const dependencies = {};
+  for (const [index, name] of companyPackageNames.entries()) {
+    const source = join(home, "source-" + index);
+    await mkdir(join(source, "package"), { recursive: true });
+    await writeFile(
+      join(source, "package/package.json"),
+      JSON.stringify({
+        name,
+        version: "1.0.0",
+        exports: { ".": "./host.mjs", "./client": "./client.mjs" },
+      }),
+    );
+    await writeFile(join(source, "package/host.mjs"), "export function apply() {}");
+    await writeFile(join(source, "package/client.mjs"), "export function apply() {}");
+    const archive = join(archives, "company-" + index + ".tgz");
+    execFileSync("tar", ["-czf", archive, "-C", source, "package"]);
+    dependencies[name] = "file:" + archive;
+  }
+  await writeFile(join(profile, "package.json"), JSON.stringify({ dependencies }));
+  await writeFile(join(profile, "pnpm-workspace.yaml"), "packages: []\n");
+  execFileSync(
+    process.execPath,
+    [
+      pnpm,
+      "add",
+      ...Object.values(dependencies).map((spec) => spec.slice(5)),
+      "--offline",
+      "--ignore-scripts",
+      "--config.node-linker=hoisted",
+      "--store-dir=" + store,
+    ],
+    { cwd: profile, stdio: "pipe", timeout: 30000 },
+  );
+  const cache = join(store, "v11");
+  const index = await readFile(join(cache, "index.db"));
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", {
+    value: "win32",
+    configurable: true,
+  });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  const result = await installCompanyRepair({
+    root,
+    profile,
+    directory: profile,
+    stage,
+    store: cache,
+    nodeLinker: "hoisted",
+  });
+  const YAML = require("yaml");
+  const metadata = YAML.parse(await readFile(join(stage, "node_modules/.modules.yaml"), "utf8"));
+  assert.equal(metadata.nodeLinker, "hoisted");
+  assert.equal(metadata.storeDir, await fs.realpath(cache));
+  await assert.rejects(fs.lstat(join(stage, "repair-store")), {
+    code: "ENOENT",
+  });
+  assert.deepEqual(await readFile(join(cache, "index.db")), index);
+  assert.equal(
+    (
+      await readdir(join(stage, "node_modules"), {
+        recursive: true,
+        withFileTypes: true,
+      })
+    ).some((entry) => entry.isSymbolicLink()),
+    false,
+  );
+  assert.deepEqual(
+    result.versions,
+    Object.fromEntries(companyPackageNames.map((name) => [name, "1.0.0"])),
+  );
+  const installation = new CompanyInstallation(profile, core);
+  await installation.initialize();
+  await installation.beginBoot();
+  const proofs = companyPackageNames.map((name) => ({
+    name,
+    resolvedDir: join(profile, "node_modules", name),
+    host: { kind: "active", stamp: { name, version: "1.0.0" } },
+    client: { kind: "observed", stamp: { name, version: "1.0.0" } },
+  }));
+  assert.equal(await installation.confirmRuntime(proofs), true);
+  assert.equal((await installation.verifyOfflineRepair(root)).nodeLinker, "hoisted");
+  await rm(join(installation.store.baseline, "node_modules/.modules.yaml"));
+  assert.equal(await installation.repairDamaged(root), true);
+  await installation.beginBoot();
+  assert.equal(await installation.confirmRuntime(proofs), true);
+  assert.equal(
+    YAML.parse(await readFile(join(profile, "node_modules/.modules.yaml"), "utf8")).nodeLinker,
+    "hoisted",
+  );
+  assert.deepEqual(await readFile(join(cache, "index.db")), index);
+  const redirected = join(home, "redirected-files");
+  await fs.rename(join(cache, "files"), redirected);
+  await fs.symlink(redirected, join(cache, "files"), "junction");
+  const rejected = join(home, "rejected-stage");
+  await mkdir(rejected);
+  await assert.rejects(
+    installCompanyRepair({
+      root,
+      profile,
+      directory: profile,
+      stage: rejected,
+      store: cache,
+      nodeLinker: "hoisted",
+    }),
+    /GEA_SEED_STORE_UNSAFE_PATH/,
+  );
+  await assert.rejects(fs.lstat(join(rejected, "repair-store")), { code: "ENOENT" });
 });

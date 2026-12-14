@@ -1,9 +1,22 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { companyPackageNames, relocateCompanyLock } from "./company-archives.mjs";
+import {
+  companyPackageNames,
+  linkCompanySeedFiles,
+  relocateCompanyLock,
+} from "./company-archives.mjs";
 import { relocateVirtualStore } from "./copy-graph.mjs";
 
 const managed = new Set([...companyPackageNames, "@cleverc2200/dsh-personal-memory"]);
@@ -22,7 +35,10 @@ async function physicalFile(path) {
 
 export async function installedRepairFiles(directory) {
   const modules = join(directory, "node_modules");
-  const entries = await readdir(modules, { recursive: true, withFileTypes: true });
+  const entries = await readdir(modules, {
+    recursive: true,
+    withFileTypes: true,
+  });
   return entries
     .filter((entry) => entry.isFile() || entry.isSymbolicLink())
     .map((entry) => normalized(relative(modules, join(entry.parentPath, entry.name))))
@@ -83,6 +99,7 @@ export async function installCompanyRepair({
   expected,
   store,
   inputs,
+  nodeLinker,
 }) {
   const files = await companyRepairFiles(profile, directory, inputs);
   if (expected && files.hashes.some((hash, index) => hash !== expected[index]))
@@ -112,34 +129,79 @@ export async function installCompanyRepair({
   for (const [name, specifier] of Object.entries(files.dependencies))
     relocated.importers["."].dependencies[name].specifier = specifier;
   await writeFile(join(stage, "package.json"), files.manifest, { mode: 0o600 });
-  await writeFile(join(stage, "pnpm-workspace.yaml"), files.workspace, { mode: 0o600 });
-  await writeFile(join(stage, "pnpm-lock.yaml"), YAML.stringify(relocated), { mode: 0o600 });
+  await writeFile(join(stage, "pnpm-workspace.yaml"), files.workspace, {
+    mode: 0o600,
+  });
+  await writeFile(join(stage, "pnpm-lock.yaml"), YAML.stringify(relocated), {
+    mode: 0o600,
+  });
+  const hoisted = process.platform === "win32" && nodeLinker === "hoisted";
+  const temporaryStore = join(stage, "repair-store");
   const { runProfilePnpm } = await import(
     pathToFileURL(require.resolve("@deepseek-ai/dsh-plugin-manager/operations"))
   );
-  const result = await runProfilePnpm(
-    { dir: stage, cwd: stage, home: files.home, profile: "desktop", installAnchor: anchor },
-    [
-      "install",
-      "--offline",
-      "--frozen-lockfile",
-      "--trust-lockfile",
-      "--ignore-scripts",
-      "--ignore-pnpmfile",
-      "--config.update-notifier=false",
-      "--store-dir=" + dirname(cached),
-    ],
-    {
-      execution: "service",
-      activateNewBundles: false,
-      command: process.execPath,
-      args: ["--expose-internals", join(dirname(root), "runtime/pnpm/bin/pnpm.mjs")],
-      env: { ELECTRON_RUN_AS_NODE: "1", DSH_HOME: files.home },
-      idleTimeoutMs: 30000,
-    },
-  );
+  let result;
+  try {
+    if (hoisted) {
+      const index = join(cached, "index.db");
+      const before = await lstat(index);
+      if (
+        !before.isFile() ||
+        (await lstat(index + "-wal").catch((error) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        }))
+      )
+        throw Error("GEA_REPAIR_STORE_UNAVAILABLE");
+      await mkdir(join(temporaryStore, "v11/files"), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await copyFile(index, join(temporaryStore, "v11/index.db"));
+      await linkCompanySeedFiles(join(cached, "files"), join(temporaryStore, "v11/files"));
+      const after = await lstat(index);
+      if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+        throw Error("GEA_REPAIR_STORE_UNAVAILABLE");
+    }
+    result = await runProfilePnpm(
+      {
+        dir: stage,
+        cwd: stage,
+        home: files.home,
+        profile: "desktop",
+        installAnchor: anchor,
+      },
+      [
+        "install",
+        "--offline",
+        "--frozen-lockfile",
+        "--trust-lockfile",
+        "--ignore-scripts",
+        "--ignore-pnpmfile",
+        ...(hoisted ? ["--config.node-linker=hoisted"] : []),
+        "--config.update-notifier=false",
+        "--store-dir=" + (hoisted ? temporaryStore : dirname(cached)),
+      ],
+      {
+        execution: "service",
+        activateNewBundles: false,
+        command: process.execPath,
+        args: ["--expose-internals", join(dirname(root), "runtime/pnpm/bin/pnpm.mjs")],
+        env: { ELECTRON_RUN_AS_NODE: "1", DSH_HOME: files.home },
+        idleTimeoutMs: 30000,
+      },
+    );
+  } finally {
+    if (hoisted) await rm(temporaryStore, { recursive: true, force: true });
+  }
   if (result.exitCode !== 0 || result.timedOut) throw Error("GEA_REPAIR_OFFLINE_INSTALL_FAILED");
   await relocateVirtualStore(stage);
+  if (hoisted) {
+    const path = join(stage, "node_modules/.modules.yaml");
+    const metadata = YAML.parse(await readFile(path, "utf8"));
+    metadata.storeDir = cached;
+    await writeFile(path, YAML.stringify(metadata));
+  }
   const versions = Object.fromEntries(
     await Promise.all(
       Object.keys(files.dependencies).map(async (name) => {

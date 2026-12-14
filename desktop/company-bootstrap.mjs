@@ -36,6 +36,7 @@ import {
   repointCompanyArchives,
   companyPackageNames,
   relocateCompanyLock,
+  linkCompanySeedFiles,
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
 import { migrateCompanyHome } from "./company-home-migration.mjs";
@@ -475,26 +476,6 @@ async function prepareCompanySeedStore(seed, home, manifest, profile) {
   return store;
 }
 
-async function linkCompanySeedFiles(source, target) {
-  for (const prefix of await readdir(source, { withFileTypes: true })) {
-    if (!/^[a-f0-9]{2}$/.test(prefix.name) || !prefix.isDirectory())
-      throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-    const directory = join(target, prefix.name);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    if (!(await lstat(directory)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
-    for (const entry of await readdir(join(source, prefix.name), { withFileTypes: true })) {
-      if (!/^[a-f0-9]{126}(?:-exec)?$/.test(entry.name) || !entry.isFile())
-        throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-      if (source !== target)
-        await link(join(source, prefix.name, entry.name), join(directory, entry.name)).catch(
-          (error) => {
-            if (error.code !== "EEXIST") throw error;
-          },
-        );
-    }
-  }
-}
-
 async function recoverCompanySeedStore(store, previousStore, home) {
   if (basename(previousStore) !== "v11") throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
   const priorIndex = join(previousStore, "index.db");
@@ -638,7 +619,9 @@ export async function installCompanyPackages({
         for (const [index, row] of manifest.packages.entries())
           relocated.importers["."].dependencies[row.name].specifier =
             "file:" + archives.packages[index].replaceAll("\\", "/");
-        await writeFileAtomic(lockPath, YAML.stringify(relocated), { mode: 0o600 });
+        await writeFileAtomic(lockPath, YAML.stringify(relocated), {
+          mode: 0o600,
+        });
         seededLock = true;
       }
       const relativeStore = relative(profile, selectedStore);
@@ -1290,7 +1273,10 @@ async function prepareLegacyCompanyMigration({
         join(record, "receipt.before-recovery-" + randomUUID() + ".json"),
         constants.COPYFILE_EXCL,
       );
-    await writePluginStoreJson(path, { status: "installing", packages: [memory] });
+    await writePluginStoreJson(path, {
+      status: "installing",
+      packages: [memory],
+    });
     return true;
   });
 }
@@ -1410,7 +1396,10 @@ async function prepareCompanyBootUpdate({
       );
       if (typeof modules?.storeDir !== "string" || !isAbsolute(modules.storeDir)) throw error;
       const recovered = await recoverCompanySeedStore(store, modules.storeDir, home);
-      await rm(join(directory, "node_modules"), { recursive: true, force: true });
+      await rm(join(directory, "node_modules"), {
+        recursive: true,
+        force: true,
+      });
       await install({ ...options, store: recovered });
     }
   };
@@ -1437,7 +1426,12 @@ async function prepareCompanyBootUpdate({
       (legacyFallback || existsSync(legacySnapshot)) &&
       !(await json(join(profile, "package.json"))).dependencies?.[memory];
     if (!workspace && (!recover || migrateLegacy))
-      await refreshCompanyCore({ root, seed, home, installationProtocol: 1 }).catch((error) => {
+      await refreshCompanyCore({
+        root,
+        seed,
+        home,
+        installationProtocol: 1,
+      }).catch((error) => {
         console.error("GEA_BOOT_CORE_PROOF_DEFERRED", error.message);
       });
     return {
@@ -1505,7 +1499,10 @@ async function prepareCompanyBootUpdate({
             const stagedManifest = await json(manifestPath);
             for (const { name } of targets) delete stagedManifest.dependencies[name];
             await writePluginStoreJson(manifestPath, stagedManifest);
-            await rm(join(directory, "node_modules"), { recursive: true, force: true });
+            await rm(join(directory, "node_modules"), {
+              recursive: true,
+              force: true,
+            });
             await installOfflineSuite(directory);
           } else await installBundled(directory);
         });

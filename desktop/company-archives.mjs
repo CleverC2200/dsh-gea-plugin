@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,6 +18,32 @@ export function relocateCompanyLock(lock, replacements) {
   for (const [before, after] of replacements)
     text = text.replaceAll(JSON.stringify(before).slice(1, -1), JSON.stringify(after).slice(1, -1));
   return JSON.parse(text);
+}
+
+export async function linkCompanySeedFiles(source, target) {
+  for (const root of [source, target]) {
+    const entry = await lstat(root);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+  }
+  for (const prefix of await readdir(source, { withFileTypes: true })) {
+    if (!/^[a-f0-9]{2}$/.test(prefix.name) || !prefix.isDirectory())
+      throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
+    const directory = join(target, prefix.name);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!(await lstat(directory)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+    for (const entry of await readdir(join(source, prefix.name), {
+      withFileTypes: true,
+    })) {
+      if (!/^[a-f0-9]{126}(?:-exec)?$/.test(entry.name) || !entry.isFile())
+        throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
+      if (source !== target)
+        await link(join(source, prefix.name, entry.name), join(directory, entry.name)).catch(
+          (error) => {
+            if (error.code !== "EEXIST") throw error;
+          },
+        );
+    }
+  }
 }
 
 async function writeArchiveFile(path, bytes) {
@@ -215,5 +241,7 @@ export async function repointCompanyArchives({ root, profile, replacements, writ
   await writeFileAtomic(join(profile, "package.json"), JSON.stringify(manifest, null, 2) + "\n", {
     mode: 0o600,
   });
-  await writeFileAtomic(join(profile, "pnpm-lock.yaml"), YAML.stringify(lock), { mode: 0o600 });
+  await writeFileAtomic(join(profile, "pnpm-lock.yaml"), YAML.stringify(lock), {
+    mode: 0o600,
+  });
 }
