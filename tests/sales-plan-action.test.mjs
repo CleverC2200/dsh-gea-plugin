@@ -5,7 +5,11 @@ import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
+const workbenchRoot = resolve(process.env.DSH_TEST_WORKBENCH ?? "../dsh-agent-workbench");
 const output = await build({
+  alias: {
+    "@cleverc2200/dsh-agent-workbench/sales-plan": resolve(workbenchRoot, "src/sales-plan.ts"),
+  },
   stdin: {
     resolveDir: process.cwd(),
     contents:
@@ -25,7 +29,6 @@ new Function("require", "module", "exports", output.outputFiles[0].text)(
   module.exports,
 );
 
-const workbenchRoot = resolve(process.env.DSH_TEST_WORKBENCH ?? "../dsh-agent-workbench");
 const models = await build({
   stdin: {
     resolveDir: workbenchRoot,
