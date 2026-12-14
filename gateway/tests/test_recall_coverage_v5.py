@@ -203,7 +203,7 @@ class RecallCoverageV5HTTPTests(test_recall.RecallHTTPFixture):
         questions = ['我在甲组先做什么', '我在乙组先做什么', '我在丙组先做什么', '我在丁组先做什么']
         test_recall.RecallUpstream.hits = []
         result = self.recall('？'.join([questions[0], *questions]) + '？')
-        self.assertEqual([item['query'] for item in test_recall.RecallUpstream.queries][1:], questions)
+        self.assertCountEqual([item['query'] for item in test_recall.RecallUpstream.queries][1:], questions)
         self.assertFalse(result['partial'])
 
     def test_renaming_a_duplicate_fact_does_not_turn_it_into_a_second_preference(self):

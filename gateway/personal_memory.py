@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter, namedtuple
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ else:
     import fcntl
 
 CATEGORIES = ('background', 'preference', 'habit')
+RecallRecheck = namedtuple('RecallRecheck', 'query stage')
 RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query candidates disputed')
 MAX_BODY = 262144
 VISIBLE_DOCUMENTS = "deleted=0 AND id NOT IN (SELECT json_extract(metadata,'$.id') FROM pending_edits WHERE scope=documents.scope AND json_extract(metadata,'$.generation')=documents.generation AND json_extract(metadata,'$.previousBackendDocumentId') IS NULL)"
@@ -1117,6 +1119,8 @@ class Gateway:
         if remaining <= 0:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         doc = self.upstream(self.hindsight_url + path, {'Authorization': 'Bearer ' + self.hindsight_key}, timeout=remaining)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         if not isinstance(doc, dict) or doc.get('id') != (row['backend_id'] or row['id']) or doc.get('bank_id') != bank_id(scope, generation):
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         content = doc.get('original_text')
@@ -1185,7 +1189,7 @@ class Gateway:
             else:
                 try:
                     result = self.backend(scope, generation, '/memories/recall', payload, deadline=deadline)
-                    if not isinstance(result, dict) or not isinstance(result.get('results'), list):
+                    if time.monotonic() >= deadline or not isinstance(result, dict) or not isinstance(result.get('results'), list):
                         raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
                 except MemoryError:
                     self.recall_metric(stage, 'unavailable', 0, started)
@@ -1290,9 +1294,9 @@ class Gateway:
             groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
         def current_hit_ids(hits):
-            return {hit['document_id'] for hit in hits if isinstance(hit, dict)
-                    and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id}
-        candidate_ids = current_hit_ids(hit for query, hits, directory in groups for hit in hits)
+            return (hit['document_id'] for hit in hits if isinstance(hit, dict)
+                    and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
+        candidate_ids = set(current_hit_ids(hit for query, hits, directory in groups for hit in hits))
         memories = []
         size = 0
         documents = {}
@@ -1303,85 +1307,76 @@ class Gateway:
         review_error = False
         directory_ids = set()
         identity_rechecked = bool(denied)
-        topic_rechecks = 0
+        candidate_groups = []
+        rechecks = {}
         topic_recheck_limited = False
         privacy_limited = bool(denied) and (not candidate_ids or any(
             identifier not in candidate_ids and not recall_denied_document(row, denied)
             for identifier, row in by_id.items()))
-        for query, hits, directory in groups:
-            group_index = len(selected_groups)
-            requirement = recall_requirement(query)
-            identity_topics = recall_identity_topics(query)
-            if not hits:
-                reason = 'directory_empty' if directory else 'native_empty'
-                emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic({}, None, False, 'candidate_filter', reason, self.recall_ranking_source), group=group_index))
-            if directory and not identity_topics:
-                directory_ids.update(hit['document_id'] for hit in hits)
-            candidates = []
-            seen = set()
-            directory_size = 0
-            pending_hits = list(hits)
-            next_index = 0
-            topic_rechecked = directory or bool(identity_topics) or query == request_query or len(queries) == 1
-            while next_index < len(pending_hits) or identity_topics and not identity_rechecked or not topic_rechecked:
-                if next_index == len(pending_hits):
-                    if not topic_rechecked:
-                        topic_rechecked = True
-                        complete = (recall_coverage(requirement, candidates)[1] if requirement.subject else
-                                    recall_related(query, candidates, self.recall_ranking_source, allow_grounded=True))
-                        if complete:
-                            break
-                        if topic_rechecks >= 4 or time.monotonic() >= deadline:
-                            topic_recheck_limited = True
-                            break
-                        topic_rechecks += 1
+
+        def recheck(key):
+            return self.recall_hits(scope, state['bankGeneration'], key.query, rows if key.stage == 'topic_recheck' else [],
+                                    deadline, requests, key.stage)
+
+        def read_batch(identifiers=(), checks=()):
+            nonlocal backend_error
+            if not checks and (len(identifiers) < 2 or len(by_id) > 500):
+                return {}
+            results = {}
+            workers = ThreadPoolExecutor(max_workers=2)
+            pending = {}
+            scheduled = set()
+
+            def schedule_documents(items):
+                if len(by_id) > 500:
+                    return
+                for identifier in items:
+                    if identifier in documents or identifier in failed_documents or identifier in scheduled:
+                        continue
+                    scheduled.add(identifier)
+                    task = workers.submit(self.document, scope, state['bankGeneration'], by_id[identifier], deadline)
+                    pending[task] = identifier
+
+            try:
+                schedule_documents(identifiers)
+                for key in checks:
+                    pending[workers.submit(recheck, key)] = key
+                while pending:
+                    ready, _ = wait(pending, timeout=max(0, deadline - time.monotonic()), return_when=FIRST_COMPLETED)
+                    if not ready:
+                        backend_error = MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+                        failed_documents.update(key for key in pending.values() if isinstance(key, str))
+                        break
+                    for task in ready:
+                        key = pending.pop(task)
                         try:
-                            supplement_hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests, 'topic_recheck')
-                            if not supplement_hits and not full_hits and time.monotonic() < deadline:
-                                titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
-                                if len(titles) == 1:
-                                    supplement_hits = self.recall_hits(scope, state['bankGeneration'], next(iter(titles)), rows, deadline, requests, 'topic_recheck')
-                            candidate_ids.update(current_hit_ids(supplement_hits))
-                            for original_hit in supplement_hits:
-                                hit = dict(original_hit, _topic_recheck=True) if isinstance(original_hit, dict) else original_hit
-                                identifier = hit.get('document_id') if isinstance(hit, dict) else None
-                                matched = next((index for index, candidate in enumerate(candidates) if candidate[1]['id'] == (by_id[identifier]['id'] if identifier in by_id else None)), None)
-                                if matched is None:
-                                    pending_hits.append(hit)
-                                else:
-                                    row, item, previous = candidates[matched]
-                                    candidates[matched] = (row, item, dict(hit, _recall_rank=previous['_recall_rank']))
+                            result = task.result()
                         except MemoryError as error:
                             if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
                                 raise
                             backend_error = error
-                        continue
-                    if not identity_topics:
-                        break
-                    missing = missing_identity_topics(query, candidates)
-                    if not missing or time.monotonic() >= deadline:
-                        break
-                    synonyms = {'role': '岗位、职务和工作职责', 'team': '所属部门和团队', 'location': '工作地点和办公地点'}
-                    retry_topics = '、'.join(synonyms[topic] for topic in sorted(missing))
-                    retry_query = (query + '\n同义主题：' + retry_topics if re.search(IDENTITY_HISTORY, recall_context_topic(query), re.I)
-                                   else '我的' + retry_topics + '是什么？')
-                    if retry_query == recall_context_topic(query):
-                        break
-                    identity_rechecked = True
-                    try:
-                        supplement_hits = self.recall_hits(scope, state['bankGeneration'], retry_query, [], deadline, requests, 'identity_recheck')
-                        pending_hits.extend(supplement_hits)
-                        candidate_ids.update(current_hit_ids(supplement_hits))
-                    except MemoryError as error:
-                        if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
-                            raise
-                        backend_error = error
-                    continue
-                hit = pending_hits[next_index]
-                next_index += 1
-                rank = next_index
+                            if isinstance(key, str):
+                                failed_documents.add(key)
+                            continue
+                        if isinstance(key, str):
+                            documents[key] = result
+                        else:
+                            results[key] = result
+                            if key.stage == 'topic_recheck':
+                                schedule_documents(current_hit_ids(result))
+            finally:
+                workers.shutdown(wait=False, cancel_futures=True)
+            return results
+
+        def collect(group_index, pending_hits, candidates, offset=0):
+            nonlocal backend_error
+            query, _, directory = groups[group_index]
+            identity_topics = recall_identity_topics(query)
+            seen = {row['backend_id'] or row['id'] for row, item, hit in candidates}
+            directory_size = sum(len(item['content']) for row, item, hit in candidates)
+            for rank, hit in enumerate(pending_hits, offset + 1):
                 if directory and len(candidates) >= 5:
-                    break
+                    return False
                 doc_id = hit.get('document_id') if isinstance(hit, dict) else None
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
@@ -1399,7 +1394,7 @@ class Gateway:
                         backend_error = error
                         failed_documents.add(doc_id)
                         if time.monotonic() >= deadline:
-                            break
+                            return False
                         continue
                 item = documents[doc_id]
                 if recall_denied_document(by_id[doc_id], denied, item['content']):
@@ -1414,12 +1409,89 @@ class Gateway:
                 if identity_topics and (by_id[doc_id]['category'] != 'background' or not any(identity_content_supports(item['content'], topic, query) for topic in identity_topics)):
                     continue
                 if directory and directory_size + len(item['content']) > 6000:
-                    break
+                    return False
                 seen.add(doc_id)
                 candidates.append((by_id[doc_id], item, dict(hit, _recall_rank=rank)))
                 if directory:
                     directory_ids.add(doc_id)
                 directory_size += len(item['content'])
+            return True
+
+        read_batch(dict.fromkeys(current_hit_ids(hit for _, hits, directory in groups if not directory for hit in hits)))
+        for group_index, (query, hits, directory) in enumerate(groups):
+            identity_topics = recall_identity_topics(query)
+            if not hits:
+                reason = 'directory_empty' if directory else 'native_empty'
+                emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic({}, None, False, 'candidate_filter', reason, self.recall_ranking_source), group=group_index))
+            if directory and not identity_topics:
+                directory_ids.update(hit['document_id'] for hit in hits)
+            candidates = []
+            candidate_groups.append(candidates)
+            if not collect(group_index, hits, candidates):
+                continue
+            if identity_topics and not identity_rechecked:
+                missing = missing_identity_topics(query, candidates)
+                if not missing:
+                    continue
+                synonyms = {'role': '岗位、职务和工作职责', 'team': '所属部门和团队', 'location': '工作地点和办公地点'}
+                retry_topics = '、'.join(synonyms[topic] for topic in sorted(missing))
+                retry_query = (query + '\n同义主题：' + retry_topics if re.search(IDENTITY_HISTORY, recall_context_topic(query), re.I)
+                               else '我的' + retry_topics + '是什么？')
+                if retry_query == recall_context_topic(query):
+                    continue
+                identity_rechecked = True
+                stage = 'identity_recheck'
+            elif not directory and not identity_topics and query != request_query and len(queries) > 1:
+                requirement = recall_requirement(query)
+                complete = (recall_coverage(requirement, candidates)[1] if requirement.subject else
+                            recall_related(query, candidates, self.recall_ranking_source, allow_grounded=True))
+                if complete:
+                    continue
+                retry_query, stage = query, 'topic_recheck'
+            else:
+                continue
+            if len(rechecks) >= 4 or time.monotonic() >= deadline:
+                topic_recheck_limited = True
+                continue
+            rechecks[group_index] = RecallRecheck(retry_query, stage)
+
+        results = read_batch(checks=dict.fromkeys(rechecks.values()))
+        for group_index, key in rechecks.items():
+            query, hits, directory = groups[group_index]
+            candidates = candidate_groups[group_index]
+            if key not in results:
+                continue
+            supplement = results[key]
+            if key.stage == 'topic_recheck':
+                if not supplement and not full_hits and time.monotonic() < deadline:
+                    titles = {row['title'] for row in rows if len(row['title']) >= 2 and row['title'] in query}
+                    if len(titles) == 1:
+                        try:
+                            supplement = recheck(RecallRecheck(next(iter(titles)), 'topic_recheck'))
+                        except MemoryError as error:
+                            if error.code != 'MEMORY_BACKEND_UNAVAILABLE':
+                                raise
+                            backend_error = error
+                            continue
+                positions = {row['backend_id'] or row['id']: i for i, (row, item, hit) in enumerate(candidates)}
+                pending = []
+                for original_hit in supplement:
+                    hit = dict(original_hit, _topic_recheck=True) if isinstance(original_hit, dict) else original_hit
+                    identifier = hit.get('document_id') if isinstance(hit, dict) else None
+                    if isinstance(identifier, str) and identifier in positions:
+                        index = positions[identifier]
+                        row, item, previous = candidates[index]
+                        candidates[index] = (row, item, dict(hit, _recall_rank=previous['_recall_rank']))
+                    else:
+                        pending.append(hit)
+                supplement = pending
+            candidate_ids.update(current_hit_ids(supplement))
+            collect(group_index, supplement, candidates, len(hits))
+
+        for group_index, (query, hits, directory) in enumerate(groups):
+            candidates = candidate_groups[group_index]
+            requirement = recall_requirement(query)
+            identity_topics = recall_identity_topics(query)
             diagnostics = []
             reliable = (candidates if directory or identity_topics or requirement.subject else
                         recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
