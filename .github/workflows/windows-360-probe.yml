@@ -1,21 +1,37 @@
-name: GEA 360 signed installer preflight
+name: GEA Windows 360 comparison
 on:
   push:
     branches: [codex/gea-360-accept-1214]
-    paths: [.github/workflows/windows-360-probe.yml]
+    paths:
+      - .github/workflows/windows-360-probe.yml
+      - scripts/windows-complete-local/360-*.ps1
 permissions:
   contents: read
 jobs:
-  verify:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [A, B, C, D]
+    name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
-    timeout-minutes: 6
+    timeout-minutes: 35
     steps:
-      - name: Verify public installer before pinning the test input
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the signed desktop with its original shortcut
         shell: pwsh
-        run: |
-          $file = Join-Path $env:RUNNER_TEMP 'guard.exe'
-          Invoke-WebRequest -Uri 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' -OutFile $file -TimeoutSec 180
-          $sig = Get-AuthenticodeSignature -LiteralPath $file
-          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Publisher verification failed' }
-          Get-FileHash -LiteralPath $file | Select-Object -ExpandProperty Hash
-          (Get-Item -LiteralPath $file).VersionInfo.FileVersion
+        timeout-minutes: 30
+        env:
+          GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
+          GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
+        run: ./scripts/windows-complete-local/360-probe.ps1 -Group '${{ matrix.group }}'
+      - name: Retain the sanitized stage receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gea-360-${{ matrix.group }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-360-evidence/result.json
+          retention-days: 7
+          if-no-files-found: error
