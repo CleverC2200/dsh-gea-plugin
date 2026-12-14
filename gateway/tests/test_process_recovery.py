@@ -9,6 +9,10 @@ from test_generation import GenerationHTTPFixture, GenerationUpstream
 
 
 class ProcessRecoveryTests(GenerationHTTPFixture):
+    def tearDown(self):
+        self.doCleanups()
+        super().tearDown()
+
     def start_process(self):
         process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('process_fixture.py')),
             str(Path(self.tmp.name) / 'process.sqlite'), 'http://127.0.0.1:' + str(self.upstream.server_port)],
@@ -77,14 +81,15 @@ class ProcessRecoveryTests(GenerationHTTPFixture):
         self.upstream.RequestHandlerClass = GenerationUpstream
         restarted, new_port = self.start_process()
         result = self.process_request(new_port, 'operations', {'operationId': body['operationId']})[1]['result']
-        self.assertEqual(result['status'], 'failed')
-        self.assertEqual(self.process_request(new_port, 'list')[1]['result']['items'], [])
-        self.assertEqual(GenerationUpstream.memories, {})
+        self.assertEqual(result['status'], 'completed' if stage == 'retain' else 'failed')
+        items = self.process_request(new_port, 'list')[1]['result']['items']
+        self.assertEqual([item['content'] for item in items], ['偏好简短中文回复。'] if stage == 'retain' else [])
+        self.assertEqual(len(GenerationUpstream.writes), 1 if stage == 'retain' else 0)
         fresh = self.process_request(new_port, 'generate', dict(body, operationId='fresh-after-process-death'))
         self.assertEqual(fresh[1]['result']['status'], 'completed')
         self.assertEqual(len(self.process_request(new_port, 'list')[1]['result']['items']), 1)
 
-    def test_process_death_after_backend_acceptance_cleans_abandoned_candidate_and_allows_new_turn(self):
+    def test_process_death_after_backend_acceptance_recovers_original_operation_and_allows_new_turn(self):
         self.kill_during_generation('retain')
 
     def test_process_death_during_model_without_candidate_finishes_interrupted_operation(self):
