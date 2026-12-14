@@ -26,6 +26,10 @@ if (-not [OperatingSystem]::IsWindows()) {
     Stop-GeaProcmon
     Stop-GeaProcmon
     if ($report.procmon.status -ne 'unknown' -or $report.procmon.reason -ne 'windows-required') { throw 'Unavailable capture must be explicitly unknown' }
+    if ($report.procmon.maximumCaptureSeconds -ne 45) { throw 'Default collection must remain 45 seconds' }
+    $report.group = 'E'
+    Start-GeaProcmon
+    if ($report.procmon.maximumCaptureSeconds -ne 90) { throw 'Group E collection must cover 90 seconds' }
     if ($report.stages.launch.status -ne 'failed') { throw 'Capture failure must preserve the original launch result' }
 }
 'PASS event limit and unavailable capture preserve the launch result'
@@ -46,3 +50,17 @@ foreach ($case in $roles) {
     if ($actual.events[0].role -ne $case[1]) { throw "Expected role $($case[1])" }
 }
 'PASS shared roles distinguish recovery bootstrap and untyped processes'
+
+$diagnostics = @(
+    [pscustomobject]@{ 'Time of Day' = '11:53:15.000'; 'Process Name' = 'GEA Desktop.exe'; PID = '2048'; Operation = 'Process Exit'; Path = ''; Result = 'SUCCESS'; Detail = 'Exit Status: 0x80000003, User Time: 0'; },
+    [pscustomobject]@{ 'Time of Day' = '11:53:15.001'; 'Process Name' = 'GEA Desktop.exe'; PID = '2048'; Operation = 'CreateFile'; Path = 'D:\GEA\resources\native.dll'; Result = 'ACCESS DENIED'; Detail = 'private' },
+    [pscustomobject]@{ 'Time of Day' = '11:53:15.002'; 'Process Name' = 'GEA Desktop.exe'; PID = '2048'; Operation = 'ReadFile'; Path = 'C:\Users\private\secret.dll'; Result = 'SHARING VIOLATION'; Detail = 'private' },
+    [pscustomobject]@{ 'Time of Day' = '11:53:15.003'; 'Process Name' = 'other.exe'; PID = '2049'; Operation = 'CreateFile'; Path = 'D:\GEA\other.dll'; Result = 'ACCESS DENIED'; Detail = 'private' }
+)
+$diagnosticSummary = ConvertTo-GeaProcmonEvents -Records $diagnostics -Executable $exe
+if ($diagnosticSummary.events.Count -ne 3) { throw 'Only GEA exit and denied file operations should be retained' }
+if ($diagnosticSummary.events[0].exitCode -ne '0x80000003' -or $diagnosticSummary.events[0].operation -ne 'exit') { throw 'Exit code must be retained without raw detail' }
+if ($diagnosticSummary.events[1].fileName -ne 'native.dll' -or $diagnosticSummary.events[1].result -ne 'access-denied') { throw 'Installation DLL denial must retain the safe filename' }
+if ($diagnosticSummary.events[2].resourceType -ne 'file' -or $diagnosticSummary.events[2].result -ne 'sharing-violation') { throw 'Other denied file operations must retain only the resource type' }
+if (($diagnosticSummary | ConvertTo-Json -Depth 5) -match 'private|secret|Command line|D:|C:') { throw 'Diagnostic summary must not expose raw data or user paths' }
+'PASS exit and denied file summary preserves safe diagnostic fields'

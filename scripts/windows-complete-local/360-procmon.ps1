@@ -5,6 +5,27 @@ function ConvertTo-GeaProcmonEvents {
         foreach ($row in $Records) {
             if ($row.PSObject.Properties.Name -notcontains 'Operation' -or $row.PSObject.Properties.Name -notcontains 'Detail') { continue }
             $readable = $true
+            $isExit = $row.Operation -eq 'Process Exit' -and $row.'Process Name' -eq 'GEA Desktop.exe'
+            $isDeniedFile = $row.'Process Name' -eq 'GEA Desktop.exe' -and $row.Result -in @('ACCESS DENIED', 'SHARING VIOLATION') -and $row.Operation -in @('CreateFile', 'ReadFile', 'WriteFile', 'Load Image', 'QueryOpen', 'QueryDirectory', 'QueryInformationFile', 'SetInformationFile', 'CreateFileMapping', 'LockFile', 'UnlockFile', 'CloseFile', 'FileSystemControl')
+            if ($isExit -or $isDeniedFile) {
+                if ($events.Count -ge 50) { $truncated = $true; continue }
+                $number = 0
+                $processId = if ([int]::TryParse([string]$row.PID, [ref]$number) -and $number -gt 0) { $number } else { $null }
+                $event = [ordered]@{ timeLocal = if ([string]$row.'Time of Day' -match '^\d{1,2}:\d{2}:\d{2}(?:\.\d{1,9})?(?: [AP]M)?$') { [string]$row.'Time of Day' } else { 'unknown' }; operation = if ($isExit) { 'exit' } else { [string]$row.Operation }; pid = $processId; result = if ($isExit) { 'unknown' } elseif ($row.Result -eq 'ACCESS DENIED') { 'access-denied' } else { 'sharing-violation' } }
+                if ($isExit) {
+                    $event.exitCode = if ([string]$row.Detail -match '(?:^|, )Exit Status: (0x[0-9a-fA-F]{1,8}|-?\d{1,10})(?:,|$)') { $Matches[1] } else { 'unknown' }
+                } else {
+                    $event.resourceType = 'file'
+                    $directory = $Executable -replace '[^\\]+$', ''
+                    $path = [string]$row.Path
+                    if ($path.StartsWith($directory, [StringComparison]::OrdinalIgnoreCase) -and $path -notmatch '(?:^|\\)\.\.(?:\\|$)' -and $path -match '\\([a-zA-Z0-9_.-]+\.dll)$') {
+                        $event.resourceType = 'installation-dll'
+                        $event.fileName = $Matches[1]
+                    }
+                }
+                $events.Add([pscustomobject]$event)
+                continue
+            }
             if ($row.Operation -notin @('Process Create', 'Process Start')) { continue }
             $detail = [string]$row.Detail
             $command = if ($detail -match '(?:^|, )Command line: (.+)') { $Matches[1] } else { '' }
@@ -42,7 +63,8 @@ function ConvertTo-GeaProcmonEvents {
 function Start-GeaProcmon([string]$Phase = 'launch') {
     $script:geaProcmonCapture = $null
     if (!$report.procmonCaptures) { $report.procmonCaptures = [ordered]@{} }
-    $report.procmon = [ordered]@{ phase = $Phase; coverage = 'short-window-only'; maximumCaptureSeconds = 45; status = 'unknown'; reason = 'windows-required'; startedUtc = [DateTime]::UtcNow.ToString('o'); timezone = [TimeZoneInfo]::Local.Id; events = @(); limit = 50; attribution = 'unknown' }
+    $captureSeconds = if ($report.group -eq 'E') { 90 } else { 45 }
+    $report.procmon = [ordered]@{ phase = $Phase; coverage = 'short-window-only'; maximumCaptureSeconds = $captureSeconds; status = 'unknown'; reason = 'windows-required'; startedUtc = [DateTime]::UtcNow.ToString('o'); timezone = [TimeZoneInfo]::Local.Id; events = @(); limit = 50; attribution = 'unknown' }
     $report.procmonCaptures[$Phase] = $report.procmon
     if (-not [OperatingSystem]::IsWindows()) { return }
     try {
@@ -57,7 +79,7 @@ function Start-GeaProcmon([string]$Phase = 'launch') {
         $report.procmon.toolVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($tool).FileVersion
         $pml = Join-Path $root 'capture.pml'
         $report.procmon.captureStartedUtc = [DateTime]::UtcNow.ToString('o')
-        $capture = Start-Process -FilePath $tool -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/Runtime', '45', '/BackingFile', ('"' + $pml + '"')) -PassThru
+        $capture = Start-Process -FilePath $tool -ArgumentList @('/AcceptEula', '/Quiet', '/Minimized', '/NoFilter', '/Runtime', [string]$captureSeconds, '/BackingFile', ('"' + $pml + '"')) -PassThru
         $script:geaProcmonCapture = @{ process = $capture; tool = $tool; pml = $pml; csv = (Join-Path $root 'capture.csv') }
         $deadline = [DateTime]::UtcNow.AddSeconds(4)
         while (-not (Test-Path -LiteralPath $pml) -and -not $capture.HasExited -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
@@ -75,13 +97,13 @@ function Stop-GeaProcmon {
         if (-not $capture) { return }
         $report.procmon.status = 'unknown'
         $report.procmon.reason = 'capture-timeout'
-        if (-not $capture.process.WaitForExit(47000)) { $capture.process.Kill(); return }
+        if (-not $capture.process.WaitForExit(($report.procmon.maximumCaptureSeconds + 2) * 1000)) { $capture.process.Kill(); return }
         $report.procmon.captureExitCode = $capture.process.ExitCode
         $report.procmon.captureCompletedUtc = [DateTime]::UtcNow.ToString('o')
         $report.procmon.pmlBytes = if (Test-Path -LiteralPath $capture.pml) { (Get-Item -LiteralPath $capture.pml).Length } else { 0 }
         if (!$report.procmon.pmlBytes) { $report.procmon.reason = 'capture-file-unavailable'; return }
         $export = Start-Process -FilePath $capture.tool -ArgumentList @('/AcceptEula', '/Quiet', '/OpenLog', ('"' + $capture.pml + '"'), '/SaveAs', ('"' + $capture.csv + '"')) -PassThru
-        if (-not $export.WaitForExit(15000)) { $export.Kill(); $report.procmon.reason = 'export-timeout'; return }
+        if (-not $export.WaitForExit(45000)) { $export.Kill(); $report.procmon.reason = 'export-timeout'; return }
         $report.procmon.exportExitCode = $export.ExitCode
         if (-not (Test-Path -LiteralPath $capture.csv)) { $report.procmon.reason = 'export-file-unavailable'; return }
         $summaryJob = Start-Job -ArgumentList $capture.csv, $exe, ${function:ConvertTo-GeaProcmonEvents}.ToString(), ${function:Get-GeaProcessRole}.ToString() -ScriptBlock {
@@ -91,10 +113,10 @@ function Stop-GeaProcmon {
             Set-Item Function:ConvertTo-GeaProcmonEvents ([scriptblock]::Create($Summarizer))
             & {
                 Get-Content -LiteralPath $Csv -TotalCount 1
-                Select-String -LiteralPath $Csv -SimpleMatch '","Process Create","', '","Process Start","' | ForEach-Object Line
+                Select-String -LiteralPath $Csv -SimpleMatch '","Process Create","', '","Process Start","', '","Process Exit","', '","ACCESS DENIED","', '","SHARING VIOLATION","' | ForEach-Object Line
             } | ConvertFrom-Csv | ConvertTo-GeaProcmonEvents -Executable $Executable
         }
-        $null = Wait-Job -Job $summaryJob -Timeout 15
+        $null = Wait-Job -Job $summaryJob -Timeout 30
         if ($summaryJob.State -ne 'Completed') { $report.procmon.reason = 'summary-timeout-or-failure'; return }
         $summary = Receive-Job -Job $summaryJob -ErrorAction Stop
         if (-not $summary.readable) { $report.procmon.reason = 'export-schema-unavailable'; return }
