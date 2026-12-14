@@ -1,7 +1,6 @@
 import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "./fixtures/source-test.mjs";
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium, expect } from "@playwright/test";
 import { profile } from "./profile.mjs";

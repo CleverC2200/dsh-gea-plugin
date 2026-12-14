@@ -24,8 +24,7 @@ export function sourceChanges(path) {
     ["-C", path, "status", "--porcelain=v1", "--untracked-files=all", "-z"],
     { encoding: "utf8" },
   ).split("\0");
-  const changes = fields.filter(Boolean);
-  return changes;
+  return fields.filter(Boolean);
 }
 
 export async function verifyPackageBuild({ path, head, buildReceipt, lock }) {
