@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[old-control]') && '["D"]' || contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[write-check]') && '["A","B"]' || contains(github.event.head_commit.message, '[old-control]') && '["D"]' || contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
     name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 35
@@ -29,6 +29,8 @@ jobs:
         shell: pwsh
         timeout-minutes: 30
         env:
+          GEA_INSTALL_WATCH: ${{ contains(github.event.head_commit.message, '[write-check]') }}
+          GEA_INSTALL_ONLY: ${{ contains(github.event.head_commit.message, '[write-check]') }}
           GEA_LAUNCH_WITHOUT_PROCMON: ${{ contains(github.event.head_commit.message, '[launch-only]') }}
           GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
           GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373

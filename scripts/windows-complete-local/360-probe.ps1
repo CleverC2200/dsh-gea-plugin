@@ -69,12 +69,28 @@ function Receive-GeaProbeInstaller([string]$Url, [string]$Name, [string]$Hash, [
 function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Arguments, [int]$TimeoutMs, [int[]]$AllowedExitCodes = @(0)) {
     Set-GeaProbeStage $Name
     $isGeaInstaller = $Name -ne 'install-360'
+    $watch = $noticeJob = $null
+    $observe = $isGeaInstaller -and $env:GEA_INSTALL_WATCH -eq 'true'
+    if ($observe) {
+        $sample = @{ status = 'stage-not-observed'; notices = @() }
+        $report.stages[$Name].files = $sample
+        if ($guardRequired) {
+            try { $noticeJob = Start-GeaNoticeObservation } catch { $sample.noticeStatus = 'unavailable' }
+        }
+    }
     $beforePids = if ($isGeaInstaller) { @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id) } else { @() }
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
         $report.stages[$Name].installerPid = $process.Id
-        if (!$process.WaitForExit($TimeoutMs)) {
+        if ($observe) {
+            try {
+                while (!$watch -and $timer.ElapsedMilliseconds -lt 60000 -and !$process.WaitForExit(100)) {
+                    $watch = Start-GeaInstallWatch $install $sample
+                }
+            } catch { $sample.status = 'unavailable' }
+        }
+        if (!$process.WaitForExit([Math]::Max(0, [int]($TimeoutMs - $timer.ElapsedMilliseconds)))) {
             $report.stages[$Name].status = 'timeout'
             throw 'installer-timeout'
         }
@@ -88,6 +104,14 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
         $report.stages[$Name].status = 'passed'
         Save-GeaReport
     } finally {
+        if ($watch) {
+            try { Stop-GeaInstallWatch $watch $sample } catch { $sample.status = 'partial' }
+        }
+        if ($noticeJob) {
+            $sample.noticeStatus = [string]$noticeJob.State
+            $sample.notices = @(Receive-Job $noticeJob -ErrorAction SilentlyContinue | Select-Object timeUtc,pid,labels)
+            Remove-Job $noticeJob -Force -ErrorAction SilentlyContinue
+        }
         if ($isGeaInstaller) {
             try { $report.stages[$Name].installerEvidence = Get-GeaInstallerEvidence $report.stages[$Name].startedUtc }
             catch { $report.stages[$Name].installerEvidence = @{ status = 'unknown'; reason = 'installer-evidence-unavailable' } }
@@ -411,6 +435,7 @@ try {
     Set-GeaProbeStage 'modules'
     . (Join-Path $PSScriptRoot '360-ui.ps1')
     . (Join-Path $PSScriptRoot '360-trace.ps1')
+    . (Join-Path $PSScriptRoot '360-install-watch.ps1')
     . (Join-Path $PSScriptRoot '360-procmon.ps1')
     $report.stages.modules.status = 'passed'
     Assert-GeaProbeGuard 'initial-security-state' $false
@@ -455,6 +480,11 @@ try {
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
     Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" $(if ($Candidate) { 600000 } else { 240000 })
     Assert-GeaProbeInstalled 'verify-new' @verifyNew
+    if ($env:GEA_INSTALL_ONLY -eq 'true') {
+        Assert-GeaProbeGuard 'final-security-state'
+        $report.status = 'partial'
+        return
+    }
     if ($sourceCheck) {
         if ($guardRequired) { Install-GeaProbeGuard } else { Test-GeaCompilerOrigin }
         Assert-GeaProbeGuard 'guard-before-source'
