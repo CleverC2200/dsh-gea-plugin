@@ -373,6 +373,10 @@ function Get-GeaSeedObservation {
             else { 'other' }
         })
         $observation = @{ status = 'observed'; inProfile = $inProfile; contentExists = (Test-Path -LiteralPath $content -PathType Container); storeLinks = $links }
+        if ($stores.Count -eq 1) {
+            $index = Join-Path $stores[0].FullName 'v11/index.db'
+            if (Test-Path -LiteralPath $index -PathType Leaf) { $observation.indexReadOnly = (Get-Item -LiteralPath $index).IsReadOnly }
+        }
         if (($sourceCheck -or $Candidate) -and $stores.Count -eq 1) {
             $projects = Join-Path $stores[0].FullName 'v11\projects'
             $profile = Join-Path $env:APPDATA 'Synear GEA\DSH\profiles\desktop'

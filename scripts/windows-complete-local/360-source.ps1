@@ -41,6 +41,8 @@ function Get-GeaPnpmObservation([string]$TargetHome) {
         if ($log.PSIsContainer -or ($log.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return @{ status = 'unexpected-path' } }
         $lines = @(Get-Content -LiteralPath $log.FullName -Tail 120)
         $markers = @(Get-Gea360UiRecoveryMarkers $lines)
+        if ($lines -match 'attempt to write a readonly database|SQLITE_READONLY|read-only database') { $markers += 'sqlite-readonly' }
+        if ($lines -match 'ERR_SQLITE_ERROR|database is locked|unable to open database file') { $markers += 'sqlite-error' }
         foreach ($label in 'EBUSY','ENOSPC','EEXIST','ETIMEDOUT','EINVAL','ENOTEMPTY','ENOEXEC','EIO','ENOTDIR','EXDEV','EISDIR','ERR_PNPM_LINKING_FAILED','ERR_PNPM_EPERM','ERR_PNPM_EACCES','ERR_PNPM_ENOENT','ERR_PNPM_EBUSY','ERR_PNPM_TARBALL_INTEGRITY','ERR_PNPM_OUTDATED_LOCKFILE','ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL','ERR_PNPM_META_FETCH_FAIL','ERR_PNPM_FETCH_403','ERR_PNPM_UNSUPPORTED_ENGINE','ERR_PNPM_IGNORED_BUILDS','ERR_PNPM_PEER_DEP_ISSUES') {
             if ($lines -match "\b$label\b") { $markers += $label }
         }
@@ -87,6 +89,14 @@ function Test-GeaSourceBootstrap {
     $start.Environment['GEA_DESKTOP_VERSION'] = $report.stages['verify-new'].version
     foreach ($arg in '--expose-internals', $source, "$install\resources\app.asar", "$install\resources\runtime", "$install\resources\company-seed", '--workspace=production') {
         $start.ArgumentList.Add($arg)
+    }
+    if ($env:GEA_READONLY_INDEX -eq 'true') {
+        $fixture = Join-Path $downloads 'readonly-test-seed'
+        Copy-Item -LiteralPath "$install\resources\company-seed" -Destination $fixture -Recurse
+        $index = Get-Item -LiteralPath (Join-Path $fixture 'store/v11/index.db')
+        $index.IsReadOnly = $true
+        $result.sourceIndexReadOnly = (Get-Item -LiteralPath $index.FullName).IsReadOnly
+        $start.ArgumentList[4] = $fixture
     }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)

@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[notice-check]') && '["B"]' || contains(github.event.head_commit.message, '[write-check]') && '["A","B"]' || contains(github.event.head_commit.message, '[old-control]') && '["D"]' || contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[index-check]') && '["Seed"]' || contains(github.event.head_commit.message, '[notice-check]') && '["B"]' || contains(github.event.head_commit.message, '[write-check]') && '["A","B"]' || contains(github.event.head_commit.message, '[old-control]') && '["D"]' || contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
     name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 35
@@ -34,6 +34,7 @@ jobs:
         timeout-minutes: 30
         env:
           GEA_INSTALL_WATCH: ${{ contains(github.event.head_commit.message, '[write-check]') }}
+          GEA_READONLY_INDEX: ${{ contains(github.event.head_commit.message, '[index-check]') }}
           GEA_INSTALL_ONLY: ${{ contains(github.event.head_commit.message, '[write-check]') }}
           GEA_NOTICE_CHECK: ${{ contains(github.event.head_commit.message, '[notice-check]') }}
           GEA_LAUNCH_WITHOUT_PROCMON: ${{ contains(github.event.head_commit.message, '[launch-only]') || contains(github.event.head_commit.message, '[notice-check]') }}

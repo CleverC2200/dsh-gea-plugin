@@ -35,6 +35,8 @@ try {
     if ($details.markers -notcontains 'symlink' -or ($details | ConvertTo-Json) -match 'private-name|operation-test') { throw 'Expected fixed pnpm error labels only' }
     $line = "EPERM: operation not permitted, symlink 'C:\private\profiles\desktop' -> 'C:\private\desktop-company-cache\seed-stores\$('a' * 64)\v11\projects\private-id'"
     $log = Join-Path $operation.FullName 'pnpm.log'
+    Set-Content -LiteralPath $log -Value 'ERR_SQLITE_ERROR: attempt to write a readonly database'
+    if ((Get-GeaPnpmObservation $root).markers -notcontains 'sqlite-readonly') { throw 'Missing SQLite read-only diagnosis' }
     Set-Content -LiteralPath $log -Value $line
     $details = Get-GeaPnpmObservation $root
     if ($details.markers -notcontains 'profile-to-projects' -or ($details | ConvertTo-Json) -match 'private') { throw 'Expected redacted project registration failure' }
