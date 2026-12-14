@@ -2,6 +2,10 @@ import test_recall
 
 
 class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
+    def accept_all_review(self):
+        self.gateway.recall_reviewer = lambda payload, **kwargs: {
+            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+
     def test_explicit_general_requests_skip_personal_memory(self):
         self.save([{'key': 'briefing', 'category': 'habit', 'title': '装车例会',
                     'content': '我在装车例会汇报排队车辆。'}])
@@ -24,8 +28,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
     def test_customer_notification_does_not_establish_a_personal_contact_number(self):
         self.save([{'key': 'contact', 'category': 'habit', 'title': '联系方式',
                     'content': '我固定用电话通知客户收货。'}])
-        self.gateway.recall_reviewer = lambda payload, **kwargs: {
-            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.accept_all_review()
         for query in ['我的联系方式是什么？', '我的联系电话是多少？', '我的手机号是什么？']:
             with self.subTest(query=query):
                 self.assertEqual(self.recall(query)['memories'], [])
@@ -33,8 +36,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
     def test_document_responsibility_does_not_establish_an_expiration_date(self):
         self.save([{'key': 'document-check', 'category': 'habit', 'title': '证件核验',
                     'content': '我负责核验供货方证件有效期。'}])
-        self.gateway.recall_reviewer = lambda payload, **kwargs: {
-            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.accept_all_review()
         for query in ['我的护照什么时候到期？', '我的护照有效期是多少？']:
             with self.subTest(query=query):
                 self.assertEqual(self.recall(query)['memories'], [])
@@ -46,8 +48,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
             {'key': 'supplier-document', 'category': 'background', 'title': '证件有效期',
              'content': '供货方证件有效期到2028年6月。'},
         ])
-        self.gateway.recall_reviewer = lambda payload, **kwargs: {
-            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.accept_all_review()
         for query in ['我的联系方式是什么？', '我的护照什么时候到期？']:
             with self.subTest(query=query):
                 self.assertEqual(self.recall(query)['memories'], [])
@@ -55,8 +56,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
     def test_meeting_duty_does_not_establish_its_schedule(self):
         self.save([{'key': 'briefing', 'category': 'habit', 'title': '装车例会',
                     'content': '我在装车例会汇报排队车辆。'}])
-        self.gateway.recall_reviewer = lambda payload, **kwargs: {
-            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.accept_all_review()
         for query in ['我的装车例会时间是什么？', '装车例会什么时候开始？', '我在装车例会几点汇报？']:
             with self.subTest(query=query):
                 self.assertEqual(self.recall(query)['memories'], [])
@@ -68,8 +68,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
             {'key': 'profile-maintenance', 'category': 'habit', 'title': '人员资料维护',
              'content': '我负责维护上司姓名字段。'},
         ])
-        self.gateway.recall_reviewer = lambda payload, **kwargs: {
-            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.accept_all_review()
         for query in ['我的上司姓名是什么？', '我的上司叫什么名字？', '我的同事名字是什么？']:
             with self.subTest(query=query):
                 self.assertEqual(self.recall(query)['memories'], [])
@@ -86,8 +85,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
              'content': '我的上司名叫李岑。'},
         ]
         self.save(facts)
-        self.gateway.recall_reviewer = lambda payload, **kwargs: {
-            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        self.accept_all_review()
         for query, expected in [('我的电话是多少？', facts[0]['content']),
                                 ('my phone number?', facts[0]['content']),
                                 ('我的护照什么时候到期？', facts[1]['content']),

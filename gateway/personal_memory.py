@@ -291,8 +291,12 @@ def identity_topic_matches(row, topic):
     return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or key in keys[topic] or combined and topic in {'role', 'team'}
 
 
+IDENTITY_HISTORY = r'上一(?:份|个)?|前一(?:份|个)?|以前|之前|曾经|过去|原来|此前|当时|原先|\b(?:previous|former|used to)\b'
+
+
 def identity_content_supports(content, topic, query=''):
     duties = bool(re.search(r'职责|负责(?:什么|哪些)(?:工作|事项)?', recall_context_topic(query)))
+    requested_history = bool(re.search(IDENTITY_HISTORY, recall_context_topic(query), re.I))
     statements = []
     for sentence in re.split(r'[。；;！？!?\n]', QUOTED_TEXT.sub('', content)):
         owned = False
@@ -309,7 +313,9 @@ def identity_content_supports(content, topic, query=''):
         value = statement.strip()
         if re.search(r'^(?:我|本人|用户)(?:的)?(?:领导|家人|同事|主管|上司|老板|朋友|客户)', value):
             continue
-        subject = r'^(?:我|本人|用户)(?:现在|目前|当前)?'
+        if bool(re.search(IDENTITY_HISTORY, value, re.I)) != requested_history:
+            continue
+        subject = r'^(?:我|本人|用户)(?:的)?(?:现在|目前|当前|' + IDENTITY_HISTORY + r')?'
         if topic == 'role' and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:担任|从事|的?(?:工作)?(?:岗位|职务|职位|职业)(?:是|为|包括|[:：]))\S+', value):
             return True
         if topic == 'role' and duties and re.search(subject + r'(?:在[^，。；？?]{1,30})?(?:负责|的?(?:工作)?职责(?:是|为|包括|[:：]))\S+', value):
@@ -404,9 +410,11 @@ def recall_attribute_object(text, attribute):
     return re.sub(r'[的\s]', '', value)
 
 
-def recall_attribute_object_supported(query, attribute, content, content_attribute):
+def recall_attribute_object_supported(query, attribute, content, content_attribute, exact=False):
     subject = recall_attribute_object(query, attribute)
     if subject:
+        if exact:
+            return subject == recall_attribute_object(content, content_attribute)
         return bool(recall_terms(subject) & recall_terms(content))
     if re.search(r'我|本人|个人|用户|\bmy\b', query[:attribute.start()], re.I):
         return not recall_attribute_object(content, content_attribute)
@@ -436,7 +444,7 @@ def recall_attribute_supported(query, content):
         attribute = re.search(r'什么时候|何时|\bwhen\b|' + expiration, query, re.I)
         for statement in re.split(r'[，,。；;\n]', content):
             evidence = re.search(expiration, statement, re.I)
-            if (evidence and recall_attribute_object_supported(query, attribute, statement, evidence) and
+            if (evidence and recall_attribute_object_supported(query, attribute, statement, evidence, exact=True) and
                 re.search(r'(?:\d{4}[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?|[零〇一二三四五六七八九十两\d]{1,4}年|[一二三四五六七八九十两\d]{1,2}月(?:[一二三四五六七八九十两\d]{1,3}[日号])?|(?:今|明|后)年)', statement)):
                 return True
         return False
@@ -865,7 +873,6 @@ class Gateway:
         groups = []
         requests = {}
         full_hits = []
-        native_queries = 0
         title_terms = Counter(term for row in rows for term in recall_terms(row['title']))
         for query in recall_queries(body['query'], rows):
             if recall_skipped(query):
@@ -890,11 +897,10 @@ class Gateway:
                     (row['backend_id'] or row['id']) in full_ids and
                     any(title_terms[term] == 1 for term in recall_terms(query) & recall_terms(row['title']))
                     for row in rows)
-                if covered or native_queries >= 3:
+                if covered:
                     hits = [dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
                 else:
                     hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests)
-                    native_queries += 1
                 if query == body['query']:
                     full_hits = hits
                 elif not hits:
@@ -933,7 +939,9 @@ class Gateway:
                     if not missing or time.monotonic() >= deadline:
                         break
                     synonyms = {'role': '岗位、职务和工作职责', 'team': '所属部门和团队', 'location': '工作地点和办公地点'}
-                    retry_query = '我的' + '、'.join(synonyms[topic] for topic in sorted(missing)) + '是什么？'
+                    retry_topics = '、'.join(synonyms[topic] for topic in sorted(missing))
+                    retry_query = (query + '\n同义主题：' + retry_topics if re.search(IDENTITY_HISTORY, recall_context_topic(query), re.I)
+                                   else '我的' + retry_topics + '是什么？')
                     if retry_query == recall_context_topic(query):
                         break
                     identity_rechecked = True
