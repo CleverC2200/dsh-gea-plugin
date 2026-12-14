@@ -12,7 +12,7 @@ import {
   lstat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   bootstrapCompanyProfile,
   prepareCompanyBoot,
@@ -893,6 +893,34 @@ test("Windows bootstrap reuses only a seed files link to its expected shared cac
   }
 });
 
+test("Windows bootstrap rejects a seed cache prefix linked outside its files directory", async (t) => {
+  const f = await interruptedProfile(t);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  let store;
+  await assert.rejects(
+    bootstrapCompanyProfile({
+      ...f,
+      install: async (options) => {
+        store = options.store;
+        throw Error("INSTALL_INTERRUPTED");
+      },
+    }),
+    /INSTALL_INTERRUPTED/,
+  );
+  const outside = join(f.home, "outside");
+  await mkdir(outside);
+  await writeFile(join(outside, "retained"), "existing content");
+  await symlink(outside, join(store, "v11/files/ab"), "junction");
+  await mkdir(join(f.seed, "store/v11/files/ab"), { recursive: true });
+  await writeFile(join(f.seed, "store/v11/files/ab/bundled"), "bundled content");
+  await assert.rejects(bootstrapCompanyProfile(f), /GEA_SEED_STORE_UNSAFE_PATH/);
+  assert.deepEqual(await readdir(outside), ["retained"]);
+  assert.equal(await readFile(join(outside, "retained"), "utf8"), "existing content");
+  assert.equal(f.calls(), 0);
+});
+
 test("a new bundled personal memory plugin installs into an existing profile and respects later removal", async (t) => {
   const f = await interruptedProfile(t);
   const name = "@cleverc2200/dsh-personal-memory";
@@ -1225,7 +1253,7 @@ async function bootInterruptedProfile(t, configureSeed = async () => {}) {
   return { ...f, manifest, install, installation, confirm };
 }
 
-test("Windows offline recovery consumes the old cache through real files without changing its index", async (t) => {
+async function windowsOfflineRecovery(t) {
   const memory = "@cleverc2200/dsh-personal-memory";
   const f = await bootInterruptedProfile(t, async (seed) => {
     const manifest = await readCompanySeed(seed);
@@ -1288,6 +1316,12 @@ test("Windows offline recovery consumes the old cache through real files without
   const platform = Object.getOwnPropertyDescriptor(process, "platform");
   Object.defineProperty(process, "platform", { value: "win32" });
   t.after(() => Object.defineProperty(process, "platform", platform));
+  return { f, previous, cachedName, DatabaseSync, originalIndex, log };
+}
+
+test("Windows offline recovery consumes the old cache through real files without changing its index", async (t) => {
+  const { f, previous, cachedName, DatabaseSync, originalIndex, log } =
+    await windowsOfflineRecovery(t);
   let recovered = false;
   let linkedFiles;
   await prepareCompanyBoot({
@@ -1321,6 +1355,45 @@ test("Windows offline recovery consumes the old cache through real files without
     await readFile(join(f.profile, "sessions/old.jsonl"), "utf8"),
     "existing user history\n",
   );
+});
+
+test("Windows offline recovery rejects linked prefixes in either destination cache", async (t) => {
+  for (const destination of ["seed", "recovery"])
+    await t.test(destination, async (t) => {
+      const { f, previous, originalIndex, log } = await windowsOfflineRecovery(t);
+      const outside = join(f.home, "outside");
+      await mkdir(outside);
+      await writeFile(join(outside, "retained"), "existing content");
+      let attempted = false;
+      let recovered = false;
+      await prepareCompanyBoot({
+        ...f,
+        install: async (options) => {
+          if (options.store.includes("seed-recovery")) {
+            recovered = true;
+            return f.install(options);
+          }
+          attempted = true;
+          const files =
+            destination === "seed"
+              ? join(options.store, "v11/files")
+              : join(
+                  f.home,
+                  "desktop-company-cache/seed-recovery",
+                  basename(options.store),
+                  "v11/files",
+                );
+          await mkdir(files, { recursive: true });
+          await symlink(outside, join(files, "ab"), "junction");
+          throw Error("GEA_COMPANY_INSTALL_FAILED: " + log);
+        },
+      });
+      assert.deepEqual(await readdir(outside), ["retained"]);
+      assert.equal(await readFile(join(outside, "retained"), "utf8"), "existing content");
+      assert.deepEqual(await readFile(join(previous, "index.db")), originalIndex);
+      assert.equal(attempted, true);
+      assert.equal(recovered, false);
+    });
 });
 
 test("startup migrates a legacy suite with a failed Memory addition using the bundled dependency lock", async (t) => {
