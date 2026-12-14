@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[controls-only]') && '["A","C"]' || '["A","B","C","D","E"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
     name: GEA group ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 35
@@ -24,6 +24,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 30
         env:
+          GEA_LAUNCH_WITHOUT_PROCMON: ${{ contains(github.event.head_commit.message, '[launch-only]') }}
           GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
           GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
         run: ./scripts/windows-complete-local/360-probe.ps1 -Group '${{ matrix.group }}'

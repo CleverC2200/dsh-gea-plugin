@@ -66,6 +66,11 @@ function Start-GeaProcmon([string]$Phase = 'launch') {
     $captureSeconds = if ($report.group -eq 'E') { 90 } else { 45 }
     $report.procmon = [ordered]@{ phase = $Phase; coverage = 'short-window-only'; maximumCaptureSeconds = $captureSeconds; status = 'unknown'; reason = 'windows-required'; startedUtc = [DateTime]::UtcNow.ToString('o'); timezone = [TimeZoneInfo]::Local.Id; events = @(); limit = 50; attribution = 'unknown' }
     $report.procmonCaptures[$Phase] = $report.procmon
+    if ($report.group -eq 'E' -and $env:GEA_LAUNCH_WITHOUT_PROCMON -eq 'true') {
+        $report.procmon.status = 'not-run'
+        $report.procmon.reason = 'independent-launch-control'
+        return
+    }
     if (-not [OperatingSystem]::IsWindows()) { return }
     try {
         $report.procmon.reason = 'collector-start-failed'

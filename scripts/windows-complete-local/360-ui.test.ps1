@@ -146,6 +146,12 @@ Assert-UiResult ($markers -join ',') 'GEA_BOOTSTRAP_FAILED,EACCES,ERR_PNPM_NO_OF
 if (($markers -join ',') -match 'private|TOKEN|Users') { throw 'Recovery marker output leaked raw content' }
 'PASS recovery details contain only fixed error markers'
 
+$details = @(Get-Gea360UiRecoveryMarkers @("EPERM: operation not permitted, copyfile 'C:\Users\private\desktop-company-cache\secret.dll' -> 'D:\GEA\d3dcompiler_47.dll'"))
+foreach ($expected in 'EPERM', 'copyfile', 'desktop-company-cache', '.dll', 'd3dcompiler_47.dll') {
+    if ($expected -notin $details) { throw "Missing public recovery marker $expected" }
+}
+if (($details -join ',') -match 'private|secret|Users|\\') { throw 'Unexpected private recovery detail' }
+
 $driver = {
     param($Action, $Value)
     switch ($Action) {

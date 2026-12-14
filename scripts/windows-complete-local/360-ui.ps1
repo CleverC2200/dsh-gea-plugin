@@ -123,6 +123,17 @@ function Get-Gea360UiRecoveryMarkers([string[]]$Names) {
         if ($text -match ('(?i)(?<![A-Z0-9_])' + [regex]::Escape($marker) + '(?![A-Z0-9_])')) { $marker }
     }
     if ($text -match '(?i)\bERR_PNPM_[A-Z0-9_]+\b') { 'ERR_PNPM_ERROR' }
+    if ($text -match '\b(EPERM|EACCES|EBUSY|ENOENT)\b') {
+        foreach ($operation in 'open','copyfile','mkdir','rename','link','symlink','unlink','rmdir','rm','lstat','stat','scandir','read','write','chmod','spawn','spawnSync','access','realpath','utime','readlink') {
+            if ($text -match ("(?i)(?:syscall['""]?\s*:\s*['""]|,\s*|\bError:\s*|\bEPERM:\s*)" + $operation + '\b')) { $operation }
+        }
+        foreach ($component in 'desktop-company-cache','company-seed','profiles','node_modules','app.asar','d3dcompiler_47.dll','company-bootstrap.mjs','plugin-updates','pnpm','receipt.json','installation.json','GEA Desktop.exe') {
+            if ($text -match ('(?i)(?<![\w.-])' + [regex]::Escape($component) + '(?![\w.-])')) { $component }
+        }
+        foreach ($extension in '.dll','.node','.exe','.json','.asar','.tgz','.js','.mjs','.yaml','.yml','.bin','.pak') {
+            if ($text -match ([regex]::Escape($extension) + '\b')) { $extension }
+        }
+    }
 }
 
 function Get-Gea360UiSnapshot {
