@@ -9,7 +9,6 @@ import { parse } from "yaml";
 import { businessDeploymentPatch, deploymentPatch } from "../scripts/deployment.mjs";
 import { findSupportedCore, readSupportedCore, sdkVersion } from "../scripts/supported-cores.mjs";
 const require = createRequire(import.meta.url);
-// A source checkout no longer contains generated Workbench files.
 let generatedHost;
 before(async () => {
   const root = dirname(require.resolve("@cleverc2200/dsh-agent-workbench/package.json"));
