@@ -185,12 +185,26 @@ def recall_context_topic(query):
 
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
-    action = r'(?:不要|别|无需|不用|不需要|禁止|不准|不允许|不)\s*(?:再|去)?\s*(?:用|使用|调用|读取|查询|查|参考|结合|依赖|根据|考虑|引用)\s*'
-    personal = r'(?:我的|我(?:以前|之前|上次|过去|原来)的|本人(?:的)?|个人(?:的)?)'
-    targets = r'(?:我的|我(?:以前|之前|上次|过去|原来)的|本人|个人|历史|长期|已保存的|已有的|之前的|过往|的|\s)*(?:记忆|背景|偏好|习惯|个人信息)'
-    pattern = (action + r'(?:' + targets + '|' + personal + r'(?:要求|约定|规则|格式))|'
-               r'(?:不要|别|无需|不用|不需要|禁止)\s*(?:(?:个人|长期|历史)记忆|个性化)|'
-               r"\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b")
+    boundary = r'[^，,。；;！？!?\n]'
+    denial = r'(?:我)?(?:请勿|勿|不要|别|无需|不用|不需要|禁止|不准|不允许|不希望|拒绝)'
+    verb = r'(?:用|使用|调用|读取|查询|检索|查|翻|参考|结合|依赖|根据|考虑|引用)'
+    action = r'(?:' + denial + boundary + r'{0,8}?' + verb + '|不' + verb + ')'
+    personal = r'(?:我的?|本人|个人|关于我)'
+    targets = '|'.join([
+        personal + boundary + r'{0,16}?(?:信息|内容|资料|要求|约定|规则|格式)',
+        r'(?:存过|保存过|已保存|以前保存|过去|以前|之前)' + boundary + r'{0,12}?(?:偏好|资料|信息|内容)',
+        r'记忆|背景|偏好|习惯|个性化|历史',
+    ])
+    target = r'(?:' + targets + ')'
+    pattern = '|'.join([
+        r'(?:' + action + r'|(?:我)?(?:关闭|忽略))' + boundary + r'{0,32}?' + target + r'(?:的(?:使用|调用|检索|读取|引用))?',
+        r'(?:(?:即使' + boundary + r'{0,8}?)|以前的|之前的|过去的)?' + target + boundary + r'{0,8}?' + action,
+        r'即使' + boundary + r'{0,16}?' + target + r'[，,]\s*(?:也)?' + action + r'(?:(?:或|和|、)' + verb + ')?',
+        r'即使(?:你)?(?:还)?(?:记得|知道|保存了?|记住了?)' + boundary + r'{0,8}?' + personal + boundary + r'{1,24}?[，,]?\s*(?:也)?' + action + r'(?:(?:或|和|、)' + verb + ')?',
+        denial + r'\s*(?:(?:个人|长期|历史)记忆|个性化)',
+        r'(?:仅|只)(?:根据|基于|参考|使用)(?:本次|这次|当前)(?:的)?(?:输入|消息|问题|内容)',
+        r"\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b",
+    ])
     for match in re.finditer(pattern, value, re.I):
         if re.search(r'(?:不是|并非)\s*$', value[:match.start()]):
             continue
@@ -216,6 +230,9 @@ def recall_skipped(query):
     subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以|告诉我|跟我说|向我说明|让我了解)+', '', query)
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
     outside = QUOTED_TEXT.sub('', subject)
+    if (not re.search(r'我(?!们)|本人|\b(?:my|me)\b', outside, re.I)
+        and re.search(r'空白.{0,40}(?:模板|范本|样表)|(?:模板|范本|样表).{0,40}空白', outside)):
+        return True
     if re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', outside, re.I):
         return False
     if re.search(r'通常|一般|通用|\b(?:generally|generic|typical)\b', outside, re.I):
@@ -288,7 +305,7 @@ def identity_topic_matches(row, topic):
     title = re.sub(r'\s+', '', row['title'])
     key = (row['topic_key'] or '').casefold().replace('_', '-')
     combined = key in {'department-role', 'team-role', 'department-position', 'work-identity'} or bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*(?:部门|团队)[与和、/]?(?:岗位|职务|职位)', title))
-    return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or key in keys[topic] or combined and topic in {'role', 'team'}
+    return bool(re.fullmatch(r'(?:我的|本人|个人|当前|目前|工作|所属|所在|任职)*' + titles[topic], title)) or name_topic(row) or key in keys[topic] or combined and topic in {'role', 'team'}
 
 
 IDENTITY_HISTORY = r'上一(?:份|个)?|前一(?:份|个)?|以前|之前|曾经|过去|原来|此前|当时|原先|\b(?:previous|former|used to)\b'
@@ -300,14 +317,19 @@ def identity_content_supports(content, topic, query=''):
     statements = []
     for sentence in re.split(r'[。；;！？!?\n]', QUOTED_TEXT.sub('', content)):
         owned = False
+        period = ''
         for clause in re.split(r'[，,]', sentence):
             value = clause.strip()
             if re.search(r'^(?:(?:我|本人|用户)(?:的)?)?(?:领导|家人|同事|主管|上司|老板|朋友|客户|他|她)', value):
                 owned = False
             elif re.search(r'^(?:我|本人|用户)', value):
                 owned = True
-            elif owned and re.search(r'^(?:岗位|职务|职位|职业|职责|部门|团队|工作地点|办公地点|担任|从事|负责)', value):
-                value = '用户' + value
+                period = re.match(r'^(?:我|本人|用户)(?:的)?(现在|目前|当前|' + IDENTITY_HISTORY + r')?', value)[1] or ''
+            elif owned and re.search(r'^(?:现在|目前|当前|' + IDENTITY_HISTORY + r')?(?:在|属于|所在|任职于|常驻|位于|岗位|职务|职位|职业|职责|部门|团队|工作地点|办公地点|担任|从事|负责)', value):
+                explicit_period = re.match(r'现在|目前|当前|' + IDENTITY_HISTORY, value)
+                if explicit_period:
+                    period = explicit_period[0]
+                value = '用户' + ('' if explicit_period else period) + value
             statements.append(value)
     for statement in statements:
         value = statement.strip()
@@ -325,6 +347,8 @@ def identity_content_supports(content, topic, query=''):
         if topic == 'team' and re.search(subject + r'(?:的?(?:所属)?(?:部门|团队)(?:是|为|[:：])\S+|(?:属于|任职于|在|所在)[^，。；？?]{1,30}(?:部门|团队|部|组|中心|科|处|室)(?:工作|任职|担任|做|负责|$))', value):
             return True
         if topic == 'location':
+            if re.search(subject + r'常驻\S+', value):
+                return True
             if re.search(subject + r'(?:的)?(?:(?:工作|办公)地点|工位|常驻地|所在城市|工作城市)(?:是|为|在|位于|[:：])\S+', value):
                 return True
             match = re.search(subject + r'(?:常驻|在|位于)(.+?)(?:工作|办公)$', value)
@@ -352,6 +376,11 @@ def recall_queries(query, rows):
 
 def name_topic(row):
     return bool(re.search(r'姓名|名字|称呼|\bname\b', row['title'] + ' ' + (row['topic_key'] or '').replace('-', ' ').replace('_', ' '), re.I))
+
+
+def name_only(row, item, query):
+    return name_topic(row) and not any(identity_content_supports(item['content'], topic, query)
+                                       for topic in ('role', 'team', 'location'))
 
 
 def recall_payload(query, rows):
@@ -482,7 +511,7 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
         if not recall_attribute_supported(query, item['content']):
             unsupported_attribute = True
             continue
-        if name_topic(row) or (matched_titles and row['category'] != recall_requested_category(query)
+        if name_only(row, item, query) or (matched_titles and row['category'] != recall_requested_category(query)
                                and (not title_match or any(title != other and title in other for other in matched_titles))):
             continue
         remainder = query.casefold().replace(title, '')
@@ -536,13 +565,13 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
             shared_evidence = {term for term in recall_terms(query) & recall_terms(best[1]['content'])
                                if not re.search('[我你他她它的了在是要有]', term)}
             unanchored_choice = re.search(r'哪[个种][\u3400-\u9fff]+', query) and not shared_evidence
-            if (separated and not entity_question and not unanchored_choice and not name_topic(best[0])
+            if (separated and not entity_question and not unanchored_choice and not name_only(best[0], best[1], query)
                 and (ranking_source == 'rrf' or best is candidates[0])):
                 selected = [best]
                 branch = 'semantic_lead'
         elif len(scored) == 1 and len(candidates) == 1:
             score, candidate = scored[0]
-            if score > 0 and personal and recall_requested_category(query) == candidate[1]['category'] and not name_topic(candidate[0]):
+            if score > 0 and personal and recall_requested_category(query) == candidate[1]['category'] and not name_only(candidate[0], candidate[1], query):
                 selected = [candidate]
                 branch = 'semantic_singleton'
     if diagnostics is not None:
@@ -997,7 +1026,7 @@ class Gateway:
             reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
             if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
                 and (len(groups) == 1 or query != body['query'])):
-                disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_topic(candidate[0])
+                disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
                             and recall_attribute_supported(query, candidate[1]['content'])][:2]
                 if disputed:
                     disputed_groups.append(RecallReviewGroup(group_index, query, candidates, disputed))
