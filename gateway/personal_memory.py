@@ -708,7 +708,7 @@ def recall_fact_applicable(query, content):
     return True
 
 
-def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
+def recall_related(query, candidates, ranking_source='rrf', diagnostics=None, allow_grounded=False):
     subject = re.sub(r'^(?:请|帮我|帮忙|给我|为我|麻烦|协助|能否|可以)+', '', query)
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
     personal = bool(re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', subject, re.I))
@@ -755,7 +755,7 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
         if (distinct_shared and not specific_attribute and recall_semantic(hit) is not None
             and (distinct_shared & recall_terms(item['content']) or recall_requested_category(query) == item['category'])):
             topic_candidates.append(candidate)
-        grounded_topic = (personal and bool(re.search(RECALL_QUESTION, query, re.I))
+        grounded_topic = (allow_grounded and personal and bool(re.search(RECALL_QUESTION, query, re.I))
                           and any(title.startswith(term) and term in item['content'] for term in distinct_shared))
         if (title_match or strong_phrase or separate_words or body_phrase or grounded_topic) and (not specific_attribute or evidence):
             selected.append(candidate)
@@ -1187,7 +1187,7 @@ class Gateway:
                 if next_index == len(pending_hits):
                     if not topic_rechecked:
                         topic_rechecked = True
-                        if recall_related(query, candidates, self.recall_ranking_source):
+                        if recall_related(query, candidates, self.recall_ranking_source, allow_grounded=len(queries) > 1 and query != request_query):
                             break
                         if topic_rechecks >= 4 or time.monotonic() >= deadline:
                             topic_recheck_limited = True
@@ -1284,7 +1284,7 @@ class Gateway:
                     directory_ids.add(doc_id)
                 directory_size += len(item['content'])
             diagnostics = []
-            selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics))
+            selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
             reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
             if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
                 and (len(groups) == 1 or query != request_query)):
