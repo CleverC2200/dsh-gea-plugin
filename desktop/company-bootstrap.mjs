@@ -413,13 +413,42 @@ async function mergeCompanySeed(source, target, replace = false) {
   }
 }
 
+async function prepareCompanySeedFiles(target, shared) {
+  const entry = await lstat(target).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (entry) {
+    if (entry.isSymbolicLink()) {
+      const valid = await Promise.all([realpath(target), realpath(shared)])
+        .then(([actual, expected]) => actual === expected)
+        .catch(() => false);
+      if (!valid) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+      return shared;
+    }
+    if (process.platform !== "win32" || !entry.isDirectory())
+      throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+  } else if (process.platform === "win32") {
+    await mkdir(target, { recursive: true, mode: 0o700 });
+  } else {
+    await mkdir(shared, { recursive: true, mode: 0o700 });
+    await symlink(shared, target, "dir");
+    return shared;
+  }
+  return target;
+}
+
 async function prepareCompanySeedStore(seed, home, manifest) {
   const cache = join(home, "desktop-company-cache");
   const identity = digest(
     Buffer.from(JSON.stringify([manifest.packages, manifest.dependencyLockSha256 ?? null])),
   );
   const store = join(cache, "seed-stores", identity);
-  const files = join(cache, "installation/content-files");
+  await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
+  const files = await prepareCompanySeedFiles(
+    join(store, "v11/files"),
+    join(cache, "installation/content-files"),
+  );
   const source = join(seed, "store/v11/files");
   if (existsSync(source)) await mergeCompanySeed(source, files);
   else await mkdir(files, { recursive: true, mode: 0o700 });
@@ -429,16 +458,27 @@ async function prepareCompanySeedStore(seed, home, manifest) {
     errorOnExist: false,
     filter: (path) => path !== source,
   });
-  await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
-  const target = join(store, "v11/files");
-  try {
-    await symlink(files, target, process.platform === "win32" ? "junction" : "dir");
-  } catch (error) {
-    if (error.code !== "EEXIST" || (await realpath(target)) !== (await realpath(files)))
-      throw error;
-  }
   await mergeCompanySeed(join(seed, "metadata"), join(cache, "metadata"), true);
   return store;
+}
+
+async function linkCompanySeedFiles(source, target) {
+  for (const prefix of await readdir(source, { withFileTypes: true })) {
+    if (!/^[a-f0-9]{2}$/.test(prefix.name) || !prefix.isDirectory())
+      throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
+    const directory = join(target, prefix.name);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    for (const entry of await readdir(join(source, prefix.name), { withFileTypes: true })) {
+      if (!/^[a-f0-9]{126}(?:-exec)?$/.test(entry.name) || !entry.isFile())
+        throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
+      if (source !== target)
+        await link(join(source, prefix.name, entry.name), join(directory, entry.name)).catch(
+          (error) => {
+            if (error.code !== "EEXIST") throw error;
+          },
+        );
+    }
+  }
 }
 
 async function recoverCompanySeedStore(store, previousStore, home) {
@@ -475,33 +515,14 @@ async function recoverCompanySeedStore(store, previousStore, home) {
       columns[1].notnull !== 1
     )
       throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-    for (const prefix of await readdir(source, { withFileTypes: true })) {
-      if (!/^[a-f0-9]{2}$/.test(prefix.name) || !prefix.isDirectory())
-        throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-      const directory = join(files, prefix.name);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      for (const entry of await readdir(join(source, prefix.name), { withFileTypes: true })) {
-        if (!/^[a-f0-9]{126}(?:-exec)?$/.test(entry.name) || !entry.isFile())
-          throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-        if (source !== files)
-          await link(join(source, prefix.name, entry.name), join(directory, entry.name)).catch(
-            (error) => {
-              if (error.code !== "EEXIST") throw error;
-            },
-          );
-      }
-    }
     await mkdir(join(recovered, "v11"), { recursive: true, mode: 0o700 });
+    const content = await prepareCompanySeedFiles(join(recovered, "v11/files"), files);
+    await linkCompanySeedFiles(source, files);
+    if (content !== files) await linkCompanySeedFiles(files, content);
     const index = join(recovered, "v11/index.db");
     await copyFile(join(store, "v11/index.db"), index, constants.COPYFILE_EXCL).catch((error) => {
       if (error.code !== "EEXIST") throw error;
     });
-    const content = join(recovered, "v11/files");
-    try {
-      await symlink(files, content, process.platform === "win32" ? "junction" : "dir");
-    } catch (error) {
-      if (error.code !== "EEXIST" || (await realpath(content)) !== files) throw error;
-    }
     target = new DatabaseSync(index);
     target.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
     const insert = target.prepare("INSERT OR IGNORE INTO package_index (key, data) VALUES (?, ?)");

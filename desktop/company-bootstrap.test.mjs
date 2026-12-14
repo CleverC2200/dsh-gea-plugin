@@ -9,6 +9,7 @@ import {
   rm,
   readdir,
   symlink,
+  lstat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -826,6 +827,72 @@ test("a bare interrupted three-plugin installation resumes without losing disabl
   assert.equal(f.calls(), 1);
 });
 
+test("Windows bootstrap consumes a real seed files directory and preserves it across a failed install retry", async (t) => {
+  const f = await interruptedProfile(t);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  await mkdir(join(f.seed, "store/v11/files/ab"), { recursive: true });
+  await writeFile(join(f.seed, "store/v11/files/ab/bundled"), "bundled content");
+  await writeFile(join(f.seed, "store/v11/index.db"), "bundled index");
+  let retained;
+  const install = async (options) => {
+    const files = join(options.store, "v11/files");
+    assert.equal((await lstat(files)).isSymbolicLink(), false);
+    assert.equal(await readFile(join(files, "ab/bundled"), "utf8"), "bundled content");
+    if (!retained) {
+      retained = files;
+      await writeFile(join(files, "user-cache"), "retained content");
+      await writeFile(join(options.store, "v11/index.db"), "retained index");
+      throw Error("INSTALL_INTERRUPTED");
+    }
+    assert.equal(files, retained);
+    assert.equal(await readFile(join(files, "user-cache"), "utf8"), "retained content");
+    assert.equal(await readFile(join(options.store, "v11/index.db"), "utf8"), "retained index");
+    await f.install(options);
+  };
+  await assert.rejects(bootstrapCompanyProfile({ ...f, install }), /INSTALL_INTERRUPTED/);
+  assert.equal((await bootstrapCompanyProfile({ ...f, install })).status, "installed");
+});
+
+test("Windows bootstrap reuses only a seed files link to its expected shared cache", async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  for (const expected of [true, false]) {
+    const f = await interruptedProfile(t);
+    let store;
+    await assert.rejects(
+      bootstrapCompanyProfile({
+        ...f,
+        install: async (options) => {
+          store = options.store;
+          throw Error("INSTALL_INTERRUPTED");
+        },
+      }),
+      /INSTALL_INTERRUPTED/,
+    );
+    const linked = join(
+      f.home,
+      expected ? "desktop-company-cache/installation/content-files" : "outside",
+    );
+    await mkdir(linked, { recursive: true });
+    await writeFile(join(linked, "retained"), "existing content");
+    await rm(join(store, "v11/files"), { recursive: true });
+    await symlink(linked, join(store, "v11/files"), "dir");
+    await mkdir(join(f.seed, "store/v11/files"), { recursive: true });
+    await writeFile(join(f.seed, "store/v11/files/bundled"), "new content");
+    if (expected) {
+      assert.equal((await bootstrapCompanyProfile(f)).status, "installed");
+      assert.equal(await readFile(join(linked, "bundled"), "utf8"), "new content");
+    } else {
+      await assert.rejects(bootstrapCompanyProfile(f), /GEA_SEED_STORE_UNSAFE_PATH/);
+      await assert.rejects(access(join(linked, "bundled")), { code: "ENOENT" });
+    }
+    assert.equal(await readFile(join(linked, "retained"), "utf8"), "existing content");
+  }
+});
+
 test("a new bundled personal memory plugin installs into an existing profile and respects later removal", async (t) => {
   const f = await interruptedProfile(t);
   const name = "@cleverc2200/dsh-personal-memory";
@@ -1157,6 +1224,104 @@ async function bootInterruptedProfile(t, configureSeed = async () => {}) {
     );
   return { ...f, manifest, install, installation, confirm };
 }
+
+test("Windows offline recovery consumes the old cache through real files without changing its index", async (t) => {
+  const memory = "@cleverc2200/dsh-personal-memory";
+  const f = await bootInterruptedProfile(t, async (seed) => {
+    const manifest = await readCompanySeed(seed);
+    const bytes = Buffer.from(memory);
+    manifest.packages.push({
+      name: memory,
+      version: "0.1.3",
+      file: "memory.tgz",
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+    const lock = "seed dependency lock";
+    manifest.dependencyLockSha256 = createHash("sha256").update(lock).digest("hex");
+    await writeFile(join(seed, "archives/memory.tgz"), bytes);
+    await writeFile(join(seed, "dependency-lock.yaml"), lock);
+    await writeFile(join(seed, "manifest.json"), JSON.stringify(manifest));
+  });
+  await f.install({ profile: f.profile });
+  const old = f.manifest.packages[0];
+  const current = JSON.parse(await readFile(join(f.profile, "package.json")));
+  delete current.dependencies[memory];
+  current.dependencies[old.name] = "file:" + join(f.home, "retired-client/workbench.tgz");
+  current.dsh.profile.bundles = Object.keys(current.dependencies);
+  await writeFile(join(f.profile, "package.json"), JSON.stringify(current));
+  await writeFile(
+    join(f.record, "receipt.json"),
+    JSON.stringify({ status: "installed", packages: [] }),
+  );
+  await writeFile(
+    join(f.profile, "node_modules", old.name, "package.json"),
+    JSON.stringify({
+      ...old,
+      version: "0.1.18",
+      exports: { ".": "./host.mjs", "./client": "./client.mjs" },
+    }),
+  );
+  const previous = join(f.home, "previous/v11");
+  const cachedName = "a".repeat(126);
+  await mkdir(join(previous, "files/ab"), { recursive: true });
+  await writeFile(join(previous, "files/ab", cachedName), "old cached content");
+  const { DatabaseSync } = await import("node:sqlite");
+  const schema = "CREATE TABLE package_index (key TEXT PRIMARY KEY, data BLOB NOT NULL)";
+  const prior = new DatabaseSync(join(previous, "index.db"));
+  prior.exec(schema);
+  prior
+    .prepare("INSERT INTO package_index VALUES (?, ?)")
+    .run("old-package", Buffer.from("old index"));
+  prior.close();
+  const originalIndex = await readFile(join(previous, "index.db"));
+  await mkdir(join(f.seed, "store/v11/files/cd"), { recursive: true });
+  await writeFile(join(f.seed, "store/v11/files/cd", cachedName), "bundled cached content");
+  const bundled = new DatabaseSync(join(f.seed, "store/v11/index.db"));
+  bundled.exec(schema);
+  bundled.close();
+  await writeFile(
+    join(f.profile, "node_modules/.modules.yaml"),
+    JSON.stringify({ storeDir: previous }),
+  );
+  const log = join(f.home, "offline.log");
+  await writeFile(log, "ERR_PNPM_NO_OFFLINE_TARBALL");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  let recovered = false;
+  let linkedFiles;
+  await prepareCompanyBoot({
+    ...f,
+    install: async (options) => {
+      if (!options.store.includes("seed-recovery"))
+        throw Error("GEA_COMPANY_INSTALL_FAILED: " + log);
+      const files = join(options.store, "v11/files");
+      linkedFiles = (await lstat(files)).isSymbolicLink();
+      assert.equal(await readFile(join(files, "ab", cachedName), "utf8"), "old cached content");
+      assert.equal(await readFile(join(files, "cd", cachedName), "utf8"), "bundled cached content");
+      const index = new DatabaseSync(join(options.store, "v11/index.db"), { readOnly: true });
+      try {
+        assert.equal(
+          Buffer.from(
+            index.prepare("SELECT data FROM package_index WHERE key = ?").get("old-package").data,
+          ).toString(),
+          "old index",
+        );
+      } finally {
+        index.close();
+      }
+      recovered = true;
+      await f.install(options);
+    },
+  });
+  assert.equal(recovered, true);
+  assert.equal(linkedFiles, false);
+  assert.deepEqual(await readFile(join(previous, "index.db")), originalIndex);
+  assert.equal(
+    await readFile(join(f.profile, "sessions/old.jsonl"), "utf8"),
+    "existing user history\n",
+  );
+});
 
 test("startup migrates a legacy suite with a failed Memory addition using the bundled dependency lock", async (t) => {
   const memory = "@cleverc2200/dsh-personal-memory";
