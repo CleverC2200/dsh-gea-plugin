@@ -13,7 +13,7 @@ import { readCoreLayout, readCachedCore } from "./core-layer.mjs";
 import { companyUpdatePath, readCompanyUpdate, companyUpdateActive } from "./company-update.mjs";
 
 const core = "a".repeat(40);
-async function fixture(t) {
+async function fixture(t, { prepare } = {}) {
   const home = await mkdtemp(join(tmpdir(), "gea installation "));
   const profile = join(home, "profiles/desktop");
   await mkdir(profile, { recursive: true });
@@ -47,13 +47,18 @@ async function fixture(t) {
       "export function apply() {}",
     );
   }
+  const initialModules = await fs.stat(join(profile, "node_modules"), { bigint: true });
   const installation = new CompanyInstallation(profile, core);
-  await installation.initialize();
+  await installation.initialize(prepare);
   const boot = await installation.beginBoot();
   const proofs = async () =>
     Promise.all(
       companyPackageNames.map(async (name) => {
-        const resolvedDir = join((await installation.store.selected()).path, "node_modules", name);
+        const resolvedDir = join(
+          process.platform === "win32" ? profile : (await installation.store.selected()).path,
+          "node_modules",
+          name,
+        );
         const { version } = JSON.parse(await readFile(join(resolvedDir, "package.json")));
         return {
           name,
@@ -92,8 +97,239 @@ async function fixture(t) {
     await writeFile(join(stage, "package.json"), JSON.stringify(next));
     await writeFile(join(stage, "pnpm-lock.yaml"), "new lock");
   };
-  return { home, profile, installation, boot, proofs, preserved, update };
+  return { home, profile, installation, boot, proofs, preserved, update, initialModules };
 }
+
+function windows(t) {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  t.after(() => Object.defineProperty(process, "platform", descriptor));
+}
+
+test("Windows starts and reopens the inherited profile using independent ordinary directories", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const modules = join(f.profile, "node_modules");
+  assert.equal((await fs.lstat(modules)).isSymbolicLink(), false);
+  assert.equal((await fs.stat(modules, { bigint: true })).ino, f.initialModules.ino);
+  assert.notEqual(
+    await fs.realpath(modules),
+    await fs.realpath(join(f.installation.store.baseline, "node_modules")),
+  );
+  assert.equal(await f.installation.ownsModules(modules), true);
+  assert.equal((await f.installation.verifiedMounted()).id, "baseline");
+  assert.equal((await openCompanyInstallation(f.profile)).coreHead, core);
+  assert.equal((await f.installation.beginBoot()).id, "baseline");
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  assert.equal((await fs.stat(modules, { bigint: true })).ino, f.initialModules.ino);
+  await f.preserved();
+});
+
+test("Windows reuses explicitly inherited preparation and preserves an edited source during replacement", async (t) => {
+  windows(t);
+  const inherited = await fixture(t, { prepare: async () => ({ inherited: true }) });
+  assert.equal(
+    (await fs.stat(join(inherited.profile, "node_modules"), { bigint: true })).ino,
+    inherited.initialModules.ino,
+  );
+  const changed = await fixture(t, {
+    prepare: async (stage) => {
+      await writeFile(
+        join(stage, "node_modules", companyPackageNames[0], "host.mjs"),
+        "export const prepared = true;",
+      );
+    },
+  });
+  assert.notEqual(
+    (await fs.stat(join(changed.profile, "node_modules"), { bigint: true })).ino,
+    changed.initialModules.ino,
+  );
+  assert.equal(
+    await readFile(
+      join(changed.profile, "node_modules", companyPackageNames[0], "host.mjs"),
+      "utf8",
+    ),
+    "export const prepared = true;",
+  );
+  const recoveries = (await readdir(changed.installation.directory)).filter((name) =>
+    name.startsWith("mount-before-"),
+  );
+  assert.equal(recoveries.length, 1);
+  assert.equal(
+    await readFile(
+      join(
+        changed.installation.directory,
+        recoveries[0],
+        "node_modules",
+        companyPackageNames[0],
+        "host.mjs",
+      ),
+      "utf8",
+    ),
+    "export function apply() {}",
+  );
+});
+
+test("Windows does not confirm a version loaded from its snapshot instead of the running profile", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const proofs = await f.proofs();
+  for (const proof of proofs)
+    proof.resolvedDir = join(f.installation.store.baseline, "node_modules", proof.name);
+  assert.equal(await f.installation.confirmRuntime(proofs), false);
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+});
+
+test("Windows rejects a replaced ordinary directory and restores the selected graph on boot", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const modules = join(f.profile, "node_modules");
+  await fs.rename(modules, join(f.home, "original-node_modules"));
+  await cp(join(f.installation.store.baseline, "node_modules"), modules, { recursive: true });
+  assert.equal(await f.installation.ownsModules(modules), false);
+  assert.equal(await f.installation.verifiedMounted(), null);
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), false);
+  await assert.rejects(openCompanyInstallation(f.profile), /GEA_INSTALLATION_GRAPH_MISMATCH/);
+  assert.equal((await f.installation.beginBoot()).id, "baseline");
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  assert.equal(await f.installation.ownsModules(modules), true);
+  await f.preserved();
+});
+
+test("Windows remounts the verified graph when a running directory entry has been lost", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const entry = join(f.profile, "node_modules", companyPackageNames[0], "host.mjs");
+  await rm(entry);
+  assert.equal((await f.installation.beginBoot()).id, "baseline");
+  assert.equal(await readFile(entry, "utf8"), "export function apply() {}");
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+});
+
+test("Windows rejects an unexpected link after recording an ordinary mounted directory", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const modules = join(f.profile, "node_modules");
+  await rm(modules, { recursive: true });
+  await fs.symlink(join(f.installation.store.baseline, "node_modules"), modules, "dir");
+  assert.equal(await f.installation.ownsModules(modules), false);
+  assert.equal(await f.installation.verifiedMounted(), null);
+  await f.installation.beginBoot();
+  assert.equal((await fs.lstat(modules)).isSymbolicLink(), false);
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+});
+
+test("Windows refuses a snapshot whose module directory was replaced with an external link", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const modules = join(f.installation.store.baseline, "node_modules");
+  const external = join(f.home, "external-snapshot");
+  await fs.rename(modules, external);
+  await fs.symlink(external, modules, "dir");
+  assert.equal(await f.installation.verifiedMounted(), null);
+  await assert.rejects(f.installation.beginBoot(), /GEA_INSTALLATION_RECOVERY_UNAVAILABLE/);
+  assert.equal(
+    await readFile(join(external, companyPackageNames[0], "host.mjs"), "utf8"),
+    "export function apply() {}",
+  );
+});
+
+test("Windows retains a registered historical link and refuses a link outside the installation store", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const modules = join(f.profile, "node_modules");
+  const original = join(f.home, "original-node_modules");
+  await fs.rename(modules, original);
+  await fs.symlink(join(f.installation.store.baseline, "node_modules"), modules, "dir");
+  await writeFile(
+    join(f.profile, "gea/installation.json"),
+    JSON.stringify({ schema: 1, coreHead: core, graphId: "baseline" }),
+  );
+  assert.equal(await f.installation.ownsModules(modules), true);
+  assert.equal((await f.installation.verifiedMounted()).id, "baseline");
+  assert.equal((await f.installation.beginBoot()).id, "baseline");
+  assert.equal((await fs.lstat(modules)).isSymbolicLink(), true);
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  await rm(modules);
+  await fs.symlink(original, modules, "dir");
+  assert.equal(await f.installation.ownsModules(modules), false);
+  assert.equal(await f.installation.verifiedMounted(), null);
+  await assert.rejects(f.installation.beginBoot(), /GEA_INSTALLATION_LINK_UNOWNED/);
+  assert.equal(
+    await readFile(join(original, companyPackageNames[0], "host.mjs"), "utf8"),
+    "export function apply() {}",
+  );
+});
+
+test("Windows switches and rolls back independent graphs without retaining owned module copies", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  const modules = join(f.profile, "node_modules");
+  await f.installation.prepare("windows-good", f.update);
+  assert.equal((await f.installation.beginBoot()).id, "windows-good");
+  assert.equal((await fs.lstat(modules)).isSymbolicLink(), false);
+  assert.notEqual(
+    await fs.realpath(modules),
+    await fs.realpath(join((await f.installation.store.selected()).path, "node_modules")),
+  );
+  assert.equal(
+    JSON.parse(await readFile(join(modules, companyPackageNames[0], "package.json"))).version,
+    "2.0.0",
+  );
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  await f.installation.prepare("windows-trial", f.update);
+  assert.equal((await f.installation.beginBoot()).id, "windows-trial");
+  assert.equal((await f.installation.rollback("TRIAL_FAILED")).fallback, "windows-good");
+  assert.equal((await f.installation.beginBoot()).id, "windows-good");
+  assert.equal((await fs.lstat(modules)).isSymbolicLink(), false);
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  assert.equal((await f.installation.verifiedMounted()).id, "windows-good");
+  assert.equal(await readFile(join(f.profile, "pnpm-lock.yaml"), "utf8"), "new lock");
+  for (const name of await readdir(f.installation.directory))
+    if (name.startsWith("mount-before-"))
+      await assert.rejects(fs.lstat(join(f.installation.directory, name, "node_modules")), {
+        code: "ENOENT",
+      });
+  assert.equal(
+    (await readdir(f.profile)).some((name) => name.startsWith(".node_modules-")),
+    false,
+  );
+  await f.preserved();
+});
+
+test("Windows restores the original directory when metadata relocation is denied after replacement", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  await f.installation.prepare("relocation-denied", f.update);
+  const modules = join(f.profile, "node_modules");
+  const before = await fs.stat(modules, { bigint: true });
+  const read = fs.readFile;
+  fs.readFile = async (path, ...args) => {
+    if (path === join(modules, ".modules.yaml"))
+      throw Object.assign(Error("relocation denied"), { code: "EPERM" });
+    return read(path, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(f.installation.beginBoot(), /relocation denied/);
+  } finally {
+    fs.readFile = read;
+    syncBuiltinESMExports();
+  }
+  assert.equal((await fs.stat(modules, { bigint: true })).ino, before.ino);
+  assert.equal(
+    JSON.parse(await readFile(join(modules, companyPackageNames[0], "package.json"))).version,
+    "1.0.0",
+  );
+  assert.equal(
+    (await readdir(f.profile)).some((name) => name.startsWith(".node_modules-")),
+    false,
+  );
+  await f.installation.rollback("RELOCATION_DENIED");
+  assert.equal((await f.installation.beginBoot()).id, "baseline");
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  await f.preserved();
+});
 
 test("company preparation leaves the running graph untouched and activation keeps the original user profile", async (t) => {
   const f = await fixture(t);
@@ -874,12 +1110,15 @@ for (const damage of [
   "lock-and-receipt",
   "transitive-file",
   "baseline-receipt",
+  "windows-transitive-file",
 ])
   test(`offline repair preserves the verified fallback (${damage})`, async (t) => {
+    if (damage.startsWith("windows-")) windows(t);
+    const kind = damage.replace(/^windows-/, "");
     const f = await fixture(t);
     const { installation } = f;
     const { store } = installation;
-    const baseline = damage === "baseline-receipt";
+    const baseline = kind === "baseline-receipt";
     const current = baseline ? "baseline" : randomUUID();
     if (!baseline) {
       await installation.prepare(current, f.update);
@@ -920,16 +1159,16 @@ for (const damage of [
     );
     const selection = join(store.root, "selection.json");
     const candidate = randomUUID();
-    const pending = damage === "pending";
+    const pending = kind === "pending";
     if (pending) await installation.prepare(candidate, f.update);
-    if (damage === "selection") await writeFile(selection, "{interrupted-selection");
-    if (damage === "lock-and-receipt") {
+    if (kind === "selection") await writeFile(selection, "{interrupted-selection");
+    if (kind === "lock-and-receipt") {
       await rm(lockPath);
       await writeFile(versionPath, "{interrupted-version");
     }
     if (baseline) await rm(join(selected.path, "baseline.json"));
-    if (damage === "transitive-file") await rm(join(modules, "host-dependency.mjs"));
-    else if (["selection", "pending"].includes(damage)) await rm(modules, { recursive: true });
+    if (kind === "transitive-file") await rm(join(modules, "host-dependency.mjs"));
+    else if (["selection", "pending"].includes(kind)) await rm(modules, { recursive: true });
 
     assert.equal(
       await installation.repairDamaged("unused", async ({ directory, stage }) => {
@@ -942,6 +1181,7 @@ for (const damage of [
     );
     assert.equal((await store.status()).pending ?? null, pending ? candidate : null);
     assert.equal((await store.status()).verified, current);
+    if (damage.startsWith("windows-")) assert.equal(await installation.verifiedMounted(), null);
     assert.equal((await installation.beginBoot()).id, pending ? candidate : current);
     assert.equal((await installation.beginBoot()).id, current);
     if (baseline)
@@ -954,13 +1194,20 @@ for (const damage of [
       await readFile(join(modules, "host-dependency.mjs"), "utf8"),
       "export default true;",
     );
-    if (damage === "selection") {
+    if (damage.startsWith("windows-")) {
+      assert.equal(
+        await readFile(join(f.profile, "node_modules/host-dependency.mjs"), "utf8"),
+        "export default true;",
+      );
+      assert.equal(await installation.confirmRuntime(await f.proofs()), true);
+    }
+    if (kind === "selection") {
       const backup = (await readdir(store.root)).find((name) =>
         name.startsWith("selection.json.before-recovery-"),
       );
       assert.equal(await readFile(join(store.root, backup), "utf8"), "{interrupted-selection");
     }
-    if (damage === "lock-and-receipt") {
+    if (kind === "lock-and-receipt") {
       const backup = (await readdir(selected.path)).find((name) =>
         name.startsWith("version.json.before-recovery-"),
       );

@@ -1419,6 +1419,7 @@ async function prepareCompanyBootUpdate({
       if (!inherit) return installOfflineSuite(directory);
       try {
         await installation.validate(directory);
+        return { inherited: true };
       } catch (error) {
         if (error.code !== "ENOENT" && error.message !== "GEA_INSTALLATION_INCOMPLETE") throw error;
         await installBundled(directory);
