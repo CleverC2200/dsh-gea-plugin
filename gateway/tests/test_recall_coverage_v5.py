@@ -205,3 +205,13 @@ class RecallCoverageV5HTTPTests(test_recall.RecallHTTPFixture):
         result = self.recall('？'.join([questions[0], *questions]) + '？')
         self.assertEqual([item['query'] for item in test_recall.RecallUpstream.queries][1:], questions)
         self.assertFalse(result['partial'])
+
+    def test_renaming_a_duplicate_fact_does_not_turn_it_into_a_second_preference(self):
+        content = '我写内部简报时先列结论。'
+        self.save([{'key': 'brief', 'category': 'preference', 'title': '简报', 'content': content},
+                   {'key': 'copy', 'category': 'preference', 'title': '内部简报', 'content': content}])
+        self.gateway.recall_reviewer = lambda payload, **kwargs: {
+            'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
+        result = self.recall('我的两种写作偏好分别是什么？')
+        self.assertEqual([item['content'] for item in result['memories']], [content])
+        self.assertTrue(result['partial'])

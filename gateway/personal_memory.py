@@ -447,11 +447,16 @@ def recall_coverage(requirement, candidates, reviewed=False):
         return candidates, bool(candidates)
     covered = {}
     selected = []
+    seen = set()
     for candidate in candidates:
+        content = candidate[1]['content'].strip()
+        if content in seen:
+            continue
         name, supported = recall_evidence(requirement, candidate, reviewed)
         useful = (supported & requirement.attributes) - covered.get(name, set())
         if useful:
             covered.setdefault(name, set()).update(useful)
+            seen.add(content)
             selected.append(candidate)
     return selected, sum(attributes == requirement.attributes for attributes in covered.values()) >= requirement.count
 
@@ -809,7 +814,7 @@ def recall_fact_applicable(query, content):
         modifier = r'(?:长期|短期|通常|经常|偶尔|定期|每(?:隔)?(?:[一二三四五六七八九十百\d]+)?(?:天|周|月|年|日|季度))'
         subjectless = re.match(r'^' + modifier + r'(?:的(?!(?:我的?)?' + others + r')|(?:会)?(?:在|负责|汇报|报告|偏好))', value)
         named_subject = re.search(r'^[\u3400-\u9fff]{2,4}(?:在|的|负责|汇报|报告|偏好)', value)
-        assigned = re.search(r'(?:^|[，,。；;\n])(?:合成)?(?:合作方|外部|同事)|由[^，,。；;\n]{2,12}(?:负责|汇报|报告|同步|主持)', value)
+        assigned = re.search(r'(?:^|[，,。；;\n])[^，,。；;\n]{0,4}(?:合作方|外部|同事)|由[^，,。；;\n]{2,12}(?:负责|汇报|报告|同步|主持)', value)
         if (assigned or other_subject or personal and named_subject and not subjectless) and not own:
             return False
     if re.search(r'时间|何时|几点|几时', query):
