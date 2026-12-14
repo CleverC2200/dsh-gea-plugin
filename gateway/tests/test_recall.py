@@ -1,0 +1,178 @@
+import json
+import threading
+import urllib.request
+
+from test_generation import GenerationHTTPFixture, GenerationUpstream
+
+
+class RecallUpstream(GenerationUpstream):
+    hits = None
+    queries = []
+
+    def do_POST(self):
+        if self.path.endswith('/memories/recall'):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            self.queries.append(body)
+            bank = self.path.split('/')[4]
+            hits = self.hits
+            if isinstance(hits, dict):
+                hits = hits.get(body['query'], [])
+            if hits is None:
+                hits = [{'document_id': key} for owner, key in self.memories if owner == bank]
+            return self.reply(200, {'results': hits})
+        super().do_POST()
+
+
+class RecallHTTPTests(GenerationHTTPFixture):
+    def setUp(self):
+        super().setUp()
+        self.upstream.RequestHandlerClass = RecallUpstream
+        RecallUpstream.hits = None
+        RecallUpstream.queries = []
+        self.enabled()
+
+    def save(self, facts):
+        GenerationUpstream.candidates = [dict(fact, evidence=fact['content']) for fact in facts]
+        number = len(GenerationUpstream.writes)
+        response = self.capture(operationId='recall-fixture-' + str(number),
+                                text='\n'.join(fact['content'] for fact in facts))
+        self.assertEqual(response[0], 200)
+        self.assertEqual(response[1]['result']['status'], 'completed')
+        return self.request('list')[1]['result']['items']
+
+    def recall(self, query):
+        request = urllib.request.Request('http://127.0.0.1:' + str(self.server.server_port) + '/v1/memory/recall',
+            data=json.dumps({'query': query}).encode(), headers={'X-Access-Token': 'a', 'X-GEA-Environment': 'production',
+                'Content-Type': 'application/json', 'X-GEA-Memory-Protocol': '2'}, method='POST')
+        with urllib.request.urlopen(request) as response:
+            self.assertEqual(response.status, 200)
+            return json.load(response)['result']
+
+    def test_explicit_category_lists_current_facts_even_when_native_search_misses_them(self):
+        self.save([
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+            {'key': 'daily-check', 'category': 'habit', 'title': '日常核对', 'content': '我每天先看异常单。'},
+            {'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+        ])
+        RecallUpstream.hits = []
+        self.assertEqual({item['content'] for item in self.recall('我的工作习惯有哪些？')['memories']},
+                         {'我交班前先核库位。', '我每天先看异常单。'})
+
+    def test_name_query_uses_name_evidence_without_adding_other_background(self):
+        self.save([
+            {'key': 'preferred-name', 'category': 'background', 'title': '姓名', 'content': '用户姓名为林杉。'},
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部工作。'},
+        ])
+        RecallUpstream.hits = []
+        for query in ['该怎么称呼我？', '我是谁？', '给我准备一个胸牌，姓名栏应该写什么？']:
+            self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['用户姓名为林杉。'])
+
+    def test_single_topic_keeps_original_fact_and_excludes_other_topics_without_scores(self):
+        self.save([
+            {'key': 'harbor-review', 'category': 'background', 'title': '星港例会', 'content': '星港例会我汇报包材到货。'},
+            {'key': 'river-review', 'category': 'background', 'title': '江湾例会', 'content': '江湾例会我汇报调拨进度。'},
+            {'key': 'reply-style', 'category': 'preference', 'title': '回复方式', 'content': '我偏好短句回复。'},
+        ])
+        self.assertEqual([item['content'] for item in self.recall('星港例会上我需要汇报什么？')['memories']],
+                         ['星港例会我汇报包材到货。'])
+
+    def test_combined_topics_recover_each_native_match_instead_of_one_shared_top_result(self):
+        self.save([
+            {'key': 'harbor-review', 'category': 'background', 'title': '星港例会', 'content': '星港例会我汇报包材到货。'},
+            {'key': 'river-review', 'category': 'background', 'title': '江湾例会', 'content': '江湾例会我汇报调拨进度。'},
+        ])
+        first, second = [item['items'][0]['document_id'] for item in GenerationUpstream.writes]
+        RecallUpstream.hits = {
+            '星港例会和江湾例会各报什么？': [{'document_id': first}],
+            '星港例会': [{'document_id': first}],
+            '江湾例会各报什么？': [{'document_id': second}],
+        }
+        self.assertEqual({item['content'] for item in self.recall('星港例会和江湾例会各报什么？')['memories']},
+                         {'星港例会我汇报包材到货。', '江湾例会我汇报调拨进度。'})
+
+    def test_strong_relative_semantic_match_preserves_paraphrase_without_word_overlap(self):
+        self.save([
+            {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
+        RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score, 'final': final}}
+                               for identifier, score, final in zip(identifiers, [0.86, 0.16, 0.11], [1, 0.8, 0.7])]
+        self.assertEqual([item['content'] for item in self.recall('文字该精炼还是冗长？')['memories']], ['我偏好短句回复。'])
+
+    def test_unrelated_flat_semantic_scores_and_missing_scores_do_not_force_a_memory(self):
+        self.save([
+            {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+        ])
+        identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
+        for scores in [[0.44, 0.43, 0.40], [None, None, None]]:
+            RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score, 'final': final}}
+                                   for identifier, score, final in zip(identifiers, scores, [1, 0.8, 0.7])]
+            self.assertEqual(self.recall('推荐一款咖啡？')['memories'], [])
+
+    def test_preference_word_does_not_make_an_unrelated_singleton_a_coffee_preference(self):
+        self.save([{'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'}])
+        self.assertEqual(self.recall('我最喜欢喝什么咖啡？')['memories'], [])
+
+    def test_category_query_with_answer_instructions_still_reads_only_that_category(self):
+        self.save([
+            {'key': 'before-shift', 'category': 'habit', 'title': '交班顺序', 'content': '我交班前先核库位。'},
+            {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
+        ])
+        self.assertEqual([item['content'] for item in self.recall('我的工作习惯是什么？只按已有记忆简答，不引用外部资料，不调用工具。')['memories']],
+                         ['我交班前先核库位。'])
+
+    def test_concurrent_automatic_update_cannot_return_the_old_physical_document(self):
+        self.save([{'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'}])
+        started, release = threading.Event(), threading.Event()
+        old_id = GenerationUpstream.writes[0]['items'][0]['document_id']
+
+        class Delayed(RecallUpstream):
+            def do_GET(self):
+                if self.path.endswith('/documents/' + old_id) and not started.is_set():
+                    value = dict(self.documents[self.path])
+                    started.set()
+                    release.wait(3)
+                    return self.reply(200, value)
+                super().do_GET()
+
+        self.upstream.RequestHandlerClass = Delayed
+        responses = []
+        reader = threading.Thread(target=lambda: responses.append(self.request('recall', {'query': '偏好'})))
+        reader.start()
+        self.assertTrue(started.wait(1))
+        try:
+            self.save([{'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好详细回复。'}])
+        finally:
+            release.set()
+            reader.join()
+        self.assertEqual(responses[0][0], 409)
+        self.assertEqual([item['content'] for item in self.recall('偏好')['memories']], ['我偏好详细回复。'])
+
+    def test_explicit_background_topic_enumerates_only_matching_current_titles(self):
+        self.save([
+            {'key': 'harbor-review', 'category': 'background', 'title': '工作涉及星港例会', 'content': '星港例会我汇报包材到货。'},
+            {'key': 'river-review', 'category': 'background', 'title': '工作涉及江湾会议', 'content': '江湾会议我汇报调拨进度。'},
+            {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部工作。'},
+        ])
+        RecallUpstream.hits = []
+        self.assertEqual({item['content'] for item in self.recall('我的工作涉及哪些会议？')['memories']},
+                         {'星港例会我汇报包材到货。', '江湾会议我汇报调拨进度。'})
+
+    def test_category_budget_reports_partial_results_without_exceeding_five_facts(self):
+        for start in [0, 3]:
+            self.save([{'key': 'flow-' + str(index), 'category': 'habit', 'title': '流程' + str(index),
+                        'content': '我执行流程' + str(index) + '时先核对编号。'} for index in range(start, start + 3)])
+        result = self.recall('我的工作习惯有哪些？')
+        self.assertEqual(len(result['memories']), 5)
+        self.assertEqual(result['candidateCount'], 6)
+        self.assertTrue(result['partial'])
+        self.assertLessEqual(sum(len(item['content']) for item in result['memories']), 6000)
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

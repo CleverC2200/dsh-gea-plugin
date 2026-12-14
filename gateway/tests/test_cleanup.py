@@ -200,7 +200,7 @@ class CleanupHTTPTests(GenerationHTTPFixture):
         body = {'operationId': 'delete-with-derivation', 'id': item['id'], 'expectedVersion': 1, 'expectedRevision': 1, 'bankGeneration': 0}
         first = self.request('delete', body)[1]['result']
         self.assertEqual(first['status'], 'unknown')
-        self.assertEqual([row['content'] for row in self.request('recall', {'query': '偏好'})[1]['result']['memories']], ['我负责生产。'])
+        self.assertEqual([row['content'] for row in self.request('recall', {'query': '背景'})[1]['result']['memories']], ['我负责生产。'])
         self.assertEqual(self.capture(operationId='blocked-old-cleanup', expectedRevision=first['state']['revision'])[0], 409)
         Derived.operation_rows['derived-consolidation']['status'] = 'completed'
         done = self.request('operations', {'operationId': body['operationId']})[1]['result']
