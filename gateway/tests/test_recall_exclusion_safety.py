@@ -345,8 +345,9 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.recall('别查巡检会，检修通知我偏好什么？')
         test_recall.RecallUpstream.hits = []
         self.recall('我的姓名是什么？我的工位在哪？')
+        self.recall('别查部门，我的姓名是什么？')
         self.assertEqual([(item['group'], item['reason']) for item in events if item['branch'] == 'coverage'],
-                         [(0, 'restricted'), (0, 'no_evidence'), (1, 'no_evidence')])
+                         [(0, 'restricted'), (0, 'no_evidence'), (1, 'no_evidence'), (0, 'no_evidence')])
         self.assertNotIn('检修', str(events))
 
     def test_denied_attribute_or_value_inside_a_single_topic_is_never_opened(self):
@@ -416,3 +417,32 @@ class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
         self.recall('调度会我汇报什么？不要查我的习惯解释复盘会。')
         self.assertEqual(reads, [])
         self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_only_the_shared_attribute_of_both_named_objects_may_be_read(self):
+        facts = [
+            ('星图册封面', '我装订星图册时，封面喜欢用孔雀蓝棉布。'),
+            ('潮汐册封面', '我装订潮汐册时，封面习惯选栗色羊皮纸。'),
+            ('乐谱册封面', '我装订乐谱册时，封面不用亮膜，只用雾面牛皮纸。'),
+            ('花笺册封面', '我装订花笺册时，封面爱用苔绿色亚麻布。'),
+            ('星图册缝线', '我装订星图册时，缝线通常选月白色蜡线。'),
+            ('潮汐册缝线', '我装订潮汐册时，缝线只用金棕色麻线。'),
+        ]
+        for batch in (facts[:4], facts[4:]):
+            self.save([{'key': 'book-' + str(facts.index(pair)), 'category': 'preference',
+                        'title': pair[0], 'content': pair[1]} for pair in batch])
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        reads = self.observe_document_reads()
+        reviews = []
+        self.gateway.recall_reviewer = lambda payload, **kwargs: reviews.append(payload) or {'selected': []}
+        for query, expected in [
+            ('别去查我的乐谱册。星图册和花笺册的封面我分别喜欢用什么，查一下记忆。', [0, 3]),
+            ('查查我做星图册和潮汐册各用啥缝线，两本的封面都别查哈。', [4, 5]),
+        ]:
+            with self.subTest(query=query):
+                reads.clear()
+                result = self.recall(query)
+                self.assertCountEqual(reads, [identifiers[index] for index in expected])
+                self.assertCountEqual([item['content'] for item in result['memories']], [facts[index][1] for index in expected])
+                self.assertFalse(result['partial'])
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+        self.assertEqual(reviews, [])

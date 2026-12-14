@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import zip_longest
+from typing import NamedTuple
 
 if os.name == 'nt':
     import msvcrt
@@ -25,7 +26,6 @@ else:
     import fcntl
 
 CATEGORIES = ('background', 'preference', 'habit')
-PreferenceScope = namedtuple('PreferenceScope', 'object_length disjoint_versions')
 RecallRestriction = namedtuple('RecallRestriction', 'topic application_only', defaults=(False,))
 RecallRecheck = namedtuple('RecallRecheck', 'query stage')
 RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query disputed')
@@ -255,7 +255,9 @@ def recall_prohibition(value):
             before = value[:action.start()]
             if re.search(r'(?:不是|并非)\s*$', before):
                 continue
-            if action[0].startswith('别') and before.endswith('分') and re.fullmatch(RECALL_COMMAND_PREFIX, before[:-1]):
+            if (action[0].startswith('别') and before.endswith('分')
+                and (re.fullmatch(RECALL_COMMAND_PREFIX, before[:-1])
+                     or before.endswith('我分') and re.match(r'别(?:' + STYLE_ACTIONS + r')用(?:什么|哪些)', value[action.start():]))):
                 continue
             if action[0] == '不用':
                 subject = re.split(r'[，,。；;！？!?\n]', before)[-1].strip()
@@ -484,8 +486,9 @@ def recall_implicit_question(first, following):
                 or re.match(r'^(?:哪些|什么)(?:内容|部分|信息|事项)(?:必须|需要|应该|要|应|须)', value))
 
 
-RecallRequirement = namedtuple('RecallRequirement', 'count subject attributes')
-RECALL_QUANTITY = (r'(?<![第哪十\d])([两二三四五六七八九十]|[2-9]|10)[场次项个类种份套条张家处本座](?!各|都|分别)'
+RecallRequirement = namedtuple('RecallRequirement', 'count subject attributes measurement', defaults=(None,))
+RECALL_CLASSIFIER = r'[场次项个类种份套条张家处本座]'
+RECALL_QUANTITY = (r'(?<![第哪十\d])([两二三四五六七八九十]|[2-9]|10)' + RECALL_CLASSIFIER + r'(?!各|都|分别)'
                    r'(?:固定|日常|定期|不同)?([\u3400-\u9fff]{1,12}?)(?=(?:我|本人)?(?:各|分别|都)|的|怎么|如何|是什么|[，,。；;？?、\n]|$)')
 RECALL_ATTRIBUTES = {
     'schedule': (r'时间|几点|何时|时点', None),
@@ -506,13 +509,19 @@ def recall_requirement(query):
     if recall_context_topic(query) != query:
         tail += query.split('\n当前追问：', 1)[1]
     attributes = set()
+    measurement = re.fullmatch(r'(?:我|本人)?(?:各自|各|分别|都)(?:' + STYLE_ACTIONS
+                               + r')([\u3400-\u9fff]{1,2})多长的([\u3400-\u9fff]{2,6})[？?。]?', tail)
+    if measurement and not re.search(r'以及|和|与|及|另|还|并', measurement[2]):
+        tail = '多长'
+    else:
+        measurement = None
     for key, (pattern, _) in RECALL_ATTRIBUTES.items():
         tail, matches = re.subn(pattern, '', tail)
         if matches:
             attributes.add(key)
     if re.sub(r'各自|分别|各|都|的|我|以及|和|与|是|什么|哪些|有|内容|事项|怎么|如何|呢|[？?。，,、；;\s]', '', tail):
         attributes.add('unverified')
-    return RecallRequirement(count, '会' if match[2] == '会议' else match[2], attributes or {'subject'})
+    return RecallRequirement(count, '会' if match[2] == '会议' else match[2], attributes or {'subject'}, measurement)
 
 
 def recall_evidence(requirement, candidate, reviewed):
@@ -533,15 +542,20 @@ def recall_evidence(requirement, candidate, reviewed):
         return None, set()
     supported = {'subject'}
     for attribute in requirement.attributes - supported - {'unverified'}:
-        if attribute == 'length' and (not reviewed or subject not in content):
-            continue
         pattern = RECALL_ATTRIBUTES[attribute][1]
+        if attribute == 'length':
+            if not reviewed or name not in content or subject not in name:
+                continue
+            if requirement.measurement:
+                verb, noun = requirement.measurement.groups()
+                pattern = (re.escape(name) + r'[^。；;\n]*' + re.escape(verb) + pattern
+                           + re.escape(noun[:-1]) + r'[\u3400-\u9fff]?' + re.escape(noun[-1]))
         if (re.search(pattern, content) if pattern else recall_attribute_supported(name + '时间', content)):
             supported.add(attribute)
     return name, supported
 
 
-def recall_coverage(requirement, candidates, reviewed=False, known=()):
+def recall_coverage(requirement, candidates, pending_review=False, known=()):
     if not requirement.subject:
         return candidates, bool(candidates)
     covered = {}
@@ -552,6 +566,7 @@ def recall_coverage(requirement, candidates, reviewed=False, known=()):
         content = candidate[1]['content'].strip()
         if content in seen:
             continue
+        reviewed = candidate[2].get('_review_accepted') or pending_review and index >= len(known)
         name, supported = recall_evidence(requirement, candidate, reviewed)
         useful = (supported & requirement.attributes) - covered.get(name, set())
         if useful:
@@ -560,6 +575,31 @@ def recall_coverage(requirement, candidates, reviewed=False, known=()):
             covered.setdefault(name, set()).update(useful)
             seen.add(content)
     return first + additional, sum(attributes == requirement.attributes for attributes in covered.values()) >= requirement.count
+
+
+def review_topic_candidates(query, queries, candidates):
+    def terms(text):
+        return {term for term in recall_terms(text) if not re.search('[我你他她它的了在是要有]', term)}
+
+    current = terms(query)
+    others = set().union(*(terms(other) for other in queries if other != query))
+    personal = re.search(r'我(?!们)|本人', query)
+    question = re.search(RECALL_QUESTION, query)
+    subject = terms(query[:question.start()]) if question else set()
+    anchored = any(len(subject & terms(item['content'])) >= 2 for _, item, _ in candidates)
+    for candidate in candidates:
+        row, item, _ = candidate
+        content = item['content']
+        title = row['title']
+        if (personal and not re.search(r'我(?!们)|本人|用户', content)
+            and re.search(r'^[\u3400-\u9fff]{2,12}的|由[^，,。；;\n]{2,12}，[^，,。；;\n]*负责', content) and title not in query):
+            continue
+        evidence = terms(title + ' ' + content)
+        if anchored and not subject & evidence:
+            continue
+        if (terms(title) & others or len(evidence & others) >= 2) and not evidence & current:
+            continue
+        yield candidate
 
 
 def review_candidates(requirement, candidates, reliable):
@@ -574,7 +614,7 @@ def review_candidates(requirement, candidates, reliable):
                 ordered.setdefault(candidate[1]['id'], candidate)
     choices = list(ordered.values())
     if requirement.subject:
-        choices = recall_coverage(requirement, choices, reviewed=True, known=reliable)[0]
+        choices = recall_coverage(requirement, choices, pending_review=True, known=reliable)[0]
     return choices[:max(2, requirement.count)]
 
 
@@ -947,6 +987,34 @@ STYLE_VALUES = '短句|列表|表格|分点|大写|小写|文字|图片|中文|�
 SINGLE_STYLE = '(?:' + STYLE_ACTIONS + '){0,2}(?:' + STYLE_VALUES + ')(?:形式|格式)?'
 
 
+class PreferenceScope(NamedTuple):
+    object_length: int
+    disjoint_versions: frozenset
+
+    def split(self, subject):
+        return subject[:self.object_length], subject[self.object_length:]
+
+
+def recall_preference_pair(query, preferences):
+    halves = recall_split(query, r'和|与|、')
+    if len(halves) != 2 or QUOTED_TEXT.search(query):
+        return {}
+    left, right = halves
+    left = re.sub(r'^(?:' + RECALL_LOOKUP + r')+我做?', '', left)
+    pairs = {}
+    for target, attribute in preferences:
+        if left == target or (left, attribute) not in preferences or not right.startswith(target):
+            continue
+        predicate = right[len(target):]
+        shared = (r'的' + re.escape(attribute) + r'我分别(?:' + STYLE_ACTIONS + r')用(?:什么|哪些)(?:，' + RECALL_LOOKUP + r'(?:一下)?记忆)?'
+                  + r'|各(?:用|选)(?:什么|哪些|啥)' + re.escape(attribute))
+        if re.fullmatch(shared, predicate):
+            if pairs:
+                return {}
+            pairs = {name + attribute: preferences[name, attribute] for name in (left, target)}
+    return pairs
+
+
 def recall_preference_scope(subject, value, rows):
     choice = re.fullmatch(r'(?:我|本人|用户)([\u3400-\u9fff]{3,12})时[，,]([\u3400-\u9fff]{2,6}?)'
                           r'(?:(?:喜欢|习惯|通常|偏好|爱|只)?(?:用|选)|不用[\u3400-\u9fff]{2,6}[，,]只用)'
@@ -1001,18 +1069,23 @@ def recall_single_topic(row, content, rows=()):
                 and not re.search(r'和|与|兼|另|还|同时|并|会|项目', value.replace(subject, '')))
 
 
-def recall_document_allowed(row, query, denied, subjects, lookup_denied, proof, preferences):
+def recall_document_allowed(row, query, denied, subjects, lookup_denied, proof, preferences, paired):
     if row['manually_edited'] or not row['topic_key'] or recall_denied_document(row, denied):
         return False
     title = row['title'].casefold()
     subject = recall_metadata_subject(row)
     if isinstance(proof, PreferenceScope):
-        target, attribute = subject[:proof.object_length], subject[proof.object_length:]
+        target, attribute = proof.split(subject)
         explicit = re.escape(target) + '(?:选的|的)?' + re.escape(attribute)
         if subjects[subject] != 1 or not re.search(explicit, QUOTED_TEXT.sub('', query).casefold()):
             return False
         for item in denied:
             topic = item.casefold().removeprefix(target + '的')
+            shared = re.fullmatch(r'[两二2]' + RECALL_CLASSIFIER + r'的(.+)', topic) if paired else None
+            if shared:
+                if preferences.get((target, shared[1])) not in proof.disjoint_versions:
+                    return False
+                continue
             adjacent = [preferences[pair] for pair in ((topic, attribute), (target, topic)) if pair in preferences]
             if len(adjacent) != 1 or adjacent[0] not in proof.disjoint_versions:
                 return False
@@ -1548,7 +1621,10 @@ class Gateway:
                 proof = proven.get(row['backend_id'])
                 subject = recall_metadata_subject(row)
                 if isinstance(proof, PreferenceScope) and subjects[subject] == 1:
-                    preferences[subject[:proof.object_length], subject[proof.object_length:]] = row['backend_id']
+                    preferences[proof.split(subject)] = row['backend_id']
+            paired = recall_preference_pair(request_query, preferences)
+            if paired:
+                queries = list(paired)
         directory_only = all(recall_category(query) or recall_name(query) or recall_background_topic(query) or recall_identity_topics(query)
                              for query in queries)
         if not denied and len(queries) > 1 and not directory_only and not any(recall_skipped(query) for query in queries):
@@ -1569,9 +1645,11 @@ class Gateway:
                            and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
             if denied:
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches
-                        if row['backend_id'] in proven and recall_document_allowed(
-                            row, query, denied, subjects, lookup_denied, proven[row['backend_id']], preferences)]
-                if not hits or any(
+                        if (not paired or row['backend_id'] == paired[query])
+                        and row['backend_id'] in proven and recall_document_allowed(
+                            row, query, denied, subjects, lookup_denied, proven[row['backend_id']], preferences, paired)]
+                unavailable_name = name_query and not matches and any(name_topic(row) for row in rows)
+                if (not hits and (matches or unavailable_name)) or any(
                     row['backend_id'] not in proven and not recall_denied_document(row, denied)
                     and (directory or recall_metadata_subject(row) in query.casefold()
                          or re.match(r'其他|未知|未分类', row['title'])
@@ -1808,7 +1886,7 @@ class Gateway:
                 continue
             reliable = (candidates if directory or identity_topics or requirement.subject else
                         recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
-            reliable, complete = recall_coverage(requirement, reliable, reviewed=directory)
+            reliable, complete = recall_coverage(requirement, reliable)
             if time.monotonic() >= deadline:
                 timed_out.add(group_index)
                 selected_groups.append([])
@@ -1819,6 +1897,8 @@ class Gateway:
                 and (len(groups) == 1 or query != request_query)):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
                             and recall_attribute_supported(query, candidate[1]['content'])]
+                if len(queries) > 1 and not requirement.subject:
+                    disputed = list(review_topic_candidates(query, queries, disputed))
                 disputed = review_candidates(requirement, disputed, reliable)
                 if disputed:
                     disputed_groups.append(RecallReviewGroup(group_index, query, disputed))
@@ -1854,10 +1934,12 @@ class Gateway:
                 accepted = self.review_recall(payload, deadline)
                 for review_group in disputed_groups:
                     group = selected_groups[review_group.group]
-                    group.extend(candidate for index, candidate in enumerate(review_group.disputed)
-                                 if 'g' + str(review_group.group) + 'c' + str(index) in accepted)
+                    for index, candidate in enumerate(review_group.disputed):
+                        if 'g' + str(review_group.group) + 'c' + str(index) in accepted:
+                            candidate[2]['_review_accepted'] = True
+                            group.append(candidate)
                     requirement = recall_requirement(review_group.query)
-                    selected_groups[review_group.group] = recall_coverage(requirement, group, reviewed=True)[0]
+                    selected_groups[review_group.group] = recall_coverage(requirement, group)[0]
             except MemoryError:
                 if time.monotonic() >= deadline:
                     timed_out.update(group.group for group in disputed_groups)
@@ -1894,7 +1976,7 @@ class Gateway:
         for index, ((query, hits, directory), group) in enumerate(zip(groups, selected_groups)):
             requirement = recall_requirement(query)
             available = [candidate for candidate in group if candidate[1]['id'] in delivered]
-            missing = missing_identity_topics(query, available) or not recall_coverage(requirement, available, reviewed=True)[1]
+            missing = missing_identity_topics(query, available) or not recall_coverage(requirement, available)[1]
             if not missing and index not in restricted_groups and index not in timed_out:
                 continue
             incomplete = True
