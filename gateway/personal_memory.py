@@ -365,6 +365,11 @@ def identity_content_supports(content, topic, query=''):
     return False
 
 
+def missing_identity_topics(query, candidates):
+    return {topic for topic in recall_identity_topics(query) or ()
+            if not any(identity_content_supports(item['content'], topic, query) for row, item, hit in candidates)}
+
+
 RECALL_QUESTION = r'什么|哪些|哪里|哪儿|哪个|哪份|哪张|哪类|哪种|几点|何时|何处|谁|吗|怎么|如何|怎样|是否|是不是|是谁|要不要|还是|多[长少久]|几[号行点]|周几|\b(?:what|when|where|how|which|who)\b'
 
 
@@ -394,6 +399,61 @@ def recall_implicit_question(first, following):
     value = re.sub(r'^(?:我|本人)(?:的)?', '', following)
     return bool((re.match(r'^会[上前后中里]', value) and '会' in first)
                 or re.match(r'^(?:哪些|什么)(?:内容|部分|信息|事项)(?:必须|需要|应该|要|应|须)', value))
+
+
+RecallRequirement = namedtuple('RecallRequirement', 'count subject attributes')
+RECALL_QUANTITY = (r'(?<![第哪十\d])([两二三四五六七八九十]|[2-9]|10)[场次项个类种份套条张家处本座](?!各|都|分别)'
+                   r'(?:固定|日常|定期|不同)?([\u3400-\u9fff]{1,12}?)(?=各|分别|都|的|怎么|如何|是什么|[，,。；;？?、\n]|$)')
+RECALL_ATTRIBUTES = {
+    'schedule': (r'时间|几点|何时|时点', None),
+    'report': (r'汇报|同步|报告|报什么', r'(?:汇报|报告|同步|会上报)(?!(?:的)?(?:内容|事项|指标)?(?:未定|待定)?(?:[，,。；;\s]|$))[^，,。；;\s]+'),
+    'duration': (r'持续多久|时长|几分钟|多少分钟|几小时|多少小时', r'(?:半|[零一二三四五六七八九十两百\d]+)\s*(?:分钟|小时|钟头)'),
+    'duty': (r'负责什么|职责', r'(?:负责|职责是|职责为)[^，,。；;\s]+'),
+}
+
+
+def recall_requirement(query):
+    match = re.search(RECALL_QUANTITY, recall_context_topic(query))
+    if not match:
+        return RecallRequirement(1, None, set())
+    count = int(match[1]) if match[1].isdigit() else '一二三四五六七八九十'.index(match[1].replace('两', '二')) + 1
+    attributes = {key for key, (pattern, _) in RECALL_ATTRIBUTES.items() if re.search(pattern, query[match.end():])}
+    return RecallRequirement(count, '会' if match[2] == '会议' else match[2], attributes or {'subject'})
+
+
+def recall_evidence(requirement, candidate, reviewed):
+    row, item, hit = candidate
+    subject = requirement.subject
+    title = recall_metadata_subject(row)
+    content = item['content']
+    if subject.endswith('偏好') and row['category'] != 'preference':
+        return None, set()
+    if subject in title and subject in content:
+        name = title[:title.index(subject) + len(subject)]
+    elif reviewed and title:
+        name = title
+    else:
+        return None, set()
+    supported = {'subject'}
+    for attribute in requirement.attributes - supported:
+        pattern = RECALL_ATTRIBUTES[attribute][1]
+        if (re.search(pattern, content) if pattern else recall_attribute_supported(name + '时间', content)):
+            supported.add(attribute)
+    return name, supported
+
+
+def recall_coverage(requirement, candidates, reviewed=False):
+    if not requirement.subject:
+        return candidates, bool(candidates)
+    covered = {}
+    selected = []
+    for candidate in candidates:
+        name, supported = recall_evidence(requirement, candidate, reviewed)
+        useful = (supported & requirement.attributes) - covered.get(name, set())
+        if useful:
+            covered.setdefault(name, set()).update(useful)
+            selected.append(candidate)
+    return selected, sum(attributes == requirement.attributes for attributes in covered.values()) >= requirement.count
 
 
 def recall_query_groups(query, rows=()):
@@ -429,6 +489,10 @@ def recall_query_groups(query, rows=()):
             owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:(?:现在|目前|当前|以前|之前)?(?:每[日周月年天])?在|的)?|本人(?:的)?)', parts[0])
             result = []
             for index, part in enumerate(parts):
+                if index and re.search(RECALL_ATTRIBUTES['duration'][0], part):
+                    titles = {row['title'] for row in rows if len(row['title']) > 1 and row['title'] in parts[index - 1]}
+                    if len(titles) == 1 and re.match(r'^(?:一般|通常)?(?:持续|时长|几分钟|几小时)', part):
+                        part = next(iter(titles)) + re.sub(r'^(?:一般|通常)', '', part)
                 if index and owner and not re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I):
                     head = owner[1]
                     if re.search(r'现在|目前|当前|如今|以前|之前|过去|曾经|原来|上一|前一', part):
@@ -439,6 +503,17 @@ def recall_query_groups(query, rows=()):
     parts = recall_split(query, r'以及|和|与|、|\band\b', rows)
     if len(parts) < 2:
         return [query]
+    attribute = r'^(?:各自|我|本人|会上|分别|的)*(?:时间|几点|汇报|同步|报告|职责|语言|结构)'
+    for index in range(len(parts) - 1):
+        if re.search(RECALL_QUANTITY, parts[index]) and all(re.match(attribute, part) for part in parts[index + 1:]):
+            if index == 0:
+                return [query]
+            parts[index:] = ['、'.join(parts[index:])]
+            break
+    if all(re.match(attribute, part) for part in parts[1:]):
+        shared = re.fullmatch(r'(.+的)(?:时间|汇报内容|报告内容|职责)', parts[0])
+        if shared:
+            parts = [parts[0], *(shared[1] + part for part in parts[1:])]
     last = parts[-1]
     if all(recall_implicit_question(parts[0], part) for part in parts[1:]):
         return [query]
@@ -471,7 +546,7 @@ def recall_query_groups(query, rows=()):
 
 
 def recall_queries(query, rows):
-    return recall_query_groups(query, rows)
+    return list(dict.fromkeys(recall_query_groups(query, rows)))
 
 
 def name_topic(row):
@@ -551,6 +626,11 @@ def recall_attribute_object_supported(query, attribute, content, content_attribu
 
 
 def recall_attribute_supported(query, content):
+    duration, duration_evidence = RECALL_ATTRIBUTES['duration']
+    if re.search(duration, query) and not re.search(duration_evidence, content):
+        return False
+    if re.search(r'(?:汇报|报告)内容', query) and not re.search(RECALL_ATTRIBUTES['report'][1], content):
+        return False
     attribute = re.search(r'姓名|名字|叫什么|叫啥|是谁|\bname\b', query, re.I)
     identity_naming = (attribute and attribute[0] in ('叫什么', '叫啥') and recall_identity_topics(query) and
                        re.fullmatch(r'(?:当前|目前|现在|所属|所在|工作|办公)*(?:岗位|职务|职位|职业|角色|团队|部门|地点|工位|城市)', recall_attribute_object(query, attribute)))
@@ -702,15 +782,22 @@ def recall_fact_applicable(query, content):
     others = r'(?:领导|家人|同事|主管|上司|老板|朋友|客户|他|她)'
     personal = bool(re.search(r'我(?!们)|本人|\b(?:my|me)\b', query, re.I))
     other_question = bool(re.search(others, query))
-    if personal and not other_question:
+    if not other_question:
         own = any(not re.search(r'(?:不是|并非|不属于|而非)\s*$', value[:match.start()])
                   for match in re.finditer(r'(?:我(?!的?' + others + r'|们)|本人|用户)(?!的?' + others + r')', value))
         other_subject = re.search(r'(?:^|[，,。；;\n])(?:我的?)?' + others, value)
         modifier = r'(?:长期|短期|通常|经常|偶尔|定期|每(?:隔)?(?:[一二三四五六七八九十百\d]+)?(?:天|周|月|年|日|季度))'
         subjectless = re.match(r'^' + modifier + r'(?:的(?!(?:我的?)?' + others + r')|(?:会)?(?:在|负责|汇报|报告|偏好))', value)
         named_subject = re.search(r'^[\u3400-\u9fff]{2,4}(?:在|的|负责|汇报|报告|偏好)', value)
-        if (other_subject or named_subject and not subjectless) and not own:
+        assigned = re.search(r'(?:^|[，,。；;\n])(?:合成)?(?:合作方|外部|同事)|由[^，,。；;\n]{2,12}(?:负责|汇报|报告|同步|主持)', value)
+        if (assigned or other_subject or personal and named_subject and not subjectless) and not own:
             return False
+    if re.search(r'时间|何时|几点|几时', query):
+        for period in (r'上午|中午|下午|晚上|凌晨', r'(?:星期|周)[一二三四五六日天]'):
+            requested = set(re.findall(period, query.replace('星期', '周')))
+            stated = set(re.findall(period, value.replace('星期', '周')))
+            if requested and stated and requested.isdisjoint(stated):
+                return False
     period = r'(?:(?:我|本人|用户)(?:的)?|^)(?:以前|之前|曾经|过去|原来|此前|当时|原先|上一(?:份|个)(?:岗位|职务|工作)|前一(?:份|个)(?:岗位|职务|工作))'
     historical = bool(re.search(period, query, re.I))
     prior_fact = bool(re.search(period, value, re.I))
@@ -1190,6 +1277,7 @@ class Gateway:
         privacy_limited = False
         for query, hits, directory in groups:
             group_index = len(selected_groups)
+            requirement = recall_requirement(query)
             identity_topics = recall_identity_topics(query)
             if not hits:
                 reason = 'directory_empty' if directory else 'native_empty'
@@ -1206,7 +1294,9 @@ class Gateway:
                 if next_index == len(pending_hits):
                     if not topic_rechecked:
                         topic_rechecked = True
-                        if recall_related(query, candidates, self.recall_ranking_source, allow_grounded=len(queries) > 1 and query != request_query):
+                        complete = (recall_coverage(requirement, candidates)[1] if requirement.subject else
+                                    recall_related(query, candidates, self.recall_ranking_source, allow_grounded=True))
+                        if complete:
                             break
                         if topic_rechecks >= 4 or time.monotonic() >= deadline:
                             topic_recheck_limited = True
@@ -1235,7 +1325,7 @@ class Gateway:
                         continue
                     if not identity_topics:
                         break
-                    missing = identity_topics - {topic for topic in identity_topics if any(identity_content_supports(item['content'], topic, query) for row, item, hit in candidates)}
+                    missing = missing_identity_topics(query, candidates)
                     if not missing or time.monotonic() >= deadline:
                         break
                     synonyms = {'role': '岗位、职务和工作职责', 'team': '所属部门和团队', 'location': '工作地点和办公地点'}
@@ -1301,13 +1391,19 @@ class Gateway:
                     directory_ids.add(doc_id)
                 directory_size += len(item['content'])
             diagnostics = []
-            selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
-            reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
-            if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
+            reliable = (candidates if directory or identity_topics or requirement.subject else
+                        recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
+            reliable, complete = recall_coverage(requirement, reliable, reviewed=directory)
+            selected_groups.append(reliable)
+            reliable_ids = {item['id'] for row, item, hit in reliable}
+            if (self.recall_reviewer and not directory and not identity_topics and candidates and not complete
                 and (len(groups) == 1 or query != request_query)):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
                             and recall_attribute_supported(query, candidate[1]['content'])]
-                disputed = sorted(disputed, key=lambda candidate: not candidate[2].get('_topic_recheck'))[:2]
+                disputed.sort(key=lambda candidate: not candidate[2].get('_topic_recheck'))
+                if requirement.subject:
+                    disputed = recall_coverage(requirement, reliable + disputed, reviewed=True)[0][len(reliable):]
+                disputed = disputed[:max(2, requirement.count)]
                 if disputed:
                     disputed_groups.append(RecallReviewGroup(group_index, query, candidates, disputed))
             for event in diagnostics:
@@ -1318,10 +1414,16 @@ class Gateway:
         if disputed_groups:
             review_slots = [1] * min(len(disputed_groups), 6)
             remaining = 6 - len(review_slots)
-            for index in range(len(review_slots)):
-                if remaining and len(disputed_groups[index].disputed) > 1:
-                    review_slots[index] += 1
-                    remaining -= 1
+            while remaining:
+                eligible = [index for index, slots in enumerate(review_slots) if len(disputed_groups[index].disputed) > slots]
+                if not eligible:
+                    break
+                def missing(index):
+                    group = disputed_groups[index]
+                    known = len(selected_groups[group.group])
+                    return recall_requirement(group.query).count - known - review_slots[index]
+                review_slots[max(eligible, key=missing)] += 1
+                remaining -= 1
             review_limited_groups = {group.group for index, group in enumerate(disputed_groups)
                                      if index >= len(review_slots) or len(group.disputed) > review_slots[index]}
             disputed_groups = [group._replace(disputed=group.disputed[:slots])
@@ -1371,9 +1473,17 @@ class Gateway:
             raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+        delivered = {item['id'] for item in memories}
+        incomplete = False
+        for (query, hits, directory), group in zip(groups, selected_groups):
+            requirement = recall_requirement(query)
+            available = [candidate for candidate in group if candidate[1]['id'] in delivered]
+            if missing_identity_topics(query, available) or not recall_coverage(requirement, available, reviewed=True)[1]:
+                incomplete = True
+                break
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
                 'partial': privacy_limited or topic_recheck_limited or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
-                           or bool(memories) and any(not group for group in selected_groups)
+                           or bool(memories) and incomplete
                            or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
     def generate(self, scope, body, headers=None):
