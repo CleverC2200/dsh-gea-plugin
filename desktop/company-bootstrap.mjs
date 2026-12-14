@@ -466,11 +466,21 @@ async function prepareCompanySeedStore(seed, home, manifest, profile) {
   const source = join(seed, "store/v11/files");
   if (existsSync(source)) await mergeCompanySeed(source, files);
   else await mkdir(files, { recursive: true, mode: 0o700 });
+  const seedIndex = join(seed, "store/v11/index.db");
+  if (process.platform === "win32" && existsSync(seedIndex)) {
+    if (!(await lstat(seedIndex)).isFile()) throw Error("GEA_SEED_ENTRY_INVALID");
+    await writeFile(join(store, "v11/index.db"), await readFile(seedIndex), {
+      flag: "wx",
+      mode: 0o600,
+    }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
   await cp(join(seed, "store"), store, {
     recursive: true,
     force: false,
     errorOnExist: false,
-    filter: (path) => path !== source,
+    filter: (path) => path !== source && (process.platform !== "win32" || path !== seedIndex),
   });
   await mergeCompanySeed(join(seed, "metadata"), join(cache, "metadata"), true);
   return store;

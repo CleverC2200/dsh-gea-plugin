@@ -512,9 +512,11 @@ try {
             }
         }
         Set-GeaProbeStage 'verify-payload'
+        $report.stages['verify-payload'].seedIndexReadOnly = (Get-Item -LiteralPath (Join-Path $install 'resources/company-seed/store/v11/index.db')).IsReadOnly
         $count = node (Join-Path $PSScriptRoot '360-msi.mjs') verify
         if ($LASTEXITCODE -ne 0 -or [int]$count -lt 1) { throw 'msi-inventory-mismatch' }
-        $report.stages['verify-payload'] = @{ status = 'passed'; files = [int]$count }
+        $report.stages['verify-payload'].files = [int]$count
+        $report.stages['verify-payload'].status = 'passed'
     } else {
         Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" $(if ($Candidate) { 600000 } else { 240000 })
     }

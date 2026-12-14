@@ -8,6 +8,7 @@ import {
   access,
   rm,
   readdir,
+  chmod,
   symlink,
   lstat,
 } from "node:fs/promises";
@@ -834,7 +835,9 @@ test("Windows bootstrap consumes a real seed files directory and preserves it ac
   t.after(() => Object.defineProperty(process, "platform", platform));
   await mkdir(join(f.seed, "store/v11/files/ab"), { recursive: true });
   await writeFile(join(f.seed, "store/v11/files/ab/bundled"), "bundled content");
-  await writeFile(join(f.seed, "store/v11/index.db"), "bundled index");
+  const index = join(f.seed, "store/v11/index.db");
+  await writeFile(index, "bundled index");
+  await chmod(index, 0o444);
   let retained;
   const install = async (options) => {
     assert.equal(options.store.startsWith(join(f.profile, "gea/seed-stores/")), true);
@@ -842,6 +845,9 @@ test("Windows bootstrap consumes a real seed files directory and preserves it ac
     assert.equal((await lstat(files)).isSymbolicLink(), false);
     assert.equal(await readFile(join(files, "ab/bundled"), "utf8"), "bundled content");
     if (!retained) {
+      assert.equal((await lstat(index)).mode & 0o200, 0);
+      assert.equal((await lstat(join(options.store, "v11/index.db"))).mode & 0o200, 0o200);
+      assert.equal(await readFile(join(options.store, "v11/index.db"), "utf8"), "bundled index");
       retained = files;
       await writeFile(join(files, "user-cache"), "retained content");
       await writeFile(join(options.store, "v11/index.db"), "retained index");
