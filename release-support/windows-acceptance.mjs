@@ -613,6 +613,16 @@ function Invoke-Element($element) {
   $pattern = $null
   if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke(); return }
   if ($element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) { $pattern.Expand(); return }
+  if ($element.Current.ProcessId -eq $ClientPid -and $element.Current.IsEnabled -and $element.Current.IsKeyboardFocusable) {
+    $element.SetFocus()
+    Start-Sleep -Milliseconds 120
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($focused.Current.ProcessId -eq $ClientPid -and $focused.Current.Name -eq $element.Current.Name -and $focused.Current.ControlType -eq $element.Current.ControlType) {
+      Add-Type -AssemblyName System.Windows.Forms
+      [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+      return
+    }
+  }
   $supported = @($element.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName})
   throw ('LATEST_UI_ACTION_UNAVAILABLE: ' + ($supported -join ', '))
 }
@@ -667,7 +677,11 @@ do {
   }
   $yes = Named-Element $window @('Yes', '是') ([System.Windows.Automation.ControlType]::Button)
   if ($null -ne $yes -and (Named-Element $window @('Check for updates now?', '是否检查更新？'))) {
-    Invoke-Element $yes
+    try { Invoke-Element $yes } catch {
+      if ([DateTime]::UtcNow -ge $deadline) { throw }
+      Start-Sleep -Milliseconds 500
+      continue
+    }
     $confirmed = $true
     $retryAt = [DateTime]::UtcNow.AddSeconds(12)
   } elseif ([DateTime]::UtcNow -ge $retryAt) {
