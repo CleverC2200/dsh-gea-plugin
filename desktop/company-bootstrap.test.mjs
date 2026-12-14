@@ -894,6 +894,21 @@ test("Windows bootstrap reuses only a seed files link to its expected shared cac
   }
 });
 
+test("Windows first-start seed preparation rejects a redirected project store before writing to it", async (t) => {
+  const f = await interruptedProfile(t);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  const outside = join(f.home, "outside-project-store");
+  await mkdir(outside);
+  await writeFile(join(outside, "retained"), "existing content");
+  await symlink(outside, join(f.profile, "gea/seed-stores"), "junction");
+  await assert.rejects(bootstrapCompanyProfile(f), /GEA_SEED_STORE_UNSAFE_PATH/);
+  assert.deepEqual(await readdir(outside), ["retained"]);
+  assert.equal(await readFile(join(outside, "retained"), "utf8"), "existing content");
+  assert.equal(f.calls(), 0);
+});
+
 test("Windows bootstrap rejects a seed cache prefix linked outside its files directory", async (t) => {
   const f = await interruptedProfile(t);
   const platform = Object.getOwnPropertyDescriptor(process, "platform");

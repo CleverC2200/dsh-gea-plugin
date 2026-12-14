@@ -448,7 +448,16 @@ async function prepareCompanySeedStore(seed, home, manifest, profile) {
     process.platform === "win32" && profile
       ? join(profile, "gea/seed-stores", identity)
       : join(cache, "seed-stores", identity);
-  await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
+  if (process.platform === "win32" && profile) {
+    let directory = profile;
+    for (const part of ["gea", "seed-stores", identity, "v11"]) {
+      directory = join(directory, part);
+      await mkdir(directory, { mode: 0o700 }).catch((error) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+      if (!(await lstat(directory)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+    }
+  } else await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
   const files = await prepareCompanySeedFiles(
     join(store, "v11/files"),
     join(cache, "installation/content-files"),
