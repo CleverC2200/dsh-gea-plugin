@@ -1,0 +1,105 @@
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { writeApplicationManifest } from "./installer-recovery.mjs";
+
+async function inventory(path) {
+  const lines = (await readFile(path, "utf16le")).split("\r\n");
+  if (
+    lines[0] !== "GEA_APPLICATION_MANIFEST_V1" ||
+    lines.at(-2) !== "END" ||
+    lines.length % 2 !== 1
+  )
+    throw Error("INVALID_PAYLOAD_INVENTORY");
+  const entries = [];
+  for (let i = 1; i < lines.length - 2; i += 2) {
+    if (lines[i] === "D") continue;
+    if (!/^F[0-9a-f]{64}$/.test(lines[i]) || !lines[i + 1])
+      throw Error("INVALID_PAYLOAD_INVENTORY");
+    entries.push(lines[i] + " " + lines[i + 1]);
+  }
+  if (!entries.length) throw Error("EMPTY_PAYLOAD_INVENTORY");
+  return entries;
+}
+
+export async function verifyInstalledFiles(directory, manifest) {
+  const temp = await mkdtemp(join(tmpdir(), "gea-verify-"));
+  try {
+    const actual = join(temp, "installed.txt");
+    await writeApplicationManifest(directory, actual);
+    const expected = await inventory(manifest);
+    const installed = await inventory(actual);
+    if (expected.length !== installed.length || expected.some((v, i) => v !== installed[i]))
+      throw Error("PAYLOAD_MISMATCH");
+    return installed.length;
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+async function buildMsi(desktop, target) {
+  const receipt = JSON.parse(await readFile(join(target, "gea-local/result.json"), "utf8"));
+  if (
+    receipt.status !== "packaged-and-runtime-smoke-passed" ||
+    !receipt.unsigned ||
+    receipt.publish !== false ||
+    receipt.geaSha !== process.env.GITHUB_SHA ||
+    receipt.runner.runId !== process.env.GITHUB_RUN_ID
+  )
+    throw Error("CANDIDATE_REQUIRED");
+  const require = createRequire(join(desktop, "package.json"));
+  const { build, Platform, Arch } = require("electron-builder");
+  const folder = join(target, "msi-candidate");
+  const [file] = await build({
+    projectDir: desktop,
+    prepackaged: join(target, "unsigned-artifacts/win-unpacked"),
+    targets: Platform.WINDOWS.createTarget(["msi"], Arch.x64),
+    publish: "never",
+    config: {
+      appId: "com.cleverc2200.gea.desktop",
+      productName: "Synear GEA",
+      executableName: "GEA Desktop",
+      extraMetadata: { version: receipt.packaged.version, author: "思念食品有限公司" },
+      directories: { output: folder },
+      win: { icon: resolve("gea/desktop/build/icon.png"), executableName: "GEA Desktop" },
+      msi: {
+        perMachine: false,
+        oneClick: true,
+        runAfterFinish: false,
+        createDesktopShortcut: true,
+        shortcutName: "Synear GEA",
+        artifactName: "Synear-GEA-unsigned.msi",
+      },
+      publish: null,
+    },
+  });
+  if (file !== join(folder, "Synear-GEA-unsigned.msi")) throw Error("UNEXPECTED_MSI_ARTIFACT");
+  const sha256 = createHash("sha256")
+    .update(await readFile(file))
+    .digest("hex");
+  await writeFile(
+    join(folder, "receipt.json"),
+    JSON.stringify({ sha256, source: receipt.geaSha, run: receipt.runner.runId }),
+    { flag: "wx" },
+  );
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (
+    process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
+    process.platform !== "win32" ||
+    process.env.GEA_WINDOWS_SIGNED !== "0"
+  )
+    throw Error("ISOLATED_WINDOWS_CANDIDATE_REQUIRED");
+  const desktop = resolve("core/apps/desktop");
+  const target = join(desktop, ".desktop-build/targets/win-x64");
+  if (process.argv[2] === "package") await buildMsi(desktop, target);
+  else if (process.argv[2] === "verify")
+    console.log(
+      await verifyInstalledFiles("D:\\GEA", join(target, "gea-local/gea-application-manifest.txt")),
+    );
+  else throw Error("INVALID_CHECK");
+}

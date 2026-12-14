@@ -478,7 +478,30 @@ try {
         if ($Group -eq 'F') { Install-GeaProbeGuard }
     }
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
-    Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" $(if ($Candidate) { 600000 } else { 240000 })
+    if ($Candidate -and $env:GEA_MSI_CHECK -eq 'true') {
+        if ($Group -notin 'A','B' -or (Test-Path -LiteralPath $install)) { throw 'msi-clean-install-only' }
+        Set-GeaProbeStage 'msi'
+        $folder = Join-Path $env:GITHUB_WORKSPACE 'core/apps/desktop/.desktop-build/targets/win-x64/msi-candidate'
+        $msi = Join-Path $folder 'Synear-GEA-unsigned.msi'
+        $inputReceipt = Get-Content -Raw -LiteralPath (Join-Path $folder 'receipt.json') | ConvertFrom-Json
+        $hash = (Get-FileHash -LiteralPath $msi).Hash
+        if ($inputReceipt.sha256 -ne $hash -or $inputReceipt.source -ne $env:GITHUB_SHA -or $inputReceipt.run -ne $env:GITHUB_RUN_ID) { throw 'invalid-test-msi' }
+        $report.stages.msi = @{ status = 'passed'; sha256 = $hash; scope = 'per-user'; unsigned = $true }
+        $log = Join-Path $env:RUNNER_TEMP 'gea-msi.log'
+        try {
+            Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') 'install-new' "/i `"$msi`" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER=$install /L*v `"$log`"" 600000
+        } finally {
+            if (Test-Path -LiteralPath $log) {
+                $report.stages.msi.errors = @(Select-String -LiteralPath $log -Pattern '\bError (1\d{3}|2\d{3})\b' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique -First 8)
+            }
+        }
+        Set-GeaProbeStage 'verify-payload'
+        $count = node (Join-Path $PSScriptRoot '360-msi.mjs') verify
+        if ($LASTEXITCODE -ne 0 -or [int]$count -lt 1) { throw 'msi-inventory-mismatch' }
+        $report.stages['verify-payload'] = @{ status = 'passed'; files = [int]$count }
+    } else {
+        Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" $(if ($Candidate) { 600000 } else { 240000 })
+    }
     Assert-GeaProbeInstalled 'verify-new' @verifyNew
     if ($env:GEA_INSTALL_ONLY -eq 'true') {
         Assert-GeaProbeGuard 'final-security-state'

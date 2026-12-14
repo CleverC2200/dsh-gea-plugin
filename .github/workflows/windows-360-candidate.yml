@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-360-candidate.yml
       - scripts/windows-complete-local/360-candidate.json
+      - scripts/windows-complete-local/360-msi.mjs
       - scripts/windows-complete-local/360-*.ps1
       - scripts/windows-complete-local/installer-recovery.mjs
       - scripts/windows-complete-local/build.mjs
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[msi]') && '["A","B"]' || contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
     name: GEA candidate ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 65
@@ -32,6 +33,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
+      GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,6 +145,9 @@ jobs:
           DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
         run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
+      - name: Package the same unmodified application using Windows Installer
+        if: env.GEA_MSI_CHECK == 'true'
+        run: node gea/scripts/windows-complete-local/360-msi.mjs package
       - name: Check the selected Windows case
         id: desktop
         shell: pwsh
