@@ -67,6 +67,9 @@ $delayedNotice = {
 Invoke-GeaDesktop -Phase new -Shortcut 'D:\Desktop\GEA.lnk' -Driver $delayedNotice
 Assert-UiResult $report.stages.new.status 'passed'
 Assert-UiResult $dialog.confirmations 1
+Invoke-GeaDesktop -Phase reopen -Shortcut 'D:\Desktop\GEA.lnk' -Driver $delayedNotice -ExitAfterReopen
+Assert-UiResult $report.stages.reopen.normalExit.status 'passed'
+Assert-UiResult $dialog.state 'absent'
 Assert-UiResult $report.stages.new.backgroundRecall.noticeConfirmed $true
 
 $fake = @{ state = 'workspace'; running = $true; pid = 101; starts = 0 }

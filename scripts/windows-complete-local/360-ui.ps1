@@ -328,7 +328,8 @@ function Invoke-GeaDesktop {
     param(
         [Parameter(Mandatory)][ValidateSet('old', 'new', 'reopen')][string]$Phase,
         [Parameter(Mandatory)][string]$Shortcut,
-        [scriptblock]$Driver = ${function:Invoke-Gea360UiAction}
+        [scriptblock]$Driver = ${function:Invoke-Gea360UiAction},
+        [switch]$ExitAfterReopen
     )
     $result = [ordered]@{
         status = 'incomplete'; startedUtc = [DateTime]::UtcNow.ToString('o'); exited = $false
@@ -394,7 +395,7 @@ function Invoke-GeaDesktop {
             $result.backgroundRecall.status = 'passed'
             Save-GeaReport
         }
-        if ($Phase -ne 'reopen') {
+        if ($Phase -ne 'reopen' -or $ExitAfterReopen) {
             $exitRequested = [bool](& $Driver tray-exit)
             $method = 'tray-menu'
             $exitReason = $null

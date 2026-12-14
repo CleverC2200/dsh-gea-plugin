@@ -7,6 +7,7 @@ on:
       - scripts/windows-complete-local/360-candidate.json
       - scripts/windows-complete-local/360-msi.mjs
       - scripts/windows-complete-local/360-migration.mjs
+      - scripts/windows-complete-local/360-history.mjs
       - scripts/windows-complete-local/360-*.ps1
       - scripts/windows-complete-local/installer-recovery.mjs
       - scripts/windows-complete-local/build.mjs

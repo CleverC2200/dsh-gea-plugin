@@ -324,6 +324,13 @@ function New-GeaPreservationFixture {
     }
     $script:geaPreservationPath = Join-Path $directory ('360-file-preservation-' + [Guid]::NewGuid().ToString('N') + '.json')
     $script:geaPreservationContent = '{"fixture":"synthetic-file-only","purpose":"overwrite-and-reopen-preservation"}'
+    if ($migrate) {
+        $drafts = Join-Path $directory 'gea\approval-drafts'
+        $null = New-Item -ItemType Directory -Path $drafts -Force
+        $script:geaPreservationPath = Join-Path $drafts ('migration-' + [guid]::NewGuid().ToString('N') + '.json')
+        $script:geaPreservationContent = '{"draft":{"text":"GEA migration QA"},"storage":"host"}'
+        $report.preservation.scope = 'synthetic-approval-draft-file'
+    }
     [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
     $report.preservation.created = $true
     Save-GeaReport
@@ -406,7 +413,7 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
             $report.firstLaunch.firstClickNotBeforeUtc = [DateTime]::UtcNow.ToString('o')
             Save-GeaReport
         }
-        Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null
+        Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut -ExitAfterReopen:$migrate | Out-Null
     }
     finally {
         if ($Phase -ne 'old') { $report.stages[$Phase].bootstrapReceipt = Get-GeaBootstrapObservation }
@@ -508,6 +515,7 @@ try {
         $report.stages['shortcut-old'].status = 'passed'
         Invoke-GeaProbeDesktop 'old' $shortcut
         New-GeaPreservationFixture
+        if ($migrate) { Test-GeaHistory 'create' }
         if ($Group -eq 'F') { Install-GeaProbeGuard }
     }
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
@@ -594,10 +602,15 @@ try {
     Invoke-GeaProbeDesktop 'new' $shortcut
     Invoke-GeaProbeDesktop 'reopen' $shortcut
     if ($upgrade) { Assert-GeaPreservationFixture 'after-reopen' }
+    if ($migrate) {
+        Test-GeaHistory 'migrated'
+        Test-GeaMsiRemoval
+    }
     Assert-GeaProbeGuard 'final-security-state'
     $report.execution = @{ status = 'passed' }
     $report.acceptance = @{ status = 'partial'; reasons = @('windows-10-not-tested', 'employee-device-not-tested') }
-    if ($upgrade) { $report.acceptance.reasons += 'workspace-draft-and-history-not-verified' }
+    if ($migrate) { $report.acceptance.reasons += 'workspace-draft-not-verified' }
+    elseif ($upgrade) { $report.acceptance.reasons += 'workspace-draft-and-history-not-verified' }
     if ($Candidate) { $report.acceptance.reasons += 'unsigned-test-build' }
     if ($guardRequired) { $report.acceptance.reasons += @('default-protection-not-verified', 'existing-exceptions-not-verified') }
     $report.status = 'partial'

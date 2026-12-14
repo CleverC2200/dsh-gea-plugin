@@ -42,6 +42,7 @@ function Test-GeaMigrationRollback {
     $state.status = 'passed'
     $report.stages['old-before-rollback'] = $report.stages.old
     Invoke-GeaProbeDesktop 'old' $shortcut
+    Test-GeaHistory 'rollback'
 }
 
 function Assert-GeaMigrated {
@@ -56,4 +57,27 @@ function Assert-GeaMigrated {
     if (!$state.windowsInstaller -or !$state.legacyRemoved -or !$state.filesRemoved) { throw 'legacy-registration-not-replaced' }
     $state.status = 'passed'
     Save-GeaReport
+}
+
+function Test-GeaHistory([string]$Phase) {
+    Set-GeaProbeStage "history-$Phase"
+    if (Get-Gea360UiProcesses) { throw 'profile-still-in-use' }
+    $receipt = node (Join-Path $PSScriptRoot '360-history.mjs') $Phase
+    $report.stages[$stage] = $receipt | ConvertFrom-Json -AsHashtable
+    if ($LASTEXITCODE -ne 0 -or $report.stages[$stage].status -ne 'passed') { throw 'history-check-failed' }
+    if ($Phase -eq 'migrated') { $report.preservation.workspaceHistory = 'passed' }
+    Save-GeaReport
+}
+
+function Test-GeaMsiRemoval {
+    Assert-GeaProbeGuard 'guard-before-removal'
+    Install-GeaProbePackage $engine 'remove-msi' "/x `"$msi`" /qn /norestart" 300000
+    Set-GeaProbeStage 'verify-removal'
+    $state = $report.stages[$stage]
+    $state.registrations = @(Get-GeaRegistration).Count
+    $state.shortcutRemoved = !(Test-Path -LiteralPath $shortcut)
+    $state.files = if (Test-Path -LiteralPath $install) { @(Get-ChildItem -LiteralPath $install -Recurse -Force -File).Count } else { 0 }
+    Assert-GeaPreservationFixture 'after-removal'
+    if ($state.registrations -or !$state.shortcutRemoved -or $state.files) { throw 'msi-removal-incomplete' }
+    $state.status = 'passed'
 }
