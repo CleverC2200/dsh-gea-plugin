@@ -9,6 +9,10 @@ from test_generation import GenerationHTTPFixture, GenerationUpstream
 
 
 class ProcessRecoveryTests(GenerationHTTPFixture):
+    def tearDown(self):
+        self.doCleanups()
+        super().tearDown()
+
     def start_process(self):
         process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('process_fixture.py')),
             str(Path(self.tmp.name) / 'process.sqlite'), 'http://127.0.0.1:' + str(self.upstream.server_port)],
