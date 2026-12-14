@@ -1,0 +1,22 @@
+name: GEA 360 signed installer preflight
+on:
+  push:
+    branches: [codex/gea-360-accept-1214]
+    paths: [.github/workflows/windows-360-probe.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Verify public installer before pinning the test input
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'guard.exe'
+          curl.exe --fail --silent --show-error --location --proto '=https' --connect-timeout 15 --max-time 240 'https://dl.360scdn.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' -o $file
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $file
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Publisher verification failed' }
+          Get-FileHash -LiteralPath $file | Select-Object -ExpandProperty Hash
+          (Get-Item -LiteralPath $file).VersionInfo.FileVersion
