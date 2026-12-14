@@ -311,6 +311,21 @@ function Get-GeaBootstrapObservation {
     } catch { return @{ status = 'unknown' } }
 }
 
+function Get-GeaSeedObservation {
+    $cache = Join-Path $env:APPDATA 'Synear GEA\DSH\desktop-company-cache'
+    try {
+        $stores = @(Get-ChildItem -LiteralPath (Join-Path $cache 'seed-stores') -Directory | Where-Object Name -Match '^[a-f0-9]{64}$')
+        $content = Join-Path $cache 'installation\content-files'
+        $links = @(foreach ($store in $stores) {
+            $link = Join-Path $store.FullName 'v11\files'
+            if (!(Test-Path -LiteralPath $link)) { 'missing-or-unresolved' }
+            elseif ((Get-Item -LiteralPath $link).LinkType -eq 'Junction') { 'junction' }
+            else { 'other' }
+        })
+        return @{ status = 'observed'; contentExists = (Test-Path -LiteralPath $content -PathType Container); storeLinks = $links }
+    } catch { return @{ status = 'unknown' } }
+}
+
 function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     Assert-GeaProbeGuard "guard-before-$Phase"
     Set-GeaProbeStage $Phase
@@ -328,6 +343,9 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     }
     finally {
         if ($Phase -ne 'old') { $report.stages[$Phase].bootstrapReceipt = Get-GeaBootstrapObservation }
+        if ($firstLaunchAfterGuard -and $report.stages[$Phase].status -eq 'recovery') {
+            $report.stages[$Phase].seed = Get-GeaSeedObservation
+        }
         try { Stop-GeaProcmon | Out-Null }
         catch { $report.procmonCaptures[$Phase].status = 'unknown'; $report.procmonCaptures[$Phase].reason = 'stop-failed' }
     }

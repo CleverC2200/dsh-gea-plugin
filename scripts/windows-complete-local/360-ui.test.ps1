@@ -151,6 +151,11 @@ foreach ($expected in 'EPERM', 'copyfile', 'desktop-company-cache', '.dll', 'd3d
     if ($expected -notin $details) { throw "Missing public recovery marker $expected" }
 }
 if (($details -join ',') -match 'private|secret|Users|\\') { throw 'Unexpected private recovery detail' }
+$link = @(Get-Gea360UiRecoveryMarkers @("EPERM: operation not permitted, symlink 'C:\Users\private\desktop-company-cache\installation\content-files' -> 'C:\Users\private\desktop-company-cache\seed-stores\secret\v11\files'", 'at prepareCompanySeedStore (file:///D:/GEA/resources/app.asar/company-bootstrap.mjs:435:5)'))
+foreach ($expected in 'seed-stores', 'content-files', 'prepareCompanySeedStore', 'company-bootstrap.mjs:435') {
+    if ($expected -notin $link) { throw "Missing diagnostic marker $expected" }
+}
+if (($link -join ',') -match 'secret|private|Users|file:') { throw 'Unexpected path in link diagnostic' }
 
 $driver = {
     param($Action, $Value)

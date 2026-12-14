@@ -127,8 +127,11 @@ function Get-Gea360UiRecoveryMarkers([string[]]$Names) {
         foreach ($operation in 'open','copyfile','mkdir','rename','link','symlink','unlink','rmdir','rm','lstat','stat','scandir','read','write','chmod','spawn','spawnSync','access','realpath','utime','readlink') {
             if ($text -match ("(?i)(?:syscall['""]?\s*:\s*['""]|,\s*|\bError:\s*|\bEPERM:\s*)" + $operation + '\b')) { $operation }
         }
-        foreach ($component in 'desktop-company-cache','company-seed','profiles','node_modules','app.asar','d3dcompiler_47.dll','company-bootstrap.mjs','plugin-updates','pnpm','receipt.json','installation.json','GEA Desktop.exe') {
+        foreach ($component in 'seed-stores','content-files','seed-recovery','prepareCompanySeedStore','recoverCompanySeedStore','desktop-company-cache','company-seed','profiles','node_modules','app.asar','d3dcompiler_47.dll','company-bootstrap.mjs','plugin-updates','pnpm','receipt.json','installation.json','GEA Desktop.exe') {
             if ($text -match ('(?i)(?<![\w.-])' + [regex]::Escape($component) + '(?![\w.-])')) { $component }
+        }
+        foreach ($frame in 'company-bootstrap.mjs:435','company-bootstrap.mjs:501','company-installation.mjs:433') {
+            if ($text -match ([regex]::Escape($frame) + '\b')) { $frame }
         }
         foreach ($extension in '.dll','.node','.exe','.json','.asar','.tgz','.js','.mjs','.yaml','.yml','.bin','.pak') {
             if ($text -match ([regex]::Escape($extension) + '\b')) { $extension }
