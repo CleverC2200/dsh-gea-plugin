@@ -257,7 +257,8 @@ def recall_identity_topics(query):
         return None
     topics = set()
     owned = bool(re.search(r'(?:我(?:现在|目前|当前)?的|本人(?:的)?|\bmy\b)', query, re.I))
-    if ((owned and re.search(r'岗位|职务|职位|职业|职责|\b(?:job|role|occupation|position)\b', query, re.I)) or
+    if ((owned and re.search(r'岗位|职务|职位|职业|\b(?:job|role|occupation|position)\b', query, re.I)) or
+        re.fullmatch(r'(?:请|告诉我|说说)*(?:我(?:现在|目前|当前)?的|本人(?:的)?)(?:工作)?职责(?:是|是什么|有哪些|有什么)?[？?。]?', query) or
         re.search(r'我(?:现在|目前|当前)?(?:在[^，。；？?]{1,12})?(?:做|从事|担任|任|是).{0,8}(?:工作|职业|岗位|职务|职位|角色)', query) or
         re.search(r'我(?:现在|目前|当前)?负责(?:什么|哪些)(?:工作|职责)[？?。]?$', query)):
         topics.add('role')
@@ -326,13 +327,15 @@ def recall_queries(query, rows):
         return [query]
     questions = [part.strip() for part in re.split(r'[？?；;\n]', query) if part.strip()]
     if 1 < len(questions) <= 3:
-        return questions
+        if len(re.findall(r'[？?]', query)) >= len(questions) or any(recall_skipped(part) for part in questions):
+            return questions
+        return [query] + questions
     parts = [part.strip() for part in re.split(r'以及|和|与|、|\band\b', query, flags=re.I)]
     titles = [recall_terms(row['title']) for row in rows]
     counts = Counter(term for values in titles for term in values)
     distinct = {term for term, count in counts.items() if count == 1}
     if 1 < len(parts) <= 3 and all(recall_terms(part) & distinct for part in parts):
-        return [query] + parts if len(parts) == 2 else parts
+        return [query] + parts
     return [query]
 
 
@@ -454,9 +457,9 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
     subject = re.sub(r'^我(?:想|要|打算|准备|需要|希望)', '', subject)
     personal = bool(re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', subject, re.I))
     selected = []
+    topic_candidates = []
     branch = 'unsupported'
-    specific_query = bool(re.search(r'谁|哪.{0,1}(?:位|个|家|里|儿|天|年|月|层|种|趟)|何时|几(?:点|楼|层|号|日|岁)|多少|多久|多大|什么[\u3400-\u9fff]{1,6}', query))
-    unsupported_attribute = specific_query
+    unsupported_attribute = False
     matched_titles = {row['title'].casefold() for row, item, hit in candidates
                       if len(row['title']) >= 2 and row['title'].casefold() in query.casefold() and recall_terms(row['title'])}
     for candidate in candidates:
@@ -466,7 +469,8 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
         if not recall_attribute_supported(query, item['content']):
             unsupported_attribute = True
             continue
-        if name_topic(row) or (matched_titles and (not title_match or any(title != other and title in other for other in matched_titles))):
+        if name_topic(row) or (matched_titles and row['category'] != recall_requested_category(query)
+                               and (not title_match or any(title != other and title in other for other in matched_titles))):
             continue
         remainder = query.casefold().replace(title, '')
         remainder = re.sub(r'我的|本人|个人|我|需要|应该|请|告诉|[\s，,。？?！!]', '', remainder)
@@ -489,10 +493,19 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
                           for phrase in re.findall(r'[\u3400-\u9fff]+', text)
                           for index in range(len(phrase) - 5)
                           if not re.search('[我你他她它]', phrase[index:index + 6]))
+        if (distinct_shared and not specific_attribute and recall_semantic(hit) is not None
+            and (distinct_shared & recall_terms(item['content']) or recall_requested_category(query) == item['category'])):
+            topic_candidates.append(candidate)
         if (title_match or strong_phrase or separate_words or body_phrase) and (not specific_attribute or evidence):
             selected.append(candidate)
         elif title_match:
             unsupported_attribute = True
+    if len(topic_candidates) >= 2:
+        other_scores = [recall_semantic(candidate[2]) for candidate in candidates
+                        if candidate not in topic_candidates and recall_semantic(candidate[2]) is not None]
+        supported = [candidate for candidate in topic_candidates
+                     if other_scores and recall_semantic(candidate[2]) > max(other_scores)]
+        selected = [candidate for candidate in candidates if candidate in selected or candidate in supported]
     if selected:
         branch = 'lexical'
     elif not unsupported_attribute:
@@ -503,11 +516,15 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None):
                 scored.append((score, candidate))
         if len(scored) >= 2:
             ordered = sorted(scored, key=lambda pair: pair[0], reverse=True)
-            gaps = [left[0] - right[0] for left, right in zip(ordered, ordered[1:])]
             best = ordered[0][1]
-            relative_lead = gaps[0] / ordered[0][0] if ordered[0][0] else 0
-            separated = relative_lead >= (0.1 if personal else 0.5) and (gaps[0] > max(gaps[1:]) if len(gaps) > 1 else personal)
-            if separated and not name_topic(best[0]) and (ranking_source == 'rrf' or best is candidates[0]):
+            relative_lead = (ordered[0][0] - ordered[1][0]) / ordered[0][0] if ordered[0][0] else 0
+            separated = relative_lead >= (0.1 if personal else 0.5)
+            entity_question = bool(re.search(r'谁|哪.{0,1}(?:位|家|里|儿|天|年|月|层|趟)|几(?:点|楼|层|号|日|岁)|多少|多久|多大|是什么[\u3400-\u9fff]+', query))
+            shared_evidence = {term for term in recall_terms(query) & recall_terms(best[1]['content'])
+                               if not re.search('[我你他她它的了在是要有]', term)}
+            unanchored_choice = re.search(r'哪[个种][\u3400-\u9fff]+', query) and not shared_evidence
+            if (separated and not entity_question and not unanchored_choice and not name_topic(best[0])
+                and (ranking_source == 'rrf' or best is candidates[0])):
                 selected = [best]
                 branch = 'semantic_lead'
         elif len(scored) == 1 and len(candidates) == 1:
@@ -816,6 +833,9 @@ class Gateway:
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False}
         deadline = time.monotonic() + self.timeout
         groups = []
+        full_hits = []
+        native_queries = 0
+        title_terms = Counter(term for row in rows for term in recall_terms(row['title']))
         for query in recall_queries(body['query'], rows):
             if recall_skipped(query):
                 continue
@@ -831,7 +851,20 @@ class Gateway:
                 directory = bool(matches) or not identity_topics or bool(category or name_query or background_topic)
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches]
             if not directory:
-                hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline)
+                full_ids = {hit.get('document_id') for hit in full_hits if isinstance(hit, dict)}
+                covered = query != body['query'] and any(
+                    (row['backend_id'] or row['id']) in full_ids and
+                    any(title_terms[term] == 1 for term in recall_terms(query) & recall_terms(row['title']))
+                    for row in rows)
+                if covered or native_queries >= 3:
+                    hits = [dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
+                else:
+                    hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline)
+                    native_queries += 1
+                if query == body['query']:
+                    full_hits = hits
+                elif not hits:
+                    hits = [dict(hit, scores={}) if isinstance(hit, dict) else hit for hit in full_hits]
             groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
         candidate_ids = {hit['document_id'] for query, hits, directory in groups for hit in hits
@@ -922,7 +955,8 @@ class Gateway:
             diagnostics = []
             selected_groups.append(candidates if directory or identity_topics else recall_related(query, candidates, self.recall_ranking_source, diagnostics))
             reliable_ids = {item['id'] for row, item, hit in selected_groups[-1]}
-            if self.recall_reviewer and diagnostics and candidates and not reliable_ids:
+            if (self.recall_reviewer and diagnostics and candidates and not reliable_ids
+                and (len(groups) == 1 or query != body['query'])):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_topic(candidate[0])
                             and recall_attribute_supported(query, candidate[1]['content'])][:2]
                 if disputed:
