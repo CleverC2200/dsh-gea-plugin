@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import {
   copyFileSync,
@@ -172,9 +173,26 @@ function derivedSqlFixture(t) {
   fixture.git("-C", fixture.prepared, "fetch", "-q", "origin");
   fixture.git("-C", fixture.prepared, "checkout", "--detach", fixture.head);
   const output = "lib/business/inventory-orderworkbench/sql.config.json";
+  const runtime = (file) => {
+    mkdirSync(join(fixture.prepared, output, ".."), { recursive: true });
+    writeFileSync(join(fixture.prepared, output, "..", file), file);
+    return { file, sha256: createHash("sha256").update(file).digest("hex") };
+  };
+  const metricRuntime = {
+    schemaVersion: 1,
+    version: 1,
+    revision: "000000000001" + "0".repeat(52),
+    ...runtime("metric-runtime.mjs"),
+    cubeRuntime: runtime("cube-runtime.mjs"),
+  };
   const bytes = (query = "SELECT fixture") =>
     JSON.stringify(
-      { agentId: "inventory-orderworkbench", sourceAgent: "inventory-apsplan", query },
+      {
+        agentId: "inventory-orderworkbench",
+        sourceAgent: "inventory-apsplan",
+        query,
+        metricRuntime,
+      },
       null,
       2,
     ) + "\n";
@@ -216,6 +234,9 @@ test("derived SQL rejects changed inputs, links and unknown generated configs", 
     readPreparedWorkbench(redirected),
     /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/,
   );
+  const stale = derivedSqlFixture(t);
+  writeFileSync(join(stale.prepared, stale.output, "..", "cube-runtime.mjs"), "old cube");
+  await assert.rejects(readPreparedWorkbench(stale), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
   const unknown = derivedSqlFixture(t);
   writeFileSync(
     join(unknown.prepared, "lib/business/inventory-orderworkbench/unknown.json"),

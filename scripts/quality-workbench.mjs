@@ -118,7 +118,7 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
   const invalid = (file) => {
     throw Error("QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED: " + file);
   };
-  const checked = new Set();
+  let manageRoot;
   async function checkCopy(file, owner, ref, resource) {
     const bytes = await frozenFileBytes(owner, ref, resource);
     if (!bytes || createHash("sha256").update(bytes).digest("hex") !== files[file]) invalid(file);
@@ -133,8 +133,29 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
     ) {
       await checkCopy(file, source, head, "business/shared/" + resource);
     } else if (resource === "business/inventory-orderworkbench/sql.config.json") {
-      const expected = await orderSqlBytes(source, head);
-      if (!expected?.equals(await readFile(join(prepared, file)))) invalid(file);
+      const sql = await orderSqlBytes(source, head);
+      if (!sql) invalid(file);
+      const actual = await readFile(join(prepared, file));
+      const directory = "lib/business/inventory-orderworkbench/";
+      const metric = files[directory + "metric-runtime.mjs"];
+      const cube = files[directory + "cube-runtime.mjs"];
+      let revision;
+      try {
+        revision = JSON.parse(actual).metricRuntime?.revision;
+      } catch {
+        invalid(file);
+      }
+      if (!metric || !cube || !/^[a-f0-9]{64}$/.test(revision)) invalid(file);
+      const expected = JSON.parse(sql);
+      expected.metricRuntime = {
+        schemaVersion: 1,
+        version: Number.parseInt(revision.slice(0, 12), 16),
+        revision,
+        file: "metric-runtime.mjs",
+        sha256: metric,
+        cubeRuntime: { file: "cube-runtime.mjs", sha256: cube },
+      };
+      if (actual.toString() !== JSON.stringify(expected, null, 2) + "\n") invalid(file);
     } else if (resource === "static/mps/sql.config.json") {
       const expected =
         (await mpsSqlBytes(source, head)) ?? (await frozenFileBytes(source, head, resource));
@@ -158,17 +179,17 @@ export async function readPreparedWorkbench({ source, prepared, head, manage }) 
       )
     ) {
       if (!manage) invalid(file);
-      if (!checked.has(manage.path)) {
+      if (!manageRoot) {
         if (
           !/^[a-f0-9]{40}$/.test(manage.head) ||
           git(manage.path, "rev-parse", "HEAD") !== manage.head
         )
           throw Error("QUALITY_WORKBENCH_MANAGE_SOURCE_MISMATCH");
-        checked.add(manage.path);
+        manageRoot = await realpath(manage.path);
       }
       await checkCopy(
         file,
-        await realpath(manage.path),
+        manageRoot,
         manage.head,
         resource === "business/inventory-qll/insight-prompt.md"
           ? "business-resources/inventory-qll/skills/qll/insight-rules.md"
