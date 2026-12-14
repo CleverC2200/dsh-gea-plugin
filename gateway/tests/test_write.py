@@ -133,3 +133,9 @@ class WriteHTTPTests(GenerationHTTPFixture):
         self.assertEqual(outputs[0][1]['result']['status'], 'failed')
         self.assertEqual(outputs[0][1]['result']['errorCode'], 'MEMORY_UNAUTHENTICATED')
         self.assertEqual(len(GenerationUpstream.writes), 2)
+
+    def test_unblocked_generation_uses_the_request_identity_check_once(self):
+        self.enabled()
+        before = len(GenerationUpstream.identity_calls)
+        self.assertEqual(self.capture()[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.identity_calls) - before, 1)

@@ -527,6 +527,8 @@ class Gateway:
     def await_generation(self, scope, op, body, headers=None):
         key = scope_key(scope)
         deadline = time.monotonic() + self.generation_wait_timeout
+        delay = 0.05
+        waited = False
         while True:
             with self.metadata.transaction() as db:
                 state = self.metadata.state(db, scope)
@@ -545,7 +547,7 @@ class Gateway:
             if invalid:
                 return self.finish_generation(scope, op, 'failed', 'MEMORY_VERSION_CONFLICT')
             if not jobs and not busy:
-                if headers is not None:
+                if waited and headers is not None:
                     try:
                         if self.identity(headers) != scope:
                             return self.finish_generation(scope, op, 'failed', 'MEMORY_VERSION_CONFLICT')
@@ -554,9 +556,11 @@ class Gateway:
                 return None
             if time.monotonic() >= deadline:
                 return self.finish_generation(scope, op, 'failed', 'MEMORY_BACKEND_UNAVAILABLE')
+            waited = True
             for job in jobs:
                 self.cleanup_result(scope, job['operation_id'])
-            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
+            delay = min(1, delay * 2)
 
     def cleanup_pending(self, db, key):
         return db.execute('SELECT 1 FROM cleanups WHERE scope=? LIMIT 1', (key,)).fetchone() is not None
