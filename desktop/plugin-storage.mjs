@@ -1,6 +1,7 @@
 import { lstat, readFile, readdir, mkdir, writeFile, rename, rm, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { physicalFs } from "./physical-fs.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { parseCompanyUpdate } from "./company-update.mjs";
@@ -33,6 +34,29 @@ const preparationEntries = new Set([
   ".plugin-manager",
 ]);
 const stagingPayloads = ["node_modules", "packages", "before-node_modules"];
+export const companyModuleIdentity = async (path) => {
+  const entry = await lstat(path, { bigint: true }).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  return entry?.isDirectory() && !entry.isSymbolicLink()
+    ? { device: String(entry.dev), inode: String(entry.ino) }
+    : null;
+};
+export async function companyModulesMatch(profile, directory, identities) {
+  const modules = join(profile, "node_modules");
+  const target = join(directory, "node_modules");
+  if (process.platform === "win32" && identities) {
+    const profileIdentity = await companyModuleIdentity(modules);
+    const snapshot = await companyModuleIdentity(target);
+    return (
+      profileIdentity !== null &&
+      snapshot !== null &&
+      isDeepStrictEqual(identities, { profile: profileIdentity, snapshot })
+    );
+  }
+  return (await realpath(modules)) === (await realpath(target));
+}
 const optional = async (file) => {
   try {
     return JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, ""));
@@ -218,8 +242,7 @@ async function mountedCompanyVersion(store, selected) {
     marker?.schema === 1 &&
     marker.coreHead === store.companyCoreHead &&
     marker.graphId === selected.id &&
-    (await realpath(join(store.companyProfile, "node_modules"))) ===
-      (await realpath(join(selected.path, "node_modules")))
+    (await companyModulesMatch(store.companyProfile, selected.path, marker.modules))
   );
 }
 
