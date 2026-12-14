@@ -185,12 +185,25 @@ def recall_context_topic(query):
 
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
-    action = r'(?:不要|别|无需|不用|不需要|禁止|不准|不允许|不)\s*(?:再|去)?\s*(?:用|使用|调用|读取|查询|查|参考|结合|依赖|根据|考虑|引用)\s*'
-    personal = r'(?:我的|我(?:以前|之前|上次|过去|原来)的|本人(?:的)?|个人(?:的)?)'
-    targets = r'(?:我的|我(?:以前|之前|上次|过去|原来)的|本人|个人|历史|长期|已保存的|已有的|之前的|过往|的|\s)*(?:记忆|背景|偏好|习惯|个人信息)'
-    pattern = (action + r'(?:' + targets + '|' + personal + r'(?:要求|约定|规则|格式))|'
-               r'(?:不要|别|无需|不用|不需要|禁止)\s*(?:(?:个人|长期|历史)记忆|个性化)|'
-               r"\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b")
+    boundary = r'[^，,。；;！？!?\n]'
+    denial = r'(?:我)?(?:请勿|勿|不要|别|无需|不用|不需要|禁止|不准|不允许|不希望|拒绝)'
+    verb = r'(?:用|使用|调用|读取|查询|检索|查|翻|参考|结合|依赖|根据|考虑|引用)'
+    action = r'(?:' + denial + boundary + r'{0,8}?' + verb + '|不' + verb + ')'
+    personal = r'(?:我的?|本人|个人|关于我)'
+    targets = '|'.join([
+        personal + boundary + r'{0,16}?(?:信息|内容|资料|要求|约定|规则|格式)',
+        r'(?:存过|保存过|已保存|以前保存|过去|以前|之前)' + boundary + r'{0,12}?(?:偏好|资料|信息|内容)',
+        r'记忆|背景|偏好|习惯|个性化|历史',
+    ])
+    target = r'(?:' + targets + ')'
+    pattern = '|'.join([
+        r'(?:' + action + r'|(?:我)?(?:关闭|忽略))' + boundary + r'{0,32}?' + target + r'(?:的(?:使用|调用|检索|读取|引用))?',
+        r'(?:(?:即使' + boundary + r'{0,8}?)|以前的|之前的|过去的)?' + target + boundary + r'{0,8}?' + action,
+        r'即使' + boundary + r'{0,16}?' + target + r'[，,]\s*(?:也)?' + action + r'(?:(?:或|和|、)' + verb + ')?',
+        denial + r'\s*(?:(?:个人|长期|历史)记忆|个性化)',
+        r'(?:仅|只)(?:根据|基于|参考|使用)(?:本次|这次|当前)(?:的)?(?:输入|消息|问题|内容)',
+        r"\b(?:do not|don[’\x27]t|without)\s+(?:use\s+)?(?:my\s+|personal\s+|saved\s+)*memor(?:y|ies)\b",
+    ])
     for match in re.finditer(pattern, value, re.I):
         if re.search(r'(?:不是|并非)\s*$', value[:match.start()]):
             continue
