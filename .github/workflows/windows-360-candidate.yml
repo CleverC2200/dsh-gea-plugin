@@ -7,6 +7,7 @@ on:
       - scripts/windows-complete-local/360-candidate.json
       - scripts/windows-complete-local/360-msi.mjs
       - scripts/windows-complete-local/360-update.mjs
+      - scripts/windows-complete-local/certum-migration.mjs
       - desktop/build/msi-update.nsi
       - scripts/windows-complete-local/360-migration.mjs
       - scripts/windows-complete-local/360-history.mjs
@@ -19,7 +20,8 @@ permissions:
   contents: read
 jobs:
   candidate:
-    if: contains(github.event.head_commit.message, '[package-check]')
+    if: contains(github.event.head_commit.message, '[package-check]') && (!contains(github.event.head_commit.message, '[signed-update]') || (github.actor == 'CleverC2200' && github.repository == 'CleverC2200/dsh-gea-plugin' && contains(github.event.head_commit.message, '[update-chain]')))
+    environment: ${{ contains(github.event.head_commit.message, '[signed-update]') && 'windows-certum' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +34,8 @@ jobs:
       DSH_DESKTOP_TARGET_ARCH: x64
       DSH_DESKTOP_APP_ID: com.cleverc2200.gea.desktop
       DSH_DESKTOP_UNSIGNED: "1"
-      GEA_WINDOWS_SIGNED: "0"
+      GEA_WINDOWS_SIGNED: ${{ contains(github.event.head_commit.message, '[signed-update]') && '1' || '0' }}
+      GEA_WINDOWS_STORE_CERT_SHA1: ${{ vars.GEA_WINDOWS_STORE_CERT_SHA1 }}
       DSH_DESKTOP_BUILD_DIRTY: "0"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
@@ -69,7 +72,7 @@ jobs:
           persist-credentials: false
       - name: Initialize isolated delivery download paths
         run: node --input-type=module -e "import { appendFileSync } from 'node:fs'; import { join } from 'node:path'; for (const [name, directory] of [['COREPACK_HOME', 'corepack'], ['ELECTRON_CACHE', 'electron'], ['ELECTRON_BUILDER_CACHE', 'electron-builder']]) appendFileSync(process.env.GITHUB_ENV, name + '=' + join(process.env.RUNNER_TEMP, 'delivery-downloads', directory) + '\n')"
-      - name: Bind the 20261207.3 plugin inputs to this unsigned candidate
+      - name: Bind the 20261207.3 plugin inputs to the isolated candidate
         working-directory: gea
         shell: pwsh
         run: |
@@ -147,6 +150,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tarDirectory | Out-File -Append -FilePath $env:GITHUB_PATH
           'TAR_OPTIONS=--force-local --quoting-style=literal' | Out-File -Append -FilePath $env:GITHUB_ENV
+      - name: Authenticate the approved Windows signing identity
+        if: env.GEA_WINDOWS_SIGNED == '1'
+        uses: ./gea/.github/actions/windows-certum
+        with:
+          account: ${{ secrets.GEA_CERTUM_ACCOUNT }}
+          seed: ${{ secrets.GEA_CERTUM_TOTP_SECRET }}
       - name: Build full Windows package and verify isolated first installation
         env:
           DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}

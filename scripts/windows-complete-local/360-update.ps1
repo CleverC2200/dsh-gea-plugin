@@ -45,15 +45,15 @@ function Test-GeaDirectUpdate($Item, [string]$Action) {
     } | Select-Object -First 1
     if (!$process) { throw 'installer-did-not-relaunch' }
     $record.pid = $process.ProcessId
-    $record.status = 'passed'
-    Invoke-GeaDesktop -Phase new -Shortcut $shortcut | Out-Null
+    Invoke-GeaDesktop -Phase new -Shortcut $shortcut -UpdatedPid $process.ProcessId | Out-Null
     $ui = $report.stages.new
     $record.interaction = $ui
-    if ($ui.launch.source -ne 'existing-instance' -or $ui.launch.pid -ne $process.ProcessId -or $ui.status -ne 'passed') { throw 'installer-relaunch-not-verified' }
+    if ($ui.launch.source -ne 'installer' -or $ui.launch.pid -ne $process.ProcessId -or $ui.status -ne 'passed') { throw 'installer-relaunch-not-verified' }
     Assert-GeaProbeInstalled 'verify-new' $Item.version $Item.exeHash $Item.asarHash
     if ((Get-FileHash -LiteralPath $shortcut).Hash -ne $report.originalShortcut.sha256) { throw 'shortcut-changed' }
     Assert-GeaMigrated
     Assert-GeaPreservationFixture $Action
+    $record.status = 'passed'
 }
 
 function Invoke-GeaUpdateChain {

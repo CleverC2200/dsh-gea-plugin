@@ -329,7 +329,8 @@ function Invoke-GeaDesktop {
         [Parameter(Mandatory)][ValidateSet('old', 'new', 'reopen')][string]$Phase,
         [Parameter(Mandatory)][string]$Shortcut,
         [scriptblock]$Driver = ${function:Invoke-Gea360UiAction},
-        [switch]$ExitAfterReopen
+        [switch]$ExitAfterReopen,
+        [int]$UpdatedPid
     )
     $result = [ordered]@{
         status = 'incomplete'; startedUtc = [DateTime]::UtcNow.ToString('o'); exited = $false
@@ -348,7 +349,9 @@ function Invoke-GeaDesktop {
             $result.status = 'blocked-existing-instance'
             return
         }
-        if (!$initial.running -or $initial.state -eq 'background') {
+        if ($UpdatedPid) {
+            $result.launch.source = 'installer'
+        } elseif (!$initial.running -or $initial.state -eq 'background') {
             & $Driver shortcut $Shortcut | Out-Null
             $result.launch.source = 'original-shortcut'
         }
@@ -362,6 +365,10 @@ function Invoke-GeaDesktop {
                 failed { 'failed' }
                 default { 'blocked' }
             }
+            return
+        }
+        if ($UpdatedPid -and $snapshot.pid -ne $UpdatedPid) {
+            $result.status = 'unexpected-successor'
             return
         }
         $interaction = & $Driver menu

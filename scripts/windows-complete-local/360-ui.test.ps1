@@ -198,3 +198,28 @@ Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
 Assert-UiResult $report.stages.old.status 'exit-failed'
 Assert-UiResult $report.stages.old.normalExit.reason 'exit-control-missing-menu-not-open'
 'PASS normal exit preserves the safe specific failure reason'
+
+$pending = @{ snapshot = 0; shortcuts = 0; closed = $false }
+$installer = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot {
+            $pending.snapshot++
+            if ($pending.closed) { return @{ state='absent'; running=$false } }
+            return @{ state=$(if ($pending.snapshot -lt 3) { 'background' } else { 'workspace' }); running=$true; pid=450 }
+        }
+        wait {}
+        shortcut { $pending.shortcuts++ }
+        menu { $true }
+        'tray-exit' { $pending.closed=$true; $true }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $installer -UpdatedPid 450
+Assert-UiResult $pending.shortcuts 0
+Assert-UiResult $report.stages.old.launch.source 'installer'
+Assert-UiResult $report.stages.old.status 'passed'
+$pending.closed = $false
+Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $installer -UpdatedPid 999
+Assert-UiResult $report.stages.old.status 'unexpected-successor'
+Assert-UiResult $pending.shortcuts 0
