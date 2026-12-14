@@ -1,4 +1,4 @@
-import { isSapOperator, sapProductIndex } from "./sap-production-catalog.ts";
+import { isSapOperator, sapProductIndex, sapQuerySkus } from "./sap-production-catalog.ts";
 import {
   readSapPlantStatus,
   sapPlantStatusQuery,
@@ -223,6 +223,7 @@ export function createFreezeStatusScope(
         return {
           mode: "catalog",
           ...(environment && { visible: true }),
+          ...(production && { skuFilter: [...sapQuerySkus] }),
           products: [...products]
             .filter(([key]) => admitted.has(key))
             .map(([, product]) => product)
