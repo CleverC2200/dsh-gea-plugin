@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D')][string]$Group
+    [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E')][string]$Group
 )
 
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,8 @@ $evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
 $exe = 'D:\GEA\GEA Desktop.exe'
-$guardRequired = $Group -in @('B', 'D')
+$guardRequired = $Group -in @('B', 'D', 'E')
+$firstLaunchAfterGuard = $Group -eq 'E'
 $upgrade = $Group -in @('C', 'D')
 $stage = 'runner'
 $report = [ordered]@{
@@ -64,7 +65,8 @@ function Receive-GeaProbeInstaller([string]$Url, [string]$Name, [string]$Hash, [
 
 function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Arguments, [int]$TimeoutMs, [int[]]$AllowedExitCodes = @(0)) {
     Set-GeaProbeStage $Name
-    $beforePids = @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id)
+    $isGeaInstaller = $Name -ne 'install-360'
+    $beforePids = if ($isGeaInstaller) { @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id) } else { @() }
     try {
         $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
         $report.stages[$Name].installerPid = $process.Id
@@ -72,15 +74,19 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
             $report.stages[$Name].status = 'timeout'
             throw 'installer-timeout'
         }
-        $afterPids = @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id)
-        $report.stages[$Name].installerAutoLaunch = @{ status = 'observed-at-installer-exit'; newPids = @($afterPids | Where-Object { $_ -notin $beforePids }); observedCount = @($afterPids | Where-Object { $_ -notin $beforePids }).Count }
+        if ($isGeaInstaller) {
+            $afterPids = @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id)
+            $report.stages[$Name].installerAutoLaunch = @{ status = 'observed-at-installer-exit'; newPids = @($afterPids | Where-Object { $_ -notin $beforePids }); observedCount = @($afterPids | Where-Object { $_ -notin $beforePids }).Count }
+        }
         $report.stages[$Name].exitCode = $process.ExitCode
         if ($process.ExitCode -notin $AllowedExitCodes) { throw 'installer-nonzero-exit' }
         $report.stages[$Name].status = 'passed'
         Save-GeaReport
     } finally {
-        try { $report.stages[$Name].installerEvidence = Get-GeaInstallerEvidence $report.stages[$Name].startedUtc }
-        catch { $report.stages[$Name].installerEvidence = @{ status = 'unknown'; reason = 'installer-evidence-unavailable' } }
+        if ($isGeaInstaller) {
+            try { $report.stages[$Name].installerEvidence = Get-GeaInstallerEvidence $report.stages[$Name].startedUtc }
+            catch { $report.stages[$Name].installerEvidence = @{ status = 'unknown'; reason = 'installer-evidence-unavailable' } }
+        }
         Save-GeaReport
     }
 }
@@ -117,6 +123,89 @@ function Assert-GeaProbeGuard([string]$Name, [bool]$Expected = $guardRequired) {
     if (!$Expected -and $state.componentsPresent) { throw 'unexpected-guard-components' }
     $report.stages[$Name].status = 'passed'
     Save-GeaReport
+}
+
+function Install-GeaProbeGuard {
+    $guardInstaller = Receive-GeaProbeInstaller $env:GEA_GUARD_URL '360' $env:GEA_GUARD_SHA256 '^CN="?Beijing Qihu Technology Co\., Ltd\.'
+    Install-GeaProbePackage $guardInstaller 'install-360' '/S' 300000 @(0, 1)
+    $deadline = [DateTime]::UtcNow.AddSeconds(75)
+    do {
+        $guardState = Get-GeaProbeGuardState
+        if ($guardState.activeDefenseRunning) { break }
+        Start-Sleep -Seconds 3
+    } while ([DateTime]::UtcNow -lt $deadline)
+    Assert-GeaProbeGuard 'guard-ready'
+    Set-GeaProbeStage 'verify-360'
+    $main = @($guardState.roots | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ '360Safe.exe') -ErrorAction SilentlyContinue }) | Select-Object -First 1
+    if (!$main) { throw 'installed-guard-missing' }
+    $guardSignature = Get-AuthenticodeSignature -LiteralPath $main.FullName
+    $report.guard.installedVersion = $main.VersionInfo.FileVersion
+    $report.guard.signature = [string]$guardSignature.Status
+    $report.guard.publisher = $(if ($guardSignature.SignerCertificate) { $guardSignature.SignerCertificate.Subject } else { '' })
+    $report.guard.publisherVerified = 'unknown'
+    if ($guardSignature.Status -ne 'Valid') { throw 'installed-guard-verification-failed' }
+    $report.stages['verify-360'].status = 'passed'
+    Save-GeaReport
+}
+
+function Start-GeaFirstLaunchObservation {
+    Set-GeaProbeStage 'first-launch-observation'
+    $report.firstLaunch = [ordered]@{
+        status = 'unknown'; source = 'cim-process-start-trace'; processName = 'GEA Desktop.exe'
+        startedUtc = [DateTime]::UtcNow.ToString('o'); launches = @(); checkpoints = @()
+        firstClick = 'not-executed'
+    }
+    $script:geaFirstLaunchSource = 'gea-first-launch-' + [Guid]::NewGuid().ToString('N')
+    try {
+        Register-CimIndicationEvent -Namespace 'root/cimv2' -Query "SELECT * FROM Win32_ProcessStartTrace WHERE ProcessName = 'GEA Desktop.exe'" -SourceIdentifier $script:geaFirstLaunchSource | Out-Null
+        $report.firstLaunch.status = 'observing'
+        Assert-GeaFirstLaunchNotStarted 'before-install'
+        $report.stages['first-launch-observation'].status = 'passed'
+        Save-GeaReport
+    } catch {
+        if ($report.firstLaunch.status -ne 'blocked') { $report.firstLaunch.status = 'unknown' }
+        throw
+    }
+}
+
+function Assert-GeaFirstLaunchNotStarted([string]$Checkpoint) {
+    if (!(Get-EventSubscriber -SourceIdentifier $script:geaFirstLaunchSource -ErrorAction SilentlyContinue)) {
+        $report.firstLaunch.status = 'unknown'
+        throw 'first-launch-observer-unavailable'
+    }
+    try { $current = @(Get-CimInstance Win32_Process -Filter "Name = 'GEA Desktop.exe'") }
+    catch {
+        $report.firstLaunch.status = 'unknown'
+        throw 'first-launch-process-query-failed'
+    }
+    $null = Wait-Event -SourceIdentifier $script:geaFirstLaunchSource -Timeout 1
+    foreach ($event in @(Get-Event -SourceIdentifier $script:geaFirstLaunchSource -ErrorAction SilentlyContinue)) {
+        $process = $event.SourceEventArgs.NewEvent
+        $report.firstLaunch.launches += @{
+            pid = [int]$process.ProcessID; parentPid = [int]$process.ParentProcessID
+            sessionId = [int]$process.SessionID; observedUtc = $event.TimeGenerated.ToUniversalTime().ToString('o')
+            identity = 'gea-executable-name'; executablePath = 'unknown'
+        }
+        Remove-Event -EventIdentifier $event.EventIdentifier
+    }
+    $report.firstLaunch.checkpoints += @{
+        name = $Checkpoint; observedUtc = [DateTime]::UtcNow.ToString('o')
+        runningPids = @($current | ForEach-Object { [int]$_.ProcessId })
+    }
+    if ($report.firstLaunch.launches.Count -or $current.Count) {
+        $report.firstLaunch.status = 'blocked'
+        Save-GeaReport
+        throw 'gea-process-observed-before-first-click'
+    }
+    Save-GeaReport
+}
+
+function Stop-GeaFirstLaunchObservation {
+    if (!$script:geaFirstLaunchSource) { return }
+    Unregister-Event -SourceIdentifier $script:geaFirstLaunchSource -ErrorAction SilentlyContinue
+    Get-Event -SourceIdentifier $script:geaFirstLaunchSource -ErrorAction SilentlyContinue | Remove-Event
+    if ($report.firstLaunch.status -eq 'observing') { $report.firstLaunch.status = 'incomplete' }
+    $report.firstLaunch.subscriptionClosedUtc = [DateTime]::UtcNow.ToString('o')
 }
 
 function Get-GeaProbeInstalledVersion {
@@ -210,7 +299,16 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     Set-GeaProbeStage $Phase
     try { Start-GeaProcmon $Phase | Out-Null }
     catch { $report.procmonCaptures[$Phase] = @{ status = 'unknown'; reason = 'start-failed' } }
-    try { Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null }
+    try {
+        if ($firstLaunchAfterGuard -and $Phase -eq 'new') {
+            Assert-GeaFirstLaunchNotStarted 'before-first-click'
+            $report.firstLaunch.status = 'no-launch-observed-before-first-click'
+            $report.firstLaunch.firstClick = 'delegated-to-original-shortcut'
+            $report.firstLaunch.firstClickNotBeforeUtc = [DateTime]::UtcNow.ToString('o')
+            Save-GeaReport
+        }
+        Invoke-GeaDesktop -Phase $Phase -Shortcut $Shortcut | Out-Null
+    }
     finally {
         try { Stop-GeaProcmon | Out-Null }
         catch { $report.procmonCaptures[$Phase].status = 'unknown'; $report.procmonCaptures[$Phase].reason = 'stop-failed' }
@@ -248,28 +346,7 @@ try {
     . (Join-Path $PSScriptRoot '360-procmon.ps1')
     $report.stages.modules.status = 'passed'
     Assert-GeaProbeGuard 'initial-security-state' $false
-    if ($guardRequired) {
-        $guardInstaller = Receive-GeaProbeInstaller $env:GEA_GUARD_URL '360' $env:GEA_GUARD_SHA256 '^CN="?Beijing Qihu Technology Co\., Ltd\.'
-        Install-GeaProbePackage $guardInstaller 'install-360' '/S' 300000 @(0, 1)
-        $deadline = [DateTime]::UtcNow.AddSeconds(75)
-        do {
-            $guardState = Get-GeaProbeGuardState
-            if ($guardState.activeDefenseRunning) { break }
-            Start-Sleep -Seconds 3
-        } while ([DateTime]::UtcNow -lt $deadline)
-        Assert-GeaProbeGuard 'guard-ready'
-        Set-GeaProbeStage 'verify-360'
-        $main = @($guardState.roots | ForEach-Object { Get-Item -LiteralPath (Join-Path $_ '360Safe.exe') -ErrorAction SilentlyContinue }) | Select-Object -First 1
-        if (!$main) { throw 'installed-guard-missing' }
-        $guardSignature = Get-AuthenticodeSignature -LiteralPath $main.FullName
-        $report.guard.installedVersion = $main.VersionInfo.FileVersion
-        $report.guard.signature = [string]$guardSignature.Status
-        $report.guard.publisher = $(if ($guardSignature.SignerCertificate) { $guardSignature.SignerCertificate.Subject } else { '' })
-        $report.guard.publisherVerified = 'unknown'
-        if ($guardSignature.Status -ne 'Valid') { throw 'installed-guard-verification-failed' }
-        $report.stages['verify-360'].status = 'passed'
-        Save-GeaReport
-    }
+    if ($guardRequired -and !$firstLaunchAfterGuard) { Install-GeaProbeGuard }
     $publisher = '^CN=思念食品有限公司(?:,|$)'
     $newInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
     if ($upgrade) {
@@ -287,6 +364,7 @@ try {
         Invoke-GeaProbeDesktop 'old' $shortcut
         New-GeaPreservationFixture
     }
+    if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
     Install-GeaProbePackage $newInstaller $(if ($upgrade) { 'overwrite' } else { 'install-new' }) "/S /D=$install" 240000
     Assert-GeaProbeInstalled 'verify-new' '0.2.0-rc.2.20261207.3' '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540' 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4'
     Set-GeaProbeStage 'shortcut-new'
@@ -297,6 +375,15 @@ try {
     if (!(Test-Path -LiteralPath $shortcut)) { throw 'original-shortcut-missing-after-install' }
     $report.shortcutAfterInstall = Get-GeaProbeShortcutRecord $shortcut
     $report.stages['shortcut-new'].status = 'passed'
+    if ($firstLaunchAfterGuard) {
+        Set-GeaProbeStage 'first-launch-after-install'
+        Assert-GeaFirstLaunchNotStarted 'after-gea-install'
+        $report.stages['first-launch-after-install'].status = 'passed'
+        Install-GeaProbeGuard
+        Assert-GeaProbeInstalled 'verify-new-after-360' '0.2.0-rc.2.20261207.3' '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540' 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4'
+        $report.shortcutAfterGuardInstall = Get-GeaProbeShortcutRecord $shortcut
+        if ($report.shortcutAfterGuardInstall.sha256 -ne $report.originalShortcut.sha256) { throw 'original-shortcut-changed-after-guard-install' }
+    }
     if ($upgrade) { Assert-GeaPreservationFixture 'after-overwrite' }
     Invoke-GeaProbeDesktop 'new' $shortcut
     Invoke-GeaProbeDesktop 'reopen' $shortcut
@@ -317,6 +404,9 @@ try {
         if ($report.stages[$dependent].status -eq 'not-run') { $report.stages[$dependent] = @{ status = 'blocked'; blockedBy = $stage } }
     }
 } finally {
+    try { Stop-GeaFirstLaunchObservation } catch {
+        if ($firstLaunchAfterGuard) { $report.firstLaunch.cleanup = 'unknown' }
+    }
     Save-GeaReport
     if (Get-Command Stop-GeaTrace -ErrorAction SilentlyContinue) {
         try { Stop-GeaTrace | Out-Null } catch { $report.traceStop = @{ status = 'unavailable'; reason = 'trace-stop-failed' } }
