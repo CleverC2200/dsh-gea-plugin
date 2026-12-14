@@ -609,22 +609,31 @@ def recall_local_instructions(query):
     denial = r'(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝|不)'
     lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用|使用|结合|依赖|用)'
     prefix = r'(?:请|先|暂时|这次|本次|我|也|都|再)*'
-    for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取))'):
+    for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取|说|看|核对|给))'):
+        if any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]')):
+            if re.search(r'记忆|个人资料|个人历史|关于我的|存|保存|以前|之前|过去|原来|自己的', recall_instruction_text(clause)):
+                return '', [], True
         value = recall_instruction_text(clause).strip()
         match = re.fullmatch(prefix + denial + r'(?:再)?' + lookup + r'\s*[:：]?\s*(.+)', value)
         inverted = re.fullmatch(r'(.+?)(?:先|也|都)?' + denial + r'(?:再)?' + lookup + r'(?:了|吧)?', value)
         excluded = re.fullmatch(prefix + r'排除\s*[:：]?\s*(.+)', value)
-        scope = re.fullmatch(prefix + r'不是在问\s*[:：]?\s*(.+)', value)
+        scope = re.fullmatch(prefix + r'不是(?:在)?问\s*[:：]?\s*(.+)', value)
         target = (match or inverted or excluded or scope)
         if not target:
             allowed.append(clause)
             continue
         target = target[1].strip(' ：:')
+        if re.fullmatch(r'(?:外部|网络|互联网)(?:资料|信息|来源)|工具', target) or target.endswith('字段'):
+            allowed.append(clause)
+            continue
+        if re.search(r'(?:解释|说明)(?:一般|通用)', target):
+            allowed.append(clause)
+            continue
         if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
             allowed.append(clause)
             continue
         if (recall_excluded(clause, standalone=True)
-            and re.search(r'记忆|历史|个性化|资料|信息|内容|要求|约定|规则|格式|存过|保存过|已保存|以前保存', target)):
+            and re.search(r'记忆|历史|个性化|资料|信息|内容|要求|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target)):
             return '', [], True
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)(?:来)?(?:解释|说明)', '', target)
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)', '', target)
