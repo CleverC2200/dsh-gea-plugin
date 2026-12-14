@@ -837,6 +837,7 @@ test("Windows bootstrap consumes a real seed files directory and preserves it ac
   await writeFile(join(f.seed, "store/v11/index.db"), "bundled index");
   let retained;
   const install = async (options) => {
+    assert.equal(options.store.startsWith(join(f.profile, "gea/seed-stores/")), true);
     const files = join(options.store, "v11/files");
     assert.equal((await lstat(files)).isSymbolicLink(), false);
     assert.equal(await readFile(join(files, "ab/bundled"), "utf8"), "bundled content");
@@ -1069,8 +1070,23 @@ test("a terminated network-stalled installation resumes safely and preserves its
   }
 });
 
-test("bundled installation aligns an existing company lock and restores it on failure without replacing user dependencies", async (t) => {
-  for (const mode of ["company", "failure", "user", "unverified"]) {
+test("bundled installation aligns company locks and keeps Windows seed dependencies hoisted", async (t) => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  for (const mode of [
+    "company",
+    "failure",
+    "user",
+    "unverified",
+    "windows",
+    "windows-external",
+    "windows-hoisted",
+    "windows-isolated",
+    "windows-user-hoisted",
+  ]) {
+    Object.defineProperty(process, "platform", {
+      value: mode.startsWith("windows") ? "win32" : "linux",
+    });
     const f = await interruptedProfile(t);
     const moduleRoot = join(f.root, "dsh/node_modules/@deepseek-ai");
     for (const name of ["dsh-app-boot", "dsh-plugin-manager"]) {
@@ -1113,7 +1129,18 @@ test("bundled installation aligns an existing company lock and restores it on fa
     await writeFile(join(f.seed, "manifest.json"), JSON.stringify(manifest));
     const original = "lockfileVersion: 9\npackages:\n  body-parser@2.3.0: {}\n";
     await writeFile(join(f.profile, "pnpm-lock.yaml"), original);
-    if (mode === "user") {
+    if (mode.endsWith("hoisted") || mode === "windows-isolated") {
+      await mkdir(join(f.profile, "node_modules"), { recursive: true });
+      await writeFile(
+        join(f.profile, "node_modules/.modules.yaml"),
+        YAML.stringify({
+          storeDir: join(f.home, "store/v11"),
+          nodeLinker: mode.endsWith("hoisted") ? "hoisted" : "isolated",
+        }),
+      );
+    }
+    const user = mode === "user" || mode === "windows-user-hoisted";
+    if (user) {
       const current = JSON.parse(await readFile(join(f.profile, "package.json"), "utf8"));
       current.dependencies["user-plugin"] = "1.0.0";
       await writeFile(join(f.profile, "package.json"), JSON.stringify(current));
@@ -1125,7 +1152,8 @@ test("bundled installation aligns an existing company lock and restores it on fa
       profile: f.profile,
       seed: f.seed,
       packages: manifest.packages.map((row) => join(f.seed, "archives", row.file)),
-      store: join(f.home, "store"),
+      store:
+        mode === "windows" ? join(f.profile, "gea/seed-stores/offline") : join(f.home, "store"),
       offline: true,
       activateNewBundles: false,
     });
@@ -1133,10 +1161,16 @@ test("bundled installation aligns an existing company lock and restores it on fa
     else await operation;
     const called = JSON.parse(await readFile(join(f.profile, "call.json"), "utf8"));
     assert(called.args.includes("--config.update-notifier=false"));
+    const hoistedSeed = mode === "windows" || mode === "windows-hoisted";
+    assert.equal(called.args.includes("--config.frozen-store=true"), false);
+    assert.equal(
+      called.args.includes("--config.node-linker=hoisted"),
+      hoistedSeed || mode === "windows-user-hoisted",
+    );
     assert.equal(called.options.activateNewBundles, false);
-    if (mode === "user" || mode === "unverified") {
+    if (user || mode === "unverified") {
       assert.equal(called.lock, original);
-      assert.equal(called.args.includes("--offline=false"), mode === "user");
+      assert.equal(called.args.includes("--offline=false"), user);
       assert(!called.args.includes("--config.frozen-lockfile=true"));
       assert(!called.args.includes("--trust-lockfile"));
     } else {

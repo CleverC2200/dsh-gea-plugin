@@ -439,12 +439,15 @@ async function prepareCompanySeedFiles(target, shared) {
   return target;
 }
 
-async function prepareCompanySeedStore(seed, home, manifest) {
+async function prepareCompanySeedStore(seed, home, manifest, profile) {
   const cache = join(home, "desktop-company-cache");
   const identity = digest(
     Buffer.from(JSON.stringify([manifest.packages, manifest.dependencyLockSha256 ?? null])),
   );
-  const store = join(cache, "seed-stores", identity);
+  const store =
+    process.platform === "win32" && profile
+      ? join(profile, "gea/seed-stores", identity)
+      : join(cache, "seed-stores", identity);
   await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
   const files = await prepareCompanySeedFiles(
     join(store, "v11/files"),
@@ -579,9 +582,10 @@ export async function installCompanyPackages({
       await beforeInstall?.();
       const modulesPath = join(profile, "node_modules/.modules.yaml");
       let selectedStore = store;
+      let modules;
       let offlineArguments = offline ? ["--offline"] : [];
       if (existsSync(modulesPath)) {
-        const modules = require("yaml").parse(await readFile(modulesPath, "utf8"));
+        modules = require("yaml").parse(await readFile(modulesPath, "utf8"));
         if (typeof modules?.storeDir !== "string" || !isAbsolute(modules.storeDir))
           throw Error("GEA_COMPANY_STORE_INVALID");
         selectedStore = modules.storeDir;
@@ -628,6 +632,15 @@ export async function installCompanyPackages({
         await writeFileAtomic(lockPath, YAML.stringify(relocated), { mode: 0o600 });
         seededLock = true;
       }
+      const relativeStore = relative(profile, selectedStore);
+      const hoisted =
+        process.platform === "win32" &&
+        (modules
+          ? modules.nodeLinker === "hoisted"
+          : seededLock &&
+            relativeStore !== "" &&
+            !isAbsolute(relativeStore) &&
+            relativeStore.split(/[\\/]/)[0] !== "..");
       let result;
       try {
         result = await runProfilePnpm(
@@ -643,6 +656,7 @@ export async function installCompanyPackages({
             ...archives.packages,
             ...offlineArguments,
             ...(seededLock ? ["--config.frozen-lockfile=true", "--trust-lockfile"] : []),
+            ...(hoisted ? ["--config.node-linker=hoisted"] : []),
             ...(strictPeers
               ? ["--strict-peer-dependencies", "--config.auto-install-peers=false"]
               : []),
@@ -828,11 +842,19 @@ export async function bootstrapCompanyProfile({
             force: false,
           });
       }
-      const store = await prepareCompanySeedStore(seed, home, manifest);
+      const selected = manifest.packages.filter((row) => missing.includes(row.name));
+      const store = await prepareCompanySeedStore(
+        seed,
+        home,
+        manifest,
+        selected.length === manifest.packages.length &&
+          !existsSync(join(profile, "node_modules/.modules.yaml"))
+          ? profile
+          : undefined,
+      );
       let operationStarted = false;
       let disabled = [];
       try {
-        const selected = manifest.packages.filter((row) => missing.includes(row.name));
         await install({
           root,
           support,
