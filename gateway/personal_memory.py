@@ -24,6 +24,7 @@ else:
     import fcntl
 
 CATEGORIES = ('background', 'preference', 'habit')
+RecallRestriction = namedtuple('RecallRestriction', 'topic application_only', defaults=(False,))
 RecallRecheck = namedtuple('RecallRecheck', 'query stage')
 RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query candidates disputed')
 MAX_BODY = 262144
@@ -803,9 +804,10 @@ def recall_local_instructions(query):
         if re.search(r'(?:解释|说明)(?:一般|通用)', target):
             allowed.append(clause)
             continue
-        applicability = re.fullmatch(r'(?:我的?|本人(?:的)?|个人)?(习惯|偏好|背景)(?:来)?(?:解释|说明).+', target)
+        applicability = re.fullmatch(r'(?:我的?|本人(?:的)?|个人)?(习惯|偏好|背景)(?:来)?(?:解释|说明)(.+)', target)
         if applicability:
-            denied.append(applicability[1])
+            application = bool(action and action[0].endswith(('根据', '结合', '参考')))
+            denied.append(RecallRestriction(applicability[2] if application else applicability[1], application))
             continue
         if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
             allowed.append(clause)
@@ -827,7 +829,7 @@ def recall_local_instructions(query):
         targets = recall_split(target, r'以及|或者|或|和|与|、|\b(?:and|or)\b')
         for item in targets:
             subject = re.sub(r'的要求$|(?:的)?(?:资料|信息|档案|那套)$', '', item.strip(' ：:'))
-            denied.append(subject or item)
+            denied.append(RecallRestriction(subject or item))
     return ('，'.join(allowed) if denied else query), list(dict.fromkeys(denied)), False
 
 
@@ -886,11 +888,11 @@ def recall_single_topic(row, content):
             return True
         return bool(re.fullmatch('(?:' + topic + owner + '|' + owner + '(?:希望|要求|写|给)?' + topic + '(?:时)?)' + SINGLE_STYLE, value))
     return bool(re.fullmatch('(?:' + owner + '在' + topic + '|' + topic + '(?:上|前|后)?' + owner + ')'
-                             + r'(?:先)?(?:汇报|核对|检查|同步|确认)[\u3400-\u9fff]{1,6}(?:数量|记录|人员|名单|清单|进度)', value)
+                             + r'(?:先)?(?:汇报|核对|检查|同步|确认)[\u3400-\u9fff]{1,6}(?:数量|记录|人员|名单|清单|进度|差异)', value)
                 and not re.search(r'和|与|兼|另|还|同时|并|会|项目', value.replace(subject, '')))
 
 
-def recall_document_allowed(row, query, denied, subjects):
+def recall_document_allowed(row, query, denied, subjects, lookup_denied):
     if row['manually_edited'] or not row['topic_key'] or recall_denied_document(row, denied):
         return False
     title = row['title'].casefold()
@@ -900,10 +902,10 @@ def recall_document_allowed(row, query, denied, subjects):
         if any(set(item.casefold()) <= possible for item in denied):
             return False
     elif any(not (recall_category(item) or recall_profile_fields(item) or '会' in item or '项目' in item)
-             for item in denied):
+             for item in lookup_denied):
         return False
     category = recall_category(query)
-    denied_categories = {recall_category(item) for item in denied}
+    denied_categories = {recall_category(item) for item in lookup_denied}
     if category and row['category'] == category and None not in denied_categories and category not in denied_categories:
         return True
     if not subject or subjects[subject] != 1:
@@ -1374,7 +1376,7 @@ class Gateway:
     def recall(self, scope, instructions):
         deadline = self.recall_deadline.get() or time.monotonic() + self.timeout
         read_deadline = deadline - min(0.05, self.timeout / 8)
-        request_query, denied, global_denial = instructions
+        request_query, restrictions, global_denial = instructions
         if global_denial or not request_query or recall_skipped(request_query):
             self.recall_metric('request', 'skipped', 0, time.monotonic())
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True}
@@ -1391,7 +1393,9 @@ class Gateway:
         full_hits = []
         restricted_groups = set()
         queries = recall_queries(request_query, rows)
-        denied.extend(recall_denied_objects(queries))
+        restrictions.extend(recall_denied_objects(queries))
+        denied = [item.topic for item in restrictions]
+        lookup_denied = [item.topic for item in restrictions if not item.application_only]
         if denied:
             subjects = Counter(recall_metadata_subject(row) for row in rows)
             bank = bank_id(scope, state['bankGeneration'])
@@ -1417,7 +1421,7 @@ class Gateway:
                            and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
             if denied:
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches
-                        if row['backend_id'] in proven and recall_document_allowed(row, query, denied, subjects)]
+                        if row['backend_id'] in proven and recall_document_allowed(row, query, denied, subjects, lookup_denied)]
                 if not hits or any(
                     row['backend_id'] not in proven and not recall_denied_document(row, denied)
                     and (directory or recall_metadata_subject(row) in query.casefold()
