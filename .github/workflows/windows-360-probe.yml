@@ -14,8 +14,7 @@ jobs:
         shell: pwsh
         run: |
           $file = Join-Path $env:RUNNER_TEMP 'guard.exe'
-          curl.exe --fail --silent --show-error --location --proto '=https' --connect-timeout 15 --max-time 240 'https://dl.360scdn.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' -o $file
-          if ($LASTEXITCODE) { throw 'Download failed' }
+          Invoke-WebRequest -Uri 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' -OutFile $file -TimeoutSec 180
           $sig = Get-AuthenticodeSignature -LiteralPath $file
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN="Beijing Qihu Technology Co\., Ltd\."') { throw 'Publisher verification failed' }
           Get-FileHash -LiteralPath $file | Select-Object -ExpandProperty Hash
