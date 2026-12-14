@@ -639,7 +639,7 @@ def recall_local_instructions(query):
         if not scope and re.search(r'(?:不是|并非)', value[:value.find(target)]):
             allowed.append(clause)
             continue
-        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|全部|任何|所有|以前|之前|过去|历史|长期|已|保存|存|过|的|自己)+', '', target)
+        generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|全部|任何|所有|以前|之前|过去|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|的|自己)+', '', target)
         if (generic == '记忆' or
             generic in ('背景', '偏好', '习惯', '资料', '信息', '要求', '约定', '规则', '格式')
             and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
