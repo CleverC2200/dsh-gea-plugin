@@ -546,17 +546,40 @@ export class SalesPlanTransactions {
       throw new Error("INVALID_PAYLOAD");
     if (!intent.body) {
       const planId = text(payload.planId);
-      const detail = (await this.host.query(
-        { kind: "detail", query: { planId } },
-        signal,
-      )) as GeaSalesPlanDetail;
+      const readFailed = (cause: unknown): never => {
+        if (signal.aborted || action === "SAVE") throw cause;
+        const status = cause instanceof GeaResponseError ? cause.details.httpStatus : undefined;
+        if (
+          typeof status === "number" &&
+          status >= 400 &&
+          status < 500 &&
+          status !== 408 &&
+          status !== 429
+        )
+          throw cause;
+        const timedOut =
+          status === 408 ||
+          status === 504 ||
+          (cause instanceof Error &&
+            (cause.name === "TimeoutError" || cause.message === "GEA_REQUEST_TIMEOUT"));
+        const failure = new GeaResponseError(timedOut ? 504 : 502, {
+          message: timedOut
+            ? "审批前查询超时，审批尚未提交。请稍后重试。"
+            : "审批前查询失败，审批尚未提交。请稍后重试。",
+        });
+        failure.details.retrySameIntent = false;
+        throw failure;
+      };
+      const detail = (await this.host
+        .query({ kind: "detail", query: { planId } }, signal)
+        .catch(readFailed)) as GeaSalesPlanDetail;
       if (detail.currentVersion.orderType === "Z" && request.action === "SAVE")
         throw new GeaResponseError(400, { message: "纠偏调整请使用本地暂存" });
       if (request.approvalRole == null)
         throw new GeaResponseError(400, { message: "请明确本次审批角色" });
       if (request.adjustmentMode != null) throw new Error("INVALID_PAYLOAD");
-      await this.host.permissions(signal);
-      const workflowRows = await this.host.workflow(signal);
+      await this.host.permissions(signal).catch(readFailed);
+      const workflowRows = await this.host.workflow(signal).catch(readFailed);
       if (
         salesPlanVersionEvidenceStale(detail, {
           planId,
