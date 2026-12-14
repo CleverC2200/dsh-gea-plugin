@@ -784,23 +784,23 @@ class Gateway:
         emit_recall_diagnostic(self.recall_metrics, {'stage': stage, 'outcome': outcome, 'count': count,
                                'elapsedMs': round(max(0, time.monotonic() - started) * 1000, 3)})
 
-    def recall_hits(self, scope, generation, query, rows, deadline, requests=None):
+    def recall_hits(self, scope, generation, query, rows, deadline, requests=None, stage='native_recall'):
         payload = recall_payload(query, rows)
         while True:
             started = time.monotonic()
             key = json.dumps(payload, sort_keys=True)
             if requests is not None and key in requests:
                 result = requests[key]
-                self.recall_metric('native_recall', 'reused', len(result['results']), started)
+                self.recall_metric(stage, 'reused', len(result['results']), started)
             else:
                 try:
                     result = self.backend(scope, generation, '/memories/recall', payload, deadline=deadline)
                     if not isinstance(result, dict) or not isinstance(result.get('results'), list):
                         raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
                 except MemoryError:
-                    self.recall_metric('native_recall', 'unavailable', 0, started)
+                    self.recall_metric(stage, 'unavailable', 0, started)
                     raise
-                self.recall_metric('native_recall', 'completed' if result['results'] else 'empty', len(result['results']), started)
+                self.recall_metric(stage, 'completed' if result['results'] else 'empty', len(result['results']), started)
                 if requests is not None:
                     requests[key] = result
             if result['results'] or not payload.get('tags'):
@@ -933,12 +933,9 @@ class Gateway:
                         break
                     identity_rechecked = True
                     try:
-                        result = self.backend(scope, state['bankGeneration'], '/memories/recall',
-                                              recall_payload(retry_query, []), deadline=deadline)
-                        if not isinstance(result, dict) or not isinstance(result.get('results'), list):
-                            raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
-                        pending_hits.extend(result['results'])
-                        candidate_ids.update(hit['document_id'] for hit in result['results']
+                        supplement_hits = self.recall_hits(scope, state['bankGeneration'], retry_query, [], deadline, requests, 'identity_recheck')
+                        pending_hits.extend(supplement_hits)
+                        candidate_ids.update(hit['document_id'] for hit in supplement_hits
                                              if isinstance(hit, dict) and isinstance(hit.get('document_id'), str) and hit['document_id'] in by_id)
                     except MemoryError as error:
                         if error.code != 'MEMORY_BACKEND_UNAVAILABLE':

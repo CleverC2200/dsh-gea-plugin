@@ -93,3 +93,20 @@ class ReviewGateHTTPTests(test_recall.RecallHTTPFixture):
         self.assertTrue(all(set(group) == {'id', 'query', 'candidates'} for group in calls[0]['groups']))
         self.assertTrue(all(set(candidate) == {'id', 'title', 'content'} for group in calls[0]['groups'] for candidate in group['candidates']))
         self.assertTrue(all(identifier not in json.dumps(calls) for identifier in identifiers))
+
+    def test_identity_supplement_has_its_own_safe_timed_stage(self):
+        self.save([
+            {'key': 'career-profile', 'category': 'background', 'title': '职业情况', 'content': '我担任质量工程师。'},
+            {'key': 'meeting-routine', 'category': 'habit', 'title': '会前准备', 'content': '我开会前先核对待办事项。'},
+        ])
+        role_id, routine_id = [item['items'][0]['document_id'] for item in test_recall.GenerationUpstream.writes]
+        query = '我现在负责什么工作？'
+        test_recall.RecallUpstream.hits = {query: [{'document_id': routine_id}],
+                                         '我的岗位、职务和工作职责是什么？': [{'document_id': role_id}]}
+        events = []
+        self.gateway.recall_metrics = events.append
+        self.assertEqual([item['content'] for item in self.recall(query)['memories']], ['我担任质量工程师。'])
+        self.assertEqual([(event['stage'], event['outcome'], event['count']) for event in events],
+                         [('native_recall', 'completed', 1), ('identity_recheck', 'completed', 1)])
+        self.assertTrue(all(event['elapsedMs'] >= 0 for event in events))
+        self.assertTrue(all(identifier not in str(events) for identifier in [role_id, routine_id]))
