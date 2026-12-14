@@ -131,6 +131,7 @@ async function requestFixture(
     if (repo === "dsh-agent-manage" && runtimeDependency)
       manifest.dependencies["runtime-helper"] = runtimeDependency;
     await writeFile(join(path, "package.json"), JSON.stringify(manifest));
+    await writeFile(join(path, ".gitignore"), "/lib/\n/client/\n");
     await writeFile(join(path, "LICENSE"), "Fixture license\n");
     await writeFile(join(path, "cordis.patch.yml"), "[]\n");
     await writeFile(join(path, "lib/host.js"), hostSource);
@@ -1019,17 +1020,33 @@ test("one-pass archive validation retains binary hashes, missing output and link
     { path: "lib/client.js", sha256: hash("client") },
   ];
   const archive = join(work, "package.tgz");
-  const pack = () => execFileSync("tar", ["-czf", archive, "-C", work, "package"]);
+  const tar = (...args) =>
+    execFileSync("tar", args, { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const pack = () => tar("-czf", archive, "-C", work, "package");
   pack();
   assert.doesNotThrow(() => builtArchive(archive, manifest, outputs));
+  assert.throws(
+    () =>
+      builtArchive(
+        archive,
+        { exports: { ...manifest.exports, "./sales-plan": "./lib/sales-plan.js" } },
+        outputs,
+      ),
+    /DELIVERY_BUILD_RECEIPT_INVALID/,
+  );
+  await writeFile(join(work, "package/lib/retired.js"), "obsolete");
+  pack();
+  assert.throws(() => builtArchive(archive, manifest, outputs), /DELIVERY_UNDECLARED_BUILD_OUTPUT/);
+  await rm(join(work, "package/lib/retired.js"));
+  pack();
   assert.throws(
     () =>
       builtArchive(archive, manifest, [...outputs, { path: "lib/missing.js", sha256: hash("") }]),
     /DELIVERY_BUILD_OUTPUT_MISSING_IN_ARCHIVE/,
   );
   const duplicate = join(work, "duplicate.tar");
-  execFileSync("tar", ["-cf", duplicate, "-C", work, "package"]);
-  execFileSync("tar", ["-rf", duplicate, "-C", work, "package/lib/host.js"]);
+  tar("-cf", duplicate, "-C", work, "package");
+  tar("-rf", duplicate, "-C", work, "package/lib/host.js");
   assert.throws(() => builtArchive(duplicate, manifest, outputs), /DELIVERY_ARCHIVE_INVALID/);
   await writeFile(join(work, "package/lib/host.js"), "changed");
   pack();

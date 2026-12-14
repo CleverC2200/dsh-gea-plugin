@@ -75,7 +75,7 @@ async function buildInput(owner, target) {
       peers.push({
         path,
         files: sources(path, (file) =>
-          /^(?:business-resources\/|src\/(?:inventory-compute|aps-compute)\/|package\.json$)/.test(
+          /^(?:business-resources\/|src\/(?:inventory-compute|aps-compute|mps-compute)\/|package\.json$)/.test(
             file,
           ),
         ),

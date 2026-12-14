@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import {
   copyFileSync,
@@ -38,7 +39,10 @@ function preparedFixture(t, worktree = false, ignoredOutputs = []) {
     '{"name":"@cleverc2200/dsh-agent-workbench","version":"1.0.0","exports":{"./client":"lib/client.js"}}',
   );
   writeFileSync(join(source, "package-lock.json"), "{}");
-  writeFileSync(join(source, ".gitignore"), ["node_modules/", ...ignoredOutputs, ""].join("\n"));
+  writeFileSync(
+    join(source, ".gitignore"),
+    ["node_modules/", "/lib/", ...ignoredOutputs, ""].join("\n"),
+  );
   writeFileSync(join(source, "cordis.patch.yml"), "- insert: []\n");
   writeFileSync(join(source, "src/input.ts"), "export const input = true;\n");
   mkdirSync(join(source, "business/inventory-apsplan"), { recursive: true });
@@ -52,7 +56,7 @@ function preparedFixture(t, worktree = false, ignoredOutputs = []) {
   );
   for (const id of ["category", "mps", "regional"]) {
     mkdirSync(join(source, "static", id), { recursive: true });
-    writeFileSync(join(source, "static", id, "index.html"), "original HTML\n");
+
     writeFileSync(join(source, "static", id, "page.json"), "{}\n");
   }
   writeFileSync(join(source, "static/mps/sql.config.json"), '{"agentId":"mps"}\n');
@@ -95,6 +99,9 @@ function preparedFixture(t, worktree = false, ignoredOutputs = []) {
     git("clone", "--no-hardlinks", source, prepared);
     git("-C", prepared, "remote", "add", "source", "https://example.invalid/workbench");
   }
+  mkdirSync(join(prepared, "lib/types"), { recursive: true });
+  for (const file of ["client.js", "types/host.d.ts", "types/client.d.ts", "types/retired.d.ts"])
+    copyFileSync(join(source, "lib", file), join(prepared, "lib", file));
   writeFileSync(join(prepared, "lib/host.js"), "built output\n");
   return { source, prepared, head, receipt, git };
 }
@@ -166,9 +173,26 @@ function derivedSqlFixture(t) {
   fixture.git("-C", fixture.prepared, "fetch", "-q", "origin");
   fixture.git("-C", fixture.prepared, "checkout", "--detach", fixture.head);
   const output = "lib/business/inventory-orderworkbench/sql.config.json";
+  const runtime = (file) => {
+    mkdirSync(join(fixture.prepared, output, ".."), { recursive: true });
+    writeFileSync(join(fixture.prepared, output, "..", file), file);
+    return { file, sha256: createHash("sha256").update(file).digest("hex") };
+  };
+  const metricRuntime = {
+    schemaVersion: 1,
+    version: 1,
+    revision: "000000000001" + "0".repeat(52),
+    ...runtime("metric-runtime.mjs"),
+    cubeRuntime: runtime("cube-runtime.mjs"),
+  };
   const bytes = (query = "SELECT fixture") =>
     JSON.stringify(
-      { agentId: "inventory-orderworkbench", sourceAgent: "inventory-apsplan", query },
+      {
+        agentId: "inventory-orderworkbench",
+        sourceAgent: "inventory-apsplan",
+        query,
+        metricRuntime,
+      },
       null,
       2,
     ) + "\n";
@@ -210,6 +234,9 @@ test("derived SQL rejects changed inputs, links and unknown generated configs", 
     readPreparedWorkbench(redirected),
     /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/,
   );
+  const stale = derivedSqlFixture(t);
+  writeFileSync(join(stale.prepared, stale.output, "..", "cube-runtime.mjs"), "old cube");
+  await assert.rejects(readPreparedWorkbench(stale), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
   const unknown = derivedSqlFixture(t);
   writeFileSync(
     join(unknown.prepared, "lib/business/inventory-orderworkbench/unknown.json"),
@@ -263,7 +290,7 @@ test("generated MPS SQL combines the frozen MPS config and APS budget query", as
 
 test("derived SQL rejects staged output and redirected source or output parents", async (t) => {
   for (const change of [
-    (f) => f.git("-C", f.prepared, "add", f.output),
+    (f) => f.git("-C", f.prepared, "add", "-f", f.output),
     (f) => {
       const parent = join(f.prepared, f.output, "..");
       rmSync(parent, { recursive: true });
@@ -348,7 +375,7 @@ test("the APS config exception rejects altered sources, staging, redirects and u
   for (const change of [
     (f) => writeFileSync(join(f.source, f.resource), "changed source\n"),
     (f) => writeFileSync(join(f.prepared, f.resource), "changed prepared source\n"),
-    (f) => f.git("-C", f.prepared, "add", f.output),
+    (f) => f.git("-C", f.prepared, "add", "-f", f.output),
     (f) => {
       rmSync(join(f.prepared, f.output));
       symlinkSync(join(f.source, f.resource), join(f.prepared, f.output));
@@ -544,7 +571,7 @@ test("copied Skills reject changed frozen sources, unknown outputs, staging and 
     rmSync(parent);
     mkdirSync(parent);
     writeFileSync(output, bytes);
-    fixture.git("-C", fixture.prepared, "add", fixture.output);
+    fixture.git("-C", fixture.prepared, "add", "-f", fixture.output);
     await assert.rejects(
       readPreparedWorkbench(fixture),
       /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/,
@@ -583,14 +610,16 @@ test("copied Skills retain expected Manage head and receipt byte admission", asy
 
 test("the three built static HTML outputs are frozen while authored static source remains immutable", async (t) => {
   const fixture = preparedFixture(t);
-  for (const id of ["category", "mps", "regional"])
-    writeFileSync(join(fixture.prepared, "static", id, "index.html"), "built HTML\n");
+  for (const id of ["category", "mps", "regional"]) {
+    mkdirSync(join(fixture.prepared, "lib/static", id), { recursive: true });
+    writeFileSync(join(fixture.prepared, "lib/static", id, "index.html"), "built HTML\n");
+  }
   const record = await readPreparedWorkbench(fixture);
   writeFileSync(fixture.receipt, JSON.stringify(record));
   await verifyPreparedWorkbench(fixture);
-  writeFileSync(join(fixture.prepared, "static/category/index.html"), "changed HTML\n");
+  writeFileSync(join(fixture.prepared, "lib/static/category/index.html"), "changed HTML\n");
   await assert.rejects(verifyPreparedWorkbench(fixture), /QUALITY_WORKBENCH_ASSET_MISMATCH/);
-  writeFileSync(join(fixture.prepared, "static/category/index.html"), "built HTML\n");
+  writeFileSync(join(fixture.prepared, "lib/static/category/index.html"), "built HTML\n");
   fixture.git(
     "-C",
     fixture.prepared,
@@ -614,7 +643,7 @@ test("new build declarations are frozen while new authored or staged files remai
   writeFileSync(join(fixture.prepared, "src/new.ts"), "authored source\n");
   await assert.rejects(readPreparedWorkbench(fixture), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
   rmSync(join(fixture.prepared, "src/new.ts"));
-  fixture.git("-C", fixture.prepared, "add", "lib/types/page-session-core.d.ts");
+  fixture.git("-C", fixture.prepared, "add", "-f", "lib/types/page-session-core.d.ts");
   await assert.rejects(readPreparedWorkbench(fixture), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
 });
 
@@ -925,7 +954,7 @@ test("quoted Chinese Skill paths preserve raw path and frozen byte validation", 
   await assert.rejects(readPreparedWorkbench(fixture), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
 });
 
-test("retired tracked declarations may disappear and their absence stays frozen", async (t) => {
+test("retired generated declarations may disappear and their absence stays frozen", async (t) => {
   const fixture = preparedFixture(t);
   const file = "lib/types/retired.d.ts";
   const declaration = join(fixture.prepared, file);
@@ -936,8 +965,7 @@ test("retired tracked declarations may disappear and their absence stays frozen"
   await verifyPreparedWorkbench(fixture);
   writeFileSync(declaration, "restored stale output\n");
   await assert.rejects(verifyPreparedWorkbench(fixture), /QUALITY_WORKBENCH_ASSET_MISMATCH/);
-  rmSync(declaration);
-  fixture.git("-C", fixture.prepared, "add", "-u", file);
+  fixture.git("-C", fixture.prepared, "add", "-f", file);
   await assert.rejects(readPreparedWorkbench(fixture), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
 });
 
@@ -959,7 +987,7 @@ test("the MPS SQL config copy retains the same fixed-source byte and redirect ch
 });
 
 test("declared ignored public build outputs remain frozen by the prepared receipt", async (t) => {
-  const outputs = ["lib/public-api.mjs", "lib/public-api.d.mts"];
+  const outputs = ["lib/configured-facts.mjs", "lib/configured-facts.d.mts"];
   const fixture = preparedFixture(
     t,
     false,

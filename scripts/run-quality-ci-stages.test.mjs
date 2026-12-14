@@ -125,6 +125,8 @@ function fixture(
     workbench = join(job, "source/dsh-agent-workbench"),
     core = join(job, "source/official-core");
 
+  const loader = "tests/fixtures/workbench-source.mjs";
+  write(join(gea, loader), readFileSync(join(sourceRoot, loader)));
   for (const file of fixtureSourceFiles)
     write(join(gea, "scripts", file), readFileSync(join(sourceRoot, "scripts", file)));
   const workbenchSource =

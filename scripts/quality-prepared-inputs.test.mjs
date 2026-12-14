@@ -243,9 +243,9 @@ test("runtime exports cover generated Workbench, upstream, native and browser by
     "lib/client.js",
     "lib/types/host.d.ts",
     "lib/types/client.d.ts",
-    "static/category/index.html",
-    "static/mps/index.html",
-    "static/regional/index.html",
+    "lib/static/category/index.html",
+    "lib/static/mps/index.html",
+    "lib/static/regional/index.html",
   ]) {
     f.put("candidate/dsh-agent-workbench/" + file, "workbench " + file);
     workbenchFiles[file] = hash("workbench " + file);
@@ -321,7 +321,6 @@ test("runtime exports cover generated Workbench, upstream, native and browser by
   assert.equal(exported.status, 0, exported.stderr);
   f.clearOutputs();
   for (const file of [
-    "candidate/dsh-agent-workbench/static",
     "quality-upstreams",
     "official-latest-standard/apps/web/dist",
     "official-latest-standard/native",
@@ -410,7 +409,7 @@ function freezeCandidateCheckout(f, repoName, files) {
   f.json("quality-stages.json", stages);
 }
 
-test("receive may replace a declared clean Git build output but preserves an edited output", (t) => {
+test("receive rejects a checked-in or edited output without overwriting it", (t) => {
   for (const edited of [false, true]) {
     const f = fixture(t),
       repo = join(f.root, "candidate/dsh-gea-plugin");
@@ -424,10 +423,10 @@ test("receive may replace a declared clean Git build output but preserves an edi
     f.put("candidate/dsh-gea-plugin/lib/host.js", edited ? "user edit\n" : "checked-in build\n");
     chmodSync(join(repo, "lib/host.js"), 0o755);
     const result = f.run("receive", ["--manifest-sha256", digest]);
-    assert.equal(result.status, edited ? 1 : 0, result.stderr);
+    assert.equal(result.status, 1, result.stderr);
     assert.equal(
       readFileSync(join(repo, "lib/host.js"), "utf8"),
-      edited ? "user edit\n" : "generated host\n",
+      edited ? "user edit\n" : "checked-in build\n",
     );
   }
 });
@@ -759,7 +758,7 @@ test("the transport accepts exactly the declared Manage client and sourcemap and
   }
 });
 
-test("receive retires only clean tracked Workbench declarations omitted by the producer", (t) => {
+test("receive rejects stale Workbench declarations and preserves all existing bytes", (t) => {
   for (const scenario of ["clean", "edited", "symlink"]) {
     const f = fixture(t);
     const file = "candidate/dsh-agent-workbench/lib/types/retired.d.ts";
@@ -780,12 +779,13 @@ test("receive retires only clean tracked Workbench declarations omitted by the p
       symlinkSync(external, target);
     }
     const received = f.run("receive", ["--manifest-sha256", digest]);
-    assert.equal(received.status, scenario === "clean" ? 0 : 1, received.stderr);
+    assert.equal(received.status, 1, received.stderr);
     assert.equal(
       readFileSync(join(f.root, "candidate/dsh-agent-workbench/src/keep.ts"), "utf8"),
       "authored source\n",
     );
-    if (scenario === "clean") assert.throws(() => statSync(target), { code: "ENOENT" });
+    if (scenario === "clean")
+      assert.equal(readFileSync(target, "utf8"), "retired generated declaration\n");
     if (scenario === "edited") assert.equal(readFileSync(target, "utf8"), "user changes\n");
     if (scenario === "symlink") {
       assert.equal(readlinkSync(target), external);
@@ -845,7 +845,7 @@ test("runtime export identifies every changed, missing and unexpected Workbench 
   assert.throws(() => statSync(f.bundle), { code: "ENOENT" });
 });
 
-test("runtime export and cold receive preserve the Workbench verification receipt while retiring clean tracked declarations", async (t) => {
+test("runtime export and cold receive preserve the Workbench verification receipt without any checked-in declarations", async (t) => {
   const f = fixture(t);
   const plan = { runtime: true, browser: false, files: ["tests/fixture.test.mjs"] };
   f.json("quality-test-plan.json", plan);
@@ -866,16 +866,13 @@ test("runtime export and cold receive preserve the Workbench verification receip
   const source = join(f.root, "source/dsh-agent-workbench");
   for (const file of ["package.json", "package-lock.json"])
     f.put("candidate/dsh-agent-workbench/" + file, readFileSync(join(source, file)));
-  f.put("candidate/dsh-agent-workbench/.gitignore", "lib/*.js\n");
+  f.put("candidate/dsh-agent-workbench/.gitignore", "/lib/\n");
   f.put("candidate/dsh-agent-workbench/src/keep.ts", "authored source\n");
-  const retired = "candidate/dsh-agent-workbench/lib/types/retired.d.ts";
-  f.put(retired, "retired generated declaration\n");
   freezeCandidateCheckout(f, "dsh-agent-workbench", [
     "package.json",
     "package-lock.json",
     ".gitignore",
     "src/keep.ts",
-    "lib/types/retired.d.ts",
   ]);
   rmSync(source, { recursive: true });
   const cloned = spawnSync("git", ["clone", "--quiet", prepared, source], { encoding: "utf8" });
@@ -886,7 +883,6 @@ test("runtime export and cold receive preserve the Workbench verification receip
     });
     assert.equal(remote.status, 0, remote.stderr);
   }
-  rmSync(join(f.root, retired));
   for (const file of ["lib/host.js", "lib/client.js", "lib/types/client.d.ts"])
     f.put("candidate/dsh-agent-workbench/" + file, "generated " + file + "\n");
   const head = f.binding.manifest.repositories.find(
@@ -909,11 +905,9 @@ test("runtime export and cold receive preserve the Workbench verification receip
     "official-latest-standard/.git/dsh-sdk-flock.json",
   ])
     rmSync(join(f.root, file), { recursive: true });
-  f.put(retired, "retired generated declaration\n");
   const received = f.run("receive", ["--manifest-sha256", digest]);
   assert.equal(received.status, 0, received.stderr);
   assert.equal(JSON.parse(received.stdout).status, "transport-verified");
-  assert.throws(() => statSync(join(f.root, retired)), { code: "ENOENT" });
   assert.equal(readFileSync(join(f.root, "prepared-workbench.json"), "utf8"), receipt);
   const verified = spawnSync(
     process.execPath,

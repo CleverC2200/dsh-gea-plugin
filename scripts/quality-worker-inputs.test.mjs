@@ -245,10 +245,6 @@ function fixture(
       "candidate/dsh-agent-manage/business-resources/inventory-aqkc/skills/inventory-policy/SKILL.md",
       "Only admitted inventory rows may be read.\n",
     );
-    put(
-      "source/dsh-agent-workbench/.gitignore",
-      "node_modules/\nlib/*\n!lib/business/\nlib/business/*\n!lib/business/inventory-aqkc/\nlib/business/inventory-aqkc/*\n!lib/business/inventory-aqkc/skills/\n",
-    );
   }
   const coreHead = commit(coreSource),
     wbHead = commit(wb),

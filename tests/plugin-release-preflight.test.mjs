@@ -660,6 +660,8 @@ test("same-version three-package promotion accepts identical deployed bytes", as
 test("generated output renames into source remain uncommitted source edits", async (t) => {
   const f = await fixture(t),
     source = f.input.sources[0];
+  await writeFile(join(source.path, "lib/compiler.txt"), "original build output\n");
+  execFileSync("git", ["-C", source.path, "add", "-f", "lib/compiler.txt"]);
   execFileSync("git", ["-C", source.path, "mv", "lib/compiler.txt", "source.txt"]);
   assert.match((await f.run()).stderr, /RELEASE_SOURCE_DIRTY/);
 });

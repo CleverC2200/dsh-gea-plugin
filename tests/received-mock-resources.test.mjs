@@ -1,3 +1,4 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import test from "node:test";
 import { GeaRequestCapture } from "./helpers/feedback-capture.mjs";
 import assert from "node:assert/strict";
@@ -60,7 +61,7 @@ test("the received packages preserve governed login and their declared report or
   };
   const packages = await Promise.all(
     ["customer", "orderworkbench", "orderfulfillment"].map(async (suffix) => {
-      const directory = resolve("../dsh-agent-workbench/lib/business/inventory-" + suffix);
+      const directory = workbenchOutput("business/inventory-" + suffix);
       return {
         directory,
         htmlPath: resolve(directory, "index.html"),

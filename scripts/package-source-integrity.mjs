@@ -24,15 +24,7 @@ export function sourceChanges(path) {
     ["-C", path, "status", "--porcelain=v1", "--untracked-files=all", "-z"],
     { encoding: "utf8" },
   ).split("\0");
-  const changes = [];
-  for (let index = 0; index < fields.length; index++) {
-    const entry = fields[index];
-    if (!entry) continue;
-    const paths = [entry.slice(3)];
-    if (/[RC]/.test(entry.slice(0, 2))) paths.push(fields[++index]);
-    if (paths.some((file) => !/^(?:lib\/|client\/)/.test(file))) changes.push(entry);
-  }
-  return changes;
+  return fields.filter(Boolean);
 }
 
 export async function verifyPackageBuild({ path, head, buildReceipt, lock }) {
@@ -79,6 +71,18 @@ export function builtArchive(path, manifest, outputs) {
     const target = runtimeExport(manifest.exports[key]).slice(2);
     if (!outputs.some((output) => output.path === target)) fail("DELIVERY_BUILD_RECEIPT_INVALID");
   }
+  const generated = new Set(outputs.map((row) => row.path));
+  for (const entry of Object.values(manifest.exports ?? {})) {
+    for (const target of typeof entry === "string" ? [entry] : Object.values(entry ?? {})) {
+      if (
+        typeof target === "string" &&
+        /^\.\/(lib|client)\//.test(target) &&
+        !target.includes("*") &&
+        !generated.has(target.slice(2))
+      )
+        fail("DELIVERY_BUILD_RECEIPT_INVALID");
+    }
+  }
   const pending = new Map(outputs.map((output) => [`package/${output.path}`, output.sha256]));
   const seen = new Set();
   let failure;
@@ -88,7 +92,11 @@ export function builtArchive(path, manifest, outputs) {
     strict: true,
     onReadEntry(entry) {
       if (entry.type !== "File" && entry.type !== "Directory") failure = "DELIVERY_ARCHIVE_INVALID";
-      if (!pending.has(entry.path)) return;
+      if (!pending.has(entry.path)) {
+        if (entry.type === "File" && /^package\/(?:lib|client)\//.test(entry.path))
+          failure = "DELIVERY_UNDECLARED_BUILD_OUTPUT";
+        return;
+      }
       if (seen.has(entry.path)) failure = "DELIVERY_ARCHIVE_INVALID";
       seen.add(entry.path);
       if (entry.type !== "File") return;

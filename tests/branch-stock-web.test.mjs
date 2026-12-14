@@ -11,7 +11,7 @@ import {
   branchStockAcceptance,
   branchStockExpectedText,
 } from "./fixtures/branch-stock-acceptance.mjs";
-import { readProfileSources } from "./fixtures/profile-inputs.mjs";
+import { branchMigrationPage } from "./fixtures/branch-stock-migration.mjs";
 import { changeThemeSetting } from "./theme-settings.mjs";
 import {
   htmlFrameElement,
@@ -61,10 +61,7 @@ test(
   "branch stock migration preserves rows and runs authorized page and Agent reads",
   { skip: process.env.GEA_TEST_SOURCE_CORE !== "1", timeout: 240000 },
   async (t) => {
-    const workbench = (await readProfileSources(process.env.GEA_TEST_SOURCE_INPUTS)).find(
-      (source) => source.repo === "dsh-agent-workbench",
-    );
-    const migrated = resolve(workbench.assetRoot, "lib/business/inventory-fc");
+    const migrated = await branchMigrationPage(t);
     await mkdir(out, { recursive: true });
     const browser = await testBrowser(t, () =>
       chromium.launch({
@@ -318,10 +315,7 @@ for (const mode of ["denied", "error", "empty", "empty-error", "missing"]) {
     "branch page distinguishes " + mode + " data",
     { skip: process.env.GEA_TEST_SOURCE_CORE !== "1", timeout: 90000 },
     async (t) => {
-      const workbench = (await readProfileSources(process.env.GEA_TEST_SOURCE_INPUTS)).find(
-        (source) => source.repo === "dsh-agent-workbench",
-      );
-      const migrated = resolve(workbench.assetRoot, "lib/business/inventory-fc");
+      const migrated = await branchMigrationPage(t);
       const state = stockState();
       state.mode = mode === "empty-error" ? "empty" : mode;
       const app = await profile(t, {
@@ -377,6 +371,19 @@ for (const mode of ["denied", "error", "empty", "empty-error", "missing"]) {
       );
       const page = await context.newPage();
       await page.clock.setFixedTime(new Date(branchStockAcceptance.fixedTime));
+      const diagnostics = [];
+      page.on("console", (event) => {
+        if (event.type() === "warning" && event.text().startsWith("business-data-diagnostic"))
+          diagnostics.push(event.args()[1].jsonValue());
+      });
+      const expectStockFailure = async (message) => {
+        const status = frame.getByRole("status").filter({ hasText: "当前分仓数据尚未就绪" });
+        await expect(status).toBeVisible({ timeout: 20000 });
+        await expect
+          .poll(() => Promise.all(diagnostics))
+          .toContainEqual({ scope: "inventory-fc", message });
+        await expect(frame.getByText("FC001", { exact: true })).toHaveCount(0);
+      };
       const publishedContexts = [],
         contextRequests = [];
       let owner;
@@ -425,15 +432,8 @@ for (const mode of ["denied", "error", "empty", "empty-error", "missing"]) {
           assert.equal(state.rest.length, 0);
           await expect(frame.getByText("FC001", { exact: true })).toHaveCount(0);
         } else if (mode === "error") {
-          const failure = frame.getByRole("alert").filter({ hasText: "当前分仓数据尚未就绪" });
-          await expect(failure).toBeVisible({
-            timeout: 20000,
-          });
-          await expect(failure).toContainText(
-            "数据读取失败，请刷新重试；若仍失败，请查看接口错误详情",
-          );
+          await expectStockFailure("数据读取失败，请刷新重试；若仍失败，请查看接口错误详情");
           assert.ok(state.rest.length > 0, "the visible failure follows this profile's SQL read");
-          await expect(frame.getByText("FC001", { exact: true })).toHaveCount(0);
           assert.equal(
             publishedContexts.some(
               (context) =>
@@ -471,10 +471,7 @@ for (const mode of ["denied", "error", "empty", "empty-error", "missing"]) {
             assert.equal(errorParts.branchDraft, undefined);
             assert.equal(errorParts.queryState.warehouseId, "zhengzhou");
             assert.ok(errorParts.queryState.message);
-            const failure = frame.getByRole("alert").filter({ hasText: "当前分仓数据尚未就绪" });
-            await expect(failure).toBeVisible();
-            await expect(failure).toContainText(errorParts.queryState.message);
-            await expect(frame.getByText("FC001", { exact: true })).toHaveCount(0);
+            await expectStockFailure(errorParts.queryState.message);
             await mkdir(out, { recursive: true });
             await writeFile(
               resolve(out, "loading-error-context.json"),

@@ -1,11 +1,9 @@
+import { workbenchOutput } from "./fixtures/workbench-output.mjs";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { readFileSync } from "node:fs";
 const config = JSON.parse(
-  readFileSync(
-    "../dsh-agent-workbench/lib/business/inventory-orderworkbench/sql.config.json",
-    "utf8",
-  ),
+  readFileSync(workbenchOutput("business/inventory-orderworkbench/sql.config.json"), "utf8"),
 );
 import { pathToFileURL } from "node:url";
 import test, { after } from "node:test";
@@ -15,7 +13,7 @@ import { resolve } from "node:path";
 import { registerOrderKpiTool } from "../src/host/order-kpi-tool.ts";
 import { allowedTools, PROFILES } from "../src/host/prompt-policy.ts";
 
-const sourceDirectory = resolve("../dsh-agent-workbench/lib/business/inventory-orderworkbench");
+const sourceDirectory = workbenchOutput("business/inventory-orderworkbench");
 const cubeDirectory = await mkdtemp(resolve(tmpdir(), "order-kpi-cube-route-"));
 const cubeStub = `export function createCubeMetricExecutor(config,input,{call,signal}){return{async execute(request,options){return JSON.parse(await call('query_business_data',{request,queryId:options.queryId},signal));},close(){}}}`;
 config.metricRuntime.cubeRuntime = {

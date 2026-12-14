@@ -1,9 +1,9 @@
+import { branchMigrationPage } from "./fixtures/branch-stock-migration.mjs";
 import { branchStockAcceptance } from "./fixtures/branch-stock-acceptance.mjs";
 import { testBrowser } from "./fixtures/test-browser.mjs";
 import test from "./fixtures/source-test.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
 import { profile } from "./profile.mjs";
 import { stockState, installStockRoutes } from "./fixtures/branch-stock.mjs";
@@ -23,9 +23,7 @@ for (const pendingState of ["loading", "error", "ready"])
     },
     async (t) => {
       const app = await profile(t, {
-        beforeStart: prepareWorkbenchHtmlRoots([
-          resolve("../dsh-agent-workbench/lib/business/inventory-fc"),
-        ]),
+        beforeStart: prepareWorkbenchHtmlRoots([await branchMigrationPage(t)]),
       });
       const state = stockState();
       let stockRoute;
