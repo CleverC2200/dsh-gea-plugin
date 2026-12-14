@@ -62,8 +62,12 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
                 self.assertEqual(self.recall(query)['memories'], [])
 
     def test_personal_profile_does_not_establish_someone_elses_name(self):
-        self.save([{'key': 'profile', 'category': 'background', 'title': '个人资料',
-                    'content': '我叫周澄，在检修组负责设备维护。'}])
+        self.save([
+            {'key': 'profile', 'category': 'background', 'title': '个人资料',
+             'content': '我叫周澄，在检修组负责设备维护。'},
+            {'key': 'profile-maintenance', 'category': 'habit', 'title': '人员资料维护',
+             'content': '我负责维护上司姓名字段。'},
+        ])
         self.gateway.recall_reviewer = lambda payload, **kwargs: {
             'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
         for query in ['我的上司姓名是什么？', '我的上司叫什么名字？', '我的同事名字是什么？']:
@@ -85,6 +89,7 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
         self.gateway.recall_reviewer = lambda payload, **kwargs: {
             'selected': [candidate['id'] for group in payload['groups'] for candidate in group['candidates']]}
         for query, expected in [('我的电话是多少？', facts[0]['content']),
+                                ('my phone number?', facts[0]['content']),
                                 ('我的护照什么时候到期？', facts[1]['content']),
                                 ('装车例会什么时候开始？', facts[2]['content']),
                                 ('我的上司叫什么名字？', facts[3]['content'])]:
@@ -93,3 +98,10 @@ class RecallEvidenceHTTPTests(test_recall.RecallHTTPFixture):
         result = self.recall('我的护照什么时候到期？装车例会什么时候开始？')
         self.assertEqual({item['content'] for item in result['memories']},
                          {facts[1]['content'], facts[2]['content']})
+
+    def test_identity_directory_does_not_bypass_the_requested_attribute(self):
+        self.save([{'key': 'department-role', 'category': 'background', 'title': '部门岗位',
+                    'content': '我在运维组工作，岗位是设备协调员。'}])
+        for query in ['我的岗位联系电话是多少？', '我的部门几点开始工作？']:
+            with self.subTest(query=query):
+                self.assertEqual(self.recall(query)['memories'], [])

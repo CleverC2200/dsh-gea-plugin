@@ -386,6 +386,7 @@ def emit_recall_diagnostic(callback, event):
 
 def recall_attribute_object(text, attribute):
     value = text[:attribute.start()].strip()
+    value = re.sub(r'^(?:(?:please|tell me|what is|my|user\x27s)\s*)+', '', value, flags=re.I)
     value = re.sub(r'^(?:请|帮我|告诉我|查(?:询)?|关于|我的?|本人(?:的)?|个人(?:的)?|用户(?:的)?|在)+', '', value)
     return re.sub(r'[的\s]', '', value)
 
@@ -403,7 +404,7 @@ def recall_attribute_supported(query, content):
     attribute = re.search(r'姓名|名字|叫什么|叫啥|是谁|\bname\b', query, re.I)
     if attribute and re.match(r'^(?:请|告诉我)?(?:我|本人)', query) and recall_attribute_object(query, attribute):
         for statement in re.split(r'[，,。；;\n]', content):
-            evidence = re.search(r'姓名|名字|名叫|名为|叫|\bname\b', statement, re.I)
+            evidence = re.search(r'(?:姓名|名字)\s*(?:是|为|叫|[:：])\s*\S+|(?:名叫|名为|叫)\s*\S+|\bname\s+is\s+\S+', statement, re.I)
             if evidence and recall_attribute_object_supported(query, attribute, statement, evidence):
                 return True
         return False
@@ -899,6 +900,9 @@ class Gateway:
                             break
                         continue
                 item = documents[doc_id]
+                if (directory or identity_topics) and not recall_attribute_supported(query, item['content']):
+                    emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'unsupported_attribute', self.recall_ranking_source), group=group_index))
+                    continue
                 if identity_topics and (by_id[doc_id]['category'] != 'background' or not any(identity_content_supports(item['content'], topic) for topic in identity_topics)):
                     continue
                 if directory and directory_size + len(item['content']) > 6000:
