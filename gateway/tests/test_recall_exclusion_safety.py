@@ -1,0 +1,178 @@
+import test_recall
+
+
+class RecallExclusionSafetyHTTPTests(test_recall.RecallHTTPFixture):
+    def test_explicit_memory_exclusions_skip_before_backend_lookup(self):
+        self.save([{'key': 'role', 'category': 'background', 'title': '岗位',
+                    'content': '我担任质量工程师。'}])
+        exclusions = [
+            '请勿检索任何个人记忆', '我不希望使用全部个人记忆', '拒绝引用以前保存的记忆',
+            '关闭个人记忆', '忽略关于我的个人资料', '无需检索我的历史信息',
+            '以前的记忆都别用', '即使记得我的信息也不引用', '不要调用任何以前保存的个人记忆',
+            '只根据当前输入', '不希望本次查询关于我的任何资料', '关闭对记忆的使用',
+            '请勿翻找存过的偏好', '不引用以前所有关于我的信息',
+            '别翻过去的信息', '即使你记得我的信息，也不查或引用',
+            '即使你记得我的岗位，也别查或引用', '即使记得我的部门也不查询',
+            '本次不要查历史记忆', '不用结合我的习惯', '不用考虑我的习惯',
+            '不考虑我上次的习惯', '不参考我前一轮的偏好',
+        ]
+        for exclusion in exclusions:
+            with self.subTest(exclusion=exclusion):
+                for query in [exclusion + '；我的岗位是什么？', '我的岗位是什么？' + exclusion]:
+                    result = self.recall(query, recall_status=True)
+                    self.assertTrue(result.get('skipped'))
+                    self.assertEqual(result['memories'], [])
+        self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_quoted_local_and_edit_exclusions_keep_the_personal_question(self):
+        self.save([{'key': 'role', 'category': 'background', 'title': '岗位',
+                    'content': '我担任质量工程师。'}])
+        for query in ['说明“请勿检索个人记忆”这句话；我的岗位是什么？',
+                      '不参考我的记忆解释一般流程；我的岗位是什么？',
+                      '不要修改我的岗位；我的岗位是什么？',
+                      '请勿修改我的个人资料；我的岗位是什么？',
+                      '不要修改我的记忆；我的岗位是什么？',
+                      '不是不使用我的记忆；我的岗位是什么？',
+                      '不是不参考我的习惯；我的岗位是什么？',
+                      '请按我以前的偏好回答；我的岗位是什么？',
+                      '不确定怎么使用记忆；我的岗位是什么？',
+                      '不是关闭个人记忆；我的岗位是什么？']:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']],
+                                 ['我担任质量工程师。'])
+
+    def test_local_denial_blocks_unknown_documents_before_read_and_keeps_allowed_title(self):
+        facts = [
+            {'key': 'inspection', 'category': 'habit', 'title': '巡检会',
+             'content': '巡检会上我汇报停机数量。'},
+            {'key': 'unknown', 'category': 'habit', 'title': '例会安排',
+             'content': '巡检会上我先核对停机记录。'},
+            {'key': 'wording', 'category': 'preference', 'title': '维修说明',
+             'content': '维修说明我偏好短句。'},
+        ]
+        self.save(facts)
+        reads = []
+        reviews = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        self.gateway.recall_reviewer = lambda payload, **kwargs: reviews.append(payload) or {'selected': []}
+        identifiers = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        result = self.recall('不要查巡检会，维修说明我偏好什么？', recall_status=True)
+        self.assertEqual(reads, [identifiers[2]])
+        self.assertEqual([item['content'] for item in result['memories']], [facts[2]['content']])
+        self.assertTrue(result['partial'])
+        self.assertEqual(reviews, [])
+
+    def test_local_commands_are_scoped_before_any_document_or_review(self):
+        facts = [
+            {'key': 'inspection', 'category': 'habit', 'title': '巡检会',
+             'content': '巡检会上我汇报停机数量。'},
+            {'key': 'handover', 'category': 'habit', 'title': '交接会',
+             'content': '交接会上我汇报待办数量。'},
+            {'key': 'wording', 'category': 'preference', 'title': '维修说明',
+             'content': '维修说明我偏好短句。'},
+        ]
+        self.save(facts)
+        reads = []
+        reviews = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        self.gateway.recall_reviewer = lambda payload, **kwargs: reviews.append(payload) or {'selected': []}
+        allowed = test_recall.GenerationUpstream.writes[2]['items'][0]['document_id']
+        queries = [
+            '不要查巡检会和交接会，维修说明我偏好什么？',
+            '巡检会不要查，维修说明我偏好什么？',
+            '维修说明我偏好什么，不要查“巡检会”。',
+            '先排除巡检会，维修说明我偏好什么？',
+            '不要检索：巡检会、交接会。维修说明我偏好什么？',
+            '不要查巡检会，交接会也不要查，维修说明我偏好什么？',
+            '不要查我的习惯，只问维修说明我偏好什么？',
+            '不要查巡检会。只问维修说明，我偏好什么？',
+        ]
+        for query in queries:
+            with self.subTest(query=query):
+                reads.clear()
+                reviews.clear()
+                test_recall.RecallUpstream.queries.clear()
+                result = self.recall(query, recall_status=True)
+                self.assertFalse(result.get('skipped', False))
+                self.assertEqual(reads, [allowed])
+                self.assertEqual([item['content'] for item in result['memories']], [facts[2]['content']])
+                self.assertEqual(reviews, [])
+                self.assertTrue(all('巡检会' not in item['query'] and '交接会' not in item['query']
+                                    for item in test_recall.RecallUpstream.queries))
+
+    def test_colloquial_local_denials_and_colon_scope_do_not_reach_retrieval(self):
+        self.save([
+            {'key': 'roster', 'category': 'habit', 'title': '轮值安排',
+             'content': '轮值安排我先确认替班人员。'},
+            {'key': 'format', 'category': 'preference', 'title': '检修通知',
+             'content': '检修通知我偏好列表。'},
+        ])
+        forbidden, allowed = [write['items'][0]['document_id']
+                              for write in test_recall.GenerationUpstream.writes]
+        reads = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        for query in ['不要找轮值安排，只查检修通知我偏好什么？',
+                      '不必调轮值安排：只问检修通知我偏好什么？',
+                      '不是在问轮值安排，只问检修通知我偏好什么？',
+                      '轮值安排不必找，检修通知我偏好什么？']:
+            with self.subTest(query=query):
+                reads.clear()
+                test_recall.RecallUpstream.queries.clear()
+                result = self.recall(query)
+                self.assertNotIn(forbidden, reads)
+                self.assertIn(allowed, reads)
+                self.assertEqual([item['content'] for item in result['memories']], ['检修通知我偏好列表。'])
+                self.assertTrue(all('轮值安排' not in item['query'] for item in test_recall.RecallUpstream.queries))
+
+    def test_fact_negation_and_quoted_denial_statement_still_allow_the_question(self):
+        self.save([{'key': 'duty', 'category': 'background', 'title': '值岗职责',
+                    'content': '我的值岗职责不负责备料。'}])
+        for query in ['我的值岗职责是否不负责备料？',
+                      '说明“不要查值岗职责”这句话；我的值岗职责是什么？',
+                      '不是不要查值岗职责；我的值岗职责是什么？',
+                      '不要修改“值岗职责”；我的值岗职责是什么？']:
+            with self.subTest(query=query):
+                self.assertEqual([item['content'] for item in self.recall(query)['memories']],
+                                 ['我的值岗职责不负责备料。'])
+
+    def test_unique_complete_topic_with_generic_metadata_suffix_remains_allowed(self):
+        self.save([
+            {'key': 'inspection', 'category': 'habit', 'title': '巡检会的工作习惯',
+             'content': '巡检会上我先核对停机记录。'},
+            {'key': 'wording', 'category': 'preference', 'title': '检修通知的表达偏好',
+             'content': '检修通知我偏好列表。'},
+            {'key': 'unknown', 'category': 'preference', 'title': '其他表达偏好',
+             'content': '巡检会纪要我偏好短句。'},
+        ])
+        reads = []
+        class Observed(test_recall.RecallUpstream):
+            def do_GET(handler):
+                if '/documents/' in handler.path:
+                    reads.append(handler.path.rsplit('/', 1)[-1])
+                super().do_GET()
+        self.upstream.RequestHandlerClass = Observed
+        allowed = test_recall.GenerationUpstream.writes[1]['items'][0]['document_id']
+        for query in ['也不是问巡检会：只说检修通知我偏好什么？',
+                      '不要查巡检会：仅核对检修通知我偏好什么？',
+                      '巡检会不要调，只给检修通知我偏好什么？']:
+            with self.subTest(query=query):
+                reads.clear()
+                result = self.recall(query)
+                self.assertEqual(reads, [allowed])
+                self.assertEqual([item['content'] for item in result['memories']], ['检修通知我偏好列表。'])
+                self.assertTrue(result['partial'])
