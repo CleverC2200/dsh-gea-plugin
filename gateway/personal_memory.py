@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import zip_longest
 
 if os.name == 'nt':
     import msvcrt
@@ -26,7 +27,7 @@ else:
 CATEGORIES = ('background', 'preference', 'habit')
 RecallRestriction = namedtuple('RecallRestriction', 'topic application_only', defaults=(False,))
 RecallRecheck = namedtuple('RecallRecheck', 'query stage')
-RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query candidates disputed')
+RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query disputed')
 MAX_BODY = 262144
 VISIBLE_DOCUMENTS = "deleted=0 AND id NOT IN (SELECT json_extract(metadata,'$.id') FROM pending_edits WHERE scope=documents.scope AND json_extract(metadata,'$.generation')=documents.generation AND json_extract(metadata,'$.previousBackendDocumentId') IS NULL)"
 
@@ -484,11 +485,12 @@ def recall_implicit_question(first, following):
 
 RecallRequirement = namedtuple('RecallRequirement', 'count subject attributes')
 RECALL_QUANTITY = (r'(?<![第哪十\d])([两二三四五六七八九十]|[2-9]|10)[场次项个类种份套条张家处本座](?!各|都|分别)'
-                   r'(?:固定|日常|定期|不同)?([\u3400-\u9fff]{1,12}?)(?=各|分别|都|的|怎么|如何|是什么|[，,。；;？?、\n]|$)')
+                   r'(?:固定|日常|定期|不同)?([\u3400-\u9fff]{1,12}?)(?=(?:我|本人)?(?:各|分别|都)|的|怎么|如何|是什么|[，,。；;？?、\n]|$)')
 RECALL_ATTRIBUTES = {
     'schedule': (r'时间|几点|何时|时点', None),
     'report': (r'汇报|同步|报告|报什么', r'(?:汇报|报告|同步|会上报)(?!(?:的)?(?:内容|事项|指标)?(?:未定|待定)?(?:[，,。；;\s]|$))[^，,。；;\s]+'),
     'duration': (r'持续多久|时长|几分钟|多少分钟|几小时|多少小时', r'(?:半|[零一二三四五六七八九十两百\d]+)\s*(?:分钟|小时|钟头)'),
+    'length': (r'多长', r'(?:半|[零一二三四五六七八九十两百\d]+)\s*(?:秒|分钟|小时|钟头|米|公里|厘米|毫米)'),
     'preparation': (r'会前准备|会前(?:做|查|核对)什么|提前准备', r'(?:会前|提前)[^，,。；;\s]{0,8}(?:准备|整理|核对|检查|确认|收集|复核|提交|带上)(?!未定|待定|什么|内容)[^，,。；;\s]+'),
     'duty': (r'负责什么|职责', r'(?:负责|职责是|职责为)[^，,。；;\s]+'),
 }
@@ -530,29 +532,49 @@ def recall_evidence(requirement, candidate, reviewed):
         return None, set()
     supported = {'subject'}
     for attribute in requirement.attributes - supported - {'unverified'}:
+        if attribute == 'length' and (not reviewed or subject not in content):
+            continue
         pattern = RECALL_ATTRIBUTES[attribute][1]
         if (re.search(pattern, content) if pattern else recall_attribute_supported(name + '时间', content)):
             supported.add(attribute)
     return name, supported
 
 
-def recall_coverage(requirement, candidates, reviewed=False):
+def recall_coverage(requirement, candidates, reviewed=False, known=()):
     if not requirement.subject:
         return candidates, bool(candidates)
     covered = {}
-    selected = []
+    first = []
+    additional = []
     seen = set()
-    for candidate in candidates:
+    for index, candidate in enumerate((*known, *candidates)):
         content = candidate[1]['content'].strip()
         if content in seen:
             continue
         name, supported = recall_evidence(requirement, candidate, reviewed)
         useful = (supported & requirement.attributes) - covered.get(name, set())
         if useful:
+            if index >= len(known):
+                (additional if name in covered else first).append(candidate)
             covered.setdefault(name, set()).update(useful)
             seen.add(content)
-            selected.append(candidate)
-    return selected, sum(attributes == requirement.attributes for attributes in covered.values()) >= requirement.count
+    return first + additional, sum(attributes == requirement.attributes for attributes in covered.values()) >= requirement.count
+
+
+def review_candidates(requirement, candidates, reliable):
+    native = [candidate for candidate in candidates if '_native_rank' in candidate[2]]
+    rechecked = sorted((candidate for candidate in candidates if '_recheck_rank' in candidate[2]),
+                       key=lambda candidate: candidate[2]['_recheck_rank'])
+    sources = (native, rechecked) if requirement.subject else (rechecked, native)
+    ordered = {}
+    for pair in zip_longest(*sources):
+        for candidate in pair:
+            if candidate:
+                ordered.setdefault(candidate[1]['id'], candidate)
+    choices = list(ordered.values())
+    if requirement.subject:
+        choices = recall_coverage(requirement, choices, reviewed=True, known=reliable)[0]
+    return choices[:max(2, requirement.count)]
 
 
 def recall_query_groups(query, rows=()):
@@ -694,7 +716,7 @@ def recall_semantic(hit):
 
 
 def recall_diagnostic(hit, rank, selected, branch, reason, ranking_source):
-    return {'rank': hit.get('_recall_rank', rank), 'semantic': recall_semantic(hit),
+    return {'rank': hit.get('_recheck_rank', hit.get('_native_rank', rank)), 'semantic': recall_semantic(hit),
             'selected': selected, 'branch': branch, 'reason': reason, 'rankingSource': ranking_source}
 
 
@@ -761,6 +783,12 @@ def recall_attribute_supported(query, content):
     if attribute:
         clock = r'(?:[0-9一二三四五六七八九十两]{1,3}(?:点|时)(?:半|[0-9一二三四五六七八九十两]{1,3}分)?|[0-2]?\d[:：][0-5]\d)'
         value = clock if re.search(r'几点|几时|what time', query, re.I) else r'(?:' + clock + r'|(?:每)?(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}[日号])'
+        if re.search(r'(?:几点|几时|何时)到', query):
+            minutes = r'(?:[0-5]?\d|[一二三四五]?十[一二三四五六七八九]?|[零〇]?[一二三四五六七八九])?'
+            arrival = clock + minutes + r'\s*(?:我|本人|用户)?到(?!\d|[一二三四五六七八九十]+点)'
+            return any((evidence := re.search(arrival, statement)) and
+                       recall_attribute_object_supported(query, attribute, statement, evidence)
+                       for statement in re.split(r'[，,。；;\n]', content))
         statements = []
         for sentence in re.split(r'[。；;\n]', content):
             clauses = re.split(r'[，,]', sentence)
@@ -1007,6 +1035,15 @@ def recall_fact_applicable(query, content):
     if negated and not re.search(r'(?:不|未|没有)(?:再|会|用|需要)?' + re.escape(negated[1]), value):
         return False
     return True
+
+
+def recall_duration_applicable(previous, action, content):
+    if not recall_fact_applicable(previous, content):
+        return False
+    subject = re.sub(r'我|本人|几点|何时|时间|几时', '', previous)
+    terms = {term for term in recall_terms(subject) if not action or action not in term}
+    return any(action in sentence and terms & recall_terms(sentence) and re.search(RECALL_ATTRIBUTES['duration'][1], sentence)
+               for sentence in re.split(r'[。；;\n]', content))
 
 
 def recall_related(query, candidates, ranking_source='rrf', diagnostics=None, allow_grounded=False):
@@ -1583,13 +1620,17 @@ class Gateway:
                 workers.shutdown(wait=False, cancel_futures=True)
             return results
 
-        def collect(group_index, pending_hits, candidates, offset=0):
+        def collect(group_index, pending_hits, candidates, supplement=False):
             nonlocal backend_error
             query, _, directory = groups[group_index]
             identity_topics = recall_identity_topics(query)
-            seen = {row['backend_id'] or row['id'] for row, item, hit in candidates}
+            previous = groups[group_index - 1][0] if group_index else ''
+            continuation = re.match(r'^(?:总共|一共)(.{0,4}?)(?:' + RECALL_ATTRIBUTES['duration'][0] + ')', query)
+            if not re.search(RECALL_ATTRIBUTES['schedule'][0], previous):
+                continuation = None
+            seen = {row['backend_id'] or row['id']: hit for row, item, hit in candidates}
             directory_size = sum(len(item['content']) for row, item, hit in candidates)
-            for rank, hit in enumerate(pending_hits, offset + 1):
+            for rank, hit in enumerate(pending_hits, 1):
                 if time.monotonic() >= deadline:
                     timed_out.add(group_index)
                     return False
@@ -1599,6 +1640,10 @@ class Gateway:
                 rejection = ('invalid_candidate' if not isinstance(doc_id, str) else 'not_current_document' if doc_id not in by_id
                              else 'duplicate_document' if doc_id in seen else 'document_unavailable' if doc_id in failed_documents else None)
                 if rejection:
+                    if rejection == 'duplicate_document' and supplement and '_recheck_rank' not in seen[doc_id]:
+                        seen[doc_id]['_recheck_rank'] = rank
+                        seen[doc_id]['scores'] = hit.get('scores')
+                        continue
                     if rejection == 'document_unavailable' and time.monotonic() >= read_deadline:
                         timed_out.add(group_index)
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit if isinstance(hit, dict) else {}, rank, False, 'candidate_filter', rejection, self.recall_ranking_source), group=group_index))
@@ -1621,7 +1666,8 @@ class Gateway:
                 if recall_denied_document(by_id[doc_id], denied, item['content']):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'forbidden_topic', self.recall_ranking_source), group=group_index))
                     continue
-                if not recall_fact_applicable(query, item['content']):
+                if (not recall_fact_applicable(query, item['content'])
+                    or continuation and not recall_duration_applicable(previous, continuation[1], item['content'])):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'inapplicable_fact', self.recall_ranking_source), group=group_index))
                     continue
                 if (directory or identity_topics) and not recall_attribute_supported(query, item['content']):
@@ -1631,8 +1677,9 @@ class Gateway:
                     continue
                 if directory and directory_size + len(item['content']) > 6000:
                     return False
-                seen.add(doc_id)
-                candidates.append((by_id[doc_id], item, dict(hit, _recall_rank=rank)))
+                source_rank = '_recheck_rank' if supplement else '_native_rank'
+                seen[doc_id] = {'scores': hit.get('scores'), source_rank: rank}
+                candidates.append((by_id[doc_id], item, seen[doc_id]))
                 if directory:
                     directory_ids.add(doc_id)
                 directory_size += len(item['content'])
@@ -1699,20 +1746,8 @@ class Gateway:
                                 raise
                             backend_error = error
                             continue
-                positions = {row['backend_id'] or row['id']: i for i, (row, item, hit) in enumerate(candidates)}
-                pending = []
-                for original_hit in supplement:
-                    hit = dict(original_hit, _topic_recheck=True) if isinstance(original_hit, dict) else original_hit
-                    identifier = hit.get('document_id') if isinstance(hit, dict) else None
-                    if isinstance(identifier, str) and identifier in positions:
-                        index = positions[identifier]
-                        row, item, previous = candidates[index]
-                        candidates[index] = (row, item, dict(hit, _recall_rank=previous['_recall_rank']))
-                    else:
-                        pending.append(hit)
-                supplement = pending
             candidate_ids.update(current_hit_ids(supplement))
-            collect(group_index, supplement, candidates, len(hits))
+            collect(group_index, supplement, candidates, supplement=True)
 
         for group_index, (query, hits, directory) in enumerate(groups):
             candidates = candidate_groups[group_index]
@@ -1736,12 +1771,9 @@ class Gateway:
                 and (len(groups) == 1 or query != request_query)):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
                             and recall_attribute_supported(query, candidate[1]['content'])]
-                disputed.sort(key=lambda candidate: not candidate[2].get('_topic_recheck'))
-                if requirement.subject:
-                    disputed = recall_coverage(requirement, reliable + disputed, reviewed=True)[0][len(reliable):]
-                disputed = disputed[:max(2, requirement.count)]
+                disputed = review_candidates(requirement, disputed, reliable)
                 if disputed:
-                    disputed_groups.append(RecallReviewGroup(group_index, query, candidates, disputed))
+                    disputed_groups.append(RecallReviewGroup(group_index, query, disputed))
             for event in diagnostics:
                 emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=group_index))
         review_limited_groups = set()
@@ -1754,8 +1786,9 @@ class Gateway:
                     break
                 def missing(index):
                     group = disputed_groups[index]
-                    known = len(selected_groups[group.group])
-                    return recall_requirement(group.query).count - known - review_slots[index]
+                    requirement = recall_requirement(group.query)
+                    known = {recall_evidence(requirement, candidate, False)[0] for candidate in selected_groups[group.group]}
+                    return requirement.count - len(known) - review_slots[index]
                 review_slots[max(eligible, key=missing)] += 1
                 remaining -= 1
             review_limited_groups = {group.group for index, group in enumerate(disputed_groups)
@@ -1772,10 +1805,11 @@ class Gateway:
             try:
                 accepted = self.review_recall(payload, deadline)
                 for review_group in disputed_groups:
-                    reliable_ids = {item['id'] for row, item, hit in selected_groups[review_group.group]}
-                    reliable_ids.update(candidate[1]['id'] for index, candidate in enumerate(review_group.disputed)
-                                        if 'g' + str(review_group.group) + 'c' + str(index) in accepted)
-                    selected_groups[review_group.group] = [candidate for candidate in review_group.candidates if candidate[1]['id'] in reliable_ids]
+                    group = selected_groups[review_group.group]
+                    group.extend(candidate for index, candidate in enumerate(review_group.disputed)
+                                 if 'g' + str(review_group.group) + 'c' + str(index) in accepted)
+                    requirement = recall_requirement(review_group.query)
+                    selected_groups[review_group.group] = recall_coverage(requirement, group, reviewed=True)[0]
             except MemoryError:
                 if time.monotonic() >= deadline:
                     timed_out.update(group.group for group in disputed_groups)
