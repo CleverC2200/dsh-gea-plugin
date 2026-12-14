@@ -1,0 +1,95 @@
+import json
+
+import test_recall
+
+
+class ReviewGateHTTPTests(test_recall.RecallHTTPFixture):
+    def test_repeated_subquestions_share_retrieval_only_within_the_current_request(self):
+        self.save([{'key': 'handover-order', 'category': 'habit', 'title': '交班顺序',
+                    'content': '我交班顺序先核对库位。'}])
+        query = '我交班顺序先核对什么？我交班顺序先核对什么？'
+        for expected_count in [1, 2]:
+            self.assertEqual([item['content'] for item in self.recall(query)['memories']],
+                             ['我交班顺序先核对库位。'])
+            self.assertEqual(len(test_recall.RecallUpstream.queries), expected_count)
+
+    def test_phase_metrics_distinguish_skip_directory_empty_and_native_recall(self):
+        self.save([{'key': 'handover-order', 'category': 'habit', 'title': '交班顺序',
+                    'content': '我交班顺序先核对库位。'}])
+        events = []
+        self.gateway.recall_metrics = events.append
+        self.recall('不要使用个人记忆。', recall_status=True)
+        self.recall('我的工作习惯有哪些？')
+        self.recall('我的表达偏好有哪些？')
+        test_recall.RecallUpstream.hits = []
+        self.recall('我交班顺序先核对什么？')
+        self.assertEqual([(event['stage'], event['outcome'], event['count']) for event in events],
+                         [('request', 'skipped', 0), ('directory', 'completed', 1),
+                          ('directory', 'empty', 0), ('native_recall', 'empty', 0),
+                          ('native_recall', 'empty', 0)])
+        for event in events:
+            self.assertEqual(set(event), {'stage', 'outcome', 'count', 'elapsedMs'})
+            self.assertGreaterEqual(event['elapsedMs'], 0)
+        self.assertNotIn('交班', str(events))
+        self.assertNotIn('backend-secret', str(events))
+
+    def test_metrics_callback_failure_does_not_change_the_http_result(self):
+        self.save([{'key': 'handover-order', 'category': 'habit', 'title': '交班顺序',
+                    'content': '我交班顺序先核对库位。'}])
+        def unavailable(event):
+            raise RuntimeError('synthetic-observer-unavailable')
+        self.gateway.recall_metrics = unavailable
+        self.assertEqual([item['content'] for item in self.recall('我的工作习惯有哪些？')['memories']],
+                         ['我交班顺序先核对库位。'])
+
+    def test_http_review_denials_and_rate_limits_do_not_admit_unconfirmed_facts(self):
+        self.save([{'key': 'shift-alert', 'category': 'preference', 'title': '值班提醒',
+                    'content': '我的值班提醒只发文字，不发图片。'}])
+        class ReviewUpstream(test_recall.RecallUpstream):
+            review_status = 403
+            def do_POST(handler):
+                if handler.path == '/review':
+                    handler.rfile.read(int(handler.headers['Content-Length']))
+                    return handler.reply(handler.review_status, {'error': 'sensitive-review-error'})
+                super().do_POST()
+        self.upstream.RequestHandlerClass = ReviewUpstream
+        def review(payload, *, deadline, request):
+            return request('http://127.0.0.1:' + str(self.upstream.server_port) + '/review',
+                           {'Content-Type': 'application/json'}, body=payload)
+        self.gateway.recall_reviewer = review
+        events = []
+        self.gateway.recall_metrics = events.append
+        for status in [403, 429]:
+            with self.subTest(status=status):
+                ReviewUpstream.review_status = status
+                events.clear()
+                status, result = self.request('recall', {'query': '轮班通知给我发照片行不行'}, protocol=2)
+                self.assertEqual(status, 503)
+                self.assertEqual(result['errorCode'], 'MEMORY_BACKEND_UNAVAILABLE')
+                self.assertEqual([(event['outcome'], event['count']) for event in events if event['stage'] == 'review'],
+                                 [('unavailable', 0)])
+                self.assertNotIn('sensitive-review-error', str(result) + str(events))
+
+    def test_each_disputed_question_has_two_opaque_candidates_in_one_review(self):
+        self.save([
+            {'key': 'alert', 'category': 'preference', 'title': '值班提醒', 'content': '我的值班提醒只发文字，不发图片。'},
+            {'key': 'damage', 'category': 'habit', 'title': '破损处理', 'content': '我发现破损时先拍照片。'},
+            {'key': 'shift-start', 'category': 'habit', 'title': '值岗惯例', 'content': '我到岗后先确认待处理异常单。'},
+        ])
+        identifiers = [item['items'][0]['document_id'] for item in test_recall.GenerationUpstream.writes]
+        test_recall.RecallUpstream.hits = {
+            '轮班通知给我发照片行不行': [{'document_id': identifier} for identifier in identifiers],
+            '我上班先做什么': [{'document_id': identifier} for identifier in reversed(identifiers)],
+        }
+        calls = []
+        def review(payload, **kwargs):
+            calls.append(payload)
+            return {'selected': []}
+        self.gateway.recall_reviewer = review
+        self.assertEqual(self.recall('轮班通知给我发照片行不行？我上班先做什么？')['memories'], [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls[0]['groups']), 2)
+        self.assertTrue(all(len(group['candidates']) == 2 for group in calls[0]['groups']))
+        self.assertTrue(all(set(group) == {'id', 'query', 'candidates'} for group in calls[0]['groups']))
+        self.assertTrue(all(set(candidate) == {'id', 'title', 'content'} for group in calls[0]['groups'] for candidate in group['candidates']))
+        self.assertTrue(all(identifier not in json.dumps(calls) for identifier in identifiers))

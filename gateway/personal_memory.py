@@ -629,12 +629,13 @@ def resolve_identity_environments(environments, allow_loopback=True):
 
 class Gateway:
     def __init__(self, metadata, environments, hindsight_url, hindsight_key, timeout=8, model_url=None, model_key=None, model_name=None,
-                 recall_ranking_source='rrf', recall_diagnostics=None, recall_reviewer=None):
+                 recall_ranking_source='rrf', recall_diagnostics=None, recall_reviewer=None, recall_metrics=None):
         if recall_ranking_source not in ('rrf', 'decision', 'cross_encoder'):
             raise ValueError('Invalid recall ranking source')
         self.recall_ranking_source = recall_ranking_source
         self.recall_diagnostics = recall_diagnostics
         self.recall_reviewer = recall_reviewer
+        self.recall_metrics = recall_metrics
         self.metadata = metadata
         self.environments = resolve_identity_environments(environments)
         self.hindsight_url = hindsight_url.rstrip('/')
@@ -762,18 +763,36 @@ class Gateway:
                 if attempt or error.code != 'MEMORY_INVALID_MODEL_RESPONSE' or not getattr(error, 'repairable', True):
                     raise
 
-    def recall_hits(self, scope, generation, query, rows, deadline):
+    def recall_metric(self, stage, outcome, count, started):
+        emit_recall_diagnostic(self.recall_metrics, {'stage': stage, 'outcome': outcome, 'count': count,
+                               'elapsedMs': round(max(0, time.monotonic() - started) * 1000, 3)})
+
+    def recall_hits(self, scope, generation, query, rows, deadline, requests=None):
         payload = recall_payload(query, rows)
         while True:
-            result = self.backend(scope, generation, '/memories/recall', payload, deadline=deadline)
-            if not isinstance(result, dict) or not isinstance(result.get('results'), list):
-                raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+            started = time.monotonic()
+            key = json.dumps(payload, sort_keys=True)
+            if requests is not None and key in requests:
+                result = requests[key]
+                self.recall_metric('native_recall', 'reused', len(result['results']), started)
+            else:
+                try:
+                    result = self.backend(scope, generation, '/memories/recall', payload, deadline=deadline)
+                    if not isinstance(result, dict) or not isinstance(result.get('results'), list):
+                        raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+                except MemoryError:
+                    self.recall_metric('native_recall', 'unavailable', 0, started)
+                    raise
+                self.recall_metric('native_recall', 'completed' if result['results'] else 'empty', len(result['results']), started)
+                if requests is not None:
+                    requests[key] = result
             if result['results'] or not payload.get('tags'):
                 return result['results']
             payload.pop('tags')
             payload.pop('tags_match')
 
     def review_recall(self, payload, deadline):
+        started = time.monotonic()
         completed = threading.Event()
         allowed = {candidate['id'] for group in payload['groups'] for candidate in group['candidates']}
         result = []
@@ -790,15 +809,19 @@ class Gateway:
             finally:
                 completed.set()
         if time.monotonic() >= deadline:
+            self.recall_metric('review', 'timed_out', 0, started)
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         threading.Thread(target=run, daemon=True).start()
         if not completed.wait(max(0, deadline - time.monotonic())) or time.monotonic() > deadline:
+            self.recall_metric('review', 'timed_out', 0, started)
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         value = result[0]
         if (not isinstance(value, dict) or set(value) != {'selected'} or not isinstance(value['selected'], list)
             or any(not isinstance(identifier, str) or identifier not in allowed for identifier in value['selected'])
             or len(set(value['selected'])) != len(value['selected'])):
+            self.recall_metric('review', 'unavailable' if value is None else 'invalid', 0, started)
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
+        self.recall_metric('review', 'completed', len(value['selected']), started)
         return set(value['selected'])
 
     def recall(self, scope, body):
@@ -806,16 +829,19 @@ class Gateway:
         if not isinstance(body.get('query'), str) or not 1 <= len(body['query']) <= 2000:
             raise MemoryError('MEMORY_INVALID_REQUEST')
         if recall_skipped(body['query']):
+            self.recall_metric('request', 'skipped', 0, time.monotonic())
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True}
         with self.metadata.transaction() as db:
             state = self.metadata.state(db, scope)
             rows = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND ' + VISIBLE_DOCUMENTS,
                               (scope_key(scope), state['bankGeneration'])).fetchall()
         if not rows:
+            self.recall_metric('request', 'empty', 0, time.monotonic())
             emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic({}, None, False, 'candidate_filter', 'no_current_documents', self.recall_ranking_source), group=0))
             return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False}
         deadline = time.monotonic() + self.timeout
         groups = []
+        requests = {}
         for query in recall_queries(body['query'], rows):
             if recall_skipped(query):
                 continue
@@ -825,13 +851,16 @@ class Gateway:
             identity_topics = recall_identity_topics(query)
             directory = bool(category or name_query or background_topic or identity_topics)
             if directory:
+                started = time.monotonic()
                 matches = [row for row in rows if row['category'] == (category or 'background')
                            and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])
                            and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
                 directory = bool(matches) or not identity_topics or bool(category or name_query or background_topic)
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches]
+                if directory:
+                    self.recall_metric('directory', 'completed' if hits else 'empty', len(hits), started)
             if not directory:
-                hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline)
+                hits = self.recall_hits(scope, state['bankGeneration'], query, rows, deadline, requests)
             groups.append((query, hits, directory))
         by_id = {(row['backend_id'] or row['id']): row for row in rows}
         candidate_ids = {hit['document_id'] for query, hits, directory in groups for hit in hits
