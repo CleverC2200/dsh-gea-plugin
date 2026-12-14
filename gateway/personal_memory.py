@@ -189,8 +189,8 @@ def recall_context_topic(query):
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
     boundary = r'[^，,。；;！？!?\n]'
-    denial = r'(?:我)?(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝)'
-    verb = r'(?:用|使用|调用|读取|查询|检索|查|找|调|翻|参考|结合|依赖|根据|考虑|引用)'
+    denial = r'(?:我)?(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不许|不允许|不希望|拒绝)'
+    verb = r'(?:用|使用|调用|读取?|查询|检索|查|找|调取?|翻|参考|结合|依赖|根据|考虑|引用)'
     action = r'(?:' + denial + boundary + r'{0,8}?' + verb + '|不' + verb + ')'
     personal = r'(?:我的?|本人|个人|关于我)'
     targets = '|'.join([
@@ -219,11 +219,14 @@ def recall_excluded(query, standalone=False):
     return False
 
 
+RECALL_COMMAND_PREFIX = r'(?:请|先|暂时|今天|今日|目前|现在|全程|(?:这|本)一?(?:次|轮|回|天|周|月|局|段时间)(?:内)?|我|也|都|再)*'
+
+
 def recall_topic_excluded(query):
     value = QUOTED_TEXT.sub('', query).strip()
-    denial = r'(?:不要|别|勿|无需|不用|不需要|禁止)'
-    lookup = r'(?:查(?:询)?|检索|读取|调用|调|翻找|找|参考|引用)'
-    return bool(re.search(r'^(?:请|先|暂时|这次|本次|我)*' + denial + r'(?:再)?' + lookup + r'\S+|^[^，,。；;？?]+?' + denial + lookup + r'[。？?]?$', value))
+    denial = r'(?:不要|别|勿|无需|不用|不需要|禁止|不许)'
+    lookup = r'(?:查(?:询)?|检索|读取?|调用|调取?|翻找|找|参考|引用)'
+    return bool(re.search('^' + RECALL_COMMAND_PREFIX + denial + r'(?:再)?' + lookup + r'\S+|^[^，,。；;？?]+?' + denial + lookup + r'[。？?]?$', value))
 
 
 def recall_skipped(query):
@@ -723,9 +726,10 @@ def recall_local_instructions(query):
         return '', [], True
     allowed = []
     denied = []
-    denial = r'(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不允许|不希望|拒绝|不)'
-    lookup = r'(?:查(?:询|阅|看)?|检索|读取|调用|调取?|翻找?|找|参考|引用|使用|结合|依赖|考虑|用)'
-    prefix = r'(?:请|先|暂时|这次|本次|本轮|这轮|我|也|都|再)*'
+    denial = r'(?:请勿|勿|不要|别|无需|不用|不需要|不必|禁止|不准|不许|不允许|不希望|拒绝|不)'
+    lookup = r'(?:查(?:询|阅|看)?|检索|读取?|调用|调取?|翻找?|找|参考|引用|使用|结合|依赖|考虑|用)'
+    prefix = RECALL_COMMAND_PREFIX
+    demonstrative = r'(?:这|那)(?:些|(?:[一两二三四五六七八九十\d]+)?(?:个|项|场|份|条|类|种|套|件|段|张|次))'
     for clause in recall_split(query, r'[，,。；;！？!?\n]|[：:](?=\s*(?:只|仅)(?:问|查|检索|读取|说|看|核对|给))'):
         value = recall_instruction_text(clause).strip()
         standalone = any(recall_excluded(part, standalone=True) for part in recall_split(clause, r'[：:]'))
@@ -733,16 +737,34 @@ def recall_local_instructions(query):
             return '', [], True
         match = re.fullmatch(prefix + denial + r'(?:再)?' + lookup + r'\s*[:：]?\s*(.+)', value)
         inverted = re.fullmatch(r'(.+?)(?:先|也|都)?' + denial + r'(?:再)?' + lookup + r'(?:了|吧)?', value)
+        if not match and not inverted and not re.search(r'(?:不是|并非)\s*不许', value):
+            match = re.search(r'不许\s*(?:再)?' + lookup + r'\s*[:：]?\s*(.+)$', value)
         excluded = (re.fullmatch(prefix + r'排除\s*[:：]?\s*(.+)', value)
                     or re.fullmatch(prefix + r'(?:把|将)(.+?)(?:先|也|都)?排除(?:掉)?', value))
         scope = re.fullmatch(prefix + r'不是(?:在)?问\s*[:：]?\s*(.+)', value)
-        target = (match or inverted or excluded or scope)
+        withdrawal = (re.fullmatch(prefix + r'(?:撤回|取消)(?:对)?(.+?)(?:的)?(?:查询|检索|读取|调取|提问|问题)', value)
+                      or re.fullmatch(r'(.+?)(?:的)?(?:查询|检索|读取|调取|提问|问题)(?:先|都)?(?:撤回|取消)', value))
+        target = match or inverted or excluded or scope or withdrawal
         if not target:
             if standalone and '信息' in value:
                 return '', [], True
             allowed.append(clause)
             continue
         target = target[1].strip(' ：:')
+        target = re.sub(r'^(?:但是|不过|可是|然而|但|而|至于|另外|还有)+', '', target)
+        if withdrawal and re.fullmatch(r'前面|之前|上面', target):
+            return '', [], True
+        if withdrawal and re.fullmatch(r'刚才|上一?个?|前一?个?', target):
+            if not allowed:
+                return '', [], True
+            target = allowed.pop()
+        if re.fullmatch(demonstrative + r'(?:内容|记录|资料|信息|会议|会|问题|要求)?', target):
+            if not allowed or not re.search(r'、|和|与|以及', allowed[-1]) or re.search(RECALL_QUESTION, allowed[-1]):
+                return '', [], True
+            target = allowed.pop()
+        target = re.sub('^' + demonstrative + r'(?=.{2,})|' + demonstrative + r'(?:内容|记录|资料|信息|会议|会|问题|要求)?$', '', target)
+        if not target:
+            return '', [], True
         if re.fullmatch(r'(?:外部|网络|互联网)(?:资料|信息|来源)|工具', target) or target.endswith('字段'):
             allowed.append(clause)
             continue
@@ -753,18 +775,22 @@ def recall_local_instructions(query):
             allowed.append(clause)
             continue
         generic = re.sub(r'^(?:我的?|本人(?:的)?|你(?:保存(?:过)?的)?|个人|相关|全部|任何|所有|以前|之前|过去|历史|长期|曾经|此前|原先|(?:上|前|这|那)(?:一)?(?:次|回|轮|期|阶段|时候)|已|保存|存|过|的|自己)+', '', target)
-        if (generic in ('记忆', '资料', '信息', '内容') or standalone and re.search(r'(?:任何|所有|全部).*信息', target) or re.fullmatch(prefix + r'(?:什么|任何东西|一切|所有|全部)', target) or
+        if (generic in ('记忆', '资料', '信息', '内容', '记录') or standalone and re.search(r'(?:任何|所有|全部).*信息', target) or re.fullmatch(prefix + r'(?:什么|任何东西|一切|所有|全部)', target) or
             generic in ('背景', '偏好', '习惯', '要求', '约定', '规则', '格式')
             and (re.search(r'参考|引用|结合|依赖|考虑|使用|用', value[:value.rfind(target)])
                  or re.search(r'以前|之前|过去|历史|保存|存过', target))):
             return '', [], True
-        if standalone and re.search(r'记忆|历史|个性化|要求|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target):
+        if standalone and re.search(r'记忆|历史|个性化|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target):
+            return '', [], True
+        if standalone and '要求' in target and not re.fullmatch(r'.{2,}的要求', generic):
             return '', [], True
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)(?:来)?(?:解释|说明)', '', target)
+        if re.search(r'记忆|个人资料|个人历史|关于我的', target):
+            return '', [], True
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)', '', target)
         targets = recall_split(target, r'以及|或者|或|和|与|、|\b(?:and|or)\b')
         for item in targets:
-            subject = re.sub(r'(?:的)?(?:资料|信息|档案|那套)$', '', item.strip(' ：:'))
+            subject = re.sub(r'的要求$|(?:的)?(?:资料|信息|档案|那套)$', '', item.strip(' ：:'))
             denied.append(subject or item)
     return ('，'.join(allowed) if denied else query), list(dict.fromkeys(denied)), False
 
