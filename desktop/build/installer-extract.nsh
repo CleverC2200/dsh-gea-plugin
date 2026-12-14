@@ -72,9 +72,10 @@ Function GeaValidateExtractedApplication
       Goto validationClose
     ${EndIf}
     StrCpy $2 $2 -2
-    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$2") i.r3'
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$2") i.r3 ?e'
+    Pop $4
     ${If} $3 == -1
-      StrCpy $R1 "GEA_APPLICATION_ENTRY_MISSING_OR_UNREADABLE: $2"
+      StrCpy $R1 "GEA_APPLICATION_ENTRY_MISSING_OR_UNREADABLE: $2; win32=$4"
       Goto validationClose
     ${EndIf}
     IntOp $4 $3 & 0x400

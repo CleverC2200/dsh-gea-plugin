@@ -225,6 +225,7 @@ function ConvertTo-GeaInstallerFailure([string[]]$Lines) {
         if ($line -match '\b(GEA_NATIVE_EXTRACTION_ERROR|GEA_APPLICATION_(?:MANIFEST_INVALID|MANIFEST_TRUNCATED|FILE_HASH_MISMATCH|ENTRY_MISSING_OR_UNREADABLE|ENTRY_REPARSE_POINT|DIRECTORY_EXPECTED|FILE_EXPECTED))\b') {
             $kind = $Matches[1]
             $summary.resultKind = 'native-extraction'
+            if ($kind -eq 'GEA_APPLICATION_ENTRY_MISSING_OR_UNREADABLE' -and $line -match '; win32=(\d{1,5})\s*$') { $summary.attributeError = [int]$Matches[1] }
             $summary.failureKinds += $kind
             if ($line -match ':\s*d3dcompiler_47\.dll(?:;|$)') { $summary.dllFailures += @{ fileName = 'd3dcompiler_47.dll'; failureKinds = @($kind) } }
             continue

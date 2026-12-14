@@ -104,8 +104,11 @@ function Invoke-Gea360UiControl($Node, [switch]$RightClick) {
     return $true
 }
 
+$geaBackgroundNotice = '正在运行的任务不会中断，可在系统托盘中重新打开窗口|Running tasks will continue\. You can reopen the window from the system tray\.'
+
 function Get-Gea360UiState([string[]]$Names, [hashtable]$Controls, [bool]$Running, [int]$NodeCount) {
     if ($Names -match '启动恢复|GEA_BOOTSTRAP_FAILED|Startup recovery') { return 'recovery' }
+    if ($Names -match $geaBackgroundNotice) { return 'background-notice' }
     if ($Controls.sidebar -or $Controls.newSession) { return 'workspace' }
     if ($Names -match '无法使用|无法启动|工作台已停止|not available|failed to start') { return 'failed' }
     if ($Names -match '欢迎使用|Welcome to|添加 API Key|稍后配置|Sign in|Add API Key') { return 'welcome' }
@@ -249,12 +252,12 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
             $pattern = $null
             if (!$window.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$pattern)) { return $false }
             $pattern.Close()
-            Start-Sleep -Milliseconds 500
-            $nodes = @(Get-Gea360UiNodes)
-            if (@($nodes | Where-Object { $_.Current.Name -match '正在运行的任务不会中断|Running tasks will continue' }).Count) {
-                return Invoke-Gea360UiControl (Find-Gea360UiControl '^(确认|Confirm)$' $nodes)
-            }
             return $true
+        }
+        'confirm-background' {
+            $nodes = @(Get-Gea360UiNodes | Where-Object { $_.Current.ProcessId -eq $Value })
+            if (!($nodes | Where-Object { $_.Current.Name -match $geaBackgroundNotice })) { return $false }
+            return Invoke-Gea360UiControl (Find-Gea360UiControl '^(确认|Confirm)$' $nodes)
         }
         tray-exit {
             $icon = Find-Gea360UiTray
@@ -367,9 +370,14 @@ function Invoke-GeaDesktop {
         Save-GeaReport
         if ($Phase -eq 'new') {
             $closed = [bool](& $Driver close)
-            $background = Wait-Gea360Ui $Driver @('background', 'absent', 'recovery', 'failed') 20
+            $background = Wait-Gea360Ui $Driver @('background-notice', 'background', 'absent', 'recovery', 'failed') 20
+            $confirmed = $null
+            if ($closed -and $background.state -eq 'background-notice') {
+                $confirmed = [bool](& $Driver confirm-background $snapshot.pid)
+                if ($confirmed) { $background = Wait-Gea360Ui $Driver @('background', 'absent', 'recovery', 'failed') 20 }
+            }
             $result.observation = $background
-            $result.backgroundRecall = @{ status = 'failed'; closeRequested = $closed; hiddenState = $background.state }
+            $result.backgroundRecall = @{ status = 'failed'; closeRequested = $closed; noticeConfirmed = $confirmed; hiddenState = $background.state }
             if (!$closed -or $background.state -ne 'background') {
                 $result.status = 'background-failed'
                 return

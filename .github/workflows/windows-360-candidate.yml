@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[install-smoke]') && '["B"]' || '["A","B","C","E","F"]') }}
+        group: ${{ fromJSON(contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
     name: GEA candidate ${{ matrix.group }}
     runs-on: windows-2025
     timeout-minutes: 65

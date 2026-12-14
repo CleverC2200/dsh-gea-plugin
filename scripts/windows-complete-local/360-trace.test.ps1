@@ -63,7 +63,8 @@ if ($filteredDll.dllFailures.Count -ne 1 -or $filteredDll.dllFailures[0].fileNam
 if (($filteredDll.dllFailures[0].failureKinds -join ',') -ne 'cannot-open-output') { throw 'Adjacent errors must not be attributed to a DLL' }
 if (($filteredDll | ConvertTo-Json -Depth 6) -match 'private|secret|unrelated[.]dll|adjacent|archive[.]dll|header|C:|D:') { throw 'Rejected DLL evidence leaked into the public report' }
 'PASS DLL filtering rejects sensitive paths, invalid names and unrelated lines'
-$native = ConvertTo-GeaInstallerFailure @('GEA_APPLICATION_FILE_HASH_MISMATCH: private\secret.dat; actual=untrusted', 'GEA_APPLICATION_ENTRY_MISSING_OR_UNREADABLE: d3dcompiler_47.dll')
+$native = ConvertTo-GeaInstallerFailure @('GEA_APPLICATION_FILE_HASH_MISMATCH: private\secret.dat; actual=untrusted', 'GEA_APPLICATION_ENTRY_MISSING_OR_UNREADABLE: d3dcompiler_47.dll; win32=2')
+if ($native.attributeError -ne 2) { throw 'Missing Win32 metadata error' }
 if ($native.failureKinds.Count -ne 2 -or $native.dllFailures[0].fileName -ne 'd3dcompiler_47.dll' -or ($native | ConvertTo-Json -Depth 6) -match 'private|untrusted|secret') { throw 'Native extraction reasons must be recognized without paths' }
 $root = Join-Path ([IO.Path]::GetTempPath()) ('gea-installer-evidence-' + [Guid]::NewGuid().ToString('N'))
 $previousLocalData = $env:LOCALAPPDATA

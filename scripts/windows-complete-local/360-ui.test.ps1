@@ -46,6 +46,29 @@ Assert-UiResult $report.stages.new.exited $true
 Assert-UiResult $report.stages.new.backgroundRecall.status 'passed'
 Assert-UiResult $fake.starts 2
 
+Assert-UiResult (Get-Gea360UiState @('Running tasks will continue. You can reopen the window from the system tray.') @{ sidebar = $true } $true 2) 'background-notice'
+Assert-UiResult (Get-Gea360UiState @('Confirm') @{ sidebar = $true } $true 2) 'workspace'
+$dialog = @{ state = 'absent'; confirmations = 0; waits = 0 }
+$delayedNotice = {
+    param($Action, $Value)
+    switch ($Action) {
+        snapshot { @{ state = $dialog.state; running = ($dialog.state -ne 'absent'); pid = 102 } }
+        wait {
+            if ($dialog.state -eq 'closing' -and ++$dialog.waits -ge 3) { $dialog.state = 'background-notice' }
+        }
+        shortcut { $dialog.state = 'workspace' }
+        menu { $true }
+        close { $dialog.state = 'closing'; $true }
+        'confirm-background' { $dialog.confirmations++; $dialog.state = 'background'; $true }
+        'tray-exit' { $dialog.state = 'absent'; $true }
+        default { throw "Unexpected UI action $Action" }
+    }
+}
+Invoke-GeaDesktop -Phase new -Shortcut 'D:\Desktop\GEA.lnk' -Driver $delayedNotice
+Assert-UiResult $report.stages.new.status 'passed'
+Assert-UiResult $dialog.confirmations 1
+Assert-UiResult $report.stages.new.backgroundRecall.noticeConfirmed $true
+
 $fake = @{ state = 'workspace'; running = $true; pid = 101; starts = 0 }
 $driver = {
     param($Action, $Value)
