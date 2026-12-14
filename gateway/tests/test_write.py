@@ -245,3 +245,97 @@ class WriteHTTPTests(GenerationHTTPFixture):
         before = len(GenerationUpstream.identity_calls)
         self.assertEqual(self.capture()[1]['result']['status'], 'completed')
         self.assertEqual(len(GenerationUpstream.identity_calls) - before, 1)
+
+    def sort_preference(self, key, order, target='借阅记录', field='日期'):
+        fact = f'{target}按{field}{order}展示'
+        return {'key': key, 'category': 'preference', 'title': target + '排序',
+                'content': f'用户偏好把{fact}。', 'evidence': f'我长期偏好把{fact}'}
+
+    def test_sort_correction_reuses_the_original_id_even_if_direction_leaked_into_the_key(self):
+        self.enabled()
+        original = self.sort_preference('loans-sort-asc', '升序')
+        GenerationUpstream.candidates = [original]
+        self.v2_capture('original-order', original['evidence'])
+        item = self.request('list')[1]['result']['items'][0]
+        for version, key, order in [(2, 'loans-sort-desc', '倒序'), (3, 'loans-sort', '升序')]:
+            candidate = self.sort_preference(key, order)
+            GenerationUpstream.candidates = [candidate]
+            text = candidate['evidence'] + '，以前的排序方式不用了。'
+            op = 'change-order-' + str(version)
+            result = self.v2_capture(op, text)
+            self.assertEqual(result[1]['result']['outcome'], 'updated')
+            self.assertEqual(self.v2_capture(op, text), result)
+            rows = self.request('list')[1]['result']['items']
+            self.assertEqual([(r['id'], r['content'], r['version']) for r in rows],
+                             [(item['id'], candidate['content'], version)])
+            self.assertEqual(len(GenerationUpstream.writes), version)
+
+    def test_different_sort_fields_objects_and_scopes_stay_separate(self):
+        self.enabled()
+        candidates = [self.sort_preference('loans-sort-asc', '升序'),
+                      self.sort_preference('returns-sort-desc', '降序', target='归还记录'),
+                      self.sort_preference('loans-sort-desc', '降序', field='金额'),
+                      self.sort_preference('archived-loans-sort-desc', '降序', target='已归档的借阅记录')]
+        for candidate in candidates:
+            GenerationUpstream.candidates = [candidate]
+            result = self.v2_capture('add-' + candidate['key'], candidate['evidence'] + '，之前的排序作废。')
+            self.assertEqual(result[1]['result']['outcome'], 'created')
+        ambiguous = self.sort_preference('loans-sort', '降序')
+        GenerationUpstream.candidates = [ambiguous]
+        result = self.v2_capture('ambiguous-order', ambiguous['evidence'] + '，之前的排序作废。')
+        self.assertEqual(result[1]['result']['outcome'], 'no_candidate')
+        rows = self.request('list')[1]['result']['items']
+        self.assertCountEqual([(row['content'], row['version']) for row in rows], [(c['content'], 1) for c in candidates])
+
+    def test_sort_correction_accepts_explicit_new_direction_and_keeps_ordinary_same_key_updates(self):
+        self.enabled()
+        original = self.sort_preference('loans-sort-asc', '升序')
+        GenerationUpstream.candidates = [original]
+        self.v2_capture('original-sort', original['evidence'])
+        for i, (key, content, evidence) in enumerate([
+            ('loans-sort-desc', '借阅记录按日期降序排列。', '我的借阅记录改为按日期降序排列。'),
+            ('loans-sort', '我偏好借阅记录按日期升序。', '我的借阅记录以后按日期升序。'),
+            ('loans-sort-asc', '借阅记录使用自定义顺序。', '我长期喜欢借阅记录使用自定义顺序。'),
+        ]):
+            GenerationUpstream.candidates = [dict(original, key=key, content=content, evidence=evidence)]
+            self.assertEqual(self.v2_capture('change-sort-' + str(i), evidence)[1]['result']['outcome'], 'updated')
+        self.assertEqual([item['version'] for item in self.request('list')[1]['result']['items']], [4])
+
+    def test_duplicate_or_ambiguous_sort_candidates_leave_the_original_untouched(self):
+        self.enabled()
+        original = self.sort_preference('loans-sort-asc', '升序')
+        GenerationUpstream.candidates = [original]
+        self.v2_capture('initial-order', original['evidence'])
+        proposed = self.sort_preference('loans-sort-desc', '降序')
+        same_key = dict(proposed, key=original['key'])
+        changed = proposed['evidence'] + '，原来的排序作废。'
+        for i, (batch, text) in enumerate([
+            ([proposed], proposed['evidence']),
+            ([proposed], '我没有说' + changed),
+            ([proposed, same_key], changed),
+            ([same_key, original], changed + original['evidence']),
+            ([dict(proposed, evidence='我长期偏好把借阅记录按金额降序展示')], changed.replace('日期', '金额')),
+        ]):
+            with self.subTest(i=i):
+                GenerationUpstream.candidates = batch
+                result = self.v2_capture('unclear-sort-' + str(i), text)
+                self.assertEqual(result[1]['result']['outcome'], 'no_candidate')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        self.assertEqual([item['content'] for item in self.request('list')[1]['result']['items']], [original['content']])
+
+    def test_direction_key_drift_cannot_bypass_manual_edits_even_if_model_allows_it(self):
+        self.enabled()
+        original = self.sort_preference('loans-sort-asc', '升序')
+        GenerationUpstream.candidates = [original]
+        self.v2_capture('auto-sort-initial', original['evidence'])
+        item = self.request('list')[1]['result']['items'][0]
+        edit = self.request('update', {'operationId': 'manual-sort-edit', 'id': item['id'], 'expectedVersion': 1,
+            'expectedRevision': 1, 'bankGeneration': 0, 'category': 'preference', 'content': '借阅记录按日期升序显示。'})
+        proposed = self.sort_preference('loans-sort-desc', '降序')
+        GenerationUpstream.candidates = [proposed]
+        GenerationUpstream.guard_keys = [proposed['key']]
+        self.capture(operationId='sort-after-edit', expectedRevision=edit[1]['result']['state']['revision'],
+                     text=proposed['evidence'] + '，之前的排序作废。')
+        rows = self.request('list')[1]['result']['items']
+        self.assertEqual([(row['content'], row['version'], row['manuallyEdited']) for row in rows],
+                         [('借阅记录按日期升序显示。', 2, True)])
