@@ -4,6 +4,7 @@ import { createHash, X509Certificate } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { stringify } from "yaml";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 import { installerVersion } from "./360-migration.mjs";
@@ -43,11 +44,16 @@ assert.equal(
   (await identity(legacy)).sha256,
   "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b",
 );
+const signingTools = signed
+  ? await import(pathToFileURL(join(desktop, "scripts/windows-sign.mjs")).href)
+  : null;
 const sign = signed
   ? createCompanyWindowsSigner({
       certificateFile: certumWindowsCertificate,
-      signingEnvironment: process.env,
-      repairExecutable: async () => {},
+      signingEnvironment: signingTools.scrubWindowsSigningEnvironment(process.env),
+      repairExecutable: async (file) => {
+        if (file.endsWith(".exe")) await signingTools.repairDanglingAuthenticodeDirectory(file);
+      },
     })
   : undefined;
 if (signed) {

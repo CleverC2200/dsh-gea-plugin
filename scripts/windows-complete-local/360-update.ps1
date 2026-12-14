@@ -5,6 +5,7 @@ function New-GeaUpdatePackages {
     $inputData = Get-Content -LiteralPath (Join-Path $updateRoot 'packages.json') -Raw | ConvertFrom-Json
     if ($inputData.source -ne $env:GITHUB_SHA -or $inputData.run -ne $env:GITHUB_RUN_ID -or $inputData.signed -ne $signedUpdate -or $inputData.candidates.Count -ne 2) { throw 'invalid-update-source' }
     $report.stages['build-updates'] = $inputData
+    if ($signedUpdate -and !$env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'signer-required' }
     foreach ($item in $inputData.candidates) {
         $location = Join-Path $updateRoot $item.version
         $installer = Join-Path $location "artifacts\$($item.artifact)"
@@ -64,13 +65,22 @@ function Invoke-GeaUpdateChain {
         Invoke-GeaNativeChain
     } else {
         Test-GeaDirectUpdate $first 'direct-first'
+        $sample = Join-Path $install 'LICENSE.electron.txt'
+        $before = (Get-FileHash -LiteralPath $sample).Hash
+        Remove-Item -LiteralPath $sample -Force
         Invoke-GeaUpdatePackage $first 'same-version-repair' '/S'
+        if ((Get-FileHash -LiteralPath $sample).Hash -ne $before) { throw 'repair-file-not-restored' }
+        $report.stages['same-version-repair'].restored = $true
         Assert-GeaPreservationFixture 'after-repair'
         Test-GeaDirectUpdate $last 'direct-next'
     }
     Invoke-GeaUpdatePackage $first 'reject-downgrade' '/S' 1603
     Assert-GeaProbeInstalled 'verify-new' $last.version $last.exeHash $last.asarHash
     Assert-GeaMigrated
+    if ($signedUpdate) {
+        $installedSignature = Get-AuthenticodeSignature -LiteralPath $exe
+        if ($installedSignature.Status -ne 'Valid' -or !$installedSignature.TimeStamperCertificate -or $installedSignature.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'installed-client-signature-invalid' }
+    }
     Set-GeaProbeStage 'verify-payload'
     $count = node (Join-Path $PSScriptRoot '360-msi.mjs') verify
     if ($LASTEXITCODE -ne 0 -or [int]$count -lt 1) { throw 'msi-inventory-mismatch' }
@@ -84,6 +94,40 @@ function Invoke-GeaUpdateChain {
     Test-GeaMsiRemoval
     Assert-GeaProbeGuard 'final-security-state'
     if ($report.preservation.workspaceHistory -ne 'passed') { throw 'history-check-failed' }
+    $report.acceptance = @{status='partial'; reasons=@('windows-10-not-tested','employee-device-not-tested','existing-exceptions-not-verified','default-protection-not-verified')}
+    if (!$signedUpdate) { $report.acceptance.reasons += @('unsigned-test-build','not-downloaded-by-updater','workspace-draft-not-verified') }
     $report.execution = @{status='passed'; nativeUpdater=$signedUpdate}
     $report.status = 'partial'
+}
+
+function Invoke-GeaNativeChain {
+    Assert-GeaProbeGuard 'guard-before-native'
+    Set-GeaProbeStage 'native'
+    $output = Join-Path $updateRoot 'native'
+    $record = $report.stages.native
+    try {
+        node (Join-Path $PSScriptRoot 'certum-migration.mjs') (Join-Path $updateRoot $first.version) (Join-Path $updateRoot $last.version) $output
+        if ($LASTEXITCODE -ne 0) { throw 'native-update-failed' }
+    } finally {
+        $path = Join-Path $output 'certum-migration-result.json'
+        if (Test-Path -LiteralPath $path) {
+            $native = Get-Content $path -Raw | ConvertFrom-Json
+            $record.hops = @($native.hops | ForEach-Object {
+                @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256 }
+            })
+            $record.repair = $native.sameVersionRepair
+            $record.failureStages = @($native.journal | Where-Object phase -eq 'error' | ForEach-Object failedOperation | Select-Object -Unique -First 4)
+        }
+        Save-GeaReport
+    }
+    if ($native.status -ne 'passed' -or $record.hops.Count -ne 2 -or !$record.repair) { throw 'native-chain-incomplete' }
+    foreach ($index in 0,1) {
+        $hop = $record.hops[$index]
+        $package = $report.stages['build-updates'].candidates[$index]
+        if (!$hop.updated -or !$hop.workspace -or !$hop.draft -or $hop.history -ne 'passed' -or $hop.signature -ne $env:GEA_WINDOWS_STORE_CERT_SHA1 -or $hop.sha256 -ne $package.sha256 -or $hop.to -ne $package.version) { throw 'native-hop-invalid' }
+    }
+    $record.status = 'passed'
+    $report.stages.new = @{status='passed'; source='native-update'; pid=$record.hops[1].pid }
+    $report.preservation.workspaceDraft = 'passed'
+    Assert-GeaProbeGuard 'guard-after-native'
 }

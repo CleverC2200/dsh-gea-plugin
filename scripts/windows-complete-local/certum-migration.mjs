@@ -3,12 +3,14 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -91,7 +93,12 @@ const result = {
   hops: [],
 };
 const root = await realpath(await mkdtemp(join(tmpdir(), "g-cm-")));
-const install = join(root, "app");
+const msi = process.env.GEA_MSI_UPDATE === "true";
+if (msi) {
+  assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+  assert.equal(process.env.GEA_WINDOWS_SIGNED, "1");
+}
+const install = msi ? "D:\\GEA" : join(root, "app");
 const home = join(await realpath(homedir()), ".dsh");
 const companyHome = join(process.env.APPDATA, "Synear GEA", "DSH");
 const journal = join(root, "journal");
@@ -197,6 +204,15 @@ function readVersion() {
   ]).trim();
 }
 async function endApplication() {
+  if (msi) {
+    if (!(await processRows()).some((row) => row.ExecutablePath === executable)) return;
+    execFileSync(
+      "pwsh.exe",
+      ["-NoProfile", "-File", join(gea, "scripts/windows-complete-local/360-exit.ps1")],
+      { env: environment, timeout: 100000, windowsHide: true },
+    );
+    return;
+  }
   await powershell(
     `param([string]$Executable)
 Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -eq $Executable} | ForEach-Object {& taskkill.exe /PID $_.ProcessId /T /F | Out-Null}`,
@@ -366,6 +382,7 @@ async function bindFeed(expectedUrl, stagedUrl) {
   const staged = previous.replace(expectedUrl, stagedUrl);
   assert.equal(parse(staged).url, stagedUrl);
   assert.deepEqual(parse(staged).publisherName, configured.publisherName);
+  if (msi) await chmod(path, 0o600);
   await writeFile(path, staged);
   return path;
 }
@@ -423,7 +440,7 @@ async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWor
         return false;
       return rows.find((row) => row.ExecutablePath === executable && row.updated);
     },
-    180000,
+    msi ? 720000 : 180000,
   );
   assert.equal(readVersion(), toVersion);
   assert.notEqual(await digest(executable), oldHash);
@@ -480,6 +497,8 @@ if ($app -and $app.MainWindowHandle -ne 0) { $app.MainWindowTitle }`,
     installerSha256: targetBuild.build.sha256,
     signature: signer,
     nativeRelaunch: true,
+    successorPid: successor.ProcessId,
+    updatedArgument: successor.updated,
     workspaceReady: true,
     data,
     composerDraftRetained: false,
@@ -499,21 +518,23 @@ async function readDraft(workspace, hop) {
 }
 
 try {
-  await assert.rejects(
-    lstat(companyHome),
-    { code: "ENOENT" },
-    "WINDOWS_UPGRADE_COMPANY_HOME_MUST_BE_NEW",
-  );
-  await mkdir(home);
-  const certInput = companyWindowsCertificate;
-  await powershell(
-    `param([string]$Script,[string]$Certificate)
+  if (!msi) {
+    await assert.rejects(
+      lstat(companyHome),
+      { code: "ENOENT" },
+      "WINDOWS_UPGRADE_COMPANY_HOME_MUST_BE_NEW",
+    );
+    await mkdir(home);
+    const certInput = companyWindowsCertificate;
+    await powershell(
+      `param([string]$Script,[string]$Certificate)
 & $Script -CertificatePath $Certificate -StoreLocation LocalMachine`,
-    [join(gea, "desktop/build/install-certificate.ps1"), certInput],
-  );
-  const bridge = await loadArtifact(bridgeDir, true);
+      [join(gea, "desktop/build/install-certificate.ps1"), certInput],
+    );
+  }
+  const bridge = await loadArtifact(bridgeDir, !msi);
   const certum = await loadArtifact(certumDir, false);
-  const from = windowsCompanyInput.desktopVersion;
+  const from = msi ? "0.2.0-rc.2.20261207.3" : windowsCompanyInput.desktopVersion;
   assert.ok(
     semver.lt(from, bridge.plan.version) && semver.lt(bridge.plan.version, certum.plan.version),
   );
@@ -524,39 +545,76 @@ try {
     for (const file of artifact.plan.files) serve.set(`/${route}/${file.name}`, file.path);
   await new Promise((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready));
   const url = `http://127.0.0.1:${server.address().port}/`;
-  const oldInstaller = join(root, "old.exe");
-  const response = await fetch(windowsCompanyInput.installerUrl, {
-    redirect: "error",
-    signal: AbortSignal.timeout(180000),
-  });
-  assert.equal(response.status, 200);
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(oldInstaller, { flags: "wx" }));
-  assert.equal(await digest(oldInstaller), windowsCompanyInput.installerSha256);
-  await signature(oldInstaller, companyWindowsCertificate);
-  const installed = spawnSync(oldInstaller, ["/S", `/D=${install}`], {
-    env: environment,
-    timeout: 180000,
-    windowsHide: true,
-  });
-  assert.equal(installed.status, 0);
-  await endApplication();
+  if (!msi) {
+    const oldInstaller = join(root, "old.exe");
+    const response = await fetch(windowsCompanyInput.installerUrl, {
+      redirect: "error",
+      signal: AbortSignal.timeout(180000),
+    });
+    assert.equal(response.status, 200);
+    await pipeline(
+      Readable.fromWeb(response.body),
+      createWriteStream(oldInstaller, { flags: "wx" }),
+    );
+    assert.equal(await digest(oldInstaller), windowsCompanyInput.installerSha256);
+    await signature(oldInstaller, companyWindowsCertificate);
+    const installed = spawnSync(oldInstaller, ["/S", `/D=${install}`], {
+      env: environment,
+      timeout: 180000,
+      windowsHide: true,
+    });
+    assert.equal(installed.status, 0);
+    await endApplication();
+  } else {
+    await signature(executable, certumWindowsCertificate);
+    assert.equal(
+      (await processRows()).filter((row) => row.ExecutablePath === executable).length,
+      0,
+    );
+  }
   assert.equal(readVersion(), from);
   const first = await upgrade(
     from,
-    companyWindowsUpdateUrl,
+    msi ? certumWindowsUpdateUrl : companyWindowsUpdateUrl,
     url + "legacy/",
     bridge,
     async (workspace) => {
-      bundled([me, "--seed-session", join(resources, "app.asar"), home, root, session]);
+      bundled([
+        me,
+        "--seed-session",
+        join(resources, "app.asar"),
+        msi ? companyHome : home,
+        root,
+        session,
+      ]);
       const value = JSON.stringify({ draft, view: null, viewRequest: null });
       await evaluate(
         workspace.page,
         `localStorage.setItem(${JSON.stringify(draftKey)},${JSON.stringify(value)}); true`,
       );
-      const data = JSON.parse(bundled([dataTool, "--home", home, "--capture", snapshot]));
+      const data = JSON.parse(
+        bundled([dataTool, "--home", msi ? companyHome : home, "--capture", snapshot]),
+      );
       assert.ok(data.sessions >= 1 && data.events >= 3);
     },
   );
+  if (msi) {
+    const file = join(bridgeDir, "artifacts", bridge.build.artifact);
+    assert.equal(await digest(file), bridge.build.sha256);
+    const license = join(install, "LICENSE.electron.txt");
+    const expected = await digest(license);
+    await chmod(license, 0o600);
+    await rm(license);
+    const repaired = spawnSync(file, ["/S"], {
+      env: environment,
+      timeout: 720000,
+      windowsHide: true,
+    });
+    assert.equal(repaired.status, 0, "SAME_VERSION_REPAIR_FAILED");
+    assert.equal(await digest(license), expected);
+    assert.equal(readVersion(), first.to);
+    result.sameVersionRepair = true;
+  }
   const second = await upgrade(
     first.to,
     certumWindowsUpdateUrl,

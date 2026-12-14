@@ -29,8 +29,13 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=Synear-GEA.msi "@MSI@"
+  StrCpy $4 ""
+  ReadRegStr $5 HKCU "Software\Synear GEA\Installer" "Version"
+  ${If} $5 == "@DISPLAY@"
+    StrCpy $4 "REINSTALL=ALL REINSTALLMODE=amus"
+  ${EndIf}
   ClearErrors
-  ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="D:\GEA" /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
+  ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="D:\GEA" $4 /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
   ${If} ${Errors}
     SetErrorLevel 1603
     Quit
@@ -42,7 +47,7 @@ Section
   ${GetParameters} $2
   ClearErrors
   ${GetOptions} $2 "--force-run" $3
-  ${If} ${Not} ${Errors}
+  ${IfNot} ${Errors}
     SetOutPath "D:\GEA"
     Exec '"D:\GEA\GEA Desktop.exe" --updated'
     ${If} ${Errors}

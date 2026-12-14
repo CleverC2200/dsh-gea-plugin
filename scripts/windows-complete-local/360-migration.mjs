@@ -126,6 +126,7 @@ export async function prepareMigration(project, obsolete, version) {
     `
     <Component Id="GeaMigration" Guid="85AB5613-1131-4DD4-8EE4-C43BFC4ACA50">
       <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="InstallLocation" Type="string" Value="[APPLICATIONFOLDER]" KeyPath="yes"/>
+      ${version ? `<RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="Version" Type="string" Value="${version}"/>` : ""}
       <RemoveRegistryKey Id="LegacyInstall" Root="HKCU" Key="${install}" Action="removeOnInstall"/>
       <RemoveRegistryKey Id="LegacyUninstall" Root="HKCU" Key="${uninstall}" Action="removeOnInstall"/>
       <RemoveFile Id="LegacyDesktop" Directory="DesktopFolder" Name="Synear GEA.lnk" On="uninstall"/>
