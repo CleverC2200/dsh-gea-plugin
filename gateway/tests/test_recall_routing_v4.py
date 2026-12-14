@@ -121,3 +121,31 @@ class RecallRoutingV4HTTPTests(test_recall.RecallHTTPFixture):
         result = self.recall('不要查巡检会，维修说明我偏好什么？')
         self.assertEqual([item['content'] for item in result['memories']], ['维修说明我偏好短句。'])
         self.assertTrue(all('巡检会' not in item['query'] for item in test_recall.RecallUpstream.queries))
+
+    def test_comma_questions_inherit_shared_history_until_an_explicit_period_overrides_it(self):
+        self.save([
+            {'key': 'old-first', 'category': 'habit', 'title': '巡检会',
+             'content': '我以前在巡检会上报停机数量。'},
+            {'key': 'old-second', 'category': 'habit', 'title': '交接会',
+             'content': '我以前在交接会上报待办数量。'},
+        ])
+        first, second = [write['items'][0]['document_id'] for write in test_recall.GenerationUpstream.writes]
+        test_recall.RecallUpstream.hits = {
+            '我以前在巡检会上报什么': [{'document_id': first}],
+            '我以前在交接会上报什么？': [{'document_id': second}],
+        }
+        result = self.recall('我以前在巡检会上报什么，交接会上报什么？')
+        self.assertEqual({item['content'] for item in result['memories']},
+                         {'我以前在巡检会上报停机数量。', '我以前在交接会上报待办数量。'})
+        self.assertTrue(any(item['query'] == '我以前在交接会上报什么？'
+                            for item in test_recall.RecallUpstream.queries))
+        self.save([{'key': 'new-second', 'category': 'habit', 'title': '晨会',
+                    'content': '我目前在晨会上报异常数量。'}])
+        current = test_recall.GenerationUpstream.writes[-1]['items'][0]['document_id']
+        test_recall.RecallUpstream.hits['我在晨会目前报什么？'] = [{'document_id': current}]
+        result = self.recall('我以前在巡检会上报什么，晨会目前报什么？')
+        self.assertEqual({item['content'] for item in result['memories']},
+                         {'我以前在巡检会上报停机数量。', '我目前在晨会上报异常数量。'})
+        self.assertTrue(all(not ('以前' in item['query'] and '晨会' in item['query']
+                                and '巡检会' not in item['query'])
+                            for item in test_recall.RecallUpstream.queries))

@@ -426,9 +426,16 @@ def recall_query_groups(query, rows=()):
             if all(recall_implicit_question(meaningful[0], part) for part in meaningful[1:]):
                 return [query]
             parts = [part for clause in meaningful for part in recall_query_groups(clause, rows)]
-            owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:的)?|本人(?:的)?)', parts[0])
-            return [part if index == 0 or not owner or re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I)
-                    else owner[1] + part for index, part in enumerate(parts)]
+            owner = re.match(r'^(?:请|告诉我|列出|说说)*(我(?:(?:现在|目前|当前|以前|之前)?(?:每[日周月年天])?在|的)?|本人(?:的)?)', parts[0])
+            result = []
+            for index, part in enumerate(parts):
+                if index and owner and not re.search(r'我|本人|同事|他|她|客户|\b(?:my|his|her|their)\b', part, re.I):
+                    head = owner[1]
+                    if re.search(r'现在|目前|当前|如今|以前|之前|过去|曾经|原来|上一|前一', part):
+                        head = re.sub(r'现在|目前|当前|以前|之前', '', head)
+                    part = head + part
+                result.append(part)
+            return result
     parts = recall_split(query, r'以及|和|与|、|\band\b', rows)
     if len(parts) < 2:
         return [query]
