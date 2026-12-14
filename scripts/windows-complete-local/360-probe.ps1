@@ -13,6 +13,7 @@ $sourceCheck = $Group -in @('Seed', 'GuardedSeed')
 $launchUi = !$sourceCheck -and $Group -ne 'OldDll'
 $firstLaunchAfterGuard = $Group -eq 'E'
 $upgrade = $Group -in @('C', 'D', 'F')
+$migrate = $Candidate -and $env:GEA_MSI_MIGRATE -eq 'true'
 $stage = 'runner'
 $report = [ordered]@{
     schemaVersion = 1
@@ -314,7 +315,7 @@ function Get-GeaProbeShortcutRecord([string]$Path) {
 }
 
 function New-GeaPreservationFixture {
-    $directory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'GEA Desktop'
+    $directory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $(if ($migrate) { 'Synear GEA\DSH\profiles\desktop' } else { 'GEA Desktop' })
     $report.preservation = @{ status = 'partial'; scope = 'synthetic-file-only'; created = $false; checks = [ordered]@{}; workspaceDraft = 'not-verified'; workspaceHistory = 'not-verified' }
     if (!(Test-Path -LiteralPath $directory -PathType Container)) {
         $report.preservation.reason = 'application-data-directory-not-created'
@@ -457,6 +458,7 @@ try {
     Assert-GeaProbeGuard 'initial-security-state' $false
     if ($Group -in @('B', 'D')) { Install-GeaProbeGuard }
     $publisher = '^CN=思念食品有限公司(?:,|$)'
+    if ($migrate -and ($env:GEA_MSI_CHECK -ne 'true' -or $Group -notin 'C','F')) { throw 'migration-case-required' }
     if ($Candidate) {
         if (!$launchUi) { throw 'candidate-desktop-required' }
         Set-GeaProbeStage 'candidate'
@@ -466,11 +468,25 @@ try {
         $report.stages.candidate = @{ status = 'passed'; sha256 = $build.sha256; source = $env:GITHUB_SHA; version = $build.version; unsigned = $true }
         $verifyNew = @{ Version = $build.version; ExeHash = $build.exeHash; AsarHash = $build.asarHash }
         Save-GeaReport
-    } elseif ($Group -ne 'OldDll') {
-        $verifyNew = @{ Version = '0.2.0-rc.2.20261207.3'; ExeHash = '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540'; AsarHash = 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4' }
-        $newInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
     }
-    if ($upgrade -or $Group -eq 'OldDll') {
+    if ((!$Candidate -and $Group -ne 'OldDll') -or $migrate) {
+        $signed = @{ Version = '0.2.0-rc.2.20261207.3'; ExeHash = '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540'; AsarHash = 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4' }
+        $signedInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
+        if ($migrate) {
+            . (Join-Path $PSScriptRoot '360-migration.ps1')
+            Set-GeaProbeStage 'package-migration'
+            node (Join-Path $PSScriptRoot '360-msi.mjs') package $signedInstaller
+            if ($LASTEXITCODE -ne 0) { throw 'migration-build-failed' }
+            $report.stages[$stage].status = 'passed'
+            $oldInstaller = $signedInstaller
+            $verifyOld = $signed
+        } else {
+            $newInstaller = $signedInstaller
+            $verifyNew = $signed
+        }
+    }
+    if (!$migrate -and ($upgrade -or $Group -eq 'OldDll')) {
+        $verifyOld = @{ Version = '0.2.0-rc.2.20261130.2'; ExeHash = 'f558bddb55e7ad7cf68b1dfd8c6ece6815f24d0723ea62639917099ada031cfb'; AsarHash = '79e55a7c63c7f923983054ed90868d64797a6e7a429858257a9ef601f15bd819' }
         $oldInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-0.2.0-rc.2.20261130.2-win-x64-signed.exe' 'gea-old' '5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819' $publisher
     }
     try { Start-GeaTrace | Out-Null } catch { $report.trace = @{ status = 'unavailable'; reason = 'trace-start-failed' } }
@@ -478,7 +494,8 @@ try {
     if (!$launchUi -or $Candidate) { . (Join-Path $PSScriptRoot '360-source.ps1') }
     if ($upgrade -or $Group -eq 'OldDll') {
         Install-GeaProbePackage $oldInstaller 'install-old' "/S /D=$install" 240000
-        Assert-GeaProbeInstalled 'verify-old' '0.2.0-rc.2.20261130.2' 'f558bddb55e7ad7cf68b1dfd8c6ece6815f24d0723ea62639917099ada031cfb' '79e55a7c63c7f923983054ed90868d64797a6e7a429858257a9ef601f15bd819'
+        Assert-GeaProbeInstalled 'verify-old' @verifyOld
+        if ($migrate) { Get-GeaLegacyInstall }
         if ($Group -eq 'OldDll') {
             Test-GeaCompilerOrigin
             if ($report.stages['compiler-origin'].status -ne 'passed') { throw 'compiler-origin-not-verified' }
@@ -495,22 +512,36 @@ try {
     }
     if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
     if ($Candidate -and $env:GEA_MSI_CHECK -eq 'true') {
-        if ($Group -notin 'A','B' -or (Test-Path -LiteralPath $install)) { throw 'msi-clean-install-only' }
+        if (!$migrate -and ($Group -notin 'A','B' -or (Test-Path -LiteralPath $install))) { throw 'msi-clean-install-only' }
         Set-GeaProbeStage 'msi'
         $folder = Join-Path $env:GITHUB_WORKSPACE 'core/apps/desktop/.desktop-build/targets/win-x64/msi-candidate'
         $msi = Join-Path $folder 'Synear-GEA-unsigned.msi'
         $inputReceipt = Get-Content -Raw -LiteralPath (Join-Path $folder 'receipt.json') | ConvertFrom-Json
         $hash = (Get-FileHash -LiteralPath $msi).Hash
-        if ($inputReceipt.sha256 -ne $hash -or $inputReceipt.source -ne $env:GITHUB_SHA -or $inputReceipt.run -ne $env:GITHUB_RUN_ID) { throw 'invalid-test-msi' }
+        if ($inputReceipt.migrate -ne $migrate -or $inputReceipt.sha256 -ne $hash -or $inputReceipt.source -ne $env:GITHUB_SHA -or $inputReceipt.run -ne $env:GITHUB_RUN_ID) { throw 'invalid-test-msi' }
         $report.stages.msi = @{ status = 'passed'; sha256 = $hash; scope = 'per-user'; unsigned = $true }
         $log = Join-Path $env:RUNNER_TEMP 'gea-msi.log'
+        $engine = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+        $options = "/i `"$msi`" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1"
+        if ($migrate) {
+            $report.stages.msi.obsoleteFiles = $inputReceipt.obsoleteFiles
+            if (!$report.preservation.created) { throw 'profile-fixture-required' }
+            Assert-GeaProbeGuard 'guard-before-migration'
+            if ($Group -eq 'C') { Test-GeaMigrationRollback }
+        } else {
+            $options += " APPLICATIONFOLDER=$install"
+        }
         try {
-            Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') 'install-new' "/i `"$msi`" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER=$install /L*v `"$log`"" 600000
+            Install-GeaProbePackage $engine 'install-new' "$options /L*v `"$log`"" 600000
         } finally {
             if (Test-Path -LiteralPath $log) {
+                if ($migrate) {
+                    $report.stages.msi.failureActions = @(Select-String -LiteralPath $log -Pattern 'Action ended [0-9:]+: ([A-Za-z0-9_]+)\. Return value 3' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique -First 6)
+                }
                 $report.stages.msi.errors = @(Select-String -LiteralPath $log -Pattern '\bError (1\d{3}|2\d{3})\b' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique -First 8)
             }
         }
+        if ($migrate) { Assert-GeaMigrated }
         Set-GeaProbeStage 'verify-payload'
         $report.stages['verify-payload'].seedIndexReadOnly = (Get-Item -LiteralPath (Join-Path $install 'resources/company-seed/store/v11/index.db')).IsReadOnly
         $count = node (Join-Path $PSScriptRoot '360-msi.mjs') verify

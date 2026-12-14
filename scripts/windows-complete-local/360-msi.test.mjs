@@ -4,6 +4,7 @@ import { mkdir, writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
+import { obsoleteFiles } from "./360-migration.mjs";
 import { verifyInstalledFiles } from "./360-msi.mjs";
 
 test("MSI acceptance checks every staged file, including nested entries, before launching", async (t) => {
@@ -27,4 +28,16 @@ test("MSI acceptance checks every staged file, including nested entries, before 
     verifyInstalledFiles(root, manifest),
     /APPLICATION_MANIFEST_ENTRY_UNSUPPORTED/,
   );
+});
+
+test("migration retires only superseded files from the previous package", () => {
+  const file = (name) => "Path = " + name + "\r\nAttributes = A";
+  const listing = [
+    "Path = resources\r\nAttributes = D",
+    file("resources\\OLD"),
+    file("GEA Desktop.exe"),
+  ].join("\r\n\r\n");
+  assert.deepEqual(obsoleteFiles(listing, ["gea desktop.EXE", "new.dll"]), ["resources\\OLD"]);
+  for (const path of ["..\\data", "D:\\data", "resources\\*", "resources\\a?.exe", "a:b"])
+    assert.throws(() => obsoleteFiles(file(path), []), /INVALID_LEGACY_FILE/);
 });

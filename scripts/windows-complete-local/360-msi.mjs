@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -5,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
+
+import { migrationFiles, prepareMigration } from "./360-migration.mjs";
 
 async function inventory(path) {
   const lines = (await readFile(path, "utf16le")).split("\r\n");
@@ -57,14 +60,25 @@ async function buildMsi(desktop, target) {
   const scratch = await mkdtemp(resolve("gea-msi-"));
   const shortPath = join(scratch, "app");
   let file;
-  await rename(application, shortPath);
+  const migrate = process.env.GEA_MSI_MIGRATE === "true";
+  let obsolete;
   try {
+    if (migrate) {
+      const incoming = await inventory(join(target, "gea-local/gea-application-manifest.txt"));
+      obsolete = await migrationFiles(
+        process.argv[3],
+        scratch,
+        incoming.map((line) => line.slice(66)),
+      );
+    }
+    await rename(application, shortPath);
     [file] = await build({
       projectDir: desktop,
       prepackaged: shortPath,
       targets: Platform.WINDOWS.createTarget(["msi"], Arch.x64),
       publish: "never",
       config: {
+        ...(migrate ? { msiProjectCreated: (project) => prepareMigration(project, obsolete) } : {}),
         appId: "com.cleverc2200.gea.desktop",
         productName: "Synear GEA",
         executableName: "GEA Desktop",
@@ -75,7 +89,8 @@ async function buildMsi(desktop, target) {
           perMachine: false,
           oneClick: true,
           runAfterFinish: false,
-          createDesktopShortcut: true,
+          createDesktopShortcut: !migrate,
+          createStartMenuShortcut: !migrate,
           shortcutName: "Synear GEA",
           artifactName: "Synear-GEA-unsigned.msi",
         },
@@ -83,7 +98,7 @@ async function buildMsi(desktop, target) {
       },
     });
   } finally {
-    await rename(shortPath, application);
+    if (existsSync(shortPath)) await rename(shortPath, application);
     await rm(scratch, { recursive: true });
   }
   if (file !== join(folder, "Synear-GEA-unsigned.msi")) throw Error("UNEXPECTED_MSI_ARTIFACT");
@@ -92,7 +107,13 @@ async function buildMsi(desktop, target) {
     .digest("hex");
   await writeFile(
     join(folder, "receipt.json"),
-    JSON.stringify({ sha256, source: receipt.geaSha, run: receipt.runner.runId }),
+    JSON.stringify({
+      sha256,
+      migrate,
+      obsoleteFiles: obsolete?.length,
+      source: receipt.geaSha,
+      run: receipt.runner.runId,
+    }),
     { flag: "wx" },
   );
 }
@@ -107,6 +128,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const desktop = resolve("core/apps/desktop");
   const target = join(desktop, ".desktop-build/targets/win-x64");
   if (process.argv[2] === "package") await buildMsi(desktop, target);
+  else if (process.argv[2] === "snapshot")
+    await writeApplicationManifest("D:\\GEA", join(tmpdir(), "gea-old.txt"));
+  else if (process.argv[2] === "rollback")
+    console.log(await verifyInstalledFiles("D:\\GEA", join(tmpdir(), "gea-old.txt")));
   else if (process.argv[2] === "verify")
     console.log(
       await verifyInstalledFiles("D:\\GEA", join(target, "gea-local/gea-application-manifest.txt")),
