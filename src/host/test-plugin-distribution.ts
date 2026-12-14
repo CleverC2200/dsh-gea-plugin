@@ -127,7 +127,7 @@ export function mountManagedPluginDistribution(
   };
   const sourceLoading: Partial<Record<ManagedPluginEnvironment, ReturnType<typeof loadSource>>> =
     {};
-  let blockedRelease: string | undefined;
+  let lastWarnedVersions: string | undefined;
   let restartCheck: ReturnType<typeof setTimeout> | undefined;
   async function reconcile() {
     lifetime.signal.throwIfAborted();
@@ -214,7 +214,7 @@ export function mountManagedPluginDistribution(
     }
     runtime.retain(authorized);
     if (!archives.length) {
-      blockedRelease = undefined;
+      lastWarnedVersions = undefined;
       return;
     }
     const staging = await priority.managed(signal, (preparation) =>
@@ -233,12 +233,12 @@ export function mountManagedPluginDistribution(
       const versions = archives
         .map(({ release }) => release.name + "@" + release.version)
         .join(", ");
-      if (blockedRelease !== versions)
+      if (lastWarnedVersions !== versions)
         ctx.logger.warn("Managed plugins require compatible installed packages", versions);
-      blockedRelease = versions;
+      lastWarnedVersions = versions;
       return;
     }
-    blockedRelease = undefined;
+    lastWarnedVersions = undefined;
     if (staging === "waiting" && !restartCheck && !signal.aborted) {
       restartCheck = setTimeout(() => {
         restartCheck = undefined;

@@ -155,12 +155,12 @@ async function managedInstallFixture(t, mode, releasePeers) {
         .filter(Boolean)
         .map(JSON.parse);
     },
-    stage: (signal) =>
+    stage: (signal, candidate = archive) =>
       stageTestBundles(
         ctx,
         directory,
         fixture.options.core,
-        [{ release: archive.manifest, archivePath: archive.path }],
+        [{ release: candidate.manifest, archivePath: candidate.path }],
         () => {},
         signal,
       ),
@@ -169,7 +169,7 @@ async function managedInstallFixture(t, mode, releasePeers) {
 
 test("an installed peer blocks repeated managed updates before copying the graph", async (t) => {
   const f = await managedInstallFixture(t, "cached", {
-    "@cleverc2200/gea-dsh-prototype": { "@fixture/managed": "0.9.0" },
+    "@cleverc2200/gea-dsh-prototype": { "@fixture/managed": "1.0.1" },
   });
   const directory = join(f.dir, "gea/test-plugin-distribution");
   const before = await readdir(f.installation.store.root);
@@ -179,6 +179,16 @@ test("an installed peer blocks repeated managed updates before copying the graph
   assert.deepEqual(await readdir(directory), []);
   assert.deepEqual(await f.calls(), []);
   assert.equal(await f.installation.pendingTestPluginActivation(), null);
+  await t.test(
+    "a compatible release can still stage",
+    { skip: process.platform === "win32" },
+    async () => {
+      const { makeArchive } = await import("./fixtures/plugin-updates/installed-runtime.mjs");
+      const compatible = await makeArchive(f.root, "@fixture/managed", "1.0.1");
+      assert.equal(await f.stage(AbortSignal.timeout(10000), compatible), "staged");
+      assert.ok(await f.installation.pendingTestPluginActivation());
+    },
+  );
 });
 
 test(
