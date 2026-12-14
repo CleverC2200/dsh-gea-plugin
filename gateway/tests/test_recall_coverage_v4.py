@@ -136,3 +136,16 @@ class RecallCoverageV4HTTPTests(test_recall.RecallHTTPFixture):
                 self.assertEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
                 self.assertEqual(len(result['memories']), 5 if accept else 0)
                 self.assertTrue(result['partial'])
+
+    def test_unattempted_topic_rechecks_are_partial_even_when_every_result_is_empty(self):
+        self.save([{'key': 'routine', 'category': 'habit', 'title': '处置安排',
+                    'content': '我先核对待办记录。'}])
+        test_recall.RecallUpstream.hits = {}
+        questions = ['我在时段' + str(index) + '先做什么' for index in range(6)]
+        result = self.recall('？'.join(questions) + '？')
+        self.assertEqual(result['memories'], [])
+        self.assertTrue(result['partial'])
+        test_recall.RecallUpstream.queries.clear()
+        result = self.recall('？'.join(questions[:2]) + '？')
+        self.assertEqual(result['memories'], [])
+        self.assertFalse(result['partial'])

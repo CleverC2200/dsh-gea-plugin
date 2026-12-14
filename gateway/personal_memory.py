@@ -1167,6 +1167,7 @@ class Gateway:
         directory_ids = set()
         identity_rechecked = False
         topic_rechecks = 0
+        topic_recheck_limited = False
         privacy_limited = False
         for query, hits, directory in groups:
             group_index = len(selected_groups)
@@ -1186,8 +1187,10 @@ class Gateway:
                 if next_index == len(pending_hits):
                     if not topic_rechecked:
                         topic_rechecked = True
-                        if (recall_related(query, candidates, self.recall_ranking_source)
-                            or topic_rechecks >= 4 or time.monotonic() >= deadline):
+                        if recall_related(query, candidates, self.recall_ranking_source):
+                            break
+                        if topic_rechecks >= 4 or time.monotonic() >= deadline:
+                            topic_recheck_limited = True
                             break
                         topic_rechecks += 1
                         try:
@@ -1352,7 +1355,7 @@ class Gateway:
         if review_error and not selected:
             raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
         return {'scope': scope, 'memories': memories, 'candidateCount': len(candidate_ids),
-                'partial': privacy_limited or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
+                'partial': privacy_limited or topic_recheck_limited or bool(backend_error) or review_error or any(not selected_groups[index] for index in review_limited_groups)
                            or bool(memories) and any(not group for group in selected_groups)
                            or len(memories) < len(directory_ids | {row['backend_id'] or row['id'] for row, item, hit in selected})}
 
