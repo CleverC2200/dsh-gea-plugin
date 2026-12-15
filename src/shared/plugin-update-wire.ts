@@ -45,9 +45,21 @@ export type CompanyUpdateStatus = {
   phase: "prepared" | "installing" | "verifying" | "completed" | "failed" | "cancelled";
   desktopVersion: string;
 };
+export function parseManagedPause(raw: unknown) {
+  const { key, reason } = updateObject(raw);
+  if (
+    typeof key !== "string" ||
+    !/^[a-f0-9]{64}$/.test(key) ||
+    (reason !== "dependency" && reason !== "verification" && reason !== "installation")
+  )
+    throw Error("UPDATE_STATUS_INVALID");
+  return { key, reason } as const;
+}
+export type ManagedPause = ReturnType<typeof parseManagedPause>;
 export type UpdateClientStatus = {
   restartReady?: boolean;
   testPluginRestart?: boolean;
+  managedPause?: ManagedPause;
   operationId?: string | null;
   companyUpdate?: CompanyUpdateStatus | null;
   revision: number;
@@ -197,6 +209,9 @@ export function parseUpdateClientStatus(raw: unknown): UpdateClientStatus {
     ...(value.operationId === undefined ? {} : { operationId: nullableText(value.operationId) }),
     restartReady: value.restartReady === undefined ? undefined : value.restartReady === true,
     ...(value.testPluginRestart === true ? { testPluginRestart: true } : {}),
+    ...(value.managedPause !== undefined
+      ? { managedPause: parseManagedPause(value.managedPause) }
+      : {}),
     revision: Number(value.revision),
     items,
     hostProcessIdentity: value.hostProcessIdentity,

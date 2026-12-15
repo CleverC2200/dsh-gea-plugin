@@ -365,6 +365,40 @@ test("legacy desktop graphs require a completed update receipt explicitly suppor
   await writeFile(archived, JSON.stringify(record));
   assert.deepEqual((await store.collectGarbage()).removed, [graph]);
 });
+test("managed failure releases only the current stopped payload and preserves failure evidence", async (t) => {
+  const { store, installation } = await companyFixture(t);
+  const before = await store.status();
+  const fail = async (number, setup, code = "INSTALL_FAILED") => {
+    let failed;
+    await assert.rejects(
+      installation.prepare(
+        "00000000-0000-4000-8000-00000000000" + number,
+        async (stage, controls) => {
+          failed = stage;
+          await setup(stage, controls);
+          throw Error(code);
+        },
+        undefined,
+        { testPlugin: true },
+      ),
+      { message: code },
+    );
+    assert.equal(JSON.parse(await readFile(join(failed, "preparation-failure.json"))).code, code);
+    return failed;
+  };
+  const live = await fail(1, (_, controls) => controls.registerProcess(process.pid));
+  const unknown = await fail(2, (stage) => writeFile(join(stage, "user-draft"), "keep"));
+  const uncertain = await fail(3, async () => {}, "TEST_PLUGIN_PACKAGE_WRITERS_UNCONFIRMED");
+  const stopped = await fail(4, async (stage) => {
+    await mkdir(join(stage, ".plugin-manager"));
+    await writeFile(join(stage, ".plugin-manager/install.log"), "diagnostic");
+  });
+  await assert.rejects(lstat(join(stopped, "node_modules")), { code: "ENOENT" });
+  assert.equal(await readFile(join(stopped, ".plugin-manager/install.log"), "utf8"), "diagnostic");
+  for (const stage of [live, unknown, uncertain])
+    assert.ok((await lstat(join(stage, "node_modules"))).isDirectory());
+  assert.deepEqual(await store.status(), before);
+});
 test("failed company preparation reclaims only stopped rebuildable materials and keeps diagnostics and unknown state", async (t) => {
   const { store, installation, update } = await companyFixture(t);
   await update("verified");

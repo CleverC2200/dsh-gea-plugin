@@ -297,10 +297,13 @@ export async function apply(
   const managedRestart = hasManagedSources
     ? () => pendingTestPluginRestart(ctx.profileContext.dir, managedDirectory)
     : undefined;
+  let distribution: ReturnType<typeof mountManagedPluginDistribution> | undefined;
   const updatePriority = createPluginUpdatePriority();
   ctx.effect(() =>
     mountPluginUpdates(ctx, input.pluginUpdates, config, {
       testRestart: managedRestart,
+      managedPause: () => distribution?.paused,
+      retryManaged: (key) => distribution?.retry(key),
       priority: updatePriority,
       installRegistries: {
         canRetry: retryPluginInstallFromRegistry,
@@ -319,16 +322,21 @@ export async function apply(
   );
   if (hasManagedSources) {
     ctx.inject(["pluginManager"], (scope) => {
-      scope.effect(() =>
-        mountManagedPluginDistribution(
+      scope.effect(() => {
+        const mounted = mountManagedPluginDistribution(
           scope,
           business,
           managedSources,
           input.pluginUpdates,
           managedDirectory,
           updatePriority,
-        ),
-      );
+        );
+        distribution = mounted;
+        return () => {
+          if (distribution === mounted) distribution = undefined;
+          mounted.dispose();
+        };
+      });
     });
   }
   business.capture.session = (id) => {

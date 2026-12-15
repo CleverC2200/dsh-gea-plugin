@@ -69,6 +69,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
   const status = () => ({
     revision: ++revision,
     restartReady: phase === "pending-restart",
+    ...(phase === "idle" ? { managedPause: { key: "a".repeat(64), reason: "dependency" } } : {}),
     hostProcessIdentity: "list-host",
     challenge: "list-nonce",
     checkTimeoutMs: 30000,
@@ -90,6 +91,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body);
       if (req.url.endsWith("/check")) {
+        if (!checks) assert.deepEqual(payload, { retryManaged: "a".repeat(64) });
         checks++;
         await new Promise((resolve) => setTimeout(resolve, 120));
         if (phase !== "pending-restart") phase = "available";
@@ -175,6 +177,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
   assert.equal(await page.getByRole("button", { name: /@cleverc2200/ }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "查看更新状态", exact: true }).count(), 0);
   const footer = page.locator("footer");
+  await footer.getByText(/可选插件连续 3 次安装失败.*依赖下载/).waitFor();
   assert.equal(checks, 0);
   await footer.getByRole("button", { name: "账户菜单", exact: true }).click();
   await footer.getByRole("menuitem", { name: "检查更新", exact: true }).click();
@@ -182,6 +185,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
   await footer.getByRole("button", { name: "是", exact: true }).click();
   await footer.getByRole("button", { name: "更新全部", exact: true }).click();
   assert.equal(checks, 1);
+  assert.equal(await footer.getByText(/可选插件连续 3 次安装失败/).count(), 0);
   await page.evaluate(() => window.fixture.closeSettings());
   assert.equal(batches, 1);
   assert.equal(singles, 0);

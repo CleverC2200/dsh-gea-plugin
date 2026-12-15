@@ -177,7 +177,7 @@ async function legacyCompanyOwned(store, path, id, receipt) {
     receipt.versions,
   );
 }
-async function failedCompanyMaterials(store, stage) {
+async function failedCompanyMaterials(store, stage, attempt) {
   const baseline = baselineStageName.test(stage);
   const path = baseline ? join(store.root, "..", stage) : join(store.root, stage);
   await directory(path);
@@ -194,6 +194,11 @@ async function failedCompanyMaterials(store, stage) {
     failure.ownership.kind === "company-update" &&
     failure.ownership.coreHead === store.companyCoreHead;
   const writer = repairOwned ? repair.writer : failure?.writer;
+  if (
+    attempt &&
+    (repairOwned || !failureOwned || failure.id !== attempt.id || writer?.token !== attempt.token)
+  )
+    return null;
   if (
     (!repairOwned && !failureOwned) ||
     writer?.stage !== stage ||
@@ -228,6 +233,14 @@ async function failedCompanyMaterials(store, stage) {
   )
     return null;
   return contents;
+}
+export async function releaseFailedManagedPayload(store, stage, attempt) {
+  if (!store.companyCoreHead || !stageName.test(stage)) return;
+  const contents = await failedCompanyMaterials(store, stage, attempt);
+  for (const entry of contents ?? []) {
+    if (entry.isDirectory() && stagingPayloads.includes(entry.name))
+      await physicalFs.rm(join(store.root, stage, entry.name), { recursive: true, force: false });
+  }
 }
 function protect(state, ids, depth = 0) {
   if (!state || typeof state !== "object" || depth > 8) return;
