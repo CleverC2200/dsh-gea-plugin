@@ -1,0 +1,48 @@
+name: Isolated memory gateway on Windows
+on:
+  push:
+    branches: [codex/memory-v10-precision-win-1215]
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: gateway
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify local HTTP recall, deletion, write and isolation
+        working-directory: gateway
+        env:
+          PYTHONUTF8: "1"
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          $files = @(Get-ChildItem -LiteralPath tests -Filter 'test_*.py' -File)
+          if ($files.Count -eq 0) { throw 'Missing gateway test modules' }
+          $count = $files.Count
+          $serial = @($files | Where-Object { $_.Name -eq 'test_model_connect.py' })
+          $files = @($files | Where-Object { $_.Name -ne 'test_model_connect.py' })
+          if ($serial.Count -ne 1 -or $files.Count + 1 -ne $count) { throw 'Missing timing tests' }
+          $log = & python -B -m unittest discover -s tests -p 'test_model_connect.py' -v 2>&1
+          $status = $LASTEXITCODE
+          Write-Output $log
+          if ($status -ne 0 -or ($log -join "`n") -notmatch 'Ran [1-9][0-9]* tests?') { throw 'Connection timing tests failed' }
+          $results = $files | ForEach-Object -ThrottleLimit 4 -Parallel {
+            Set-Location -LiteralPath $using:root
+            $name = $_.Name
+            $log = & python -B -m unittest discover -s tests -p $name -v 2>&1
+            [pscustomobject]@{ Name = $name; Code = $LASTEXITCODE; Log = ($log -join "`n") }
+          }
+          foreach ($entry in $results) {
+            Write-Output $entry.Name
+            Write-Output $entry.Log
+          }
+          if ($results.Count -ne $files.Count -or @($results | Where-Object { $_.Code -ne 0 -or $_.Log -notmatch 'Ran [1-9][0-9]* tests?' }).Count) {
+            throw 'Gateway tests failed or were not executed'
+          }
