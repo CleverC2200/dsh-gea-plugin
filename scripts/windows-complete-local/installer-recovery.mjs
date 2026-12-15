@@ -5,9 +5,7 @@ import { lstat, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 
-const hooks = fileURLToPath(
-  new URL("../../desktop/build/installer-recovery.nsh", import.meta.url),
-);
+const hooks = fileURLToPath(new URL("../../desktop/build/installer-recovery.nsh", import.meta.url));
 const extraction = fileURLToPath(
   new URL("../../desktop/build/installer-extract.nsh", import.meta.url),
 );
@@ -16,15 +14,10 @@ const nativeExtraction = Symbol.for("gea-desktop/native-installer-extraction");
 export function installNativeInstallerExtraction(desktop, manifest) {
   const require = createRequire(join(desktop, "package.json"));
   require("app-builder-lib");
-  const {
-    NsisTarget,
-  } = require("app-builder-lib/out/targets/nsis/NsisTarget.js");
+  const { NsisTarget } = require("app-builder-lib/out/targets/nsis/NsisTarget.js");
   const prototype = NsisTarget.prototype;
   if (prototype[nativeExtraction] === manifest) return;
-  if (
-    prototype[nativeExtraction] ||
-    typeof prototype.buildAppPackage !== "function"
-  )
+  if (prototype[nativeExtraction] || typeof prototype.buildAppPackage !== "function")
     throw Error("OFFICIAL_INSTALLER_EXTRACTION_ADAPTER_DRIFT");
   const pack = prototype.buildAppPackage;
   prototype.buildAppPackage = async function (appDirectory, ...args) {
@@ -39,7 +32,11 @@ export async function writeApplicationManifest(appDirectory, destination) {
   async function visit(directory, prefix = "") {
     for (const name of (await readdir(directory)).sort()) {
       const relative = prefix + name;
-      if (/[\\\u0000-\u001f]/u.test(name) || relative.length > 900)
+      if (
+        relative.length > 900 ||
+        name.includes("\\") ||
+        [...name].some((char) => char.charCodeAt(0) < 32)
+      )
         throw Error("APPLICATION_MANIFEST_PATH_UNSUPPORTED: " + relative);
       const path = join(directory, name);
       const entry = await lstat(path);
@@ -61,8 +58,7 @@ export async function writeApplicationManifest(appDirectory, destination) {
 }
 
 function replaceOnce(source, anchor, replacement) {
-  if (source.split(anchor).length !== 2)
-    throw Error("OFFICIAL_INSTALLER_RECOVERY_ADAPTER_DRIFT");
+  if (source.split(anchor).length !== 2) throw Error("OFFICIAL_INSTALLER_RECOVERY_ADAPTER_DRIFT");
   return source.replace(anchor, () => replacement);
 }
 
@@ -123,11 +119,7 @@ export function recoverableDirectoryInstaller(source) {
     '    !insertmacro GEA_MOVE_DIRECTORY restore "未能恢复原安装目录，请保留备份" $dshOldDirectory $dshFinalDirectory',
   );
   const cleanup = '    RMDir /r "\\\\?\\$dshOldDirectory"';
-  return replaceOnce(
-    installer,
-    cleanup,
-    "    Call GeaClearDirectoryRecovery\n" + cleanup,
-  );
+  return replaceOnce(installer, cleanup, "    Call GeaClearDirectoryRecovery\n" + cleanup);
 }
 
 export function recoverableInstaller(source, directories) {
@@ -140,8 +132,7 @@ export function recoverableInstaller(source, directories) {
   const oldExtraction = installer.match(
     /!macro customInstallerExtract Archive\n[\s\S]*?\n!macroend/gu,
   );
-  if (oldExtraction?.length !== 1)
-    throw Error("OFFICIAL_INSTALLER_RECOVERY_ADAPTER_DRIFT");
+  if (oldExtraction?.length !== 1) throw Error("OFFICIAL_INSTALLER_RECOVERY_ADAPTER_DRIFT");
   installer = replaceOnce(
     installer,
     oldExtraction[0],

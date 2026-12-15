@@ -1931,7 +1931,7 @@ test("null Core records fail with recognized damage diagnostics", async (t) => {
 
 test("Windows offline repair keeps ordinary modules and reads the populated store without changing it", async (t) => {
   const require = createRequire(import.meta.url);
-  const home = await mkdtemp(join(tmpdir(), "gea-repair-"));
+  const home = await fs.realpath(await mkdtemp(join(tmpdir(), "gea-repair-")));
   t.after(() => rm(home, { recursive: true, force: true }));
   const profile = join(home, "profiles/desktop");
   const root = join(home, "app/core");
@@ -1981,7 +1981,7 @@ export async function runProfilePnpm(context,args,options) {
     await writeFile(join(source, "package/client.mjs"), "export function apply() {}");
     const archive = join(archives, "company-" + index + ".tgz");
     execFileSync("tar", ["-czf", archive, "-C", source, "package"]);
-    dependencies[name] = "file:" + archive;
+    dependencies[name] = "file:" + archive.replaceAll("\\", "/");
   }
   await writeFile(join(profile, "package.json"), JSON.stringify({ dependencies }));
   await writeFile(join(profile, "pnpm-workspace.yaml"), "packages: []\n");
@@ -1989,8 +1989,7 @@ export async function runProfilePnpm(context,args,options) {
     process.execPath,
     [
       pnpm,
-      "add",
-      ...Object.values(dependencies).map((spec) => spec.slice(5)),
+      "install",
       "--offline",
       "--ignore-scripts",
       "--config.node-linker=hoisted",

@@ -1,13 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -30,10 +22,7 @@ test("adapts the public extraction hook to one native extraction with complete-f
     "!macroend",
   ].join("\n");
   const installer = recoverableInstaller(source, "directories.nsh");
-  assert.match(
-    installer,
-    /!insertmacro GEA_EXTRACT_APPLICATION "\$\{Archive\}"/u,
-  );
+  assert.match(installer, /!insertmacro GEA_EXTRACT_APPLICATION "\$\{Archive\}"/u);
   assert.doesNotMatch(installer, /old external extraction/u);
   assert.match(installer, /!insertmacro GEA_FAILURE running/u);
   const extraction = await readFile(
@@ -44,10 +33,7 @@ test("adapts the public extraction hook to one native extraction with complete-f
   assert.doesNotMatch(extraction, /Function \.onInstFailed\b/u);
   assert.match(extraction, /StdUtils.HashFile[\s\S]+SHA2-256/u);
   assert.match(extraction, /FileReadUTF16LE/u);
-  assert.doesNotMatch(
-    extraction,
-    /\b(?:Exec|ExecWait|Sleep|CopyFiles)\b|d3dcompiler|7za\.exe/u,
-  );
+  assert.doesNotMatch(extraction, /\b(?:Exec|ExecWait|Sleep|CopyFiles)\b|d3dcompiler|7za\.exe/u);
 });
 
 test("records every application file and empty directory with final bytes and Unicode paths", async (t) => {
@@ -137,12 +123,8 @@ test("starts recovery before extraction and refuses directory changes until reco
     new URL("../../desktop/build/installer-recovery.nsh", import.meta.url),
     "utf8",
   );
-  const start = hooks.match(
-    /Function GeaStartDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u,
-  )?.[1];
-  const wait = hooks.match(
-    /Function GeaWaitDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u,
-  )?.[1];
+  const start = hooks.match(/Function GeaStartDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u)?.[1];
+  const wait = hooks.match(/Function GeaWaitDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u)?.[1];
   assert.match(start, /\bExec\b/u);
   assert.doesNotMatch(start, /\b(?:Sleep|WriteRegStr)\b/u);
   assert.match(wait, /gea-directory-recovery-ready[\s\S]+WriteRegStr HKCU/u);
