@@ -2156,14 +2156,21 @@ class Gateway:
                 retry_query, stage = query, 'topic_recheck'
             else:
                 continue
-            if len(rechecks) >= 4 or time.monotonic() >= read_deadline:
-                if time.monotonic() >= read_deadline:
-                    timed_out.add(group_index)
-                else:
-                    topic_recheck_limited.add(group_index)
+            if time.monotonic() >= read_deadline:
+                timed_out.add(group_index)
                 continue
             rechecks[group_index] = RecallRecheck(retry_query, stage)
 
+        if len(rechecks) > 4:
+            def recheck_priority(index):
+                requirement = recall_requirement(groups[index][0])
+                available = candidate_groups[index]
+                known = {recall_evidence(requirement, candidate, False)[0] for candidate in available} if requirement.subject else set()
+                known.discard(None)
+                return (rechecks[index].stage == 'identity_recheck', requirement.count - len(known), not available, -index)
+            ordered = sorted(rechecks, key=recheck_priority, reverse=True)
+            topic_recheck_limited.update(ordered[4:])
+            rechecks = {index: rechecks[index] for index in sorted(ordered[:4])}
         results = read_batch(checks=dict.fromkeys(rechecks.values()))
         for group_index, key in rechecks.items():
             query, hits, directory = groups[group_index]

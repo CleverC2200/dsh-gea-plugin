@@ -26,3 +26,20 @@ class RecallQuestionV10Tests(unittest.TestCase):
         groups = recall_queries('请把我的部门、两种排版偏好做一份对照，再补项目不由我经手的那部分。', [])
         self.assertEqual(len(groups), 3)
         self.assertIn('不由我经手', groups[-1])
+
+
+import test_recall
+
+
+class RecallRecheckV10Tests(test_recall.RecallHTTPFixture):
+    def test_a_missing_plural_object_gets_a_slot_before_another_single_object(self):
+        self.save([{'key': 'unrelated', 'category': 'habit', 'title': '园艺安排',
+                    'content': '我在休息日给花浇水。'}])
+        questions = ['我的甲项代码是什么', '我的乙项代码是什么', '我的丙项代码是什么',
+                     '我的丁项代码是什么', '我的两种设备分别持续几分钟']
+        test_recall.RecallUpstream.hits = {}
+        self.assertEqual(self.recall('？'.join(questions) + '？')['memories'], [])
+        queries = [body['query'] for body in test_recall.RecallUpstream.queries]
+        self.assertIn(questions[-1], queries)
+        self.assertNotIn(questions[-2], queries)
+        self.assertLessEqual(len(queries), 5)
