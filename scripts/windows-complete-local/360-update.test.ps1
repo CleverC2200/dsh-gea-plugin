@@ -20,6 +20,9 @@ try {
         if ($args[1] -eq 'overwrite') { Add-Content -LiteralPath $recovery -Value @('2026-12-15T01:02:00.000Z legacy-backup-verified',
             '2026-12-15T01:02:30.000Z legacy-restore-error inspect other conflict -2146232800',
             '2026-12-15T01:02:31.000Z legacy-restore-error publish main-exe access-denied 5',
+            '2026-12-15T01:02:31.001Z legacy-restore-error publish main-exe access-denied win32 5',
+            '2026-12-15T01:02:31.002Z legacy-restore-error archive other io hresult -2147024864',
+            '2026-12-15T01:02:31.003Z legacy-restore-error write other io private 32',
             '2026-12-15T01:02:32.000Z legacy-restore-error private main-exe other 7',
             '2026-12-15T01:02:33.000Z legacy-restore-error marker token other 7',
             '2026-12-15T01:02:34.000Z legacy-restore-error cleanup none private 7',
@@ -50,9 +53,11 @@ try {
     if (($failure.recovery -join ',') -ne 'legacy-backup-verified,legacy-restore-failed,legacy-backup-failed') { throw 'missing-recovery-steps' }
     if (($failure.backupStages -join ',') -ne 'write,verify') { throw 'missing-or-stale-backup-stages' }
     if (($failure | ConvertTo-Json) -match 'private|token|secret|Exception|retain-backup|legacy-restore-verified|D:') { throw 'unsafe-or-stale-evidence' }
-    if ($failure.restoreErrors.Count -ne 2 -or $failure.restoreErrors[0].stage -ne 'inspect' -or
-        $failure.restoreErrors[0].kind -ne 'conflict' -or $failure.restoreErrors[0].hresult -ne -2146232800 -or
-        $failure.restoreErrors[1].target -ne 'main-exe' -or $failure.restoreErrors[1].hresult -ne 5) { throw 'restore-details-missing' }
+    if ($failure.restoreErrors.Count -ne 4 -or $failure.restoreErrors[0].stage -ne 'inspect' -or
+        $failure.restoreErrors[0].kind -ne 'conflict' -or $failure.restoreErrors[0].legacyCode -ne -2146232800 -or
+        $failure.restoreErrors[1].target -ne 'main-exe' -or $failure.restoreErrors[1].legacyCode -ne 5 -or
+        $failure.restoreErrors[1].ContainsKey('hresult') -or $failure.restoreErrors[2].win32 -ne 5 -or
+        $failure.restoreErrors[2].ContainsKey('hresult') -or $failure.restoreErrors[3].hresult -ne -2147024864) { throw 'restore-details-missing' }
     if ($failure.restoreFailure -ne 'invalid-data') { throw 'restore-cause-missing' }
     & {
         $install = 'D:\GEA'

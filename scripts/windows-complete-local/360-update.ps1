@@ -76,10 +76,13 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Man
             if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-backup-stage (scope|snapshot|scan|capacity|write|finalize|flush|verify|digest|register)$') { $Matches[1] }
         } | Select-Object -Last 12)
         $state.restoreErrors = @($events | ForEach-Object {
-            if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-restore-error (marker|registration|archive|scope|inspect|write|publish|verify|cleanup) (main-exe|app-asar|uninstaller|other|none) (conflict|invalid-data|access-denied|io|missing|other) (-?[0-9]{1,10})$') {
+            if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-restore-error (marker|registration|archive|scope|inspect|write|publish|verify|cleanup) (main-exe|app-asar|uninstaller|other|none) (conflict|invalid-data|access-denied|io|missing|other) (?:(win32|hresult) )?(-?[0-9]{1,10})$') {
                 $code = 0
-                if ([int]::TryParse($Matches[4], [ref]$code)) {
-                    @{stage=$Matches[1];target=$Matches[2];kind=$Matches[3];hresult=$code}
+                if ([int]::TryParse($Matches[5], [ref]$code)) {
+                    $entry = @{stage=$Matches[1];target=$Matches[2];kind=$Matches[3]}
+                    $field = if ($Matches[4]) { $Matches[4] } else { 'legacyCode' }
+                    $entry[$field] = $code
+                    $entry
                 }
             }
         } | Select-Object -First 16)

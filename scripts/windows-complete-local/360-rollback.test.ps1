@@ -84,8 +84,8 @@ try {
     }
     [IO.File]::Delete($exe)
     Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $independent, $saved, $ordered, $core, $changedDuringRestore) }
-    if ($errors.Count -ne 2 -or $errors[0] -notmatch '^legacy-restore-error inspect other conflict -?\d+$' -or
-        $errors[1] -notmatch '^legacy-restore-error verify main-exe invalid-data -?\d+$' -or
+    if ($errors.Count -ne 2 -or $errors[0] -notmatch '^legacy-restore-error inspect other conflict hresult -?\d+$' -or
+        $errors[1] -notmatch '^legacy-restore-error verify main-exe invalid-data hresult -?\d+$' -or
         [IO.File]::ReadAllText($exe) -ne 'independent-change') { throw 'Late conflict was missed or logged unsafe fields' }
     [IO.File]::WriteAllText($exe, 'old')
     $incomplete = Join-Path $homeDir 'incomplete.zip'
@@ -97,7 +97,7 @@ try {
     $observer = [Action[string]]{ param($line) $errors.Add($line) }
     Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $incomplete, $partial, $scope, $core, $observer) }
     if ([IO.File]::Exists($asar) -or $errors.Count -ne 1 -or
-        $errors[0] -notmatch '^legacy-restore-error archive main-exe invalid-data -?\d+$') { throw 'Incomplete archive accepted or failure not classified' }
+        $errors[0] -notmatch '^legacy-restore-error archive main-exe invalid-data hresult -?\d+$') { throw 'Incomplete archive accepted or failure not classified' }
     [GeaUpdate.RollbackFiles]::Restore($dir, $incomplete, $partial, $scope)
     $digest = [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, [long]::MaxValue)
     if ($digest -ne (Get-FileHash $backup).Hash) { throw 'Backup identity' }

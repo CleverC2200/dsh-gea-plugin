@@ -186,7 +186,7 @@ namespace GeaUpdate {
                 ex is IOException || ex is Win32Exception ? "io" : "other";
             int code = ex is Win32Exception ? ((Win32Exception)ex).NativeErrorCode : ex.HResult;
             return "legacy-restore-error " + stage + " " + Target(name) + " " + kind + " " +
-                code.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                (ex is Win32Exception ? "win32 " : "hresult ") + code.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
         [StructLayout(LayoutKind.Sequential)]
