@@ -60,11 +60,13 @@ class Desktop {
 if ($Step -eq 'prepare') {
     $old=Package '0.2.0-rc.2.20261211.2'
     $new=Package '0.2.0-rc.2.20261214.1'
-    if ($env:CASE -ne "full") { SmallPayload } else {
-    7z e $new -r app-64.7z -oassets -y | Out-Null
-    if ($LASTEXITCODE) {throw 'Read payload failed'}
-    7z x assets/app-64.7z -opayload -y | Out-Null
-    if ($LASTEXITCODE) {throw 'Extract payload failed'}
+    if ($env:CASE -ne 'full') {
+        SmallPayload
+    } else {
+        7z e $new -r app-64.7z -oassets -y | Out-Null
+        if ($LASTEXITCODE) {throw 'Read payload failed'}
+        7z x assets/app-64.7z -opayload -y | Out-Null
+        if ($LASTEXITCODE) {throw 'Extract payload failed'}
     }
     Record build-start (Get-PSDrive D).Free
     node "$PSScriptRoot/resume-check.mjs" $old $new
@@ -132,7 +134,17 @@ function ResumeAfterLogon {
     Until 'Windows consumed login entry' { !(Command) } 90
     Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
 }
+function AssertHost {
+    Until 'desktop host' {
+        $desktop=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
+        if ($desktop.Count -ne 1) {return $false}
+        $children=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($desktop[0].Id)"
+        return @($children | Where-Object CommandLine -Match 'dsh-desktop-host[\\/]lib[\\/]index.js').Count -eq 1
+    } 120
+    Record desktop-host @{visible=$true;host=$true}
+}
 function AssertApp($phase) {
+    if ($env:CASE -eq 'full') { AssertHost }
     Until 'visible GEA' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}).Count -eq 1 } 120
     $snap=State
     $snap.version=(Get-ItemProperty $registry).Version
@@ -200,7 +212,18 @@ function TestCommitted {
     if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
     CloseSample
 }
+function TestRejectedUpdate {
+    $empty=New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'unrelated')
+    $null=New-Item -Type Junction -Path "$dest\replay-external" -Target $empty.FullName
+    $entry=StartUpdate
+    if (!$entry.WaitForExit(180000) -or $entry.ExitCode -ne 1605) {throw 'Expected path rejection'}
+    AssertHost
+    $snap=State
+    Record preserved-previous $snap
+    if ($snap.hash -ne $baseline -or (Test-Path $pending) -or (Command) -or (Test-Path $journal)) {throw 'Expected previous client without installation'}
+}
 try {
+    if ($env:CASE -eq 'rollback') { TestRejectedUpdate; return }
     if ($env:CASE -eq 'committed') { TestCommitted; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
     $gate=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker')
