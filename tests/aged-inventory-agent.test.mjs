@@ -137,6 +137,7 @@ test("大日期问答和固定报告工具分别发现网关权限并执行随�
   let enabled = true;
   let cypher = false;
   let denied = false;
+  let upstreamError = false;
   const calls = [];
   const tools = new Map();
   let preset = "aged-inventory";
@@ -171,6 +172,7 @@ test("大日期问答和固定报告工具分别发现网关权限并执行随�
                 "bkn_finish_interaction",
                 "query_object_instance",
                 ...(cypher ? ["run_cypher"] : []),
+                "get_object_types",
               ].map((name) => ({ name, inputSchema: { type: "object" } })),
             };
           if (method === "tools/call") {
@@ -180,28 +182,55 @@ test("大日期问答和固定报告工具分别发现网关权限并执行随�
             if (name === "query_object_instance") body = { total_count: 2 };
             if (name === "bkn_start_interaction")
               body = { conversation_id: "c", interaction_id: "i" };
+            if (name === "get_object_types") {
+              assert.equal(args.bkn_context.interaction_id, "i");
+              body = {
+                object_types: [
+                  {
+                    id: "inv",
+                    name: "库存记录",
+                    data_properties: args.ids
+                      ? [
+                          "real_date",
+                          "goods_age",
+                          "live_qty",
+                          "product_no",
+                          "base",
+                          "warehouse_classify_name",
+                        ].map((name) => ({ name }))
+                      : undefined,
+                  },
+                ],
+              };
+            }
             if (name === "run_cypher") {
               assert.equal(args.bkn_context.interaction_id, "i");
               assert.equal(args.parameters.day, "20261215");
               assert.equal(args.kn_id, "aged_product_handsmade");
-              body = denied
-                ? { success: false, code: "AI_PERMISSION_DENIED" }
-                : {
-                    entries: args.query.includes("count(*)")
-                      ? [{ n: 1, qty: 2, products: 1 }]
-                      : [
-                          {
-                            source_id: "a",
-                            material_code: "1001",
-                            live_qty: 2,
-                            inventory_age: 60,
-                            warehouse_classify: "01",
-                            base: "郑州",
-                            product_categ: "水饺",
-                            ck_nx: "内销",
-                          },
-                        ],
-                  };
+              body = upstreamError
+                ? {
+                    success: false,
+                    businessCode: "MCP_UPSTREAM_TOOL_ERROR",
+                    requestId: "test-request",
+                  }
+                : denied
+                  ? { success: false, code: "AI_PERMISSION_DENIED" }
+                  : {
+                      entries: args.query.includes("count(*)")
+                        ? [{ n: 1, qty: 2, products: 1 }]
+                        : [
+                            {
+                              source_id: "a",
+                              material_code: "1001",
+                              live_qty: 2,
+                              inventory_age: 60,
+                              warehouse_classify: "01",
+                              base: "郑州",
+                              product_categ: "水饺",
+                              ck_nx: "内销",
+                            },
+                          ],
+                    };
             }
             result = { structuredContent: body };
           }
@@ -243,6 +272,19 @@ test("大日期问答和固定报告工具分别发现网关权限并执行随�
   assert.deepEqual(calls.slice(5), [
     "bkn_start_interaction",
     "run_cypher",
+    "bkn_finish_interaction",
+  ]);
+  denied = false;
+  upstreamError = true;
+  await assert.rejects(
+    report.execute(args, exec),
+    /GEA_AGED_FIELDS_MISSING.*warehouse_type、product_item、ck_nx.*test-request/,
+  );
+  assert.deepEqual(calls.slice(-5), [
+    "bkn_start_interaction",
+    "run_cypher",
+    "get_object_types",
+    "get_object_types",
     "bkn_finish_interaction",
   ]);
   preset = "sales_forecast";

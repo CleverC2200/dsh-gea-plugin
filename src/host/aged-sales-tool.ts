@@ -18,7 +18,7 @@ async function reportGateway(ctx: Context, business: Business, signal: AbortSign
     { consumerType: "AGENT", consumerCode: AGED_INVENTORY_AGENT_CODE },
     signal,
   );
-  const client = await openGatewayMcp(transport, signal, reportMethods);
+  const client = await openGatewayMcp(transport, signal, [...reportMethods, "get_object_types"]);
   const missing = reportMethods.filter(
     (name) => !client.tools().some((tool) => tool.name === name),
   );
@@ -141,7 +141,7 @@ export function registerAgedSalesTool(ctx: Context, business: Business) {
               : undefined;
             const started = Date.now();
             const dispatch = async (
-              tool: (typeof reportMethods)[number],
+              tool: (typeof reportMethods)[number] | "get_object_types",
               params: Record<string, unknown>,
             ) => {
               exec.signal.throwIfAborted();
@@ -162,6 +162,36 @@ export function registerAgedSalesTool(ctx: Context, business: Business) {
                 );
               }
               return value;
+            };
+            const missingInventoryFields = async (
+              context: Record<string, string>,
+              query: string,
+            ) => {
+              if (!gateway.tools().some((t) => t.name === "get_object_types")) return [];
+              const describe = async (args: Record<string, unknown>) =>
+                mcpJson(
+                  await dispatch("get_object_types", {
+                    kn_id: "aged_product_handsmade",
+                    bkn_context: context,
+                    response_format: "json",
+                    ...args,
+                  }),
+                ).object_types as {
+                  id: string;
+                  name: string;
+                  data_properties?: { name: string }[];
+                }[];
+              const inventory = (await describe({ limit: 200 })).find((t) => t.name === "库存记录");
+              if (!inventory?.id) return [];
+              const fields = (await describe({ ids: [inventory.id] })).find(
+                (t) => t.id === inventory.id,
+              )?.data_properties;
+              if (!fields?.length) return [];
+              const available = new Set(fields.map((field) => field.name));
+              const required = new Set(
+                Array.from(query.matchAll(/\bk\.(\w+)/g), (match) => match[1]),
+              );
+              return [...required].filter((name) => !available.has(name));
             };
             const finish = async (id: string, ok: boolean) =>
               dispatch("bkn_finish_interaction", {
@@ -317,6 +347,28 @@ export function registerAgedSalesTool(ctx: Context, business: Business) {
                       reply = { result: await query() };
                     }
                   } catch (error) {
+                    if (prepare) {
+                      child.kill();
+                      if (
+                        error instanceof Error &&
+                        "code" in error &&
+                        error.code === "MCP_UPSTREAM_TOOL_ERROR"
+                      ) {
+                        const missing = await missingInventoryFields(context, request.query).catch(
+                          () => [],
+                        );
+                        exec.signal.throwIfAborted();
+                        if (missing.length)
+                          throw Error(
+                            "GEA_AGED_FIELDS_MISSING: 当前 OpenBKN 库存记录未返回报告所需字段 " +
+                              missing.join("、") +
+                              "。请核对字段发布和读取权限。" +
+                              error.message,
+                            { cause: error },
+                          );
+                      }
+                      throw error;
+                    }
                     if (
                       /DENIED|FORBIDDEN|UNAUTHORIZED|NOT_ALLOWED|SESSION_CHANGED|UNAVAILABLE/i.test(
                         String(error),
