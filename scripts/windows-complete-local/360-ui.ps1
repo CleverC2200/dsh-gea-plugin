@@ -45,13 +45,15 @@ function Get-Gea360UiProcesses {
     })
 }
 
-function Get-Gea360UiNodes {
+function Get-Gea360UiNodes($ExpectedWindow) {
     $processes = @(Get-Gea360UiProcesses)
     $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
         [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($window in $windows) {
         try {
             if ($window.Current.ProcessId -notin $processes.Id -or $window.Current.IsOffscreen) { continue }
+            if ($ExpectedWindow -and ($window.Current.ProcessId -ne $ExpectedWindow.Id -or
+                [long]$window.Current.NativeWindowHandle -ne [long]$ExpectedWindow.MainWindowHandle)) { continue }
             $window
             foreach ($node in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
                 [System.Windows.Automation.Condition]::TrueCondition)) {
@@ -69,15 +71,20 @@ function Find-Gea360UiControl([string]$Name, $Nodes = $null) {
     } | Select-Object -First 1
 }
 
-function Invoke-Gea360UiControl($Node, [switch]$RightClick, [switch]$Click) {
+function Invoke-Gea360UiControl($Node, [switch]$RightClick, [switch]$Click, [switch]$UiOnly, [switch]$Expand) {
     if (!$Node) { return $false }
     if (!$RightClick -and !$Click) {
         $pattern = $null
+        if ($Expand -and $Node.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Expand()
+            return $true
+        }
         if ($Node.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
             $pattern.Invoke()
             return $true
         }
     }
+    if ($UiOnly) { return $false }
     $rect = $Node.Current.BoundingRectangle
     if ($rect.IsEmpty -or $rect.Width -lt 1 -or $rect.Height -lt 1) { return $false }
     $point = [System.Windows.Point]::new($rect.Left + $rect.Width / 2, $rect.Top + $rect.Height / 2)
@@ -216,7 +223,8 @@ function Invoke-Gea360QuitItem([int]$OwnerId, $Result) {
     }
     if (!$quit) { return $Result }
     $Result.reason = 'exit-item-not-invokable'
-    if (!(Invoke-Gea360UiControl $quit)) { return $Result }
+    $uiOnly = $Result.foreground -eq $false
+    if (!(Invoke-Gea360UiControl $quit -UiOnly:$uiOnly)) { return $Result }
     $Result.reason = $null
     $Result.requested = $true
     for ($poll = 0; $poll -lt 20; $poll++) {
@@ -229,7 +237,7 @@ function Invoke-Gea360QuitItem([int]$OwnerId, $Result) {
         $Result.reason = 'quit-confirmation-failed'
         $Result.requested = $false
         if (!$confirm) { continue }
-        if (Invoke-Gea360UiControl $confirm) {
+        if (Invoke-Gea360UiControl $confirm -UiOnly:$uiOnly) {
             $Result.requested = $true
             $Result.reason = $null
         }
@@ -298,24 +306,18 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
             $ownerId = $Value.pid
             $window = Get-Gea360UiProcesses | Where-Object { $_.Id -eq $ownerId -and $_.MainWindowHandle -ne 0 }
             if (!$window) { return $failed }
-            if (!(Set-Gea360UiForeground $window)) {
-                $failed.reason = 'exit-control-missing-foreground-not-gea'
-                return $failed
-            }
-            $nodes = @(Get-Gea360UiNodes | Where-Object { $_.Current.ProcessId -eq $ownerId })
+            $failed.foreground = Set-Gea360UiForeground $window
+            $uiOnly = !$failed.foreground
+            $scope = if ($uiOnly) { $window }
+            $nodes = @(Get-Gea360UiNodes $scope | Where-Object { $_.Current.ProcessId -eq $ownerId })
             $application = Find-Gea360UiControl '^(应用|Application)$' $nodes
             if (!$application) { $failed.reason = 'application-control-missing'; return $failed }
-            $expand = $null
-            if ($Value.attempt -eq 3 -and $application.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-                $failed.method = 'application-menu-expand'
-                $expand.Expand()
-            } else {
-                $click = $Value.attempt -eq 2
-                if ($click) { $failed.method = 'application-menu-click' }
-                if (!(Invoke-Gea360UiControl $application -Click:$click)) {
-                    $failed.reason = 'application-control-not-invokable'
-                    return $failed
-                }
+            $click = !$uiOnly -and $Value.attempt -eq 2
+            if ($click) { $failed.method = 'application-menu-click' }
+            if ($uiOnly) { $failed.method = 'application-menu-uia' }
+            if (!(Invoke-Gea360UiControl $application -UiOnly:$uiOnly -Expand:($Value.attempt -ne 2) -Click:$click)) {
+                $failed.reason = 'application-control-not-invokable'
+                return $failed
             }
             $failed.reason = 'exit-control-missing-menu-not-open'
             return Invoke-Gea360QuitItem $ownerId $failed
@@ -339,7 +341,7 @@ function Request-Gea360NormalExit([scriptblock]$Driver, [int]$OwnerId) {
             $outcome.attempts = $attempt
             $exit = & $Driver $action @{pid=$OwnerId;attempt=$attempt}
             $outcome.trials += @{
-                method=$exit.method; reason=$exit.reason; requested=$exit.requested
+                method=$exit.method; reason=$exit.reason; requested=$exit.requested; foreground=$exit.foreground
                 elapsedMs=$timer.ElapsedMilliseconds; application=[bool]$active.controls.application
             }
             if ($exit.requested -or $attempt -lt 4 -or $exit.reason -eq 'quit-confirmation-failed') {
@@ -347,7 +349,7 @@ function Request-Gea360NormalExit([scriptblock]$Driver, [int]$OwnerId) {
                 $outcome.method = $exit.method
                 $outcome.reason = $exit.reason
             }
-            if ($exit.requested -or $exit.reason -notin 'exit-control-missing-menu-not-open','exit-control-missing-foreground-not-gea','application-control-missing','application-control-not-invokable') { break }
+            if ($exit.requested -or $exit.reason -notin 'exit-control-missing-menu-not-open','application-control-missing','application-control-not-invokable') { break }
         }
     } catch {
         $outcome.reason = 'exit-ui-error'

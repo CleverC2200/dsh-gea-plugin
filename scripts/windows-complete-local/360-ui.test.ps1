@@ -360,3 +360,46 @@ $windowDriver = {
 $stable = Wait-Gea360Ui $windowDriver @('workspace') 5
 Assert-UiResult $changing.index 3
 Assert-UiResult $stable.pid 7256
+
+& {
+    function Initialize-Gea360Ui {}
+    function Start-Sleep {}
+    function Get-Gea360UiSnapshot { @{state='workspace';pid=6172;controls=@{application=$true}} }
+    function Get-Gea360UiProcesses { if (!$trial.closed) { @{Id=6172;MainWindowHandle=72} } }
+    function Set-Gea360UiForeground { $scenario -eq 'foreground' }
+    function Find-Gea360UiTray {}
+    function Get-Gea360UiNodes($ExpectedWindow) {
+        $type = @{ProgrammaticName='ControlType.MenuItem'}
+        if (!$trial.menu) {
+            if ($scenario -ne 'foreground' -and ($ExpectedWindow.Id -ne 6172 -or $ExpectedWindow.MainWindowHandle -ne 72)) { throw 'missing-owner-binding' }
+            @{Current=@{ProcessId=6172;Name='Application';ControlType=$type;IsEnabled=$true}}
+        } elseif (!$trial.confirm) {
+            @{Current=@{ProcessId=$(if ($scenario -eq 'foreign-menu') {9000} else {6172});Name='Exit';ControlType=$type;IsEnabled=$true}}
+        } else {
+            @{Current=@{ProcessId=6172;Name='Running tasks will be interrupted.'}}
+            @{Current=@{ProcessId=6172;Name='Quit';ControlType=@{ProgrammaticName='ControlType.Button'};IsEnabled=$true}}
+        }
+    }
+    function Invoke-Gea360UiControl($Node, [switch]$UiOnly, [switch]$Click, [switch]$RightClick, [switch]$Expand) {
+        if (!$Node) { return $false }
+        if ($Node.Current.ProcessId -ne 6172 -or $Click -or $RightClick -or $UiOnly.IsPresent -ne ($scenario -ne 'foreground')) { throw 'unverified-input' }
+        if ($scenario -eq 'unsupported') { return $false }
+        switch ($Node.Current.Name) {
+            Application { $trial.menu=$true }
+            Exit { $trial.confirm=$true }
+            Quit { $trial.closed=$true }
+        }
+        return $true
+    }
+    foreach ($scenario in 'background','foreground','foreign-menu','unsupported') {
+        $trial = @{menu=$false;confirm=$false;closed=$false}
+        $actual = Request-Gea360NormalExit ${function:Invoke-Gea360UiAction} 6172
+        $expected = $scenario -in 'foreground','background'
+        Assert-UiResult $actual.requested $expected
+        Assert-UiResult $trial.closed $expected
+        Assert-UiResult $actual.trials[0].foreground ($scenario -eq 'foreground')
+        if ($expected) { Assert-UiResult $actual.attempts 1 }
+        if ($scenario -eq 'foreground') { Assert-UiResult $actual.method 'application-menu-control' }
+        if ($scenario -eq 'unsupported') { Assert-UiResult $actual.trials[0].reason 'application-control-not-invokable' }
+    }
+}
