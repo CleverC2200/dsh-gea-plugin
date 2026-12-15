@@ -166,8 +166,8 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
         }
         function Get-GeaMsiProducts { if ($case -eq 'msi') { 5 } }
         function Get-ItemPropertyValue { $install }
-        function Get-ItemProperty { @{Active='previous'} }
-        function Test-Path { param($LiteralPath) $case -eq 'pending' -or ($case -eq 'active' -and $LiteralPath -like '*InstallerRollback') }
+        function Get-ItemProperty { if ($case -eq 'required') { @{RestoreRequired='previous'} } else { @{Active='previous'} } }
+        function Test-Path { param($LiteralPath) $case -eq 'pending' -or ($case -in 'active','required' -and $LiteralPath -like '*InstallerRollback') }
         function Get-GeaProbeInstalledVersion { $Baseline }
         function Get-GeaProbeShortcut { 'desktop.lnk' }
         function Get-GeaProbeShortcutRecord {
@@ -193,7 +193,7 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
             }
         }
         function Save-GeaReport { if ($report.status -ne 'failed' -or $report.failure.stage -notin 'native','overwrite') { throw 'lost-first-failure' } }
-        foreach ($case in 'ok','registration','pending','active','signature','shortcut','msi','guard','window','hidden','host','unrelated','asar','missing') {
+        foreach ($case in 'ok','registration','pending','active','required','signature','shortcut','msi','guard','window','hidden','host','unrelated','asar','missing') {
             $ui = @{started=$false}
             if ($case -eq 'asar') { Set-Content "$install/resources/app.asar" changed }
             if ($case -eq 'missing') { $report.stages.overwrite.retained.exe=$false }

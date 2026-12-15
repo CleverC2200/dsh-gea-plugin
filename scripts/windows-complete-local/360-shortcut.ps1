@@ -50,14 +50,25 @@ function Invoke-GeaShortcutInstall([string]$Installer, [string]$InstallDir, [str
     }
     Initialize-Gea360Ui
     $process = Start-Process -FilePath $Installer -ArgumentList "/D=$InstallDir" -PassThru
-    $deadline = [DateTime]::UtcNow.AddMinutes(3)
-    while (![IO.File]::Exists($fixture.journal)) {
-        if ($process.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'shortcut-install-before-msi' }
-        Start-Sleep -Milliseconds 100
+    $evidence = $report.stages[$stage]
+    $evidence.installerPid = $process.Id
+    try {
+        $deadline = [DateTime]::UtcNow.AddMinutes(3)
+        while (![IO.File]::Exists($fixture.journal)) {
+            if ($process.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'shortcut-install-before-msi' }
+            Start-Sleep -Milliseconds 100
+        }
+        $null = New-Item -ItemType Directory -Path $fixture.menu
+        Confirm-GeaShortcutNotice $process
+        if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 1603) { throw 'shortcut-failure-not-reported' }
+    } catch {
+        try {
+            if ($process.HasExited) { $evidence.exitCode = $process.ExitCode }
+            $evidence.msi = Get-GeaMsiObservation $fixture.journal $fixture.events 0
+            if ($evidence.msi.returnCodes.Count -and $evidence.msi.returnCodes[-1] -eq '1603') { $evidence.earlierFailure = 'msi' }
+        } catch { $evidence.msi = @{status='unknown';reason='diagnostics-unavailable'} }
+        throw
     }
-    $null = New-Item -ItemType Directory -Path $fixture.menu
-    Confirm-GeaShortcutNotice $process
-    if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 1603) { throw 'shortcut-failure-not-reported' }
     $events = Get-Content -LiteralPath $fixture.events
     if (@($events -match ' shortcut menu retry occupied$').Count -ne 2 -or !($events -match ' shortcut menu failed occupied$') -or
         !($events -match '^shortcut-install-failed 1603 rerun-same-installer$') -or ($events -match '[\\/]|@')) { throw 'unsafe-or-incomplete-shortcut-events' }

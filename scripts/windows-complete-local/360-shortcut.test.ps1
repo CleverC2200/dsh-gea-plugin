@@ -38,3 +38,43 @@ try {
 } finally {
     [IO.Directory]::Delete($root, $true)
 }
+& {
+    . (Join-Path $PSScriptRoot '360-update.ps1')
+    . (Join-Path $PSScriptRoot '360-shortcut.ps1')
+    function Initialize-Gea360Ui {}
+    function Get-GeaShortcutFixture {
+        @{desktop="$root/desktop";menu="$root/menu";registry="$root/registry";journal="$root/test.log";events="$root/test-recovery.log"}
+    }
+    function Start-Process {
+        Set-Content -LiteralPath $fixture.journal -Value $entry
+        @{Id=8412;HasExited=$true;ExitCode=1603}
+    }
+    function Confirm-GeaShortcutNotice { throw 'no-repair-notice' }
+    $observe = ${function:Get-GeaMsiObservation}
+    function Get-GeaMsiObservation {
+        if ($case -eq 'unreadable') { throw 'private' }
+        & $observe @args
+    }
+    foreach ($case in 'msi','notice','restart','inconclusive','unreadable') {
+        $root = [IO.Directory]::CreateTempSubdirectory('gea-early-').FullName
+        try {
+            $stage = 'shortcut-install'
+            $report = @{stages=@{'shortcut-install'=@{status='started'}}}
+            $entry = switch ($case) {
+                'msi' { 'Note: 1: 1310 2: 5 3: D:\GEA\private.dll'; 'Action ended 12:18:01: InstallExecute. Return value 3.'; 'MainEngineThread is returning 1603' }
+                'notice' { 'MainEngineThread is returning 0' }
+                'restart' { 'MainEngineThread is returning 3010' }
+                'inconclusive' { 'private' }
+                'unreadable' { 'unknown' }
+            }
+            $install = "$root/install"
+            try { Invoke-GeaShortcutInstall 'fixture' $install 'test'; throw 'missing-failure' }
+            catch { if ($_.Exception.Message -ne 'no-repair-notice') { throw } }
+            $evidence = $report.stages[$stage]
+            if ($evidence.installerPid -ne 8412 -or $evidence.exitCode -ne 1603) { throw 'wrapper-evidence-missing' }
+            if ($case -eq 'msi' -and ($evidence.msi.failedActions -notcontains 'InstallExecute' -or $evidence.msi.writeErrors[0].systemError -ne 5)) { throw 'msi-evidence-missing' }
+            if (($evidence.earlierFailure -eq 'msi') -ne ($case -eq 'msi')) { throw 'wrapper-exit-misattributed' }
+            if (($evidence | ConvertTo-Json -Depth 8) -match 'private|gea-early|D:') { throw 'shortcut-evidence-unsafe' }
+        } finally { [IO.Directory]::Delete($root,$true) }
+    }
+}

@@ -25,7 +25,10 @@ function New-GeaUpdatePackages {
 function Get-GeaRollbackObservation([string]$Version, [string]$Folder = [Environment]::GetFolderPath('LocalApplicationData')) {
     $state = @{active=$null;bound=$false;present=$null;digestMatches=$null;observedUtc=[datetime]::UtcNow.ToString('o')}
     try {
-        $value = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\InstallerRollback' -ErrorAction Stop).Active
+        $registration = Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\InstallerRollback' -ErrorAction Stop
+        $value = $registration.Active
+        $state.restoreRequired = [bool]$registration.RestoreRequired
+        if ($state.restoreRequired) { $state.matchesActive = $registration.RestoreRequired -ceq $value }
         $state.active = $null -ne $value
         if ($value -isnot [string]) { return $state }
         $parts = $value.Split('|')
@@ -66,12 +69,20 @@ function Get-GeaMsiFileIndex([string]$Manifest) {
 }
 
 function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Manifest = 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt', [int]$SkipMsiLines = 0) {
-    $state = @{ status='unknown'; errors=@(); writeErrors=@(); systemErrors=@(); returnCodes=@(); failedActions=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@() }
+    $state = @{ status='unknown'; errors=@(); writeErrors=@(); systemErrors=@(); returnCodes=@(); failedActions=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@(); restoreErrors=@() }
     if ($RecoveryLog -and (Test-Path -LiteralPath $RecoveryLog -PathType Leaf)) {
         $events = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines)
         $state.backupStages = @($events | ForEach-Object {
             if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-backup-stage (scope|snapshot|scan|capacity|write|finalize|flush|verify|digest|register)$') { $Matches[1] }
         } | Select-Object -Last 12)
+        $state.restoreErrors = @($events | ForEach-Object {
+            if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-restore-error (marker|registration|archive|scope|inspect|write|publish|verify|cleanup) (main-exe|app-asar|uninstaller|other|none) (conflict|invalid-data|access-denied|io|missing|other) (-?[0-9]{1,10})$') {
+                $code = 0
+                if ([int]::TryParse($Matches[4], [ref]$code)) {
+                    @{stage=$Matches[1];target=$Matches[2];kind=$Matches[3];hresult=$code}
+                }
+            }
+        } | Select-Object -First 16)
         foreach ($event in $events) {
             if ($event -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-restore-failed ([A-Za-z0-9_]+Exception) retain-backup$') {
                 $state.restoreFailure = switch ($Matches[1]) {

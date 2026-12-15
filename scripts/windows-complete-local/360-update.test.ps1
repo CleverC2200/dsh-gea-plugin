@@ -18,6 +18,13 @@ try {
         $report.stages[$args[1]] = @{}
         if ($fresh) { Set-Content -LiteralPath $log -Value $fresh }
         if ($args[1] -eq 'overwrite') { Add-Content -LiteralPath $recovery -Value @('2026-12-15T01:02:00.000Z legacy-backup-verified',
+            '2026-12-15T01:02:30.000Z legacy-restore-error inspect other conflict -2146232800',
+            '2026-12-15T01:02:31.000Z legacy-restore-error publish main-exe access-denied 5',
+            '2026-12-15T01:02:32.000Z legacy-restore-error private main-exe other 7',
+            '2026-12-15T01:02:33.000Z legacy-restore-error marker token other 7',
+            '2026-12-15T01:02:34.000Z legacy-restore-error cleanup none private 7',
+            '2026-12-15T01:02:35.000Z legacy-restore-error archive other missing 2147483648',
+            '2026-12-15T01:02:36.000Z legacy-restore-error archive other missing 5 secret',
             '2026-12-15T01:03:00.000Z legacy-restore-failed InvalidDataException retain-backup',
             '2026-12-15T01:03:01.000Z legacy-backup-stage write',
             '2026-12-15T01:03:02.000Z legacy-backup-stage verify',
@@ -43,6 +50,9 @@ try {
     if (($failure.recovery -join ',') -ne 'legacy-backup-verified,legacy-restore-failed,legacy-backup-failed') { throw 'missing-recovery-steps' }
     if (($failure.backupStages -join ',') -ne 'write,verify') { throw 'missing-or-stale-backup-stages' }
     if (($failure | ConvertTo-Json) -match 'private|token|secret|Exception|retain-backup|legacy-restore-verified|D:') { throw 'unsafe-or-stale-evidence' }
+    if ($failure.restoreErrors.Count -ne 2 -or $failure.restoreErrors[0].stage -ne 'inspect' -or
+        $failure.restoreErrors[0].kind -ne 'conflict' -or $failure.restoreErrors[0].hresult -ne -2146232800 -or
+        $failure.restoreErrors[1].target -ne 'main-exe' -or $failure.restoreErrors[1].hresult -ne 5) { throw 'restore-details-missing' }
     if ($failure.restoreFailure -ne 'invalid-data') { throw 'restore-cause-missing' }
     & {
         $install = 'D:\GEA'
@@ -54,9 +64,9 @@ try {
         $digest = (Get-FileHash $zip).Hash
         $marker = "$($candidate.version)|$install||$Baseline|$id|$digest|$digest|$digest"
         $report = @{stages=@{'build-updates'=@{candidates=@(@{version=$candidate.version;exeHash=$digest;asarHash=$digest})}}}
-        function Get-ItemProperty { @{Active=$marker} }
+        function Get-ItemProperty { @{Active=$marker;RestoreRequired=$marker} }
         $observed = Get-GeaRollbackObservation $candidate.version $dir
-        if (!$observed.active -or !$observed.bound -or !$observed.present -or !$observed.digestMatches) { throw 'archive-not-confirmed' }
+        if (!$observed.restoreRequired -or !$observed.active -or !$observed.bound -or !$observed.present -or !$observed.digestMatches) { throw 'archive-not-confirmed' }
         if (($observed | ConvertTo-Json) -match "$id|$digest|private|GEA|recoverable") { throw 'unsafe-archive-record' }
         $report.stages['build-updates'].candidates[0].exeHash='b'*64
         if ((Get-GeaRollbackObservation $candidate.version $dir).bound) { throw 'foreign-archive-marker' }

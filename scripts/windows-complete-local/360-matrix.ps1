@@ -356,8 +356,11 @@ function Test-GeaPreviousDesktop {
     } elseif ($attempt.exitCode -ne 1603 -and $report.failure.reason -ne 'installer-launch-failed') { return }
     $rollback = 'HKCU:\Software\Synear GEA\InstallerRollback'
     if ((Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\Installer') -or
-        (Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate') -or
-        ((Test-Path -LiteralPath $rollback) -and (Get-ItemProperty -LiteralPath $rollback -ErrorAction Stop).Active)) { return }
+        (Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate')) { return }
+    if (Test-Path -LiteralPath $rollback) {
+        $marker = Get-ItemProperty -LiteralPath $rollback -ErrorAction Stop
+        if ($marker.Active -or $marker.RestoreRequired) { return }
+    }
     $inputReceipt = $report.stages['build-updates'].candidates[0]
     $state.reason = 'registration'
     $legacy = $report.stages['legacy-registration']
