@@ -4,9 +4,10 @@ import type {} from "@deepseek-ai/dsh-plugin-manager";
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import {
+  type PluginRelease,
   companyPackageNames,
-  isManagedPluginName,
   validatePluginCombination,
+  isManagedPluginName,
 } from "../shared/plugin-release.mjs";
 import type { ManagedPause } from "../shared/plugin-update-wire.ts";
 import type { Business } from "./business.ts";
@@ -23,6 +24,7 @@ import { object, optionalFile } from "./plugin-update-profile.ts";
 import { prepareWindowsFileCommit } from "./plugin-update-windows.ts";
 import {
   managedInstallAttempts,
+  managedConflict,
   stageTestBundles,
   type TestBundleArchive,
 } from "./test-plugin-installation.ts";
@@ -137,16 +139,20 @@ export function mountManagedPluginDistribution(
   const sourceLoading: Partial<Record<ManagedPluginEnvironment, ReturnType<typeof loadSource>>> =
     {};
   let paused: ManagedPause | undefined;
-  let retryKey: string | undefined;
-  let lastWarnedVersions: string | undefined;
-  let restartCheck: ReturnType<typeof setTimeout> | undefined;
-  async function reconcile() {
+
+  let offer: string | undefined;
+  let approved: Map<string, string> | undefined;
+  async function collect(
+    preparation: AbortSignal,
+    suite?: PluginRelease[],
+    snapshot?: { channel: string; payloadSha256: string },
+  ) {
     lifetime.signal.throwIfAborted();
     await migrateLegacySelection();
     const environment = eligibleEnvironment();
     if (environment === undefined) return;
     mountedIdentity = business.identitySignal();
-    const signal = AbortSignal.any([lifetime.signal, mountedIdentity]);
+    const signal = AbortSignal.any([lifetime.signal, mountedIdentity, preparation]);
     const { core, source, attempts } = await (sourceLoading[environment] ??= loadSource(
       environment,
     ).catch((error) => {
@@ -158,50 +164,43 @@ export function mountManagedPluginDistribution(
       await business.assertManagedPluginIdentity(environment, signal);
       releases = await source.check(AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
     } catch (error) {
-      runtime.retain(noBundles);
+      if (!signal.aborted) runtime.retain(noBundles);
       throw error;
     }
     signal.throwIfAborted();
     const installed = await manager.listBundles();
     const dependencies = await profileDependencies();
     const authorized = new Set<string>();
-    const companyManifests = installed.flatMap(({ name, version }) =>
-      version && companyPackageNames.some((company) => company === name) ? [{ name, version }] : [],
+    const checked = source.snapshot();
+    if (
+      snapshot &&
+      checked?.channel === snapshot.channel &&
+      checked.payloadSha256 !== snapshot.payloadSha256
+    )
+      throw Error("UPDATE_CHANNEL_CHANGED");
+    const applicable = releases.filter((release) => {
+      const current = installed.find(({ name }) => name === release.name);
+      const spec = dependencies[release.name];
+      if ((current || spec !== undefined) && !managedArchive(spec)) return false;
+      return (
+        release.dataCompatibility.kind === "preserve" &&
+        release.supportedCores.some(
+          (target) => target.head === core.head && target.version === core.version,
+        )
+      );
+    });
+    if (suite && managedConflict(core, suite, applicable))
+      throw Error("UPDATE_COMBINATION_INCOMPATIBLE");
+    const installedCompany = installed.flatMap(({ name, version }) =>
+      version && companyPackageNames.some((pkg) => pkg === name) ? [{ name, version }] : [],
     );
     const archives: TestBundleArchive[] = [];
-    for (const release of releases) {
+    if (!suite) approved = new Map(applicable.map((release) => [release.name, release.version]));
+    for (const release of applicable) {
       signal.throwIfAborted();
       const current = installed.find(({ name }) => name === release.name);
       const spec = dependencies[release.name];
       const path = managedArchive(spec);
-      if ((current || spec !== undefined) && !path) continue;
-      if (
-        release.dataCompatibility.kind !== "preserve" ||
-        !release.supportedCores.some(
-          ({ head, version }) => head === core.head && version === core.version,
-        )
-      )
-        continue;
-      const compatibility = validatePluginCombination({
-        core,
-        manifests: [
-          ...companyManifests,
-          {
-            ...release,
-            peerDependencies: Object.fromEntries(
-              Object.entries(release.peerDependencies).filter(
-                ([name]) =>
-                  name.startsWith("@deepseek-ai/") ||
-                  companyPackageNames.some((company) => company === name),
-              ),
-            ),
-          },
-        ],
-      });
-      if (compatibility.length) {
-        ctx.logger.warn("Managed plugin requires a compatible Core", release.name);
-        continue;
-      }
       try {
         if (path && current?.version && runtime.has(release.name)) authorized.add(release.name);
         const archive = await source.download(
@@ -215,61 +214,63 @@ export function mountManagedPluginDistribution(
           archives.push({ release, archivePath: archive, previousSpec: spec });
           continue;
         }
+        if (suite) continue;
+        if (
+          validatePluginCombination({ core, manifests: [...installedCompany, ...applicable] }).some(
+            (problem) =>
+              problem.packageName === release.name &&
+              problem.dependency &&
+              (problem.dependency.startsWith("@deepseek-ai/") ||
+                companyPackageNames.some((pkg) => pkg === problem.dependency)),
+          )
+        )
+          throw Error("TEST_PLUGIN_COMBINATION_INCOMPATIBLE");
         if (current.enabled) throw Error("TEST_PLUGIN_PERSISTENT_SELECTION");
         await runtime.activate(release.name, signal);
         authorized.add(release.name);
       } catch (error) {
         signal.throwIfAborted();
+        if (suite) throw error;
         report(error);
       }
     }
-    runtime.retain(authorized);
-    if (!archives.length) {
-      paused = undefined;
-      retryKey = undefined;
-      lastWarnedVersions = undefined;
-      return;
-    }
-    const staging = await priority.managed(signal, (preparation) => {
-      const retry = retryKey;
-      retryKey = undefined;
-      return stageTestBundles(
-        ctx,
-        directory,
-        core,
-        archives,
-        () => {
-          for (const { release } of archives) source.assertCurrentRelease(release);
-        },
-        preparation,
-        attempts,
-        retry,
-      );
-    });
-    if (!staging || signal.aborted) return;
-    if (typeof staging === "object") {
-      paused = staging.paused;
-      if (staging.error) report(staging.error);
-      return;
-    }
-    if (staging !== "waiting") paused = undefined;
-    if (staging === "incompatible") {
-      const versions = archives
-        .map(({ release }) => release.name + "@" + release.version)
-        .join(", ");
-      if (lastWarnedVersions !== versions)
-        ctx.logger.warn("Managed plugins require compatible installed packages", versions);
-      lastWarnedVersions = versions;
-      return;
-    }
-    lastWarnedVersions = undefined;
-    if (staging === "waiting" && !restartCheck && !signal.aborted) {
-      restartCheck = setTimeout(() => {
-        restartCheck = undefined;
-        if (eligibleEnvironment() !== undefined) schedule();
-      }, 2_000);
-      restartCheck.unref();
-    }
+    if (!suite) runtime.retain(authorized);
+    offer = archives.length
+      ? archives
+          .map(({ release }) => release.name + "@" + release.version)
+          .sort()
+          .join(",")
+      : undefined;
+    if (!archives.length) paused = undefined;
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      for (const release of applicable) source.assertCurrentRelease(release);
+    };
+    return {
+      archives,
+      assertCurrent,
+      async stage(replacePending: string | null) {
+        const outcome = await stageTestBundles(
+          ctx,
+          directory,
+          core,
+          archives,
+          assertCurrent,
+          signal,
+          attempts,
+          paused?.key,
+          replacePending,
+          applicable,
+        );
+
+        if (typeof outcome === "object") {
+          paused = outcome.paused;
+          throw outcome.error ?? Error("MANAGED_INSTALL_PAUSED");
+        }
+        if (outcome !== "staged") throw Error("MANAGED_INSTALL_NOT_READY");
+        paused = undefined;
+      },
+    };
   }
   let running: Promise<void> | undefined;
   let requested = false;
@@ -279,7 +280,7 @@ export function mountManagedPluginDistribution(
       .then(async () => {
         while (requested && !lifetime.signal.aborted) {
           requested = false;
-          await reconcile().catch(report);
+          await priority.managed(lifetime.signal, (signal) => collect(signal)).catch(report);
         }
       })
       .finally(() => {
@@ -289,8 +290,10 @@ export function mountManagedPluginDistribution(
   };
   const unwatch = business.watchIdentity(() => {
     if (mountedIdentity !== business.identitySignal() || eligibleEnvironment() === undefined) {
+      approved = undefined;
+      offer = undefined;
       paused = undefined;
-      retryKey = undefined;
+
       runtime.retain(noBundles);
     }
     schedule();
@@ -299,18 +302,30 @@ export function mountManagedPluginDistribution(
   timer.unref();
   schedule();
   return {
+    plan: (
+      signal: AbortSignal,
+      suite: PluginRelease[],
+      snapshot?: { channel: string; payloadSha256: string },
+    ) => collect(signal, suite, snapshot),
+    active(name: string, version: string) {
+      if (eligibleEnvironment() === undefined) return true;
+      if (!approved || mountedIdentity?.aborted) return false;
+      return approved.get(name) !== version || runtime.has(name);
+    },
+    get offer() {
+      return mountedIdentity?.aborted ? undefined : offer;
+    },
     get paused() {
       return mountedIdentity?.aborted ? undefined : paused;
     },
-    retry(key: string) {
-      if (paused?.key !== key || mountedIdentity?.aborted || lifetime.signal.aborted) return;
-      retryKey = key;
-      schedule();
+    async check(signal: AbortSignal) {
+      await running;
+      signal.throwIfAborted();
+      await priority.managed(signal, (preparation) => collect(preparation));
     },
     dispose() {
       unwatch();
       clearInterval(timer);
-      clearTimeout(restartCheck);
       lifetime.abort();
       runtime.retain(noBundles);
     },

@@ -123,7 +123,7 @@ export function parsePluginChannel(
 ): PluginChannel;
 export function mergePluginChannelRelease(input: {
   previous: PluginChannel;
-  release: PluginReleaseReference;
+  release: PluginReleaseReference<string>;
   revision: number;
   issuedAt: string;
   expiresAt: string;

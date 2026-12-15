@@ -138,6 +138,7 @@ export class PluginStore {
     signal,
     queueActivation = false,
     testPlugin = false,
+    replacePending,
     commitActivation,
   }) {
     versionId(id);
@@ -229,7 +230,7 @@ export class PluginStore {
         const commit = async () => {
           signal?.throwIfAborted();
           await rename(stage, destination);
-          if (queueActivation) await this.queueActivation(id, signal);
+          if (queueActivation) await this.queueActivation(id, signal, replacePending);
         };
         if (commitActivation) await commitActivation(commit);
         else await commit();
@@ -268,7 +269,7 @@ export class PluginStore {
     if (receipt.id !== id) throw Error("PLUGIN_VERSION_NOT_PREPARED");
     return receipt.testPlugin === true;
   }
-  async queueActivation(id, signal) {
+  async queueActivation(id, signal, replacePending) {
     versionId(id);
     const receipt = await json(join(this.root, "versions", id, "version.json"));
     if (
@@ -281,7 +282,9 @@ export class PluginStore {
       const state = await this.status();
       if (this.companyCoreHead) {
         const trial = state.booting !== state.verified ? state.booting : null;
-        for (const candidate of [state.pending, trial])
+        if (replacePending !== undefined && ((state.pending ?? null) !== replacePending || trial))
+          throw Error("UPDATE_PENDING_CHANGED");
+        for (const candidate of [replacePending === undefined ? state.pending : null, trial])
           if (
             candidate &&
             candidate !== id &&

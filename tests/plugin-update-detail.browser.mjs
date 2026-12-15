@@ -70,11 +70,13 @@ test("official plugin detail keeps diagnostics without a separate update window"
     problem,
     companyUpdate = null,
     prepared = 0,
+    managedPending = false,
     restartReady = true,
     operationId = null;
   const status = () => ({
     revision: revision++,
-    restartReady: restartReady && phase === "pending-restart",
+    testPluginRestart: managedPending,
+    restartReady: managedPending || (restartReady && phase === "pending-restart"),
     operationId,
     hostProcessIdentity: "fixture-host",
     challenge: "fixture-nonce",
@@ -137,6 +139,7 @@ test("official plugin detail keeps diagnostics without a separate update window"
             planId: "plan-one",
           })),
         });
+        managedPending = false;
         phase = "downloading";
         operationId = "22222222-2222-4222-8222-222222222222";
         res.setHeader("content-type", "application/json");
@@ -240,10 +243,13 @@ test("official plugin detail keeps diagnostics without a separate update window"
   const desktopVersion = "0.2.0-rc.2.20261105.1";
   for (const entry of [footer, settings]) {
     const before = updates;
+    managedPending = entry === settings;
     phase = "available";
     restartReady = false;
     await page.goto(base + "/?desktop-available");
-    await footer.getByText("Update available", { exact: true }).waitFor();
+    await footer
+      .getByText(managedPending ? "Restart required" : "Update available", { exact: true })
+      .waitFor();
     await settings.getByRole("button", updateLabel).waitFor();
     assert.equal(await footer.getByRole("button", updateLabel).count(), 1);
     assert.equal(await footer.getByRole("button", checkLabel).count(), 0);
@@ -262,9 +268,10 @@ test("official plugin detail keeps diagnostics without a separate update window"
     assert.equal(await settings.getByRole("button", updateLabel).isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => window.nativeOpenCalls), []);
     restartReady = true;
-    await page.waitForFunction(() => window.nativeUpdateCalls.length === 1);
+    await page.waitForFunction(() => window.nativeUpdateCalls.length === 2);
     assert.deepEqual(await page.evaluate(() => window.nativeOpenCalls), []);
     assert.deepEqual(await page.evaluate(() => window.nativeUpdateCalls), [
+      "check",
       { kind: "desktop", version: desktopVersion },
     ]);
     assert.equal(updates, before + 1);

@@ -7,6 +7,7 @@ import {
   compiledPackageStamp,
   parseUpdateClientStatus,
   updateObject,
+  updatePackageName,
   type UpdateClientReport,
   type UpdateClientStatus,
 } from "./shared/plugin-update-wire.ts";
@@ -55,6 +56,7 @@ export type PluginDetailUpdateSnapshot = {
   restart: "idle" | "restarting" | "requested" | "failed" | "unsupported";
   restartReady?: boolean;
   testPluginRestart?: boolean;
+  managedOffer?: string;
   managedPause?: UpdateClientStatus["managedPause"];
   notice: {
     kind:
@@ -112,6 +114,7 @@ export class PluginUpdateRequestError extends Error {
 export function createPluginDetailUpdates(
   ctx: Context,
   desktop?: {
+    checkTarget?: () => Promise<RestartUpdateRequest | undefined>;
     restartUpdate?: (request: RestartUpdateRequest) => Promise<unknown>;
   },
 ) {
@@ -242,7 +245,7 @@ export function createPluginDetailUpdates(
     }
   };
   const reflectObservation = (owner: NonNullable<typeof page>) => {
-    if (!owner.observation || page !== owner) return;
+    if (!owner.observation || page !== owner || snapshot.submitting !== null) return;
     const rows = owner.observation.names.map((name) =>
       snapshot.items.find((row) => row.packageName === name),
     );
@@ -302,6 +305,7 @@ export function createPluginDetailUpdates(
         companyUpdate: next.companyUpdate,
         restartReady: next.restartReady,
         testPluginRestart: next.testPluginRestart,
+        managedOffer: next.managedOffer,
         managedPause: next.managedPause,
         transportError: null,
       });
@@ -419,7 +423,9 @@ export function createPluginDetailUpdates(
     restartRequest?: RestartUpdateRequest,
   ): Promise<void> => {
     if (submitting) return submitting;
-    if (!pluginSuiteReady(snapshot.items)) return Promise.resolve();
+    const pending = snapshot.restartReady === true;
+    const extra = !requestedName && (pending || snapshot.managedOffer || restartRequest);
+    if (!pluginSuiteReady(snapshot.items) && !extra) return Promise.resolve();
     const available = snapshot.items.filter((row) => row.state === "available");
     const selected = available.filter(
       (row): row is PluginUpdateRow & { planId: string } => typeof row.planId === "string",
@@ -428,8 +434,10 @@ export function createPluginDetailUpdates(
       !page ||
       snapshot.checking ||
       snapshot.transportError !== null ||
-      pluginUpdateBusy(snapshot.items) ||
-      !selected.length ||
+      pluginUpdateBusy(
+        snapshot.items.filter((row) => !pending || row.state !== "pending-restart"),
+      ) ||
+      (!selected.length && !extra) ||
       selected.length !== available.length ||
       (requestedName && !selected.some((row) => row.packageName === requestedName))
     )
@@ -450,23 +458,58 @@ export function createPluginDetailUpdates(
       transportError: null,
       restart: "idle",
     });
+    if (owner.observation) endObservation(owner);
     observe(owner, names, restartRequest);
     notify(owner, "progress");
     const hostProcessIdentity = status?.hostProcessIdentity;
     const run = async () => {
       try {
+        if (desktop.checkTarget) {
+          restartRequest = await desktop.checkTarget();
+          if (owner.observation) owner.observation.restartRequest = restartRequest;
+        }
         const accepted = updateObject(
           await request(
             "update-all",
-            {
-              plans: selected.map((row) => ({
-                packageName: row.packageName,
-                planId: row.planId,
-              })),
-            },
-            signalFor(owner),
+            selected.length
+              ? {
+                  plans: selected.map((row) => ({
+                    packageName: row.packageName,
+                    planId: row.planId,
+                  })),
+                }
+              : { latest: true },
+            AbortSignal.any([owner.lifetime.signal, AbortSignal.timeout(900_000)]),
           ),
         );
+        if (accepted.current === true) {
+          endObservation(owner);
+          if (
+            restartRequest?.kind === "desktop" &&
+            page === owner &&
+            status?.hostProcessIdentity === hostProcessIdentity
+          ) {
+            await desktop.restartUpdate!(restartRequest);
+            publish({ restart: "requested" });
+          }
+          return;
+        }
+        if (accepted.ready === true) {
+          await refresh(owner);
+          endObservation(owner);
+          if (
+            !hostProcessIdentity ||
+            status?.hostProcessIdentity !== hostProcessIdentity ||
+            !snapshot.restartReady ||
+            !accepted.id ||
+            accepted.id !== status.operationId
+          )
+            throw Error("UPDATE_PENDING_CHANGED");
+          await restart(restartRequest);
+          return;
+        }
+        if (Array.isArray(accepted.names) && owner.observation)
+          owner.observation.names = accepted.names.map(updatePackageName);
         if (
           hostProcessIdentity &&
           typeof accepted.id === "string" &&
@@ -513,8 +556,7 @@ export function createPluginDetailUpdates(
     const run = async () => {
       try {
         if (!status) await refresh(owner, signal());
-        const retry = snapshot.managedPause?.key;
-        await request("check", retry ? { retryManaged: retry } : {}, signal());
+        await request("check", {}, signal());
         await refresh(owner, signal());
         return true;
       } catch {

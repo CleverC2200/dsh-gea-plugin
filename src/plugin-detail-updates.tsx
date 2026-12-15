@@ -286,10 +286,11 @@ function updateView(
     plugins.items.some((row) => row.state === "pending-restart");
   const available = plugins.items.filter((row) => row.state === "available");
   const pluginAvailable =
-    !plugins.transportError &&
-    pluginSuiteReady(plugins.items) &&
-    available.length > 0 &&
-    available.every((row) => row.planId);
+    Boolean(plugins.managedOffer) ||
+    (!plugins.transportError &&
+      pluginSuiteReady(plugins.items) &&
+      available.length > 0 &&
+      available.every((row) => row.planId));
   const checking = plugins.checking || state?.phase === "checking";
   const busy =
     client.opening ||
@@ -312,19 +313,14 @@ function updateView(
 }
 function startAvailableUpdates(updates: Owner, desktop: DesktopOwner) {
   const client = desktop.getSnapshot();
-  const { canUpdate, desktopTarget, pending, pluginAvailable } = updateView(
-    updates.getSnapshot(),
-    client,
-  );
+  const plugins = updates.getSnapshot();
+  const { canUpdate, desktopTarget, pending, pluginAvailable } = updateView(plugins, client);
   if (!canUpdate) return;
-  const restartRequest =
-    desktopTarget && updates.getSnapshot().testPluginRestart !== true
-      ? { kind: "desktop" as const, version: desktopTarget }
-      : undefined;
-  if (client.canRestartUpdate && pluginAvailable && !pending) {
-    void updates.updateAll(restartRequest);
-  } else if (client.canRestartUpdate && pending) {
-    void updates.restart(restartRequest);
+  if (
+    client.canRestartUpdate &&
+    (pending || pluginAvailable || (desktopTarget && pluginSuiteReady(plugins.items)))
+  ) {
+    void updates.updateAll(desktopTarget ? { kind: "desktop", version: desktopTarget } : undefined);
   } else if (desktopTarget && client.canOpen) {
     void desktop.open(desktopTarget).catch(() => {});
   }
@@ -416,6 +412,7 @@ function UpdateCard({
   const { desktopTarget, pending, pluginAvailable, busy } = view;
   const checking = checkingNow || view.checking;
   const versions = [
+    ...(plugins.managedOffer ? ["managed:" + plugins.managedOffer] : []),
     ...(plugins.managedPause ? ["paused:" + plugins.managedPause.key] : []),
     ...(desktopTarget ? [`desktop:${desktopTarget}`] : []),
     ...plugins.items.flatMap((row) => {
@@ -567,6 +564,14 @@ export function mountPluginUpdatesClient(ctx: Context): () => Promise<void> {
     const entry = createUpdateEntry();
     const dismissed = createDismissedUpdates();
     const updates = createPluginDetailUpdates(scope, {
+      checkTarget: desktop.getSnapshot().canCheck
+        ? async () => {
+            const result = await desktop.check();
+            if (result.phase === "error") throw Error("UPDATE_CHECK_FAILED");
+            const version = desktopRestartTarget(result);
+            return version ? { kind: "desktop", version } : undefined;
+          }
+        : undefined,
       restartUpdate: desktop.getSnapshot().canRestartUpdate ? desktop.restartUpdate : undefined,
     });
     scope.effect(() => {

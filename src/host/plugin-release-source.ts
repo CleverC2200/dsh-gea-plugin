@@ -320,6 +320,7 @@ function releaseSource<Name extends string>(
   const config = parsePluginReleaseSourceConfig(rawConfig);
   if (managed && !isManagedPluginChannel(config.channel)) return fail("SOURCE_CHANNEL_INVALID");
   if (!isAbsolute(dependencies.trustDirectory)) return fail("SOURCE_TRUST_ABSOLUTE_REQUIRED");
+  let snapshot: { channel: string; payloadSha256: string } | undefined;
   let verified = new Map<string, string>(),
     generation = 0,
     verifiedUntil = 0;
@@ -511,6 +512,7 @@ function releaseSource<Name extends string>(
       signal?.throwIfAborted();
       if (current !== generation) return fail("SOURCE_CHECK_SUPERSEDED");
       if ((dependencies.now ?? Date.now)() >= expiresAt) return fail("SOURCE_CHANNEL_TIME_INVALID");
+      snapshot = { channel: config.channel, payloadSha256 };
       verifiedUntil = expiresAt;
       verified = new Map(releases.map((release) => [release.name, JSON.stringify(release)]));
       return releases;
@@ -520,6 +522,7 @@ function releaseSource<Name extends string>(
     }
   }
   function check(signal?: AbortSignal): Promise<PluginRelease<Name>[]> {
+    snapshot = undefined;
     const current = ++generation;
     verified.clear();
     const result = checks.then(() => performCheck(current, signal));
@@ -599,5 +602,5 @@ function releaseSource<Name extends string>(
       await rm(partial, { force: true });
     }
   }
-  return { check, download, assertCurrentRelease };
+  return { check, download, assertCurrentRelease, snapshot: () => snapshot };
 }
