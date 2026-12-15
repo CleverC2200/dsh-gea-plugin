@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile, rename, copyFile, link, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { installerVersion } from "./360-migration.mjs";
 import { packageMsi } from "./360-msi.mjs";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
@@ -74,6 +74,50 @@ export async function loadPredecessors(directory) {
   return installers;
 }
 
+export async function buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign }) {
+  const helper = join(folder, "GEA-Recovery.exe");
+  const config = join(folder, "Payload.cs");
+  const executable = await identity(join(unpacked, "GEA Desktop.exe"));
+  const archive = await identity(join(unpacked, "resources/app.asar"));
+  const msiVersion = installerVersion(version);
+  await writeFile(
+    config,
+    `namespace GeaUpdate { static class Payload { public const string Version="${version}", Exe="${executable.sha256}", Archive="${archive.sha256}"; } }`,
+  );
+  execFileSync(
+    join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
+    [
+      "/nologo",
+      "/target:winexe",
+      "/platform:x64",
+      "/optimize+",
+      "/reference:System.Management.dll",
+      "/out:" + helper,
+      config,
+      fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
+    ],
+    { stdio: "inherit" },
+  );
+  if (sign) await sign({ hash: "sha256", path: helper });
+  const template = await readFile(
+    new URL("../../desktop/build/msi-update.nsi", import.meta.url),
+    "utf8",
+  );
+  const nsi = join(folder, "update.nsi");
+  const script = template
+    .replaceAll("@EXE@", exe)
+    .replaceAll("@MSI@", file)
+    .replaceAll("@RECOVERY@", helper)
+    .replaceAll("@DISPLAY@", version)
+    .replaceAll("@VERSION@", msiVersion);
+  await writeFile(nsi, "\uFEFF" + script, { flag: "wx" });
+  execFileSync(makensis.path, ["/WX", "/V2", nsi], {
+    env: { ...process.env, ...makensis.env },
+    stdio: "inherit",
+  });
+  if (sign) await sign({ hash: "sha256", path: exe });
+}
+
 export async function packageWindowsUpdate({ desktop, version, output, folder, legacy, signed }) {
   const require = createRequire(join(desktop, "package.json"));
   const { getMakeNsisPath } = require("app-builder-lib/out/toolsets/windows.js");
@@ -94,10 +138,7 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
 
   const makensis = await getMakeNsisPath();
   assert.ok(makensis.path.toLowerCase().endsWith(".exe"));
-  const template = await readFile(
-    new URL("../../desktop/build/msi-update.nsi", import.meta.url),
-    "utf8",
-  );
+
   await mkdir(folder, { recursive: true });
   const { stringify } = await import("yaml");
   const manifest = join(folder, "inventory.txt");
@@ -125,18 +166,7 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
       if (error.code !== "ENOENT" || filename === original) throw error;
     }
   }
-  const nsi = join(folder, "update.nsi");
-  const script = template
-    .replaceAll("@EXE@", exe)
-    .replaceAll("@MSI@", file)
-    .replaceAll("@DISPLAY@", version)
-    .replaceAll("@VERSION@", installerVersion(version));
-  await writeFile(nsi, "\uFEFF" + script, { flag: "wx" });
-  execFileSync(makensis.path, ["/WX", "/V2", nsi], {
-    env: { ...process.env, ...makensis.env },
-    stdio: "inherit",
-  });
-  if (sign) await sign({ hash: "sha256", path: exe });
+  await buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign });
   const { sha512, size } = await buildBlockMap(exe, "gzip", exe + ".blockmap");
   const bytes = await identity(exe);
   assert.equal(size, bytes.size);

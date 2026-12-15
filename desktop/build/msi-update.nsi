@@ -166,6 +166,46 @@ Section
     ${EndIf}
     StrCpy $options "GEA_FRESH=1"
   ${EndIf}
+  StrCpy $6 ""
+  ${GetParameters} $4
+  ClearErrors
+  ${GetOptions} $4 "--gea-resume" $5
+  ${IfNot} ${Errors}
+    StrCpy $6 "resume"
+  ${Else}
+    ClearErrors
+    ${GetOptions} $4 "--updated" $5
+    ${IfNot} ${Errors}
+      ClearErrors
+      ${GetOptions} $4 "--force-run" $5
+      ${IfNot} ${Errors}
+        StrCpy $6 "begin"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $6 != ""
+    ${If} $options == "GEA_FRESH=1"
+      Call Refuse
+    ${EndIf}
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=GEA-Recovery.exe "@RECOVERY@"
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$6"' $1
+    ${If} ${Errors}
+      SetErrorLevel 1603
+    ${Else}
+      SetErrorLevel $1
+    ${EndIf}
+    Quit
+  ${EndIf}
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Local\SynearGEAInstallWorker") p.r0 ?e'
+  Pop $1
+  ${If} $0 == 0
+  ${OrIf} $1 == 183
+    SetErrorLevel 1618
+    Quit
+  ${EndIf}
   Call CheckPath
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"

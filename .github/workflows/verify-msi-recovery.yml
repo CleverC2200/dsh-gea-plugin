@@ -1,0 +1,182 @@
+name: Windows MSI recovery verification
+on:
+  push:
+    branches: [codex/gea-msi-resume-1215, codex/gea-360-accept-1214]
+permissions:
+  contents: read
+jobs:
+  msi:
+    if: github.ref_name == 'codex/gea-msi-resume-1215' && !contains(github.event.head_commit.message, '[full-only]') || contains(github.event.head_commit.message, '[recovery]')
+    strategy:
+      fail-fast: false
+      matrix:
+        case: ${{ fromJSON(contains(github.event.head_commit.message, '[recovery]') && '["small","committed","rollback"]' || '["logon","committed"]') }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CASE: ${{ matrix.case }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      GEA_WINDOWS_SIGNED: "0"
+      ELECTRON_BUILDER_7Z_FILTER: BCJ
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Prepare isolated MSI tools
+        shell: pwsh
+        run: |
+          npm install --prefix runtime --ignore-scripts --no-audit --no-fund --no-package-lock electron-builder@26.15.3 app-builder-lib@26.15.3
+          if ($LASTEXITCODE) { throw 'tools' }
+          Set-Content -Path runtime/package.json -Value '{"name":"synear-gea-desktop","version":"0.2.0-rc.2.20261215.913","description":"GEA MSI test","author":"Synear","devDependencies":{"electron":"44.0.0"}}'
+      - name: Package MSI and establish signed baseline
+        run: ./gea/scripts/windows-complete-local/resume-check.ps1 prepare
+      - name: Test interruptions and logon recovery
+        run: ./gea/scripts/windows-complete-local/resume-check.ps1 exercise
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: msi-evidence-${{ matrix.case }}
+          path: resume.jsonl
+          retention-days: 5
+
+  candidate:
+    if: contains(github.event.head_commit.message, '[recovery]') || contains(github.event.head_commit.message, '[full-only]')
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      CASE: full
+      DSH_DESKTOP_TARGET_PLATFORM: win32
+      DSH_DESKTOP_TARGET_ARCH: x64
+      DSH_DESKTOP_APP_ID: com.cleverc2200.gea.desktop
+      DSH_DESKTOP_UNSIGNED: "1"
+      GEA_WINDOWS_SIGNED: "0"
+      DSH_DESKTOP_BUILD_DIRTY: "0"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      ELECTRON_BUILDER_7Z_FILTER: BCJ
+      DSH_DELIVERY_REUSE_INPUTS: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: "24.14.1"
+      - name: Select required desktop Core
+        id: desktop-core
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { ciCores } from './gea/scripts/ci-core-policy.mjs';
+          const core = ciCores('required')[0];
+          appendFileSync(process.env.GITHUB_OUTPUT, 'head=' + core.head + '\n');
+          appendFileSync(process.env.GITHUB_ENV, 'DSH_DESKTOP_BUILD_COMMIT=' + core.head + '\n');
+          NODE
+      - uses: actions/checkout@v4
+        with:
+          repository: CleverC2200/deepseek-harness
+          ref: ${{ steps.desktop-core.outputs.head }}
+          path: core
+          persist-credentials: false
+      - name: Initialize isolated delivery download paths
+        run: node --input-type=module -e "import { appendFileSync } from 'node:fs'; import { join } from 'node:path'; for (const [name, directory] of [['COREPACK_HOME', 'corepack'], ['ELECTRON_CACHE', 'electron'], ['ELECTRON_BUILDER_CACHE', 'electron-builder']]) appendFileSync(process.env.GITHUB_ENV, name + '=' + join(process.env.RUNNER_TEMP, 'delivery-downloads', directory) + '\n')"
+      - name: Bind the current 20261214.1 release inputs to the isolated candidate
+        working-directory: gea
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
+          $inputPath = Join-Path $env:RUNNER_TEMP 'gea-desktop-input.json'
+          $fixed = Get-Content scripts/windows-complete-local/360-candidate.json -Raw | ConvertFrom-Json
+          $fixed | Add-Member -NotePropertyName geaSourceSha -NotePropertyValue $env:GITHUB_SHA
+
+          $fixed | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $inputPath -Encoding utf8
+          node scripts/windows-complete-local/input.mjs --input $inputPath --source-sha $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "DSH_DESKTOP_BUILD_VERSION=$($fixed.desktopVersion)" | Out-File -Append -FilePath $env:GITHUB_ENV
+          "GEA_DESKTOP_INPUT=$inputPath" | Out-File -Append -FilePath $env:GITHUB_ENV
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Locate declared tool download cache
+        id: delivery-tool-path
+        working-directory: core
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $store = corepack pnpm store path --silent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "store=$store" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+      - name: Restore tool downloads
+        uses: actions/cache/restore@v4
+        id: delivery-downloads
+        continue-on-error: true
+        with:
+          path: |
+            ${{ env.COREPACK_HOME }}
+            ${{ env.ELECTRON_CACHE }}
+            ${{ env.ELECTRON_BUILDER_CACHE }}
+            core/apps/desktop/.desktop-build/downloads
+            ${{ steps.delivery-tool-path.outputs.store }}
+          key: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
+      - name: Prepare declared Core toolchain
+        working-directory: core
+        run: |
+          corepack pnpm install --frozen-lockfile --prefer-offline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preflight cold packaging tools
+        id: delivery-tools-verify
+        run: node gea/scripts/windows-complete-local/core-cache.mjs preflight core official
+      - name: Plan compiled Core cache
+        id: delivery-core-plan
+        run: node gea/scripts/windows-complete-local/core-cache.mjs plan core official
+      - name: Restore compiled Core
+        uses: actions/cache/restore@v4
+        id: delivery-core-restore
+        continue-on-error: true
+        with:
+          path: ${{ steps.delivery-core-plan.outputs.paths }}
+          key: ${{ steps.delivery-core-plan.outputs.key }}
+      - name: Plan prepared Windows runtime cache
+        id: delivery-runtime-plan
+        run: node gea/scripts/windows-complete-local/core-cache.mjs plan core windows-runtime
+      - name: Restore prepared Windows runtime
+        uses: actions/cache/restore@v4
+        id: delivery-runtime-restore
+        continue-on-error: true
+        with:
+          path: ${{ steps.delivery-runtime-plan.outputs.paths }}
+          key: ${{ steps.delivery-runtime-plan.outputs.key }}
+      - name: Select GNU tar for Unicode published archives
+        shell: pwsh
+        run: |
+          $tarDirectory = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          $tarExecutable = Join-Path $tarDirectory 'tar.exe'
+          if (!(Test-Path -LiteralPath $tarExecutable)) { throw 'DELIVERY_GNU_TAR_REQUIRED' }
+          & $tarExecutable --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tarDirectory | Out-File -Append -FilePath $env:GITHUB_PATH
+          'TAR_OPTIONS=--force-local --quoting-style=literal' | Out-File -Append -FilePath $env:GITHUB_ENV
+      - name: Build full Windows package and verify isolated first installation
+        env:
+          DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}
+          DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
+        run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
+      - name: Package MSI and establish signed baseline
+        run: ./gea/scripts/windows-complete-local/resume-check.ps1 prepare
+      - name: Test interruptions and logon recovery
+        run: ./gea/scripts/windows-complete-local/resume-check.ps1 exercise
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: msi-evidence-full
+          path: resume.jsonl
+          retention-days: 5

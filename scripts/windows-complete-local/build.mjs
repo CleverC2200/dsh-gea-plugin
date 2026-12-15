@@ -471,7 +471,10 @@ async function buildVersion(input, output, stages, run) {
     );
     const signatures = [artifact, executable];
     if (windowsInstaller)
-      signatures.push(join(folder, "Synear-GEA-" + input.desktopVersion + ".msi"));
+      signatures.push(
+        join(folder, "Synear-GEA-" + input.desktopVersion + ".msi"),
+        join(folder, "GEA-Recovery.exe"),
+      );
     const expectedThumbprint = new X509Certificate(
       await readFile(signing.certificateFile),
     ).fingerprint.replaceAll(":", "");
