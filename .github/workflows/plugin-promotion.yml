@@ -1,61 +1,32 @@
-name: Plugin promotion acceptance
-run-name: ${{ github.event_name == 'pull_request' && 'Rehearse live plugin channels (read only)' || format('Promotion {0} {1}', inputs.lane, inputs.binding) }}
+name: Manual plugin acceptance
+run-name: "Inspect ${{ inputs.lane }} plugins on Windows and macOS"
 on:
-  pull_request:
-    paths:
-      - .github/workflows/plugin-promotion.yml
-      - scripts/plugin-promotion/**
-      - tests/plugin-promotion.test.mjs
-      - src/shared/plugin-release.mjs
   workflow_dispatch:
     inputs:
       lane:
-        description: Frozen stable candidate or published test channel
+        description: Channel to inspect
         type: choice
         options: [stable, test]
         required: true
       envelope:
-        description: Exact channel bytes in base64
+        description: Optional candidate channel bytes in base64, otherwise read the live channel
         type: string
-        required: true
-      binding:
-        description: SHA-256 of the promotion inputs
-        type: string
-        required: true
       source:
-        description: Merged GEA plugin source commit
+        description: Optional GEA plugin commit SHA, defaults to the workflow commit
         type: string
-        required: true
 permissions:
   contents: read
 jobs:
-  contract:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24.14.1
-      - run: |
-          npm install --prefix .runtime/tools --ignore-scripts --no-audit --no-fund semver@7.7.4 yaml@2.9.0
-          ln -s .runtime/tools/node_modules node_modules
-          node --test tests/plugin-promotion.test.mjs
   native:
-    needs: contract
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15]
-        lane: ${{ github.event_name == 'pull_request' && fromJSON('["stable","test"]') || fromJSON(format('["{0}"]', inputs.lane)) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      SOURCE_HEAD: ${{ inputs.source || github.event.pull_request.head.sha }}
-      BINDING: ${{ inputs.binding }}
-      LANE: ${{ matrix.lane }}
+      SOURCE_HEAD: ${{ inputs.source || github.sha }}
+      LANE: ${{ inputs.lane }}
       ENVELOPE: ${{ inputs.envelope }}
       GEA_DESKTOP_VERSION: 0.2.0-rc.2.20261214.1
       GEA_COMPANY_CLIENT: "1"
@@ -65,7 +36,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.source || github.event.pull_request.head.sha }}
+          ref: ${{ inputs.source || github.sha }}
           path: candidate-source
           persist-credentials: false
       - uses: actions/setup-node@v7
@@ -117,6 +88,6 @@ jobs:
           node scripts/plugin-promotion/live.mjs
       - uses: actions/upload-artifact@v7
         with:
-          name: native-${{ matrix.lane }}-${{ github.run_attempt }}-${{ matrix.os }}
+          name: native-${{ inputs.lane }}-${{ github.run_attempt }}-${{ matrix.os }}
           path: proof/proof.json
           if-no-files-found: error

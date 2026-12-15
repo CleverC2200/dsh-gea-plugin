@@ -1,35 +1,13 @@
-# 插件正式频道发布
+# 插件发布顺序与手动验收
 
-正式频道写入就是上线。正式发布使用合并主线的 `scripts/plugin-promotion/index.mjs` 与发布工具的 `promote` 命令。仅测试发布不授予正式发布权限。保留桌面端独立验收和换证流程。
+建议先合并 PR，确认主线检查并固定候选包，按改动验证关键业务和客户端更新路径。先发测试频道并读回，再切换正式频道。正式频道切换即上线，随后核对实际下载结果并观察异常。测试与正式的受管插件可能不同，验收时留意拟上线的完整组合。
 
-## 输入
+## 手动验收
 
-从交付目录执行预检并保留以下文件。频道使用 [plugin-channel.mjs](../scripts/plugin-channel.mjs) 生成，先放置不可变 TGZ 和 release JSON，逐一核对摘要。此阶段保持两条频道不变。主线质量任务需要全部通过。若测试频道还需要其他候选，先协调完整组合。
+在 GitHub Actions 的 **Manual plugin acceptance** 中选择 `stable` 或 `test`。默认读取所选频道当前内容，使用工作流所在提交的 GEA 源码。也可指定 `source` 为完整提交 SHA，或用 `envelope` 传入对应频道候选 JSON 文件的完整字节经 Base64 编码后的字符串。候选引用的不可变归档和 release JSON 需能从发行源读取。
 
-| 交付目录下的文件                                                       | 要求                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delivery/manifest.json` 和 `reception-evidence/ACCEPTANCE.json`       | 同一组三包，归档字节一致且已观察 Host                                                                                                                                                                            |
-| `before-stable.json`、`before-test.json`                               | 原频道完整字节                                                                                                                                                                                                   |
-| `preflight.json`、`preflight-test.json` 和同名加 `-result` 后缀的 JSON | 两份实际预检输入及通过回执                                                                                                                                                                                       |
-| `stable-channel/`、`test-channel/`                                     | 各含 `receipt.json` 及对应 `plugin-detail-<lane>.json`。两组核心包相同，正式有变更的受管包也须以同一摘要进入测试组合。原有差异可保持                                                                             |
-| `business.json` 和 `evidence/<摘要>`                                   | 本次受影响路径的可复核结果。每项保留实际证据，文件名为字节 SHA-256。报告含 `status`、`channelSha256` 和非空 `checks`，每项含 `name`、`status` 和 `evidenceSha256`。全部状态为 `passed`，绑定正式频道原始文件摘要 |
+工作流使用隔离身份，在 Windows 和 macOS 上安装并启动签名客户端，记录窗口、插件版本与新进程加载结果。真实账号及业务操作另行验证。工作流只读，按需手动触发，不参与频道写入。发布工具无需接收运行编号或业务回执。
 
-业务验收由负责该路径的人核实内容。门禁只检查其声明、文件存在和摘要，不能替代业务判断。变更更新器时还要提供旧版点击、重启、失败恢复与数据保留验证。缺失证据应停止，不能用线上读回补齐。仅摘要和公开发行清单送到 Runner。
+## 生成频道
 
-频道生成请求的 `references` 仍为三包。新增或变更受管插件、可选个人记忆时，将它们的 `name`、`url`、`sha256` 引用放进 `additionalReferences`。未列出的包保留原引用。变更包仍需在所属仓完成主线合并、CI 与包验收，并将证据纳入本次业务检查。门禁自动查询三包的 GitHub 主线及标签，额外包按完整频道、归档摘要和安装结果验收。
-
-## 放行顺序
-
-以装好依赖的 GEA 主线 checkout 为当前目录，`D` 指向交付目录，`OSS_TOOL` 指向 dsh-plugin-release 的 oss-tool.py。只有两个 promote 步骤使用写凭据，独立进程按需注入。其余命令只需要 GitHub 相应权限。
-
-```sh
-node scripts/plugin-promotion/index.mjs candidate "$D"
-python3 "$OSS_TOOL" promote test "$D" "$CANDIDATE_RUN"
-node scripts/plugin-promotion/index.mjs test "$D" "$CANDIDATE_RUN"
-python3 "$OSS_TOOL" promote stable "$D" "$CANDIDATE_RUN" "$TEST_RUN"
-node scripts/plugin-promotion/index.mjs readback "$D"
-```
-
-每次派发后等该次成功再用它的运行 ID 继续。首次双端用拟上线正式清单和隔离身份，第二次双端从真实测试频道读取并安装。Windows 和 macOS 使用工作流固定的签名桌面基线，升级客户端基线时一起复核版本和安装包摘要。检查真实窗口、安装版本、新进程加载证明和保留样本，未覆盖真实业务登录。PR 只演练线上现有组合，其结果不能用于正式放行。工作流无 OSS 写入权限。
-
-任一输入或主线变化重新冻结并验收。中断先核远端状态。正式频道切换后再从真实来源读回全量包，记录发布版本和异常。若读回失败，停止推广并调查，禁止盲目重写旧版本。工具在写前复查基线，多个发布者仍须串行。持有独立云端写权限的其他程序须另行通过云端授权治理。
+[频道生成器](../scripts/plugin-channel.mjs) 的 `references` 为三包引用。新增或更新受管插件、可选个人记忆时，将其 `name`、`url`、`sha256` 放入 `additionalReferences`。未列出的包保留原引用。原有发布预检、频道格式、归档完整性和 Windows 换证过渡逻辑保持不变。
