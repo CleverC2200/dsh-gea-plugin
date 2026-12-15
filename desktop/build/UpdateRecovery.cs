@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Management;
 using System.Security.Cryptography;
 using System.Threading;
 using Microsoft.Win32;
@@ -76,14 +77,41 @@ namespace GeaUpdate {
             return false;
         }
 
-        static int Apply(string installer) {
+        static bool EngineFinished(Process worker) {
+            string query = "SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name='msiexec.exe' AND ParentProcessId=" + worker.Id;
+            using (var search = new ManagementObjectSearcher(query)) {
+                search.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
+                    string command = Convert.ToString(row["CommandLine"]);
+                    if (command.IndexOf(@"\Synear-GEA.msi", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    try {
+                        using (var engine = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]))) {
+                            if (engine.StartTime < worker.StartTime || engine.SessionId != Process.GetCurrentProcess().SessionId) continue;
+                            Record("waiting-for-engine");
+                            if (!engine.WaitForExit(900000)) return false;
+                        }
+                    } catch (ArgumentException) { }
+                }
+            }
+            return true;
+        }
+
+        static int Apply(string installer, string dir) {
+            bool interrupted = false;
             for (int i = 0; i < 90; i++) {
                 using (var task = Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
                 })) {
                     task.WaitForExit();
                     Record("install-exit " + task.ExitCode);
-                    if (task.ExitCode != 1618) return task.ExitCode;
+                    if (task.ExitCode == 0) return 0;
+                    if (!EngineFinished(task)) return 1618;
+                    if (task.ExitCode != 1618) {
+                        if (task.ExitCode != 1 && task.ExitCode >= 0) return task.ExitCode;
+                        if (Complete(dir)) return 0;
+                        if (interrupted) return task.ExitCode;
+                        interrupted = true;
+                    }
                 }
                 Thread.Sleep(5000);
             }
@@ -118,7 +146,7 @@ namespace GeaUpdate {
                     Record("armed");
                 }
                 if (!Complete(dir)) {
-                    code = Apply(installer);
+                    code = Apply(installer, dir);
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                 }
                 bool updated = Complete(dir);
@@ -142,7 +170,11 @@ namespace GeaUpdate {
                 if (args.Length != 3 || (args[2] != "begin" && args[2] != "resume")) return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
                     try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
-                    try { return Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume"); }
+                    try {
+                        int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume");
+                        Record("finished " + result);
+                        return result;
+                    }
                     finally { gate.ReleaseMutex(); }
                 }
             } catch (Exception ex) {

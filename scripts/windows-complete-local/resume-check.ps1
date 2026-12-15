@@ -103,7 +103,11 @@ function WaitChild($owner,$name) {
     $end=(Get-Date).AddSeconds(40)
     while (!$owner.HasExited -and (Get-Date) -lt $end) {
         $row=ChildOf $owner $name
-        if ($row) {return (Get-Process -Id $row.ProcessId)}
+        if ($row) {
+            $child=[Diagnostics.Process]::GetProcessById($row.ProcessId)
+            $null=$child.Handle
+            return $child
+        }
         Start-Sleep -Milliseconds 60
     }
     throw "No $name under $($owner.Id)"
@@ -144,7 +148,12 @@ function CheckInterruption {
     WaitArmed
     $outer.Kill()
     $outer.WaitForExit()
-    if (!$helper.WaitForExit(360000) -or $helper.ExitCode -ne 0) {throw 'Helper did not finish'}
+    $duplicate=StartUpdate
+    if (!$duplicate.WaitForExit(30000) -or $duplicate.ExitCode -ne 1618) { throw 'Duplicate not rejected' }
+    Record duplicate $duplicate.ExitCode
+    if (!$helper.WaitForExit(360000)) {throw 'Helper timeout'}
+    Record helper-exit @{code=$helper.ExitCode}
+    if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'No helper success receipt'}
     AssertApp 'outer-only'
     CloseSample
     $before=(Get-Item $journal).LastWriteTimeUtc
