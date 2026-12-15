@@ -1,8 +1,10 @@
-param([ValidateSet('prepare','exercise')][string]$Step)
+param([ValidateSet('prepare','exercise')][string]$Step, $SignedCandidate)
 $ErrorActionPreference='Stop'
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or $env:GITHUB_REF_NAME -notin @('codex/gea-msi-resume-1215','codex/gea-360-accept-1214')) { throw 'Dedicated Windows runner required' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or $env:GITHUB_REF_NAME -ne 'codex/gea-360-signed-1215' -or
+    $env:GITHUB_REPOSITORY -ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_ACTOR -ne 'CleverC2200' -or
+    $env:CASE -notin 'full','small','committed','rollback','logon' -or ($env:CASE -eq 'full') -ne [bool]$SignedCandidate) { throw 'Dedicated Windows runner required' }
 $dest='D:\GEA'
-if ($Step -eq "prepare" -and (Test-Path $dest)) { throw 'Target occupied' }
+if ($Step -eq "prepare" -and !$SignedCandidate -and (Test-Path $dest)) { throw 'Target occupied' }
 $main="$dest\GEA Desktop.exe"
 $asar="$dest\resources\app.asar"
 $log=Join-Path $env:GITHUB_WORKSPACE 'resume.jsonl'
@@ -18,11 +20,13 @@ function Package($version) {
     $name="Synear-GEA-$version-win-x64-signed.exe"
     $path=Join-Path $env:RUNNER_TEMP $name
     if (!(Test-Path -LiteralPath $path)) {
-        curl.exe --fail --silent --show-error --max-time 240 --retry 3 --retry-all-errors -o $path "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/$($row.source)/desktop/$name"
+        curl.exe --fail --silent --show-error --max-time 240 --retry 3 --retry-all-errors -o $path $row.url
         if ($LASTEXITCODE) {throw 'Download failed'}
     }
     if ((Get-FileHash $path).Hash -ne $row.sha256) {throw 'Package identity mismatch'}
-    Record package $row
+    $signature=Get-AuthenticodeSignature -LiteralPath $path
+    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {throw 'Invalid baseline signature'}
+    Record package @{version=$version;sha256=$row.sha256;signature=[string]$signature.Status}
     return $path
 }
 function State {
@@ -36,10 +40,15 @@ function InstallBase($path) {
     if (!$p.WaitForExit(300000) -or $p.ExitCode -ne 0 -or !(Test-Path $asar)) { throw 'Baseline failed' }
     Record baseline (State)
 }
-$version=if ($env:CASE -eq 'full') { $env:DSH_DESKTOP_BUILD_VERSION } else { '0.2.0-rc.2.20261215.913' }
+$version=if ($SignedCandidate) { $SignedCandidate.version } else { '0.2.0-rc.2.20261215.913' }
 $journal=Join-Path $env:TEMP "Synear-GEA-$version.log"
 $events=Join-Path $env:TEMP "Synear-GEA-$version-recovery.log"
-$setup=Join-Path $PWD 'candidate\replay.exe'
+$setup=if ($SignedCandidate) {
+    Assert-GeaSignedInput $SignedCandidate
+    $path=Join-Path $env:RUNNER_TEMP "gea-updates\$version\artifacts\$($SignedCandidate.artifact)"
+    if ((Get-FileHash $path).Hash -ne $SignedCandidate.sha256) {throw 'Candidate identity mismatch'}
+    $path
+} else {Join-Path $PWD 'candidate\replay.exe'}
 $registry='HKCU:\Software\Synear GEA\Installer'
 function SmallPayload {
     $null=New-Item -Type Directory 'payload/resources'
@@ -64,22 +73,19 @@ class Desktop {
     Set-Content payload/version 'marker'
 }
 if ($Step -eq 'prepare') {
-    $old=Package '0.2.0-rc.2.20261211.2'
-    $new=Package '0.2.0-rc.2.20261214.1'
-    if ($env:CASE -ne 'full') {
-        SmallPayload
+    if ($SignedCandidate) {
+        if (!(Test-Path $asar) -or (Get-FileHash $asar).Hash -ne $report.stages['verify-old'].appAsarSha256) { throw 'Baseline changed' }
+        Record candidate @{source=$SignedCandidate.source;version=$version;sha256=$SignedCandidate.sha256}
     } else {
-        $target=Join-Path $PWD 'core/apps/desktop/.desktop-build/targets/win-x64'
-        $receipt=Get-Content -Raw "$target/gea-local/result.json" | ConvertFrom-Json
-        if (!$receipt.unsigned -or $receipt.geaSha -ne $env:GITHUB_SHA -or $receipt.packaged.version -ne $version) {throw 'Candidate identity mismatch'}
-        [IO.Directory]::Move("$target\unsigned-artifacts\win-unpacked","$PWD\payload")
-        Record candidate @{source=$receipt.geaSha;version=$version}
+        $old=Package '0.2.0-rc.2.20261211.2'
+        $new=Package '0.2.0-rc.2.20261214.1'
+        SmallPayload
+        Record build-start (Get-PSDrive D).Free
+        node "$PSScriptRoot/resume-check.mjs" $old $new
+        if ($LASTEXITCODE) {throw 'Package failed'}
+        Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
+        InstallBase $old
     }
-    Record build-start (Get-PSDrive D).Free
-    node "$PSScriptRoot/resume-check.mjs" $old $new
-    if ($LASTEXITCODE) {throw 'Package failed'}
-    Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
-    InstallBase $old
     foreach($i in 1..3){
         $dir="$dest.new-{$([guid]::NewGuid())}"
         New-Item -ItemType Directory "$dir\resources" | Out-Null
@@ -90,7 +96,7 @@ if ($Step -eq 'prepare') {
     return
 }
 $baseline=(Get-FileHash $asar).Hash
-$expected=(Get-FileHash 'payload/resources/app.asar').Hash
+$expected=if ($SignedCandidate) { $SignedCandidate.asarHash } else { (Get-FileHash 'payload/resources/app.asar').Hash }
 $pending='HKCU:\Software\Synear GEA\PendingUpdate'
 $login='HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
 $key='!Synear GEA Update'
@@ -161,7 +167,11 @@ function AssertApp($phase) {
     $snap.autorun=[bool](Command)
     Record $phase $snap
     if ($snap.pending -or $snap.autorun -or $snap.version -ne $version -or $snap.hash -ne $expected) { throw "incomplete $phase" }
-    node "$PSScriptRoot/resume-check.mjs" verify
+    if ($SignedCandidate) {
+        node "$PSScriptRoot/360-msi.mjs" verify
+    } else {
+        node "$PSScriptRoot/resume-check.mjs" verify
+    }
     if ($LASTEXITCODE) {throw 'payload changed'}
 }
 function CloseSample {
@@ -238,6 +248,12 @@ try {
         $p=StartUpdate
         $helper=WaitChild $p 'GEA-Recovery.exe'
         WaitArmed
+        if ($SignedCandidate) {
+            $identity=Get-AuthenticodeSignature -LiteralPath $helper.Path
+            $digest=(Get-FileHash -LiteralPath $helper.Path).Hash
+            if ($identity.Status -ne 'Valid' -or !$identity.TimeStamperCertificate -or $identity.SignerCertificate.Thumbprint -ne $SignedCandidate.timestampedSigner -or $digest -ne $SignedCandidate.recoverySha256) { throw 'Recovery helper identity mismatch' }
+            Record recovery-identity @{sha256=$digest;signer=$identity.SignerCertificate.Thumbprint;timestamped=$true}
+        }
         Until 'busy installer' { Select-String -Path $events -Pattern ' install-exit 1618$' -Quiet } 45
         $p.Kill()
         $p.WaitForExit()
@@ -258,6 +274,6 @@ try {
         $window=Get-Process -Id $client.ProcessId -ErrorAction SilentlyContinue
         Record process @{id=$client.ProcessId;parent=$client.ParentProcessId;host=($client.CommandLine -match 'dsh-desktop-host');visible=($null -ne $window -and $window.MainWindowHandle -ne 0);dialog=($window.MainWindowTitle -match '失败|错误|Error|Failed')}
     }
-    if (Test-Path $events) { Get-Content $events | ForEach-Object {Record recovery $_} }
+    if (Test-Path $events) { Get-Content $events | ForEach-Object { if ($_ -match '^[0-9T:.Z-]+ [a-zA-Z0-9. -]+$') {Record recovery $_} } }
     if (Test-Path $journal) {Select-String -Path $journal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object {Record msi $_.Matches[0].Groups[1].Value}}
 }

@@ -1,0 +1,202 @@
+function Remove-GeaReceiptLinks($Value) {
+    if ($Value -is [Collections.IDictionary]) {
+        foreach ($key in @($Value.Keys)) {
+            if ($key -match '(?:Url|Uri)$') { $Value.Remove($key) }
+            else { Remove-GeaReceiptLinks $Value[$key] }
+        }
+    } elseif ($Value -is [array]) {
+        foreach ($entry in $Value) { Remove-GeaReceiptLinks $entry }
+    }
+}
+
+function ConvertTo-GeaPublicReceipt($Report) {
+    $json = ConvertTo-Json -InputObject $Report -Depth 24
+    if ($json -match 'https?://') {
+        $copy = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String
+        Remove-GeaReceiptLinks $copy
+        $json = ConvertTo-Json -InputObject $copy -Depth 24
+        if ($json -match 'https?://') { throw 'unexpected-receipt-link' }
+    }
+    return $json
+}
+
+function Get-GeaSignedCases([string[]]$Versions) {
+    $required = '20261125.1','20261125.4','20261130.2','20261207.3','20261211.2','20261214.1'
+    if (@($required | Where-Object { "0.2.0-rc.2.$_" -notin $Versions }).Count -or
+        $Versions[-1] -ne '0.2.0-rc.2.20261214.1' -or ($Versions -cnotmatch '^0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}$') -or
+        @($Versions | Sort-Object -Unique).Count -ne $Versions.Count) { throw 'invalid-signed-baselines' }
+    foreach ($name in 'A','B','C') { @{ id=$name; group=$name; baseline='' } }
+    foreach ($version in $Versions[0..($Versions.Count - 2)]) {
+        @{ id='D-' + $version.Substring('0.2.0-rc.2.'.Length); group='D'; baseline=$version }
+    }
+    @{ id='E-I'; group='E'; baseline=$Versions[-1] }
+    @{ id='F'; group='F'; baseline='' }
+    @{ id='G'; group='G'; baseline='0.2.0-rc.2.20261211.2' }
+    @{ id='H'; group='H'; baseline='' }
+}
+
+function Assert-GeaPredecessorSignature($Row, $Signature, [switch]$BeforeInstall) {
+    $bridge = $Row.version -eq '0.2.0-rc.2.20261125.1' -and $Row.signer -eq 'bridge'
+    $expected = if ($bridge) { 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' } else { $env:GEA_WINDOWS_STORE_CERT_SHA1 }
+    $valid = $Signature.Status -eq 'Valid' -or ($bridge -and $BeforeInstall -and $Signature.Status -eq 'NotTrusted')
+    if (!$expected -or !$valid -or !$Signature.TimeStamperCertificate -or $Signature.SignerCertificate.Thumbprint -ne $expected) { throw 'invalid-predecessor-signature' }
+}
+
+function Install-GeaPredecessor($Row) {
+    Set-GeaProbeStage 'download-old'
+    $file = Join-Path $downloads 'baseline.exe'
+    if ($Row.url -cnotmatch '^https://synear-gea\.oss-cn-hangzhou\.aliyuncs\.com/client-release/raw/' -or $Row.sha256 -notmatch '^[a-f0-9]{64}$') { throw 'invalid-baseline' }
+    Invoke-WebRequest -Uri $Row.url -OutFile $file -TimeoutSec 240 -MaximumRetryCount 1 -MaximumRedirection 0
+    $signature = Get-AuthenticodeSignature -LiteralPath $file
+    $report.stages[$stage].sha256 = (Get-FileHash $file).Hash
+    $report.stages[$stage].signature = [string]$signature.Status
+    $report.stages[$stage].signer = $signature.SignerCertificate.Thumbprint
+    if ($report.stages[$stage].sha256 -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
+    Assert-GeaPredecessorSignature $Row $signature -BeforeInstall
+    $report.stages[$stage].status = 'passed'
+    Install-GeaProbePackage $file 'install-old' "/S /D=$install" 300000
+    Assert-GeaProbeInstalled 'verify-old' $Row.version $Row.exeHash $Row.asarHash -Predecessor $Row
+    Get-GeaLegacyInstall
+    Set-GeaProbeStage 'shortcut-old'
+    $shortcut = Get-GeaProbeShortcut
+    $report.originalShortcut = Get-GeaProbeShortcutRecord $shortcut
+    $report.stages[$stage].status = 'passed'
+    Invoke-GeaProbeDesktop 'old' $shortcut
+    New-GeaPreservationFixture
+    if (!$report.preservation.created) { throw 'profile-fixture-required' }
+    Test-GeaHistory 'create'
+}
+
+function Assert-GeaSignedInput($Item) {
+    if ($Item.run -ne $env:GITHUB_RUN_ID -or $Item.source -ne $env:GITHUB_SHA -or $Item.signed -isnot [bool] -or !$Item.signed -or
+        $Item.timestampedSigner -ne $env:GEA_WINDOWS_STORE_CERT_SHA1 -or $Item.recoverySha256 -notmatch '^[a-f0-9]{64}$' -or
+        $Item.version -notmatch '^0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}$' -or $Item.artifact -cne "Synear-GEA-$($Item.version)-win-x64-signed.exe") { throw 'signed-input-mismatch' }
+}
+
+function Test-GeaSignedPaths($Item, $Legacy) {
+    $installer = Receive-GeaProbeInstaller $Legacy.url 'gea-earlier' $Legacy.sha256 '^CN=思念食品有限公司(?:,|$)'
+    Test-GeaEarlierInstall $installer
+    Install-GeaProbeGuard
+    $inputReceipt = $Item
+    $occupied = 'D:\GEA Occupied'
+    $empty = 'D:\GEA Empty'
+    $null = New-Item -ItemType Directory -Path $occupied,$empty
+    Set-Content "$occupied\example" 'fixture'
+    $null = New-Item -Type Junction -Path 'D:\GEA Link' -Target $empty
+    Invoke-GeaUpdatePackage $Item 'reject-occupied' "/S /D=$occupied" 1605
+    Invoke-GeaUpdatePackage $Item 'reject-redirect' '/S /D=D:\GEA Link\New' 1605
+    if ((Get-Content "$occupied\example") -ne 'fixture' -or @(Get-ChildItem $empty -Force).Count -or @(Get-GeaMsiProducts).Count) { throw 'unexpected-path-write' }
+    $null = New-Item -Type Directory -Path "$env:APPDATA\Synear GEA\DSH\profiles\desktop" -Force
+    New-GeaPreservationFixture
+    foreach ($variant in 'default','existing','empty') {
+        Test-GeaEmptyInstall $Item $variant
+    }
+}
+
+function Test-GeaSignedResume($Item) {
+    $env:CASE = 'full'
+    $tool = Join-Path $PSScriptRoot 'resume-check.ps1'
+    Set-GeaProbeStage 'prepare-recovery'
+    & $tool prepare -SignedCandidate $Item
+    $report.stages[$stage].status = 'passed'
+    Assert-GeaProbeGuard 'guard-before-interruption'
+    Set-GeaProbeStage 'interrupted-update'
+    try {
+        & $tool exercise -SignedCandidate $Item
+        $report.stages[$stage].status = 'passed'
+    } finally {
+        $log = Join-Path $env:GITHUB_WORKSPACE 'resume.jsonl'
+        if (Test-Path $log) { $report.stages[$stage].events = @(Get-Content $log | ConvertFrom-Json) }
+        Save-GeaReport
+    }
+    $processes = @(Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" | Where-Object {
+        $_.ExecutablePath -eq $exe -and $_.CommandLine -match '(?:^|\s)--updated(?:\s|$)' -and $_.CommandLine -notmatch '--type='
+    })
+    if ($processes.Count -ne 1) { throw 'recovered-successor-missing' }
+    Assert-GeaProbeGuard 'guard-after-recovery'
+    Set-GeaProbeStage 'new'
+    Invoke-GeaDesktop -Phase new -Shortcut $shortcut -UpdatedPid $processes[0].ProcessId | Out-Null
+    if ($report.stages.new.status -ne 'passed') { throw 'recovered-workspace-missing' }
+}
+
+function Invoke-GeaSignedCase {
+    Set-GeaProbeStage 'signed-case'
+    $rows = Get-Content -Raw (Join-Path $PSScriptRoot 'windows-predecessors.json') | ConvertFrom-Json
+    $case = @(Get-GeaSignedCases $rows.version | Where-Object { $_.group -eq $Group -and $_.baseline -eq $Baseline })
+    if ($case.Count -ne 1) { throw 'wrong-signed-case' }
+    $item = $report.stages['build-updates'].candidates[0]
+    if ($Group -eq 'G') { $item = $report.stages['build-updates'].candidates[1] }
+    $inputReceipt = $item
+    $installer = Join-Path $updateRoot "$($item.version)\artifacts\$($item.artifact)"
+    $report.stages[$stage] = @{status='passed';id=$case[0].id;version=$item.version}
+    $report.acceptance = @{status='partial';reasons=@('account-resumption-not-verified','windows-10-not-tested','employee-device-not-tested')}
+    if ($guardRequired) { $report.acceptance.reasons += @('default-protection-not-verified','existing-exceptions-not-verified') }
+    try { Start-GeaTrace | Out-Null } catch { $report.trace = @{ status='unavailable'; reason='trace-start-failed' } }
+    if ($Group -eq 'H') {
+        Test-GeaSignedPaths $item ($rows | Where-Object version -eq '0.2.0-rc.2.20261207.3')
+    } else {
+        if ($upgrade) {
+            Install-GeaPredecessor ($rows | Where-Object version -eq $Baseline)
+            $shortcut = Get-GeaProbeShortcut
+            Install-GeaProbeGuard
+        } elseif ($Group -in 'B','F') {
+            Install-GeaProbeGuard
+        }
+        if ($Group -eq 'E') {
+            Invoke-GeaUpdateChain
+            return
+        }
+        if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
+        if ($Group -eq 'F') {
+            . (Join-Path $PSScriptRoot '360-shortcut.ps1')
+            Assert-GeaProbeGuard 'guard-before-shortcut-install'
+            Set-GeaProbeStage 'shortcut-install'
+            $report.stages[$stage] = Invoke-GeaShortcutInstall -Installer $installer -InstallDir $install -Version $item.version
+            if ($report.stages[$stage].status -ne 'passed') { throw 'shortcut-install-not-verified' }
+        } elseif ($Group -eq 'G') {
+            Test-GeaSignedResume $item
+        } elseif ($upgrade) {
+            Invoke-GeaUpdatePackage $item 'overwrite' '/S'
+        } else {
+            Invoke-GeaUpdatePackage $item 'install-new' "/S /D=$install" -BeforeGuard:$firstLaunchAfterGuard
+        }
+        Assert-GeaProbeInstalled 'verify-new' $item.version $item.exeHash $item.asarHash
+        if ($upgrade) {
+            Assert-GeaMigrated
+            Assert-GeaPreservationFixture 'after-overwrite'
+        } else {
+            $shortcut = Get-GeaProbeShortcut
+            $report.originalShortcut = Get-GeaProbeShortcutRecord $shortcut
+        }
+        $report.shortcutAfterInstall = Get-GeaProbeShortcutRecord $shortcut
+        if ($report.shortcutAfterInstall.sha256 -ne $report.originalShortcut.sha256) { throw 'shortcut-changed' }
+        if ($firstLaunchAfterGuard) {
+            Assert-GeaFirstLaunchNotStarted 'after-gea-install'
+            Install-GeaProbeGuard
+            Assert-GeaProbeInstalled 'verify-new-after-360' $item.version $item.exeHash $item.asarHash
+            $report.shortcutAfterGuardInstall = Get-GeaProbeShortcutRecord $shortcut
+            if ($report.shortcutAfterGuardInstall.sha256 -ne $report.originalShortcut.sha256) { throw 'shortcut-changed-by-guard' }
+        }
+        if ($Group -ne 'G') { Invoke-GeaProbeDesktop 'new' $shortcut }
+        Invoke-GeaProbeDesktop 'reopen' $shortcut
+        if ($Group -eq 'F') {
+            Assert-GeaProbeGuard 'guard-before-repair'
+            Set-GeaProbeStage 'shortcut-repair'
+            $report.stages[$stage] = Invoke-GeaShortcutRepair -Installer $installer -InstallDir $install -Version $item.version
+            if ($report.stages[$stage].status -ne 'passed') { throw 'shortcut-repair-not-verified' }
+            Assert-GeaProbeInstalled 'verify-new' $item.version $item.exeHash $item.asarHash
+            $report.repairedShortcut = Get-GeaProbeShortcutRecord $shortcut
+            $report.stages['before-repair-reopen'] = $report.stages.reopen
+            Invoke-GeaProbeDesktop 'reopen' $shortcut
+        }
+        if ($upgrade) {
+            Assert-GeaPreservationFixture 'after-reopen'
+            Test-GeaHistory 'migrated'
+            if ($report.preservation.workspaceHistory -ne 'passed') { throw 'history-check-failed' }
+        }
+        $report.acceptance.reasons += 'workspace-draft-not-verified'
+    }
+    Assert-GeaProbeGuard 'final-security-state'
+    $report.execution = @{status='passed';nativeUpdater=$false}
+    $report.status = 'partial'
+}

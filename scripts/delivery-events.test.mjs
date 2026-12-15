@@ -160,6 +160,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "prepare_windows_cache",
     "reuse_prepared_inputs",
     "source_types_input",
+    "windows_candidate_acceptance",
     "windows_certificate_test",
     "windows_certum_bridge",
     "windows_complete_input",
@@ -176,6 +177,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     if (
       [
         "windows_signed",
+        "windows_candidate_acceptance",
         "windows_certificate_test",
         "windows_diagnostics",
         "windows_certum_bridge",
@@ -228,7 +230,7 @@ test("macOS complete delivery uses the main-only signed reusable workflow", () =
   const job = workflow.jobs["mac-complete-package"];
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
   );
   assert.equal(job.uses, "./.github/workflows/mac-source-package.yml");
   assert.deepEqual(job.with, { desktop_input: "${{ inputs.mac_complete_input }}" });
@@ -341,7 +343,7 @@ test("Windows delivery selects checkout and build metadata from the required Cor
 test("Windows complete packaging uses its own input or Native bundle without selecting macOS", () => {
   assert.equal(
     workflow.jobs["windows-complete-package"].if,
-    "github.event_name == 'workflow_dispatch' && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
   );
 });
 
@@ -350,7 +352,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
+    "(github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
   );
   assert.deepEqual(
     steps
@@ -493,7 +495,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);
@@ -734,4 +736,61 @@ test("manual type step preserves a failing process status and its tee diagnostic
     readFileSync(join(directory, ".runtime/source-types/checks.log"), "utf8"),
     /SOURCE_TYPES_FAILED: real configuration/,
   );
+});
+
+test("signed candidate dispatch isolates the protected branch from all delivery jobs", () => {
+  const inputs = {
+    windows_candidate_acceptance: true,
+    windows_complete_input: "unrelated",
+    windows_certificate_test: true,
+    windows_overwrite_artifact_run: "123",
+    windows_store_probe: true,
+    windows_diagnostics: true,
+  };
+  const event = {
+    event_name: "workflow_dispatch",
+    ref: "refs/heads/codex/gea-360-signed-1215",
+    actor: "CleverC2200",
+    triggering_actor: "CleverC2200",
+    repository: "CleverC2200/dsh-gea-plugin",
+  };
+  const selected = (github) =>
+    Object.keys(workflow.jobs).filter((id) =>
+      Function("github", "inputs", `return (${workflow.jobs[id].if})`)(github, inputs),
+    );
+  assert.deepEqual(selected(event), ["windows-candidate"]);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
+    assert.deepEqual(selected({ ...event, [key]: "other" }), []);
+  }
+});
+
+test("candidate workflows retain only the encrypted input and sanitized evidence", () => {
+  const files = ["windows-360-candidate", "windows-360-probe", "verify-msi-recovery"];
+  const jobs = files.flatMap((name) => {
+    const config = parse(readFileSync(`.github/workflows/${name}.yml`, "utf8"));
+    assert.deepEqual(Object.keys(config.on), ["workflow_call"]);
+    assert.deepEqual(config.permissions, { contents: "read" });
+    return Object.values(config.jobs);
+  });
+  assert.deepEqual(
+    jobs.flatMap((job) => job.environment ?? []),
+    ["windows-certum"],
+  );
+  const steps = jobs.flatMap((job) => job.steps ?? []);
+  assert.deepEqual(
+    steps
+      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+      .map((s) => s.with.path),
+    [
+      "${{ runner.temp }}/gea-updates/packages.json",
+      "${{ runner.temp }}/gea-updates.enc",
+      "${{ runner.temp }}/gea-360-evidence/result.json",
+      "resume.jsonl",
+    ],
+  );
+  assert.deepEqual(
+    steps.filter((step) => step.env?.GEA_TRANSFER_KEY).map((step) => step.run.split(" ").at(-1)),
+    ["seal", "open"],
+  );
+  assert.ok(steps.some((step) => step.run?.includes("360-*.test.ps1")));
 });

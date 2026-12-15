@@ -5,11 +5,13 @@ function New-GeaUpdatePackages {
     $report.stages['build-updates'] = $inputData
     if ($signedUpdate -and !$env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'signer-required' }
     foreach ($item in $inputData.candidates) {
+        if ($Qualification) { Assert-GeaSignedInput $item }
         $location = Join-Path $updateRoot $item.version
         $installer = Join-Path $location "artifacts\$($item.artifact)"
         $payload = Join-Path $location "Synear-GEA-$($item.version).msi"
         if ((Get-FileHash -LiteralPath $installer).Hash -ne $item.sha256 -or (Get-FileHash -LiteralPath $payload).Hash -ne $item.msi) { throw 'update-package-digest-invalid' }
         if ($signedUpdate) {
+            if ((Get-FileHash "$installer.blockmap").Hash -ne $item.blockmap -or (Get-FileHash (Join-Path $location 'artifacts/nightly.yml')).Hash -ne $item.feed) { throw 'update-source-digest-invalid' }
             foreach ($file in $installer,$payload) {
                 $signature = Get-AuthenticodeSignature -LiteralPath $file
                 if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'update-package-signature-invalid' }
@@ -20,9 +22,9 @@ function New-GeaUpdatePackages {
     Save-GeaReport
 }
 
-function Invoke-GeaUpdatePackage($Item, [string]$Action, [string]$Parameters, [int]$Expected = 0) {
+function Invoke-GeaUpdatePackage($Item, [string]$Action, [string]$Parameters, [int]$Expected = 0, [switch]$BeforeGuard) {
     $file = Join-Path $updateRoot "$($Item.version)\artifacts\$($Item.artifact)"
-    Assert-GeaProbeGuard "guard-before-$Action"
+    Assert-GeaProbeGuard "guard-before-$Action" ($guardRequired -and !$BeforeGuard)
     $log = Join-Path $env:TEMP "Synear-GEA-$($Item.version).log"
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
     try {
@@ -96,7 +98,7 @@ function Invoke-GeaUpdateChain {
     Assert-GeaPreservationFixture 'after-reopen'
     Test-GeaHistory 'migrated'
     Test-GeaMsiRemoval
-    Test-GeaEmptyInstall $first
+    if (!$Qualification) { Test-GeaEmptyInstall $first }
     Assert-GeaProbeGuard 'final-security-state'
     if ($report.preservation.workspaceHistory -ne 'passed') { throw 'history-check-failed' }
     $report.acceptance = @{status='partial'; reasons=@('windows-10-not-tested','employee-device-not-tested','existing-exceptions-not-verified','default-protection-not-verified')}
@@ -114,7 +116,7 @@ function Invoke-GeaNativeChain {
     $env:GEA_TEST_ORIGINAL_LINK = $shortcut
     $env:GEA_TEST_ORIGINAL_LINK_HASH = $report.originalShortcut.sha256
     try {
-        node (Join-Path $PSScriptRoot 'certum-migration.mjs') (Join-Path $updateRoot $first.version) (Join-Path $updateRoot $last.version) $output
+        node (Join-Path $PSScriptRoot 'certum-migration.mjs') (Join-Path $updateRoot $first.version) (Join-Path $updateRoot $last.version) $output 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'native-update-failed' }
     } finally {
         Remove-Item Env:GEA_TEST_ORIGINAL_LINK,Env:GEA_TEST_ORIGINAL_LINK_HASH -ErrorAction SilentlyContinue
@@ -122,7 +124,7 @@ function Invoke-GeaNativeChain {
         if (Test-Path -LiteralPath $path) {
             $native = Get-Content $path -Raw | ConvertFrom-Json
             $record.hops = @($native.hops | ForEach-Object {
-                @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256 }
+                @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; configuration=$_.data.configuration.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256 }
             })
             $record.repair = $native.sameVersionRepair
             $record.acceptance = $native.acceptance
@@ -132,11 +134,13 @@ function Invoke-GeaNativeChain {
         Save-GeaReport
     }
     if ($native.status -ne 'passed' -or $record.hops.Count -ne 2 -or !$record.repair) { throw 'native-chain-incomplete' }
+    if (!$record.recovery.independentDownloadVerified -or !$record.recovery.signatureVerified -or !$record.recovery.coverInstallVerified -or
+        !$record.recovery.composerDraftRetained -or $record.recovery.data.history.status -ne 'passed' -or $record.recovery.data.configuration.status -ne 'passed') { throw 'repair-not-verified' }
     if (!$record.acceptance.platforms.'win-x64'.ui.originalShortcutPid) { throw 'first-version-shortcut-not-verified' }
     foreach ($index in 0,1) {
         $hop = $record.hops[$index]
         $package = $report.stages['build-updates'].candidates[$index]
-        if (!$hop.updated -or !$hop.workspace -or !$hop.draft -or $hop.history -ne 'passed' -or $hop.signature -ne $env:GEA_WINDOWS_STORE_CERT_SHA1 -or $hop.sha256 -ne $package.sha256 -or $hop.to -ne $package.version) { throw 'native-hop-invalid' }
+        if (!$hop.updated -or !$hop.workspace -or !$hop.draft -or $hop.history -ne 'passed' -or $hop.configuration -ne 'passed' -or $hop.signature -ne $env:GEA_WINDOWS_STORE_CERT_SHA1 -or $hop.sha256 -ne $package.sha256 -or $hop.to -ne $package.version) { throw 'native-hop-invalid' }
     }
     $record.status = 'passed'
     $report.stages.new = @{status='passed'; source='native-update'; pid=$record.hops[1].pid }
@@ -167,17 +171,22 @@ function Test-GeaEarlierInstall($LegacyInstaller) {
     if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut) -or @(Get-GeaMsiProducts).Count) { throw 'earlier-removal-failed' }
 }
 
-function Test-GeaEmptyInstall($Item) {
-    $install = 'D:\GEA Clean'
+function Test-GeaEmptyInstall($Item, [string]$Variant = 'empty') {
+    $install = switch ($Variant) {
+        'empty' { 'D:\GEA Clean' }
+        'default' { Join-Path $env:LOCALAPPDATA 'Programs\Synear GEA' }
+        'existing' { 'D:\GEA Empty' }
+    }
     $exe = Join-Path $install 'GEA Desktop.exe'
-    if (Test-Path -LiteralPath $install) { throw 'unexpected-existing-install' }
-    Invoke-GeaUpdatePackage $Item 'install-empty' "/S /D=$install"
-    Set-GeaProbeStage 'verify-empty'
+    if ((Test-Path -LiteralPath $install) -ne ($Variant -eq 'existing')) { throw 'unexpected-existing-install' }
+    $parameters = if ($Variant -eq 'default') { '/S' } else { "/S /D=$install" }
+    Invoke-GeaUpdatePackage $Item "install-$Variant" $parameters
+    Set-GeaProbeStage "verify-$Variant"
     $link = Get-GeaProbeShortcutRecord (Get-GeaProbeShortcut)
     if ($link.target -ne $exe -or (Get-GeaProbeInstalledVersion) -ne $Item.version -or (Get-FileHash -LiteralPath $exe).Hash -ne $Item.exeHash -or (Get-FileHash -LiteralPath (Join-Path $install 'resources\app.asar')).Hash -ne $Item.asarHash) { throw 'empty-install-mismatch' }
-    $report.stages[$stage] = @{status='passed'; directory=$install; shortcutCreated=$true; version=$Item.version}
+    $report.stages[$stage] = @{status='passed'; directory=$(if ($Variant -eq 'default') { '<default>' } else { $install }); shortcutCreated=$true; version=$Item.version}
     $package = Join-Path $updateRoot "$($Item.version)\Synear-GEA-$($Item.version).msi"
-    Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') 'remove-empty' "/x `"$package`" /qn /norestart" 300000
+    Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') "remove-$Variant" "/x `"$package`" /qn /norestart" 300000
     if ((Test-Path -LiteralPath $exe) -or @(Get-GeaMsiProducts).Count) { throw 'empty-removal-failed' }
-    Assert-GeaPreservationFixture 'after-clean-install'
+    Assert-GeaPreservationFixture "after-clean-install-$Variant"
 }

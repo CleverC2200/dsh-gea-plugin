@@ -1,9 +1,12 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'OldDll', 'Seed', 'GuardedSeed')][string]$Group,
+    [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'OldDll', 'Seed', 'GuardedSeed', 'G', 'H')][string]$Group,
+    [switch]$Qualification,
+    [string]$Baseline,
     [switch]$Candidate
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '360-matrix.ps1')
 $evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
@@ -16,10 +19,18 @@ $upgrade = $Group -in @('C', 'D', 'F')
 $migrate = $Candidate -and $env:GEA_MSI_MIGRATE -eq 'true'
 $updateChain = $migrate -and $env:GEA_MSI_UPDATE -eq 'true'
 $signedUpdate = $updateChain -and $env:GEA_WINDOWS_SIGNED -eq '1'
+if ($Qualification) {
+    $guardRequired = $Group -ne 'A'
+    $firstLaunchAfterGuard = $Group -eq 'C'
+    $upgrade = $Group -in 'D','E','G'
+    $launchUi = $Group -ne 'H'
+}
+$guardAfterOld = if ($Qualification) { $upgrade } else { $Group -eq 'F' }
 $stage = 'runner'
 $report = [ordered]@{
     schemaVersion = 1
     group = $Group
+    baseline = $Baseline
     status = 'incomplete'
     startedUtc = [DateTime]::UtcNow.ToString('o')
     runner = [ordered]@{}
@@ -42,7 +53,7 @@ $report = [ordered]@{
 function Save-GeaReport {
     New-Item -ItemType Directory -Path $evidence -Force | Out-Null
     $temporary = Join-Path $evidence 'result.tmp.json'
-    ConvertTo-Json -InputObject $report -Depth 20 | Set-Content -LiteralPath $temporary -Encoding utf8
+    ConvertTo-GeaPublicReceipt $report | Set-Content -LiteralPath $temporary -Encoding utf8
     Move-Item -LiteralPath $temporary -Destination (Join-Path $evidence 'result.json') -Force
 }
 
@@ -78,7 +89,7 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
     if ($observe) {
         $sample = @{ status = 'stage-not-observed'; notices = @() }
         $report.stages[$Name].files = $sample
-        if ($guardRequired -and !($Group -eq 'F' -and $Name -eq 'install-old')) {
+        if ($guardRequired -and !($guardAfterOld -and $Name -eq 'install-old')) {
             try { $noticeJob = Start-GeaNoticeObservation } catch { $sample.noticeStatus = 'unavailable' }
         }
     }
@@ -267,7 +278,7 @@ function Get-GeaProbeInstalledVersion {
     } finally { $reader.Dispose() }
 }
 
-function Assert-GeaProbeInstalled([string]$Name, [string]$Version, [string]$ExeHash, [string]$AsarHash) {
+function Assert-GeaProbeInstalled([string]$Name, [string]$Version, [string]$ExeHash, [string]$AsarHash, $Predecessor) {
     Set-GeaProbeStage $Name
     $signature = Get-AuthenticodeSignature -LiteralPath $exe
     $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
@@ -283,7 +294,11 @@ function Assert-GeaProbeInstalled([string]$Name, [string]$Version, [string]$ExeH
         appAsarSha256 = $actualAsarHash
     }
     if ($actualVersion -ne $Version -or $actualExeHash -ne $ExeHash -or $actualAsarHash -ne $AsarHash) { throw 'installed-package-verification-failed' }
-    if ($Candidate -and $Name -in 'verify-new','verify-new-after-360') {
+    if ($Predecessor) {
+        Assert-GeaPredecessorSignature $Predecessor $signature
+        $report.stages[$Name].publisherVerified = $true
+    } elseif ($Candidate -and $Name -in 'verify-new','verify-new-after-360') {
+        if ($signedUpdate -and ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1)) { throw 'installed-client-signature-invalid' }
         $dll = Get-GeaCompilerIdentity (Join-Path $install 'd3dcompiler_47.dll')
         $report.stages[$Name].compiler = $dll
         if ($dll.signature -ne 'Valid' -or $dll.sha256 -ne 'A05F99734F7C4822FEFC12B367AF21FD0976ED6608752FB1E1E80B6ECE7ECBBB') { throw 'compiler-origin-not-verified' }
@@ -404,7 +419,7 @@ function Get-GeaSeedObservation {
 }
 
 function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
-    Assert-GeaProbeGuard "guard-before-$Phase" ($guardRequired -and !($Group -eq 'F' -and $Phase -eq 'old'))
+    Assert-GeaProbeGuard "guard-before-$Phase" ($guardRequired -and !($guardAfterOld -and $Phase -eq 'old'))
     Set-GeaProbeStage $Phase
     try { Start-GeaProcmon $Phase | Out-Null }
     catch { $report.procmonCaptures[$Phase] = @{ status = 'unknown'; reason = 'start-failed' } }
@@ -429,6 +444,7 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
     }
     Save-GeaReport
     if ($report.stages[$Phase].status -ne 'passed') { throw 'desktop-stage-not-passed' }
+    if ($Qualification -and $report.stages[$Phase].launch.source -ne 'original-shortcut') { throw 'shortcut-launch-unverified' }
     if ($Candidate -and $Phase -ne 'old' -and !$upgrade) {
         $layout = $report.stages[$Phase].layout
         if ($report.stages[$Phase].bootstrapReceipt.status -ne 'installed' -or $layout.modules -ne 'directory' -or $layout.linkedDirectories -ne 0 -or
@@ -466,6 +482,19 @@ try {
     . (Join-Path $PSScriptRoot '360-procmon.ps1')
     $report.stages.modules.status = 'passed'
     Assert-GeaProbeGuard 'initial-security-state' $false
+    if ($Qualification) {
+        if (!$signedUpdate -or $env:GEA_MSI_CHECK -ne 'true' -or $env:GITHUB_REF_NAME -ne 'codex/gea-360-signed-1215' -or
+            $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -ne 'CleverC2200/dsh-gea-plugin' -or
+            $env:GITHUB_ACTOR -ne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR -ne 'CleverC2200') { throw 'signed-qualification-required' }
+        . (Join-Path $PSScriptRoot '360-candidate.ps1')
+        . (Join-Path $PSScriptRoot '360-update.ps1')
+        . (Join-Path $PSScriptRoot '360-migration.ps1')
+        . (Join-Path $PSScriptRoot '360-source.ps1')
+        $updateRoot = Join-Path $env:RUNNER_TEMP 'gea-updates'
+        New-GeaUpdatePackages
+        Invoke-GeaSignedCase
+        return
+    }
     if ($Group -in @('B', 'D')) { Install-GeaProbeGuard }
     $publisher = '^CN=思念食品有限公司(?:,|$)'
     if ($migrate -and ($env:GEA_MSI_CHECK -ne 'true' -or $Group -notin 'C','F')) { throw 'migration-case-required' }
