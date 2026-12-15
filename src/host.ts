@@ -302,8 +302,16 @@ export async function apply(
   ctx.effect(() =>
     mountPluginUpdates(ctx, input.pluginUpdates, config, {
       testRestart: managedRestart,
+      managedOffer: () => distribution?.offer,
+      managedActive: (name, version) => distribution?.active(name, version) ?? !hasManagedSources,
+      managedPlan: hasManagedSources
+        ? async (signal, suite, snapshot) => {
+            if (!distribution) throw Error("MANAGED_INSTALL_NOT_READY");
+            return distribution.plan(signal, suite, snapshot);
+          }
+        : undefined,
       managedPause: () => distribution?.paused,
-      retryManaged: (key) => distribution?.retry(key),
+      checkManaged: async (signal) => distribution?.check(signal),
       priority: updatePriority,
       installRegistries: {
         canRetry: retryPluginInstallFromRegistry,

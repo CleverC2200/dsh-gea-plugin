@@ -184,13 +184,19 @@ export class CompanyInstallation {
       }
     }
   }
-  async prepare(id, install, signal, { testPlugin = false, commitActivation } = {}) {
+  async prepare(
+    id,
+    install,
+    signal,
+    { testPlugin = false, commitActivation, replacePending } = {},
+  ) {
     const source = graphValues(await json(join(this.profile, "package.json")));
     const receipt = await this.store.prepare({
       id,
       signal,
       queueActivation: true,
       testPlugin,
+      replacePending,
       commitActivation,
       install: async (stage, controls) => {
         const manifest = await json(join(this.profile, "package.json"));

@@ -705,3 +705,37 @@ test("incompatible installed consumer retains its real long semver diagnostic an
     assert.throws(() => parseUpdateProblem(invalid), /UPDATE_STATUS_INVALID/);
   }
 });
+
+test("stable and test channels enroll future managed plugins without replacing the suite or other managed references", async () => {
+  const { mergePluginChannelRelease, parsePluginChannel } =
+    await import("../src/shared/plugin-release.mjs");
+  const reference = (name, digit) => ({
+    name,
+    sha256: digit.repeat(64),
+    url: "https://fixture.invalid/" + digit.repeat(64) + "/release.json",
+  });
+  for (const channel of ["stable", "plugin-detail-test"]) {
+    const initial = {
+      schema: 1,
+      channel,
+      revision: 1,
+      suite: true,
+      issuedAt: "2026-12-14T00:00:00.000Z",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+      releases: [reference(G, "1"), reference(W, "2"), reference(M, "3")],
+      optionalReleases: [reference("@cleverc2200/dsh-personal-memory", "4")],
+    };
+    const merge = (previous, release) =>
+      mergePluginChannelRelease({ ...initial, previous, release, revision: previous.revision + 1 });
+    const one = reference("@fixture/first", "5"),
+      two = reference("@another/second", "6"),
+      next = reference(one.name, "7");
+    const result = merge(merge(merge(initial, one), two), next);
+    assert.deepEqual(result, { ...initial, revision: 4, managedReleases: [next, two] });
+    assert.deepEqual(parsePluginChannel(result, { readManagedReleases: false }), {
+      ...initial,
+      revision: 4,
+    });
+    assert.throws(() => merge(result, reference("@deepseek-ai/private", "8")));
+  }
+});

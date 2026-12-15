@@ -37,6 +37,7 @@ export type PluginUpdateStage =
 export type PluginUpdateOperation = {
   schema: 2;
   installationId?: string;
+  managedTargets?: { name: string; version: string; sha256: string }[];
   targets?: {
     packageName: UpdatablePackageName;
     targetVersion: string;

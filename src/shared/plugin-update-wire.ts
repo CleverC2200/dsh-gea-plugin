@@ -59,6 +59,7 @@ export type ManagedPause = ReturnType<typeof parseManagedPause>;
 export type UpdateClientStatus = {
   restartReady?: boolean;
   testPluginRestart?: boolean;
+  managedOffer?: string;
   managedPause?: ManagedPause;
   operationId?: string | null;
   companyUpdate?: CompanyUpdateStatus | null;
@@ -147,6 +148,7 @@ export function parseUpdateClientStatus(raw: unknown): UpdateClientStatus {
   const value = updateObject(raw);
   if (
     (value.restartReady !== undefined && typeof value.restartReady !== "boolean") ||
+    (value.managedOffer !== undefined && typeof value.managedOffer !== "string") ||
     (value.testPluginRestart !== undefined && typeof value.testPluginRestart !== "boolean") ||
     (value.operationId !== undefined &&
       value.operationId !== null &&
@@ -209,6 +211,7 @@ export function parseUpdateClientStatus(raw: unknown): UpdateClientStatus {
     ...(value.operationId === undefined ? {} : { operationId: nullableText(value.operationId) }),
     restartReady: value.restartReady === undefined ? undefined : value.restartReady === true,
     ...(value.testPluginRestart === true ? { testPluginRestart: true } : {}),
+    ...(typeof value.managedOffer === "string" ? { managedOffer: value.managedOffer } : {}),
     ...(value.managedPause !== undefined
       ? { managedPause: parseManagedPause(value.managedPause) }
       : {}),

@@ -18,6 +18,7 @@ export class CompanyInstallation {
     signal?: AbortSignal,
     options?: {
       testPlugin?: boolean;
+      replacePending?: string | null;
       commitActivation?: (commit: () => Promise<void>) => Promise<void>;
     },
   ): Promise<unknown>;
