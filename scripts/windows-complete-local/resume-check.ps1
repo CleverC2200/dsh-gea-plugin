@@ -41,13 +41,31 @@ $journal=Join-Path $env:TEMP "Synear-GEA-$version.log"
 $events=Join-Path $env:TEMP "Synear-GEA-$version-recovery.log"
 $setup=Join-Path $PWD 'candidate\replay.exe'
 $registry='HKCU:\Software\Synear GEA\Installer'
+function SmallPayload {
+    $null=New-Item -Type Directory 'payload/resources'
+    @'
+using System;
+using System.Windows.Forms;
+class Desktop {
+    [STAThread] static void Main(string[] args) {
+        Application.Run(new Form { Text = String.Join(" ", args) + " Ready" });
+    }
+}
+'@ | Set-Content fixture.cs
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe '/out:payload\GEA Desktop.exe' /r:System.Windows.Forms.dll fixture.cs
+    if ($LASTEXITCODE) { throw 'Window fixture' }
+    Set-Content payload/resources/app.asar 'test'
+    Set-Content payload/version 'marker'
+}
 if ($Step -eq 'prepare') {
 $old=Package '0.2.0-rc.2.20261211.2'
 $new=Package '0.2.0-rc.2.20261214.1'
+if ($env:CASE -eq "small") { SmallPayload } else {
 7z e $new -r app-64.7z -oassets -y | Out-Null
 if ($LASTEXITCODE) {throw 'Read payload failed'}
 7z x assets/app-64.7z -opayload -y | Out-Null
 if ($LASTEXITCODE) {throw 'Extract payload failed'}
+}
 Record build-start (Get-PSDrive D).Free
 node "$PSScriptRoot/resume-check.mjs" $old $new
 if ($LASTEXITCODE) {throw 'Package failed'}
@@ -114,7 +132,33 @@ function AssertApp($phase) {
     node "$PSScriptRoot/resume-check.mjs" verify
     if ($LASTEXITCODE) {throw 'payload changed'}
 }
+function CloseSample {
+    $windows=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
+    if ($windows.Count -ne 1 -or $windows[0].MainWindowTitle -notmatch 'updated Ready') {throw 'Unexpected sample window'}
+    $null=$windows[0].CloseMainWindow()
+    if (!$windows[0].WaitForExit(10000)) {throw 'Sample remained open'}
+}
+function CheckInterruption {
+    $outer=StartUpdate
+    $helper=WaitChild $outer 'GEA-Recovery.exe'
+    WaitArmed
+    $outer.Kill()
+    $outer.WaitForExit()
+    if (!$helper.WaitForExit(360000) -or $helper.ExitCode -ne 0) {throw 'Helper did not finish'}
+    AssertApp 'outer-only'
+    CloseSample
+    $before=(Get-Item $journal).LastWriteTimeUtc
+    $second=StartUpdate
+    if (!$second.WaitForExit(120000) -or $second.ExitCode -ne 0) {throw 'Reopen failed'}
+    AssertApp 'already-complete'
+    if ((Get-Item $journal).LastWriteTimeUtc -ne $before) {throw 'Reinstalled complete target'}
+    CloseSample
+    $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
+    if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
+    Record stale-rejected $stale.ExitCode
+}
 try {
+    if ($env:CASE -eq 'small') { CheckInterruption; return }
     $p=StartUpdate
     $helper=WaitChild $p 'GEA-Recovery.exe'
     WaitArmed

@@ -97,7 +97,8 @@ namespace GeaUpdate {
             string exe = Path.Combine(dir, "GEA Desktop.exe");
             string archive = Path.Combine(dir, @"resources\app.asar");
             int code = 0;
-            using (var pending = Registry.CurrentUser.CreateSubKey(Pending)) {
+            using (var pending = resume ? Registry.CurrentUser.OpenSubKey(Pending) : Registry.CurrentUser.CreateSubKey(Pending)) {
+                if (pending == null) return 1605;
                 if (resume) {
                     if ((string)pending.GetValue("Version") != Payload.Version || (string)pending.GetValue("Target") != dir ||
                         (string)pending.GetValue("Source") != installer) return 1605;
