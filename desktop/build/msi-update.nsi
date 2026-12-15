@@ -74,8 +74,10 @@ Function CheckPath
   ${EndIf}
   StrCpy $0 "$INSTDIR" 3
   System::Call 'kernel32::GetDriveTypeW(w r0) i.r1'
-  GetFullPathName $0 "$INSTDIR"
-  ${If} $1 != 3
+  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r2'
+  ${If} $2 == 0
+  ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
+  ${OrIf} $1 != 3
   ${OrIf} $0 != $INSTDIR
   ${OrIf} $0 == $WINDIR
   ${OrIf} $0 == $PROFILE
@@ -88,6 +90,11 @@ Function CheckPath
   StrCpy $current "$INSTDIR"
   StrCpy $3 ""
   ${Do}
+    StrCpy $0 "$current" 1 -1
+    ${If} $0 == "."
+    ${OrIf} $0 == " "
+      Call Refuse
+    ${EndIf}
     System::Call 'kernel32::GetFileAttributesW(w "$current") i.r1 ?e'
     Pop $2
     ${If} $1 == -1

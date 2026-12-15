@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-360-probe.yml
       - scripts/windows-complete-local/360-*.ps1
+      - desktop/build/msi-update.nsi
       - desktop/company-bootstrap.mjs
 permissions:
   contents: read
