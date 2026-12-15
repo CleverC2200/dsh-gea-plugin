@@ -1,0 +1,89 @@
+name: Isolated managed plugin acceptance
+on:
+  push:
+    branches: [codex/managed-accept-641]
+permissions:
+  contents: read
+jobs:
+  native:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      SOURCE_HEAD: 00625952e049d5580d4979f6c9ff4d5a79fc5ed7
+      CHANNEL: 618ed39c2e6ddc9a962011a5bf32a5e43ac7390da815fd16ca9f2ef4e886ef6b
+      TARGET: 0.0.469
+      GEA_DESKTOP_VERSION: 0.2.0-rc.2.20261214.1
+      GEA_COMPANY_CLIENT: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.14.1
+      - name: Read the unpublished candidate by immutable asset ID
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/CleverC2200/dsh-gea-plugin/releases/482727059 | jq -e '.draft==true and .tag_name=="v0.0.469" and any(.assets[]; .id==883493672 and .digest=="sha256:6e09144656ffe1f3258ee8731706c15326fb33c298343d088b9d7817010e8433")' >/dev/null
+          gh api -H 'Accept: application/octet-stream' repos/CleverC2200/dsh-gea-plugin/releases/assets/883493672 >candidate.tgz
+          echo '6e09144656ffe1f3258ee8731706c15326fb33c298343d088b9d7817010e8433  candidate.tgz'|sha256sum --check
+      - name: Verify source and prepare isolated dependencies
+        shell: bash
+        run: |
+          set -eu
+          git diff --exit-code "$SOURCE_HEAD" HEAD -- desktop src scripts package.json pnpm-lock.yaml
+          npm install --prefix acceptance --no-save --no-audit --no-fund --ignore-scripts esbuild@0.25.9 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2
+      - name: Read back the signed Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dest="$env:RUNNER_TEMP\native"
+          New-Item -Type Directory -Path $dest | Out-Null
+          curl.exe -fsSL --retry 3 "https://github.com/CleverC2200/dsh-gea-plugin/releases/download/desktop-v0.2.0-rc.2.20261214.1/Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe" -o "$dest\setup.exe"
+          if((Get-FileHash "$dest\setup.exe").Hash -ne '28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d'){throw 'unexpected installer'}
+          if((Get-AuthenticodeSignature "$dest\setup.exe").Status -ne 'Valid'){throw 'signature'}
+          7z x "$dest\setup.exe" "-o$dest\outer" -y | Out-Null
+          $app=(Get-ChildItem "$dest\outer" -Recurse -Filter app-64.7z).FullName
+          7z x $app "-o$dest\app" -y | Out-Null
+          if($LASTEXITCODE){throw 'extraction'}
+          "EX=$dest\app\GEA Desktop.exe" >> $env:GITHUB_ENV
+          "RES=$dest\app\resources" >> $env:GITHUB_ENV
+          "DSH_HOME=$env:APPDATA\Synear GEA\DSH" >> $env:GITHUB_ENV
+          "$env:ProgramFiles\Git\usr\bin" >> $env:GITHUB_PATH
+      - name: Read back the signed macOS desktop
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          curl -fsSL --retry 3 "https://github.com/CleverC2200/dsh-gea-plugin/releases/download/desktop-v0.2.0-rc.2.20261214.1/Synear-GEA-0.2.0-rc.2.20261214.1-mac-arm64-signed.zip" -o "$RUNNER_TEMP/app.zip"
+          echo "90d1e8fd34c75161e1db1e95aadfa6c08c547a728d18dcf406766c4b85811c17  $RUNNER_TEMP/app.zip"|shasum -a 256 -c
+          ditto -xk "$RUNNER_TEMP/app.zip" "$RUNNER_TEMP/native"
+          app="$RUNNER_TEMP/native/Synear GEA.app"
+          codesign --verify --strict "$app"
+          echo "EX=$app/Contents/MacOS/Synear GEA" >> "$GITHUB_ENV"
+          echo "RES=$app/Contents/Resources" >> "$GITHUB_ENV"
+          echo "DSH_HOME=$HOME/Library/Application Support/Synear GEA/DSH" >> "$GITHUB_ENV"
+      - name: Install the combined graph and verify the next native launch
+        env:
+          G: ${{ github.workspace }}
+          EVIDENCE: ${{ github.workspace }}/proof
+          INPUT: ${{ runner.temp }}/frozen
+          CANDIDATE: ${{ github.workspace }}/candidate.tgz
+        run: |
+          node acceptance/stage.mjs
+          node acceptance/live.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-${{ matrix.os }}
+          path: proof/
+          if-no-files-found: warn
