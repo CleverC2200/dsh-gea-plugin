@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, readdir, readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { channelUrl, download, inspectChannel } from "./channel.mjs";
@@ -30,11 +30,26 @@ const home = process.env.DSH_HOME;
 await mkdir(home, { recursive: true });
 await writeFile(join(home, "draft-sample.txt"), "preserved", { flag: "wx" });
 const root = join(res, "app.asar");
-run([
-  join(root, "company-bootstrap.mjs"),
-  root,
-  join(res, "runtime"),
-  join(res, "company-seed"),
-  "--workspace=production",
-]);
-run([join(base, "update.mjs")]);
+try {
+  run([
+    join(root, "company-bootstrap.mjs"),
+    root,
+    join(res, "runtime"),
+    join(res, "company-seed"),
+    "--workspace=production",
+  ]);
+  run([join(base, "update.mjs")]);
+} catch (error) {
+  const logs = join(home, "profiles/desktop/.plugin-manager/logs");
+  for (const file of await readdir(logs, { recursive: true }).catch(() => [])) {
+    if (!file.endsWith("pnpm.log")) continue;
+    const text = await readFile(join(logs, file), "utf8");
+    for (const line of text
+      .split(/\r?\n/)
+      .filter((row) => /ERR_|Error:|EPERM|EACCES|ENOENT|ETIMEDOUT/.test(row))
+      .slice(-5)) {
+      console.error(line.replace(/https?:\/\/\S+/g, "[url]").slice(0, 300));
+    }
+  }
+  throw error;
+}
