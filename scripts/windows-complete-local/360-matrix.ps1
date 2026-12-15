@@ -73,11 +73,10 @@ function Get-GeaSignedCases([string[]]$Versions) {
     @{ id='H'; group='H'; baseline='' }
 }
 
-function Assert-GeaPredecessorSignature($Row, $Signature, [switch]$BeforeInstall) {
+function Assert-GeaPredecessorSignature($Row, $Signature) {
     $bridge = $Row.version -eq '0.2.0-rc.2.20261125.1' -and $Row.signer -eq 'bridge'
     $expected = if ($bridge) { 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' } else { $env:GEA_WINDOWS_STORE_CERT_SHA1 }
-    $valid = $Signature.Status -eq 'Valid' -or ($bridge -and $BeforeInstall -and $Signature.Status -eq 'NotTrusted')
-    if (!$expected -or !$valid -or !$Signature.TimeStamperCertificate -or $Signature.SignerCertificate.Thumbprint -ne $expected) { throw 'invalid-predecessor-signature' }
+    if (!$expected -or $Signature.Status -ne 'Valid' -or !$Signature.TimeStamperCertificate -or $Signature.SignerCertificate.Thumbprint -ne $expected) { throw 'invalid-predecessor-signature' }
 }
 
 function Initialize-GeaBridgeTrust($Row) {
@@ -89,6 +88,8 @@ function Initialize-GeaBridgeTrust($Row) {
     $build = Join-Path $PSScriptRoot '../../desktop/build'
     $certificate = Join-Path $build 'codesign.cer'
     if ((Get-FileHash -LiteralPath $certificate).Hash -ne '5c92aed94a898073e90c7472e5ff4749b0308b2359e7d49acaae525cd1885fd7') { throw 'bridge-certificate-mismatch' }
+    $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate)
+    if ($public.Thumbprint -ne 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' -or $public.HasPrivateKey) { throw 'bridge-certificate-mismatch' }
     & (Join-Path $build 'install-certificate.ps1') -CertificatePath $certificate -StoreLocation LocalMachine
 }
 
@@ -102,14 +103,15 @@ function Install-GeaPredecessor($Row) {
     $report.stages[$stage].signature = [string]$signature.Status
     $report.stages[$stage].signer = $signature.SignerCertificate.Thumbprint
     if ($report.stages[$stage].sha256 -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
-    Assert-GeaPredecessorSignature $Row $signature -BeforeInstall
-    if ($signature.Status -eq 'NotTrusted') {
+    if ($Row.version -eq '0.2.0-rc.2.20261125.1' -and $Row.signer -eq 'bridge' -and
+        $signature.SignerCertificate.Thumbprint -eq 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' -and
+        $signature.Status -in 'NotTrusted','UnknownError') {
         Initialize-GeaBridgeTrust $Row
         $signature = Get-AuthenticodeSignature -LiteralPath $file
         $report.stages[$stage].signatureAfterTrust = [string]$signature.Status
         if ((Get-FileHash -LiteralPath $file).Hash -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
-        Assert-GeaPredecessorSignature $Row $signature
     }
+    Assert-GeaPredecessorSignature $Row $signature
     $report.stages[$stage].status = 'passed'
     Install-GeaProbePackage $file 'install-old' "/S /D=$install" 300000
     Assert-GeaProbeInstalled 'verify-old' $Row.version $Row.exeHash $Row.asarHash -Predecessor $Row

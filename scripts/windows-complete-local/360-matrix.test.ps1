@@ -29,14 +29,13 @@ try {
 }
 $bridge = @{version='0.2.0-rc.2.20261125.1';signer='bridge'}
 $signature = @{Status='NotTrusted';SignerCertificate=@{Thumbprint='CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2'};TimeStamperCertificate=$true}
-Assert-GeaPredecessorSignature $bridge $signature -BeforeInstall
 foreach ($errorCase in 'installed','modern','thumbprint','tampered') {
     $row = $bridge.Clone()
     $sample = $signature.Clone()
     if ($errorCase -eq 'modern') { $row.version='0.2.0-rc.2.20261214.1' }
     if ($errorCase -eq 'thumbprint') { $sample.SignerCertificate=@{Thumbprint='wrong'} }
     if ($errorCase -eq 'tampered') { $sample.Status='HashMismatch' }
-    try { Assert-GeaPredecessorSignature $row $sample -BeforeInstall:($errorCase -ne 'installed') }
+    try { Assert-GeaPredecessorSignature $row $sample }
     catch { if ($_.Exception.Message -eq 'invalid-predecessor-signature') { continue }; throw }
     throw 'unexpected-legacy-signer-accepted'
 }
@@ -73,7 +72,18 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
     try { Install-GeaPredecessor $row; throw 'bridge-requires-valid-status' }
     catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
     $check.prepared = $false
+    $signature = $signature.Clone()
+    $signature.Status = 'UnknownError'
+    $signature.TimeStamperCertificate = $null
+    $check.after = 'UnknownError'
+    try { Install-GeaPredecessor $row; throw 'unknown-bridge-accepted' }
+    catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
+    $check.prepared = $false
     $check.after = 'Valid'
+    try { Install-GeaPredecessor $row; throw 'untimestamped-bridge-accepted' }
+    catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
+    $check.prepared = $false
+    $signature.TimeStamperCertificate = $true
     try { Install-GeaPredecessor $row; throw 'missing-install' }
     catch { if ($_.Exception.Message -ne 'install-started' -or $report.stages[$stage].signatureAfterTrust -ne 'Valid') { throw } }
 }
