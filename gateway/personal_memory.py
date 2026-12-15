@@ -720,8 +720,8 @@ def name_only(row, item, query):
                                        for topic in ('role', 'team', 'location'))
 
 
-def recall_payload(query, rows):
-    body = {'query': query, 'types': ['world', 'experience'], 'budget': 'low', 'max_tokens': 512}
+def recall_payload(query, rows, max_tokens):
+    body = {'query': query, 'types': ['world', 'experience'], 'budget': 'low', 'max_tokens': max_tokens}
     matched = [row for row in rows if len(row['title']) >= 2 and row['title'].casefold() in query.casefold()]
     categories = {row['category'] for row in matched}
     if len(categories) == 1 and not recall_requested_category(query):
@@ -1361,6 +1361,10 @@ class Gateway:
                  recall_ranking_source='rrf', recall_diagnostics=None, recall_reviewer=None, recall_metrics=None):
         if recall_ranking_source not in ('rrf', 'decision', 'cross_encoder'):
             raise ValueError('Invalid recall ranking source')
+        max_tokens = os.environ.get('MEMORY_RECALL_MAX_TOKENS', '3072')
+        if not re.fullmatch(r'[1-9][0-9]*', max_tokens):
+            raise ValueError('MEMORY_RECALL_MAX_TOKENS must be a positive integer')
+        self.recall_max_tokens = int(max_tokens)
         self.recall_ranking_source = recall_ranking_source
         self.recall_diagnostics = recall_diagnostics
         self.recall_reviewer = recall_reviewer
@@ -1531,7 +1535,7 @@ class Gateway:
                                'elapsedMs': round(max(0, time.monotonic() - started) * 1000, 3)})
 
     def recall_hits(self, scope, generation, query, rows, deadline, requests=None, stage='native_recall'):
-        payload = recall_payload(query, rows)
+        payload = recall_payload(query, rows, self.recall_max_tokens)
         while True:
             started = time.monotonic()
             key = json.dumps(payload, sort_keys=True)

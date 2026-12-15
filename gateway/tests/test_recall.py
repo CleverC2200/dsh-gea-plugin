@@ -1,7 +1,10 @@
 import json
+import os
 import threading
 import urllib.request
+from unittest.mock import patch
 
+from personal_memory import Gateway
 from test_generation import GenerationHTTPFixture, GenerationUpstream
 
 
@@ -54,6 +57,32 @@ class RecallHTTPFixture(GenerationHTTPFixture):
             self.assertEqual(response.status, 200)
             return json.load(response)['result']
 
+
+
+class RecallBudgetHTTPTests(RecallHTTPFixture):
+    def setUp(self):
+        with patch.dict(os.environ, MEMORY_RECALL_MAX_TOKENS='512'):
+            super().setUp()
+
+    def test_configured_budget_applies_to_initial_and_supplemental_queries(self):
+        self.save([{'key': 'archive', 'category': 'background', 'title': '旧磁带修复分工',
+                    'content': '旧磁带修复中我负责标注掉音位置。'}])
+        RecallUpstream.hits = []
+        self.recall('清晨我出门那趟录的是什么声音，旧磁带里我标的是哪种问题？')
+        self.assertGreater(len(RecallUpstream.queries), 1)
+        self.assertEqual({q['max_tokens'] for q in RecallUpstream.queries}, {512})
+
+    def test_budget_defaults_only_when_unset(self):
+        def gateway():
+            return Gateway(self.metadata, self.gateway.environments, self.gateway.hindsight_url, 'backend-secret')
+
+        with patch.dict(os.environ):
+            os.environ.pop('MEMORY_RECALL_MAX_TOKENS', None)
+            self.assertEqual(gateway().recall_max_tokens, 3072)
+        for value in ('0', '-1', 'invalid', ''):
+            with self.subTest(value=value), patch.dict(os.environ, MEMORY_RECALL_MAX_TOKENS=value):
+                with self.assertRaisesRegex(ValueError, 'MEMORY_RECALL_MAX_TOKENS'):
+                    gateway()
 
 
 class RecallHTTPTests(RecallHTTPFixture):
@@ -230,6 +259,7 @@ class RecallHTTPTests(RecallHTTPFixture):
         self.assertEqual([item['content'] for item in result['memories']], ['我进行库存清点时先核对库位。'])
         self.assertEqual(RecallUpstream.queries[0]['tags_match'], 'all_strict')
         self.assertNotIn('tags', RecallUpstream.queries[-1])
+        self.assertEqual({q['max_tokens'] for q in RecallUpstream.queries}, {self.gateway.recall_max_tokens})
 
     def test_category_query_with_answer_instructions_still_reads_only_that_category(self):
         self.save([
