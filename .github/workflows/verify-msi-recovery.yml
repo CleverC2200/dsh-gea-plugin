@@ -1,12 +1,12 @@
 name: Windows MSI recovery verification
 on:
   push:
-    branches: [codex/gea-msi-resume-1215]
+    branches: [codex/gea-msi-resume-1215, codex/gea-360-accept-1214]
 permissions:
   contents: read
 jobs:
   msi:
-    if: "!contains(github.event.head_commit.message, '[full-only]')"
+    if: github.ref_name == 'codex/gea-msi-resume-1215' && !contains(github.event.head_commit.message, '[full-only]') || contains(github.event.head_commit.message, '[recovery]')
     strategy:
       fail-fast: false
       matrix:
