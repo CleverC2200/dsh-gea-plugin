@@ -155,6 +155,15 @@ Section
     ${OrIf} ${FileExists} "$SMPROGRAMS\Synear GEA.lnk"
       Call Refuse
     ${EndIf}
+    System::Call 'kernel32::GetCommandLineW() w.r0'
+    ClearErrors
+    ${GetOptions} $0 "/D=" $1
+    ${IfNot} ${Errors}
+      ${If} $1 != $INSTDIR
+      ${AndIf} $1 != "$INSTDIR\"
+        Call Refuse
+      ${EndIf}
+    ${EndIf}
     StrCpy $options "GEA_FRESH=1"
   ${EndIf}
   Call CheckPath

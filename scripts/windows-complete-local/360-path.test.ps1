@@ -30,11 +30,13 @@ $empty = 'D:\GEA Empty'
 $occupied = 'D:\GEA Occupied'
 $null = New-Item -ItemType Directory -Path $empty,$occupied
 Set-Content "$occupied\example" 'fixture'
+$link = 'D:\GEA Redirect'
+$null = New-Item -ItemType Junction -Path $link -Target $empty
 $bad = 0
-foreach ($target in 'D:\GEA Clean', 'D:\GEA', $empty, $occupied, 'D:\', 'default') {
+foreach ($target in 'D:\GEA Clean', 'D:\GEA', $empty, $occupied, 'D:\', $link, "$link\New", 'default') {
     $arguments = if ($target -eq 'default') { '/S' } else { "/S /D=$target" }
     $result = Start-Process $exe -ArgumentList $arguments -Wait -PassThru
     Write-Host "$target -> $($result.ExitCode)"
-    if (($target -in @($occupied,'D:\')) -ne ($result.ExitCode -ne 0)) { $bad++ }
+    if (($target -in @($occupied,'D:\',$link,"$link\New")) -ne ($result.ExitCode -ne 0)) { $bad++ }
 }
 if ($bad) { throw 'directory-preflight-failed' }
