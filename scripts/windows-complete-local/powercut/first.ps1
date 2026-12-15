@@ -6,6 +6,9 @@ try {
     Set-Content C:\GeaTest\initial.txt (BootId)
     $startup=[Environment]::GetFolderPath('Startup')
     Set-Content (Join-Path $startup 'ObserveGEA.cmd') '@powershell.exe -NoProfile -NonInteractive -File C:\GeaTest\observe.ps1' -Encoding Ascii
+    $null=New-Item -ItemType Directory 'C:\GEA'
+    & icacls.exe 'C:\GEA' /grant 'GeaTest:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE) {throw 'test-folder'}
     Send baseline-start @{installer=(Get-FileHash $setup).Hash}
     $p=Start-Process "$PSScriptRoot\previous.exe" -ArgumentList '/S /D=C:\GEA' -PassThru
     if (!$p.WaitForExit(780000) -or $p.ExitCode -ne 0 -or !(Test-Path $exe)) {throw 'baseline-failed'}

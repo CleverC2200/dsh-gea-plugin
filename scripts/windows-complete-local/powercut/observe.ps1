@@ -8,6 +8,7 @@ try {
         & "$drive\arm.ps1" (Get-Content "$drive\phase.txt")
         return
     }
+    Send observer @{mediaAbsent=$true}
     $limit=(Get-Date).AddMinutes(14)
     $tick=0
     $last=''
@@ -26,7 +27,9 @@ try {
         $tick++
         Start-Sleep -Seconds 3
     }while ((Get-Date) -lt $limit)
-    foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {Send recovery @{stage=$line}}
+    foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
+        if ($line -match '^\d{4}-.* (armed|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=$line}}
+    }
     $list=[IO.File]::ReadAllLines('C:\GeaTest\manifest.txt',[Text.Encoding]::Unicode)
     $checked=0
     $mismatches=0

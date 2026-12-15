@@ -1,5 +1,7 @@
 import datetime as dt
 import json
+import getpass
+import sys
 import os
 import pathlib
 import secrets
@@ -12,19 +14,20 @@ root = pathlib.Path(__file__).resolve().parent
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_REF_NAME") != "codex/gea-powercut-1215":
     raise SystemExit("Dedicated isolated runner required")
 work = pathlib.Path(os.environ["RUNNER_TEMP"]) / "guest"
-work.mkdir()
+work.mkdir(exist_ok=True)
 os.chdir(work)
-answer = work / "answer"
-answer.mkdir()
-password = "Qa2!" + secrets.token_hex(20)
-(answer / "Autounattend.xml").write_text((root / "answer.xml").read_text().replace("@PASSWORD@", password))
-for name in ["previous.exe","replay.exe","manifest.txt"]:
-    shutil.copyfile(work.parent / "media" / name,answer / name)
-for file in [root / x for x in ("common.ps1","observe.ps1","first.ps1")]:
-    (answer / file.name).write_bytes(file.read_text().replace("\n", "\r\n").encode("utf-8-sig"))
-subprocess.run(["genisoimage","-quiet","-J","-r","-o","answer.iso","answer"],check=True)
-subprocess.run(["qemu-img","create","-f","qcow2","system.qcow2","50G"],check=True)
-disk = os.stat("system.qcow2").st_ino
+password = ""
+if sys.argv[1]=="base":
+    answer = work / "answer"
+    answer.mkdir()
+    password = "Qa2!" + secrets.token_hex(20)
+    (answer / "Autounattend.xml").write_text((root / "answer.xml").read_text().replace("@PASSWORD@", password))
+    for name in ["previous.exe","replay.exe","manifest.txt"]:
+        shutil.copyfile(work.parent / "media" / name,answer / name)
+    for file in [root / x for x in ("common.ps1","observe.ps1","first.ps1")]:
+        (answer / file.name).write_bytes(file.read_text().replace("\n", "\r\n").encode("utf-8-sig"))
+    subprocess.run(["genisoimage","-quiet","-J","-r","-o","answer.iso","answer"],check=True)
+    subprocess.run(["qemu-img","create","-f","qcow2","system.qcow2","50G"],check=True)
 evidence = work.parent / "power.jsonl"
 
 def record(action, data):
@@ -56,6 +59,7 @@ def run(phase,scenario,image):
     if phase=="arm":
         args+=["-drive","file="+scenario+".iso,media=cdrom,index=2,readonly=on,format=raw"]
     if pathlib.Path('console').exists(): pathlib.Path('console').unlink()
+    subprocess.run(["sudo","setfacl","-m","u:"+getpass.getuser()+":rw","/dev/kvm"],check=True)
     proc=subprocess.Popen(args)
     record("power-on",dict(phase=phase,scenario=scenario,disk=disk,pid=proc.pid))
     start=time.monotonic()
@@ -88,6 +92,8 @@ def run(phase,scenario,image):
             if elapsed>checkpoint:
                 checkpoint+=100
                 screen()
+            if phase=="arm" and elapsed>280 and boot is None: raise TimeoutError('startup')
+            if phase=="cold" and elapsed>1100: raise TimeoutError('startup')
             if elapsed>1500: raise TimeoutError(phase)
             time.sleep(.1)
         if phase=="install" and ready and proc.returncode==0:
@@ -98,9 +104,12 @@ def run(phase,scenario,image):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-run("install","base","system.qcow2")
+if sys.argv[1]=="base":
+    run("install","base","system.qcow2")
+    sys.exit(0)
 failed=[]
-for scenario in ("during","before","after"):
+for scenario in [sys.argv[1]]:
+    assert scenario in ("before","during","after")
     try:
         overlay=scenario+".qcow2"
         subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)
