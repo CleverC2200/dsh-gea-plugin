@@ -45,6 +45,7 @@ function Diagnostic {
     $len=(Get-Item $journal -ErrorAction SilentlyContinue).Length
     Send diagnostic @{bytes=$len;pending=(Test-Path $plan);entry=[bool](Command);target=(Status)}
     if ($len) {
+        if ((Status) -ne $version) {FailureTrace}
         $lines=@(Get-Content $journal -TotalCount 250 -ErrorAction SilentlyContinue)+(Get-Content $journal -Tail 500 -ErrorAction SilentlyContinue)
         $codes=foreach($line in $lines) {
             if ($line -match "MainEngineThread is returning \d+|[Pp]olicy value '[A-Za-z]+' is \d+|[Aa]ction ended [\d:]+: [a-zA-Z0-9_]+\. Return value 3|[Ee]rror \d{4}|Installation success or error status: \d+|This installation is forbidden by system policy|not permitted by software restriction policy|Installation forbidden by system policy") {$Matches[0]}
@@ -52,6 +53,43 @@ function Diagnostic {
         Send msi @{markers=@($codes | Select-Object -Unique -Last 24)}
     }
     foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
-        if ($line -match '^\d{4}-.* (armed|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=$line}}
+        $line=([string]$line).TrimStart([char]0)
+        if ($line -match '^\d{4}-.* (armed|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
     }
+}
+
+function CheckAccess {
+    $checks=foreach ($path in @('C:\GEA','C:\GEA\resources','C:\GEA\GEA Desktop.exe','C:\GEA\resources\app.asar','C:\GEA\Uninstall GEA Desktop.exe')) {
+        if (!(Test-Path $path)) {continue}
+        $acl=Get-Acl -LiteralPath $path
+        $writable=$null
+        if ([IO.File]::Exists($path)) {
+            try {
+                $h=[IO.File]::Open($path,'Open','Write','ReadWrite')
+                $h.Dispose()
+                $writable=$true
+            } catch {$writable=$false}
+        }
+        @{file=$path;owned=$acl.Owner.EndsWith('\GeaTest');writable=$writable;acl=@($acl.Access | ForEach-Object {$_.IdentityReference.Value.Split('\')[-1]+' '+$_.FileSystemRights})}
+    }
+    Send access @{checks=$checks}
+}
+function FailureTrace {
+    if (!(Test-Path $journal)) {return}
+    $pattern='Return value 3|Error [1-9]\d{3}|Product: Synear GEA --|Error \d+\.|Access is denied|insufficient privileges|disallowed|failed to|cannot (?:create|write|delete|open|access)|blocked by|not permitted|bad configuration|forbidden by|system error [1-9]|Note: 1: (?:130[0-9]|13[1-9][0-9]|14[0-9]{2}|2[35][0-9]{2})'
+    $found=Select-String -LiteralPath $journal -Pattern $pattern -Context 4,1 -ErrorAction SilentlyContinue | Select-Object -First 12
+    foreach ($hit in $found) {
+        $before=@($hit.Context.PreContext | ForEach-Object {if($_ -match 'Executing op: ([a-zA-Z]+)|Action (?:start|ended) [\d:]+: (\w+)|Note: 1: (\d+)|Error (\d+)') {$Matches[0]}})
+        $label=([string]$hit.Line -replace '([A-Za-z0-9+/]{48,})','*' -replace '([A-Z_]+=[^ ]+ )+','* ')
+        if ($label -match 'PROPERTY CHANGE|Command Line|PASSWORD|CustomActionData|Property\(') {continue}
+        Send failureTrace @{line=$hit.LineNumber;issue=$label.Substring(0,[Math]::Min(400,$label.Length));prior=$before}
+    }
+}
+
+function Registration {
+    $id='6a6743eb-e8a2-51c1-bd58-37428caebe5c'
+    $legacy=(Get-ItemProperty "HKCU:\Software\$id" -ErrorAction SilentlyContinue).InstallLocation
+    $uninstall=(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id" -ErrorAction SilentlyContinue)
+    $saved=(Get-ItemProperty $plan -ErrorAction SilentlyContinue).LegacyVersion
+    return @{legacy=[bool]$legacy;legacyVersion=$uninstall.DisplayVersion;command=[bool]$uninstall.UninstallString;uninstaller=(Test-Path 'C:\GEA\Uninstall GEA Desktop.exe');exe=(Test-Path $exe);saved=$saved;version=(Status)}
 }

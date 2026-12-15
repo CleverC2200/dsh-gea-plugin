@@ -3,6 +3,7 @@ $hold=$null
 if ($phase -eq 'before') { $hold=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker') }
 if (Test-Path $plan) {throw 'baseline-not-clean'}
 Start-Sleep -Seconds 10
+CheckAccess
 Send begin @{phase=$phase;previous=(Get-FileHash 'C:\GEA\resources\app.asar').Hash}
 $process=Start-Process -FilePath $setup -ArgumentList '--updated /S --force-run' -PassThru
 $limit=(Get-Date).AddMinutes(19)
@@ -27,7 +28,7 @@ while ((Get-Date) -lt $limit) {
         $cut=HasLog 'install-exit 0'
     }
     if ($cut) {
-        Send cut @{phase=$phase;writeOperations=$copying;logBytes=$size;ownerAlive=(!$process.HasExited);armed=$armed}
+        Send cut @{registration=(Registration);phase=$phase;writeOperations=$copying;logBytes=$size;ownerAlive=(!$process.HasExited);armed=$armed}
         Start-Sleep -Seconds 30
         throw 'cut-missed'
     }

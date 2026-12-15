@@ -4,6 +4,8 @@ try {
     SendPolicy
     $tools=New-Item -Type Directory 'C:\GeaTest'
     Copy-Item "$PSScriptRoot\observe.ps1","$PSScriptRoot\common.ps1","$PSScriptRoot\replay.exe","$PSScriptRoot\manifest.txt" -Destination $tools
+    & icacls.exe 'C:\GeaTest' /grant 'GeaTest:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE) {throw 'test-receipt'}
     Set-Content C:\GeaTest\initial.txt (BootId)
     $startup=[Environment]::GetFolderPath('Startup')
     Set-Content (Join-Path $startup 'ObserveGEA.cmd') '@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\GeaTest\observe.ps1' -Encoding Ascii

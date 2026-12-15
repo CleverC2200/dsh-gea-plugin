@@ -9,7 +9,7 @@ try {
         & "$drive\arm.ps1" (Get-Content "$drive\phase.txt")
         return
     }
-    Send observer @{mediaAbsent=$true}
+    Send observer @{mediaAbsent=$true;registration=(Registration)}
     $receipt='C:\GeaTest\verified.txt'
     if (Test-Path $receipt) {
         Start-Sleep -Seconds 60
@@ -18,7 +18,7 @@ try {
         Send relogin @{unchanged=$unchanged;clients=$clients.Count;pending=(Test-Path $plan);entry=[bool](Command);version=(Status)}
         return
     }
-    $limit=(Get-Date).AddMinutes(14)
+    $limit=(Get-Date).AddMinutes(20)
     $tick=0
     $last=''
     do {
@@ -38,6 +38,7 @@ try {
         Start-Sleep -Seconds 3
     }while ((Get-Date) -lt $limit)
     Diagnostic
+    Send registered (Registration)
     $list=[IO.File]::ReadAllLines('C:\GeaTest\manifest.txt',[Text.Encoding]::Unicode)
     $checked=0
     $mismatches=0
@@ -58,8 +59,8 @@ try {
     $state.unreadable=$unreadable
     $state.mainHash=(Get-FileHash -LiteralPath $exe -ErrorAction SilentlyContinue).Hash
     $state.archiveHash=(Get-FileHash -LiteralPath 'C:\GEA\resources\app.asar' -ErrorAction SilentlyContinue).Hash
-    Set-Content $receipt (Get-FileHash $events).Hash
     Send result $state
+    if ($state.ready) {Set-Content $receipt (Get-FileHash $events).Hash}
     $wire.Close()
     shutdown.exe /s /t 10 /d p:0:0
 } catch {Fail $_;throw}

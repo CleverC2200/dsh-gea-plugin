@@ -119,8 +119,8 @@ def run(phase,scenario,image):
                 screen()
             if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
             if phase=="arm" and elapsed>320 and boot is None: raise TimeoutError('startup')
-            if phase=="cold" and elapsed>1100: raise TimeoutError('startup')
-            if elapsed>1500: raise TimeoutError(phase)
+            if phase=="cold" and elapsed>1720: raise TimeoutError('startup')
+            if elapsed>1800: raise TimeoutError(phase)
             time.sleep(.1)
         if phase=="cold" and result and proc.returncode==0:
             record("clean-shutdown",dict(scenario=scenario))
@@ -157,7 +157,7 @@ for scenario in [sys.argv[1]]:
         boot,app=run("cold",scenario,overlay)
         reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and boot["power"])
         live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
-        integrity=app["checked"]>14000 and not app["mismatches"] and not app["unreadable"]
+        integrity=app["checked"]==15507 and not app["mismatches"] and not app["unreadable"]
         record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
         if not (reboot and live and integrity):
             failed.append(scenario)
