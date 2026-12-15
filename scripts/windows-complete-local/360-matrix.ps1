@@ -417,7 +417,7 @@ function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|read
     }
     $record = [ordered]@{
         source=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; job=$env:GITHUB_JOB; case=$env:GEA_CASE_ID
-        stage=$Name; scope=$report.scope; status=$report.status; started=$report.startedUtc; observed=[datetime]::UtcNow.ToString('o')
+        probePid=$PID; stage=$Name; scope=$report.scope; status=$report.status; started=$report.startedUtc; observed=[datetime]::UtcNow.ToString('o')
         image=$report.runner.imageVersion; boot=$report.runner.bootUtc; session=$report.runner.session; free=$report.runner.freeBytes
         guardExpected=$report.guard.expected; guardVersion=$report.guard.installedVersion; installedSignature=$report.guard.signature
         sha256=$stages['download-360'].sha256; signature=$stages['download-360'].signature; publisherVerified=$stages['download-360'].publisherVerified
@@ -437,6 +437,7 @@ function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|read
     if ($Name -eq 'launched') { return }
     $limit = [datetime]::UtcNow.AddSeconds(90)
     while (!(Test-Path -LiteralPath (Join-Path $directory "$Name.done"))) {
+        if (Test-Path -LiteralPath (Join-Path $directory 'upload.failed')) { throw 'checkpoint-unconfirmed' }
         if ([datetime]::UtcNow -gt $limit) { throw 'checkpoint-upload-timeout' }
         Start-Sleep -Milliseconds 250
     }

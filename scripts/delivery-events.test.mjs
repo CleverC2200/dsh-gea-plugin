@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, cpSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
@@ -861,7 +861,7 @@ test("qualification bounds Windows concurrency and saves input evidence before r
   const run = probe.steps.findIndex((s) => s.id === "desktop");
   assert.ok(check >= 0 && save > check && run > save);
   assert.match(probe.steps[check].run, /-Qualification -Preflight/);
-  assert.doesNotMatch(probe.steps[run].run, /-Preflight/);
+  assert.equal(probe.steps[run].uses, "./gea/.github/actions/360-checkpoint");
   assert.equal(probe.steps[save].if, "always() && steps.preflight.outcome != 'skipped'");
   assert.equal(probe.steps[save].with["if-no-files-found"], "error");
   assert.equal(probe.steps[run].if, undefined);
@@ -916,23 +916,184 @@ test("the control pair uploads observations without access to packages, signing 
     /secrets|environment|signing|download-artifact|gea-updates/i,
   );
   const probe = parse(readFileSync(".github/workflows/windows-360-probe.yml", "utf8")).jobs.probe;
-  const phases = (job) =>
-    job.steps.filter((step) => step.with?.phase).map((step) => step.with.phase);
-  const shared = ["prepared", "verified", "returned", "ready"];
-  assert.deepEqual(phases(control), [
-    ...shared,
+  for (const job of [control, probe]) {
+    const desktop = job.steps.findIndex((step) => step.id === "desktop");
+    const setup = job.steps.findIndex((step) =>
+      step.run?.includes("--modules-dir ../360-checkpoint/node_modules"),
+    );
+    assert.ok(setup >= 0 && desktop > setup);
+    assert.equal(job.steps[setup]["working-directory"], "gea/.github/actions/serial-merge");
+    assert.match(
+      job.steps[setup].run,
+      /--ignore-workspace install --frozen-lockfile --ignore-scripts/,
+    );
+    assert.equal(job.steps[desktop].uses, "./gea/.github/actions/360-checkpoint");
+    assert.doesNotMatch(JSON.stringify(job.steps), /360-checkpoint\.ps1|uses":"[^"]*serial-merge/);
+  }
+  const action = parse(readFileSync(".github/actions/360-checkpoint/action.yml", "utf8"));
+  assert.deepEqual(action.runs, { using: "node24", main: "index.mjs" });
+  assert.equal(action.inputs, undefined);
+});
+
+function foregroundFixture(t, exitCode = 0) {
+  const root = mkdtempSync(join(tmpdir(), "gea-observe-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const stages = join(root, "gea-checkpoints");
+  const terminal = join(root, "gea-360-evidence", "result.json");
+  mkdirSync(stages);
+  mkdirSync(join(root, "gea-360-evidence"));
+  const child = spawn(process.execPath, ["-e", `process.exit(${exitCode})`], { stdio: "ignore" });
+  const env = {
+    RUNNER_TEMP: root,
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_RUN_ID: "49516563617",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_JOB: "windows-guard-only",
+    GEA_SIGNED_GROUP: "A",
+    GEA_GUARD_ONLY: "true",
+    GEA_CASE_ID: "guard-A",
+  };
+  const write = (stage, extra = {}) =>
+    writeFileSync(
+      join(stages, stage + ".json"),
+      JSON.stringify({
+        source: env.GITHUB_SHA,
+        run: env.GITHUB_RUN_ID,
+        attempt: "1",
+        job: env.GITHUB_JOB,
+        case: "guard-A",
+        scope: "guard-only",
+        probePid: child.pid,
+        stage,
+        status: "incomplete",
+        candidates: [],
+        ...extra,
+      }),
+    );
+  const finish = (extra = {}) =>
+    writeFileSync(
+      terminal,
+      JSON.stringify({
+        group: "A",
+        scope: "guard-only",
+        status: "observed",
+        completedUtc: "2026-12-15T10:31:00Z",
+        ...extra,
+      }),
+    );
+  const result = () => JSON.parse(readFileSync(terminal, "utf8"));
+  return { child, env, write, finish, result };
+}
+
+test("the foreground probe keeps its actual exit and original failure after an incomplete checkpoint sequence", async (t) => {
+  const { observeProbe } = await import("./windows-complete-local/360-checkpoint.mjs");
+  const fixture = foregroundFixture(t, 9);
+  fixture.write("prepared");
+  const failure = { stage: "download-360", reason: "installer-verification-failed" };
+  fixture.finish({ status: "failed", failure });
+  const saved = [];
+  const ok = await observeProbe(fixture.child, fixture.env, {
+    async uploadArtifact(name, files) {
+      saved.push(name);
+      assert.equal(JSON.parse(readFileSync(files[0], "utf8")).stage, "prepared");
+      return { id: 1 };
+    },
+  });
+  assert.equal(ok, false);
+  assert.deepEqual(saved, ["gea-stage-guard-A-prepared-1"]);
+  const result = fixture.result();
+  assert.deepEqual(result.failure, failure);
+  assert.equal(result.observer.pid, fixture.child.pid);
+  assert.equal(result.observer.exitCode, 9);
+  assert.equal(result.observer.missing, "verified");
+});
+
+test("reject foreign or private phase data before publication and retain the original installer error on upload failure", async (t) => {
+  const { observeProbe } = await import("./windows-complete-local/360-checkpoint.mjs");
+  for (const extra of [
+    { source: "b".repeat(40) },
+    { run: "32" },
+    { probePid: -1 },
+    { command: "private" },
+    { previous: { url: "private" } },
+    { image: "https://private" },
+    { candidates: ["private"] },
+    { job: "z".repeat(9000) },
+    {},
+  ]) {
+    const fixture = foregroundFixture(t);
+    fixture.write("prepared", extra);
+    const failure = { stage: "install-360", reason: "installer-nonzero-exit" };
+    fixture.finish({ status: "failed", failure });
+    let calls = 0;
+    const ok = await observeProbe(fixture.child, fixture.env, {
+      async uploadArtifact() {
+        calls++;
+        throw Error("private");
+      },
+    });
+    assert.equal(ok, false);
+    assert.equal(calls, Object.keys(extra).length ? 0 : 1);
+    assert.equal(fixture.result().observer.unconfirmed, "prepared");
+    assert.equal(fixture.result().observer.problem, calls ? "upload" : "validation");
+    assert.deepEqual(fixture.result().failure, failure);
+    assert.doesNotMatch(JSON.stringify(fixture.result()), /private/);
+  }
+});
+
+test("the guard control completes only after each required receipt is acknowledged", async (t) => {
+  const { observeProbe, probeStages } = await import("./windows-complete-local/360-checkpoint.mjs");
+  const stages = [
+    "prepared",
+    "verified",
+    "ready",
     "minute1",
     "minute2",
     "minute3",
     "minute4",
     "minute5",
+  ];
+  assert.deepEqual(probeStages("A", true), stages);
+  assert.deepEqual(probeStages("B", true), [...stages.slice(0, 2), "returned", ...stages.slice(2)]);
+  assert.deepEqual(probeStages("D", false), [
+    "prepared",
+    "verified",
+    "returned",
+    "ready",
+    "launched",
+    "installed",
+    "reopened",
   ]);
-  assert.deepEqual(phases(probe), [...shared, "launched", "installed", "reopened"]);
-  const action = parse(readFileSync(".github/actions/360-checkpoint/action.yml", "utf8"));
-  assert.doesNotMatch(JSON.stringify(action), /secrets|download-artifact|gea-updates/i);
-  const upload = action.runs.steps.find((step) =>
-    step.uses?.startsWith("actions/upload-artifact@"),
+  const fixture = foregroundFixture(t);
+  for (const stage of stages) fixture.write(stage);
+  fixture.finish();
+  const ok = await observeProbe(fixture.child, fixture.env, {
+    async uploadArtifact() {
+      return { id: 74 };
+    },
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(fixture.result().observer.confirmed, stages);
+});
+
+test("the child receives the probe identity and no Action upload credentials", async () => {
+  const { probeEnvironment } = await import("./windows-complete-local/360-checkpoint.mjs");
+  const identity = {
+    GITHUB_RUN_ID: "49516563617",
+    GEA_SIGNED_GROUP: "B",
+    RUNNER_TEMP: "test",
+    RUNNER_TRACKING_ID: "unchanged",
+    GEA_WINDOWS_STORE_CERT_SHA1: "public",
+  };
+  assert.deepEqual(
+    probeEnvironment({
+      ...identity,
+      ACTIONS_RUNTIME_TOKEN: "private",
+      INPUT_TOKEN: "private",
+      GEA_TRANSFER_KEY: "private",
+      ACTIONS_RESULTS_URL: "private",
+      GITHUB_TOKEN: "private",
+    }),
+    identity,
   );
-  assert.equal(upload.with.path, "${{ runner.temp }}/gea-checkpoints/${{ inputs.phase }}.json");
-  assert.equal(upload.with["if-no-files-found"], "error");
 });

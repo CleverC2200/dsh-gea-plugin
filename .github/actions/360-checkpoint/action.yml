@@ -1,23 +1,5 @@
-name: Retain isolated Windows observation
-description: Upload a single sanitized checkpoint before the next probe phase
-inputs:
-  phase:
-    description: Expected checkpoint
-    required: true
+name: Observe isolated Windows probe
+description: Supervise one foreground process and retain only validated phase summaries
 runs:
-  using: composite
-  steps:
-    - shell: pwsh
-      env:
-        PHASE: ${{ inputs.phase }}
-      run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Wait $env:PHASE
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-      with:
-        name: gea-stage-${{ env.GEA_CASE_ID }}-${{ inputs.phase }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/gea-checkpoints/${{ inputs.phase }}.json
-        retention-days: 7
-        if-no-files-found: error
-    - shell: pwsh
-      env:
-        PHASE: ${{ inputs.phase }}
-      run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Continue $env:PHASE
+  using: node24
+  main: index.mjs

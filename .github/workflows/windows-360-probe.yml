@@ -78,45 +78,22 @@ jobs:
           path: ${{ runner.temp }}/gea-360-input/result.json
           retention-days: 7
           if-no-files-found: error
+      - name: Prepare locked checkpoint SDK
+        working-directory: gea/.github/actions/serial-merge
+        shell: pwsh
+        run: |
+          corepack pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts --modules-dir ../360-checkpoint/node_modules
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../360-checkpoint
+          node --input-type=module -e "import { DefaultArtifactClient } from '@actions/artifact'; if (typeof new DefaultArtifactClient().uploadArtifact !== 'function') process.exit(1)"
       - name: Check the selected Windows case
         id: desktop
-        shell: pwsh
         timeout-minutes: 44
         env:
           GEA_LAUNCH_WITHOUT_PROCMON: "true"
           GEA_SIGNED_GROUP: ${{ matrix.group }}
           GEA_SIGNED_BASELINE: ${{ matrix.baseline }}
-        run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Start
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group != 'A'
-        with:
-          phase: prepared
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group != 'A'
-        with:
-          phase: verified
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group != 'A'
-        with:
-          phase: returned
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group != 'A'
-        with:
-          phase: ready
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group == 'A' || matrix.group == 'B' || matrix.group == 'D'
-        with:
-          phase: launched
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group != 'H'
-        with:
-          phase: installed
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group != 'H'
-        with:
-          phase: reopened
-      - name: Verify terminal receipt and probe exit
-        run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Finish
+        uses: ./gea/.github/actions/360-checkpoint
       - name: Summarize the observed stages
         if: always() && steps.desktop.outcome != 'skipped'
         shell: pwsh

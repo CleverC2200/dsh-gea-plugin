@@ -230,10 +230,13 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
         Write-GeaCheckpoint ready
         $json = Get-Content (Join-Path $root 'ready.json') -Raw
         $checkpoint = $json | ConvertFrom-Json
-        if ($checkpoint.previous.signature -ne 'Valid' -or $checkpoint.previous.history -ne 'passed' -or !$checkpoint.fixture) { throw 'old-data-checkpoint-missing' }
+        if ($checkpoint.probePid -ne $PID -or $checkpoint.previous.signature -ne 'Valid' -or $checkpoint.previous.history -ne 'passed' -or !$checkpoint.fixture) { throw 'old-data-checkpoint-missing' }
         if ($json -match 'private|https?://|command' -or $checkpoint.stage -ne 'ready' -or !$checkpoint.active -or
             $checkpoint.exitCode -ne 1 -or $checkpoint.shortcut -ne ('a' * 64) -or $checkpoint.candidates[0] -ne ('c' * 64) -or
             $checkpoint.source -ne $env:GITHUB_SHA -or $checkpoint.status -ne 'incomplete') { throw 'unsafe-or-missing-observation' }
+        $null = New-Item -Type File (Join-Path $root 'upload.failed')
+        try { Write-GeaCheckpoint installed; throw 'unconfirmed-step-passed' }
+        catch { if ($_.Exception.Message -ne 'checkpoint-unconfirmed') { throw } }
         $report.status = 'passed'
         Write-GeaCheckpoint ready
         if ((Get-Content (Join-Path $root 'ready.json') -Raw) -ne $json) { throw 'overwrote-immutable-checkpoint' }
@@ -249,20 +252,5 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
                 $result.guard.expected -ne ($group -eq 'B') -or $result.stages.new.status -ne 'not-applicable' -or
                 $result.stages.reopen.status -ne 'not-applicable') { throw 'guard-observation-claims-acceptance' }
         }
-    } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
-}
-& {
-    $env:RUNNER_TEMP = [IO.Directory]::CreateTempSubdirectory('wait-test-').FullName
-    $env:GEA_GUARD_ONLY = 'true'
-    $env:GEA_SIGNED_GROUP = 'B'
-    $worker = Join-Path $PSScriptRoot '360-checkpoint.ps1'
-    try {
-        & $worker Start
-        try { & $worker Wait verified; throw 'missing-upload-accepted' }
-        catch { if ($_.Exception.Message -ne 'probe-exited-before-checkpoint') { throw } }
-        $failure = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
-        if ($failure.failure.reason -ne 'github-hosted-windows-required') { throw 'lost-original-probe-failure' }
-        try { & $worker Finish; throw 'failed-worker-accepted' }
-        catch { if ($_.Exception.Message -ne 'probe-execution-failed') { throw } }
     } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
 }

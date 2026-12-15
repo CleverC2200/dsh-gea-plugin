@@ -321,39 +321,21 @@ jobs:
         with:
           path: gea
           persist-credentials: false
-      - name: Start the isolated guard comparison
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Prepare locked checkpoint SDK
+        working-directory: gea/.github/actions/serial-merge
+        shell: pwsh
+        run: |
+          corepack pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts --modules-dir ../360-checkpoint/node_modules
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../360-checkpoint
+          node --input-type=module -e "import { DefaultArtifactClient } from '@actions/artifact'; if (typeof new DefaultArtifactClient().uploadArtifact !== 'function') process.exit(1)"
+      - name: Observe the isolated guard comparison
         id: desktop
-        run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Start
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: prepared
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: verified
-      - uses: ./gea/.github/actions/360-checkpoint
-        if: matrix.group == 'B'
-        with:
-          phase: returned
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: ready
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: minute1
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: minute2
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: minute3
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: minute4
-      - uses: ./gea/.github/actions/360-checkpoint
-        with:
-          phase: minute5
-      - name: Verify terminal receipt and probe exit
-        run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Finish
+        timeout-minutes: 19
+        uses: ./gea/.github/actions/360-checkpoint
       - name: Retain guard-only terminal evidence
         if: always() && steps.desktop.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
