@@ -127,6 +127,25 @@ try {
     [IO.File]::WriteAllText($draft, 'changed')
     Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, 'invalid', $scope) }
     if ([IO.File]::Exists($exe)) { throw 'Unverified file restored' }
+    $interruptions = [Collections.Generic.List[string]]::new()
+    $interrupt = [Action[string]]{
+        param($phase)
+        $interruptions.Add($phase)
+        if ($phase -eq $stopAt) { throw 'interrupted' }
+    }
+    $stopAt = 'staged'
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope, $core, $observer, $interrupt) }
+    if (($interruptions -join ',') -ne 'staged' -or [IO.File]::Exists($exe) -or (Get-FileHash $backup).Hash -ne $digest) {
+        throw 'Interrupted staging must preserve missing target and verified backup'
+    }
+    [IO.File]::WriteAllText($asar, 'original')
+    $race = [Action[string]]{ param($phase) if ($phase -eq 'publish') { [IO.File]::WriteAllText($exe, 'new owner') } }
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope, $core, $observer, $race) }
+    if ([IO.File]::ReadAllText($exe) -ne 'new owner' -or (Get-FileHash $backup).Hash -ne $digest) { throw 'New owner lost at publication' }
+    [IO.File]::Delete($exe)
+    [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope)
+    if ([IO.File]::ReadAllText($exe) -ne 'old') { throw 'Retry did not recover original' }
+    [IO.File]::WriteAllText($asar, 'draft')
     if ($IsWindows) {
         $other = Join-Path $homeDir 'linked.txt'
         $null = New-Item -ItemType HardLink -Path $other -Target $asar
@@ -136,6 +155,20 @@ try {
         $reader = [IO.File]::Open($asar, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
         try { Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) } } finally { $reader.Dispose() }
         if ([IO.File]::ReadAllText($asar) -ne 'draft') { throw 'Occupied target overwritten' }
+        $interruptions.Clear()
+        Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope, $core, $observer, $interrupt) }
+        if (($interruptions -join ',') -ne 'staged' -or [IO.File]::ReadAllText($asar) -ne 'draft') { throw 'Candidate damaged before publication' }
+        $stopAt = 'publish'
+        $interruptions.Clear()
+        Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope, $core, $observer, $interrupt) }
+        if (($interruptions -join ',') -ne 'staged,publish' -or [IO.File]::Exists($asar) -or (Get-FileHash $backup).Hash -ne $digest) {
+            throw 'Interrupted publication must leave a missing, recoverable target'
+        }
+        [IO.File]::WriteAllText($asar, 'draft')
+        $compete = [Action[string]]{ param($phase) if ($phase -eq 'publish') { [IO.File]::WriteAllText($asar, 'independent') } }
+        Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope, $core, $observer, $compete) }
+        if ([IO.File]::ReadAllText($asar) -ne 'independent' -or (Get-FileHash $backup).Hash -ne $digest) { throw 'Candidate race overwritten' }
+        [IO.File]::Delete($asar)
     } else {
         Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) }
         if ([IO.File]::ReadAllText($asar) -ne 'draft') { throw 'Existing data overwritten without Windows handle proof' }

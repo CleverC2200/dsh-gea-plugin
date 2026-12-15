@@ -215,35 +215,79 @@ namespace GeaUpdate {
                 throw new ConflictException();
         }
 
-        static void RestoreCandidate(ZipArchiveEntry entry, string path, string incoming, string previous) {
-            if (Path.DirectorySeparatorChar != '\\') throw new ConflictException();
-            using (var stream = entry.Open())
-            using (var output = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
-                CheckExclusiveTarget(output, path);
-                if (Digest(output) != incoming) throw new ConflictException();
-                CheckExclusiveTarget(output, path);
-                output.Position = 0;
-                stream.CopyTo(output);
-                output.SetLength(output.Position);
-                output.Flush(true);
-                output.Position = 0;
-                if (Digest(output) != previous) throw new InvalidDataException();
-            }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, FileMode mode, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle handle, int kind, byte[] data, uint length);
+
+        static FileStream Exclusive(string path, FileMode mode) {
+            const uint genericReadWriteDelete = 0xc0010000;
+            const uint openReparsePoint = 0x00200000;
+            var handle = CreateFile(path, genericReadWriteDelete, 0, IntPtr.Zero, mode, openReparsePoint, IntPtr.Zero);
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try { return new FileStream(handle, FileAccess.ReadWrite); }
+            catch { handle.Dispose(); throw; }
         }
 
-        static void PublishMissing(string root, string relative, ZipArchiveEntry entry, string previous, ref string stage) {
+        static void DeleteOnClose(FileStream stream) {
+            const int disposition = 4;
+            if (!SetFileInformationByHandle(stream.SafeFileHandle, disposition, new byte[] { 1 }, 1))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        static void Publish(FileStream staged, string path) {
+            const int rename = 3;
+            int lengthOffset = IntPtr.Size * 2;
+            byte[] name = Encoding.Unicode.GetBytes(path);
+            var data = new byte[lengthOffset + sizeof(int) + name.Length + sizeof(char)];
+            BitConverter.GetBytes(name.Length).CopyTo(data, lengthOffset);
+            name.CopyTo(data, lengthOffset + sizeof(int));
+            if (!SetFileInformationByHandle(staged.SafeFileHandle, rename, data, (uint)data.Length))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        static void RestoreFile(string root, string relative, ZipArchiveEntry entry, string incoming, string previous,
+            ref string stage, Action<string> checkpoint) {
+            bool windows = Path.DirectorySeparatorChar == '\\';
+            if (!windows && incoming != null) throw new ConflictException();
             stage = "write";
             string name = Guid.NewGuid().ToString("N") + ".tmp";
             string temporary = relative.Substring(0, relative.LastIndexOf(Path.DirectorySeparatorChar) + 1) + name;
             string staging = Resolve(root, temporary, true);
-            using (var stream = entry.Open())
-            using (var output = new FileStream(staging, FileMode.CreateNew)) {
-                stream.CopyTo(output);
-                output.Flush(true);
+            using (var output = windows ? Exclusive(staging, FileMode.CreateNew) : new FileStream(staging, FileMode.CreateNew)) {
+                try {
+                    if (windows) CheckExclusiveTarget(output, staging);
+                    using (var stream = entry.Open()) stream.CopyTo(output);
+                    output.Flush(true);
+                    output.Position = 0;
+                    if (Digest(output) != previous) throw new InvalidDataException();
+                    checkpoint("staged");
+                    stage = "publish";
+                    if (incoming != null) {
+                        string path = Resolve(root, relative, false);
+                        using (var candidate = Exclusive(path, FileMode.Open)) {
+                            CheckExclusiveTarget(candidate, path);
+                            if (Digest(candidate) != incoming) throw new ConflictException();
+                            CheckExclusiveTarget(candidate, path);
+                            DeleteOnClose(candidate);
+                        }
+                    }
+                    checkpoint("publish");
+                    string target = Resolve(root, relative, false);
+                    if (windows) {
+                        CheckExclusiveTarget(output, staging);
+                        Publish(output, target);
+                    } else {
+                        File.Move(staging, target);
+                    }
+                } catch {
+                    if (windows) {
+                        try { DeleteOnClose(output); } catch (Win32Exception) { }
+                    }
+                    throw;
+                }
             }
-            VerifyFile(root, temporary, previous);
-            stage = "publish";
-            File.Move(staging, Resolve(root, relative, true));
         }
 
         public static void Restore(string root, string archive, string digest, IDictionary<string, string> files) {
@@ -252,6 +296,11 @@ namespace GeaUpdate {
 
         public static void Restore(string root, string archive, string digest, IDictionary<string, string> files,
             IDictionary<string, string> core, Action<string> record) {
+            Restore(root, archive, digest, files, core, record, delegate { });
+        }
+
+        public static void Restore(string root, string archive, string digest, IDictionary<string, string> files,
+            IDictionary<string, string> core, Action<string> record, Action<string> checkpoint) {
             string stage = "archive";
             string item = null;
             Exception failure = null;
@@ -279,13 +328,8 @@ namespace GeaUpdate {
                                 string path = Resolve(root, relative, false);
                                 string current = Current(path);
                                 if (current == originals[relative]) continue;
-                                if (current == null) {
-                                    PublishMissing(root, relative, entries[relative], originals[relative], ref stage);
-                                } else {
-                                    if (current != files[relative]) throw new ConflictException();
-                                    stage = "write";
-                                    RestoreCandidate(entries[relative], path, current, originals[relative]);
-                                }
+                                if (current != null && current != files[relative]) throw new ConflictException();
+                                RestoreFile(root, relative, entries[relative], current, originals[relative], ref stage, checkpoint);
                             } catch (Exception ex) {
                                 if (!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException || ex is Win32Exception)) throw;
                                 blocked.Add(item);
