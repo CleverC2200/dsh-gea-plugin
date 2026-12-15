@@ -487,7 +487,12 @@ try {
         $signedInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
         if ($migrate) {
             . (Join-Path $PSScriptRoot '360-migration.ps1')
-            if ($updateChain) { New-GeaUpdatePackages }
+            if ($updateChain) {
+                New-GeaUpdatePackages
+                Test-GeaEarlierInstall $signedInstaller
+                $signed = @{ Version='0.2.0-rc.2.20261214.1'; ExeHash='761fe7b063cdf4ee76e7f8a5ccb069b3790dbac3302ce17f9b46ee3c9004fd50'; AsarHash='16aa16e45b810f8e4eac584cf0ff04d941d31277e87743259f2d4fd6f3e11e7f' }
+                $signedInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/7ba3781d9c8fd4da4297d36393b6e9c445566f34/desktop/Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe' 'gea-current' '28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d' $publisher
+            }
             else {
                 Set-GeaProbeStage 'package-migration'
                 node (Join-Path $PSScriptRoot '360-msi.mjs') package $signedInstaller

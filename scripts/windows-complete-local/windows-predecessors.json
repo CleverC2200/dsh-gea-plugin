@@ -1,0 +1,17 @@
+[
+  {
+    "version": "0.2.0-rc.2.20261207.3",
+    "source": "255eaa9294db7c6375c56660f95cc900cf94c2f9",
+    "sha256": "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b"
+  },
+  {
+    "version": "0.2.0-rc.2.20261211.2",
+    "source": "1dd85d67b7039ed85c5b1df53bdf8fa86dea6ca2",
+    "sha256": "4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283"
+  },
+  {
+    "version": "0.2.0-rc.2.20261214.1",
+    "source": "7ba3781d9c8fd4da4297d36393b6e9c445566f34",
+    "sha256": "28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d"
+  }
+]

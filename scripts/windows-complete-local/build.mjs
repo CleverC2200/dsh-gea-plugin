@@ -8,10 +8,17 @@ import {
   verifyDesktopPluginArchive,
 } from "./input.mjs";
 import { inspectPluginArchive } from "../../src/host/plugin-release-source.ts";
-import { cp, readFile, writeFile, mkdir, readdir, stat, symlink } from "node:fs/promises";
+import { cp, rename, readFile, writeFile, mkdir, readdir, stat, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  candidateSequence,
+  loadPredecessors,
+  packageWindowsUpdate,
+  retainCandidate,
+  verifyCandidatePair,
+} from "./windows-update.mjs";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 
 import { prepareWindows, stageRunner } from "./prepare.mjs";
@@ -297,227 +304,306 @@ execFileSync(
 stages.push({ name: "prepare-company-seed", code: 0, seconds: (Date.now() - seedStarted) / 1000 });
 if (signed) process.env.DSH_DESKTOP_UNSIGNED = "0";
 await prepareOfficialGeaMain(desktop, output);
-await run(
-  "package-windows",
-  [
-    "exec",
-    "electron-builder",
-    "--config",
-    join(output, "gea-builder.mjs"),
-    "--win",
-    "--x64",
-    "--publish",
-    "never",
-  ],
-  desktop,
+const qualification = process.env.GEA_MSI_UPDATE === "true";
+const useWindowsInstaller = signing?.provider === "windows-store" || qualification;
+const legacy = useWindowsInstaller
+  ? await loadPredecessors(join(target, "previous-installers"))
+  : null;
+const sharedOutput = output;
+const versions = candidateSequence(
+  input.desktopVersion,
+  qualification ? process.env.GEA_NEXT_VERSION : undefined,
 );
-const resources = join(artifactDirectory, "win-unpacked/resources");
-if (!(await readFile(join(resources, "tray.ico"))).equals(trayIcon))
-  throw Error("DESKTOP_PACKAGED_TRAY_ICON_MISMATCH");
-await run(
-  "smoke-windows",
-  ["exec", "tsx", join(output, "smoke-gea.mts"), ...(signed ? [] : ["--unsigned"])],
-  desktop,
-);
-const appRoot = join(resources, "app.asar");
-const supportRoot = join(resources, "runtime");
-const seed = join(resources, "company-seed");
-const executable = join(artifactDirectory, "win-unpacked", companyWindowsExecutableName + ".exe");
-const cleanHome = join(target, "offline-new-install");
-const firstInstallStarted = Date.now();
-execFileSync(
-  executable,
-  ["--expose-internals", join(appRoot, "company-bootstrap.mjs"), appRoot, supportRoot, seed],
-  {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", DSH_HOME: cleanHome },
-    stdio: "inherit",
-  },
-);
-const receipt = JSON.parse(
-  await readFile(join(cleanHome, "profiles/desktop/gea/bootstrap/receipt.json"), "utf8"),
-);
-if (
-  receipt.status !== "installed" ||
-  JSON.stringify(receipt.packages) !==
-    JSON.stringify(input.seed.packages.map(({ name, version }) => ({ name, version })))
-)
-  throw Error("DESKTOP_BUNDLED_NEW_INSTALL_FAILED");
-stages.push({
-  name: "isolated-first-install",
-  code: 0,
-  seconds: (Date.now() - firstInstallStarted) / 1000,
-});
-await writeFile(join(output, "first-install-receipt.json"), JSON.stringify(receipt, null, 2));
-execFileSync(
-  executable,
-  [
-    "--expose-internals",
-    join(gea, "scripts/windows-complete-local/legacy-bootstrap.mjs"),
-    appRoot,
-    supportRoot,
-    seed,
-    join(output, "legacy-bootstrap"),
-  ],
-  {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    stdio: "inherit",
-  },
-);
-const files = (await readdir(artifactDirectory)).filter((name) => name.endsWith(".exe"));
-if (files.length !== 1) throw Error("EXPECTED_ONE_INSTALLER");
-const artifact = join(artifactDirectory, files[0]);
-if (signed) {
-  const { resolveWindowsUpdatePublisher } = await import(
-    pathToFileURL(join(desktop, "scripts/windows-sign.mjs")).href
+const sequence = [];
+const destination = qualification ? join(process.env.RUNNER_TEMP, "gea-updates") : null;
+for (const version of versions) {
+  const first = version === input.desktopVersion;
+  const phaseOutput = first ? output : join(target, "next-local");
+  if (!first) {
+    await mkdir(phaseOutput);
+    await rename(artifactDirectory, join(target, "first-candidate-artifacts"));
+    await writeFile(
+      join(phaseOutput, "fixed-input.json"),
+      JSON.stringify({ ...input, desktopVersion: version }, null, 2),
+    );
+  }
+  const phaseStages = first ? stages : [];
+  process.env.DSH_DESKTOP_BUILD_VERSION = version;
+  await buildVersion(
+    { ...input, desktopVersion: version },
+    phaseOutput,
+    phaseStages,
+    first ? run : stageRunner(root, phaseOutput, phaseStages),
   );
-  const yaml = createRequire(require.resolve("electron-updater/package.json"))("js-yaml");
-  const update = yaml.load(await readFile(join(resources, "app-update.yml"), "utf8"));
-  const publishers = Array.isArray(update.publisherName)
-    ? update.publisherName
-    : [update.publisherName];
-  if (
-    update.provider !== "generic" ||
-    update.url !== signedUpdate.publicUrl ||
-    update.channel !== "nightly" ||
-    update.useMultipleRangeRequest !== false ||
-    publishers.length !== 1 ||
-    publishers[0] !== resolveWindowsUpdatePublisher(signedUpdate.publisherCertificate)
-  )
-    throw Error("DESKTOP_SIGNED_UPDATE_CONFIG_MISMATCH");
-  const metadata = yaml.load(await readFile(join(artifactDirectory, "nightly.yml"), "utf8"));
-  if (
-    metadata.version !== input.desktopVersion ||
-    !metadata.files?.some((file) => file.url === files[0] && typeof file.sha512 === "string")
-  )
-    throw Error("DESKTOP_SIGNED_UPDATE_METADATA_MISMATCH");
-  const { inspectWindowsRuntimeSignature } = await import(
-    pathToFileURL(join(desktop, "scripts/windows-runtime-signature.mjs")).href
-  );
-  const signature = await inspectWindowsRuntimeSignature(artifact);
-  const expectedThumbprint = new X509Certificate(
-    await readFile(signing.certificateFile),
-  ).fingerprint.replaceAll(":", "");
-  if (
-    signature.status !== "Valid" ||
-    !signature.timestamped ||
-    signature.thumbprint?.toUpperCase() !== expectedThumbprint
-  )
-    throw Error("DESKTOP_INSTALLER_SIGNATURE_INVALID");
 }
-for (const cwd of [root, gea])
-  if (
-    execFileSync("git", ["status", "--porcelain"], {
-      cwd,
-      encoding: "utf8",
-    }).trim()
-  )
-    throw Error("BUILD_SOURCE_CHANGED");
-const asar = createRequire(require.resolve("app-builder-lib/package.json"))("@electron/asar");
-const packaged = JSON.parse(asar.extractFile(appRoot, "package.json").toString("utf8"));
-if (
-  packaged.dshBuildCommit !== coreSha ||
-  packaged.dshBuildDirty !== false ||
-  packaged.geaBrandingCommit !== geaSha ||
-  packaged.version !== input.desktopVersion ||
-  packaged.main !== "official-main.cjs"
-)
-  throw Error("DESKTOP_PACKAGED_SOURCE_MISMATCH");
-const actualSeed = JSON.parse(await readFile(join(seed, "manifest.json"), "utf8"));
-if (
-  JSON.stringify(
-    actualSeed.packages.map(({ name, version, sha256 }) => ({
-      name,
-      version,
-      sha256,
-    })),
-  ) !==
-  JSON.stringify(
-    input.seed.packages.map(({ name, version, sha256 }) => ({
-      name,
-      version,
-      sha256,
-    })),
-  )
-)
-  throw Error("DESKTOP_PACKAGED_SEED_MISMATCH");
-const fileIdentity = async (path) => ({
-  path,
-  size: (await stat(path)).size,
-  sha256: createHash("sha256")
-    .update(await readFile(path))
-    .digest("hex"),
-});
-await writeFile(
-  join(output, "result.json"),
-  JSON.stringify(
-    {
-      status: "packaged-and-runtime-smoke-passed",
-      coreSha,
-      coreReuse,
-      runtimeReuse,
-      cachePreflight: process.env.DSH_DELIVERY_PREFLIGHT
-        ? JSON.parse(await readFile(process.env.DSH_DELIVERY_PREFLIGHT, "utf8"))
-        : { reason: "unknown" },
-      skipped,
-      geaSha,
-      geaPluginSourceSha: pluginSource.head,
-      coreRoot: root,
-      geaRoot: gea,
-      artifact: files[0],
-      size: (await stat(artifact)).size,
-      sha256: createHash("sha256")
-        .update(await readFile(artifact))
-        .digest("hex"),
-      coreSourceUnchanged: true,
-      windowsHost: process.platform + "-" + process.arch,
-      unsigned: !signed,
-      windowsSigning: signing
-        ? {
-            provider: signing.provider,
-            publisher: signing.publisher,
-            fingerprint: signing.fingerprint,
-            updateUrl: signedUpdate.publicUrl,
-          }
-        : null,
-      publish: false,
-      freshCompanyProfileProvisioning: receipt,
-      pluginUpdateSubmit: "no real business or user update submitted",
-      nativeDeviceAcceptance: "not performed",
-      actualNativeUpdateAcceptance: false,
-      inputSha256: createHash("sha256").update(JSON.stringify(input)).digest("hex"),
-      executable: await fileIdentity(executable),
-      appAsar: await fileIdentity(appRoot),
-      entry: {
-        path: "official-main.cjs",
-        sha256: createHash("sha256")
-          .update(asar.extractFile(appRoot, "official-main.cjs"))
-          .digest("hex"),
-      },
-      packaged,
-      seed: actualSeed,
-      runner: {
-        name: process.env.RUNNER_NAME,
-        os: process.env.RUNNER_OS,
-        arch: process.env.RUNNER_ARCH,
-        image: process.env.ImageOS,
-        imageVersion: process.env.ImageVersion,
-        runId: process.env.GITHUB_RUN_ID,
-        runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-      },
-      stages,
-    },
-    null,
-    2,
-  ),
-);
-
-await writeFile(join(output, "stages.json"), JSON.stringify(stages, null, 2));
-if (signed)
+if (qualification) {
+  verifyCandidatePair(sequence);
   await writeFile(
-    join(output, "release-plan.json"),
+    join(destination, "packages.json"),
+    JSON.stringify({
+      source: geaSha,
+      run: process.env.GITHUB_RUN_ID,
+      signed,
+      candidates: sequence,
+    }),
+    { flag: "wx" },
+  );
+}
+
+async function buildVersion(input, output, stages, run) {
+  await run(
+    "package-windows",
+    [
+      "exec",
+      "electron-builder",
+      "--config",
+      join(sharedOutput, "gea-builder.mjs"),
+      "--win",
+      "--x64",
+      "--publish",
+      "never",
+    ],
+    desktop,
+  );
+  const resources = join(artifactDirectory, "win-unpacked/resources");
+  if (!(await readFile(join(resources, "tray.ico"))).equals(trayIcon))
+    throw Error("DESKTOP_PACKAGED_TRAY_ICON_MISMATCH");
+  await run(
+    "smoke-windows",
+    ["exec", "tsx", join(sharedOutput, "smoke-gea.mts"), ...(signed ? [] : ["--unsigned"])],
+    desktop,
+  );
+  const appRoot = join(resources, "app.asar");
+  const supportRoot = join(resources, "runtime");
+  const seed = join(resources, "company-seed");
+  const executable = join(artifactDirectory, "win-unpacked", companyWindowsExecutableName + ".exe");
+  const cleanHome = join(target, "offline-new-install-" + input.desktopVersion);
+  const firstInstallStarted = Date.now();
+  execFileSync(
+    executable,
+    ["--expose-internals", join(appRoot, "company-bootstrap.mjs"), appRoot, supportRoot, seed],
+    {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", DSH_HOME: cleanHome },
+      stdio: "inherit",
+    },
+  );
+  const receipt = JSON.parse(
+    await readFile(join(cleanHome, "profiles/desktop/gea/bootstrap/receipt.json"), "utf8"),
+  );
+  if (
+    receipt.status !== "installed" ||
+    JSON.stringify(receipt.packages) !==
+      JSON.stringify(input.seed.packages.map(({ name, version }) => ({ name, version })))
+  )
+    throw Error("DESKTOP_BUNDLED_NEW_INSTALL_FAILED");
+  stages.push({
+    name: "isolated-first-install",
+    code: 0,
+    seconds: (Date.now() - firstInstallStarted) / 1000,
+  });
+  await writeFile(join(output, "first-install-receipt.json"), JSON.stringify(receipt, null, 2));
+  execFileSync(
+    executable,
+    [
+      "--expose-internals",
+      join(gea, "scripts/windows-complete-local/legacy-bootstrap.mjs"),
+      appRoot,
+      supportRoot,
+      seed,
+      join(output, "legacy-bootstrap"),
+    ],
+    {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      stdio: "inherit",
+    },
+  );
+  let windowsInstaller;
+  const folder = join(target, "msi-" + input.desktopVersion);
+  if (legacy) {
+    const started = Date.now();
+    windowsInstaller = {
+      version: input.desktopVersion,
+      ...(await packageWindowsUpdate({
+        desktop,
+        version: input.desktopVersion,
+        folder,
+        output: artifactDirectory,
+        legacy,
+        signed,
+      })),
+    };
+    stages.push({ name: "package-msi-update", code: 0, seconds: (Date.now() - started) / 1000 });
+  }
+  const files = (await readdir(artifactDirectory)).filter((name) => name.endsWith(".exe"));
+  if (files.length !== 1) throw Error("EXPECTED_ONE_INSTALLER");
+  const artifact = join(artifactDirectory, files[0]);
+  if (signed) {
+    const { resolveWindowsUpdatePublisher } = await import(
+      pathToFileURL(join(desktop, "scripts/windows-sign.mjs")).href
+    );
+    const yaml = createRequire(require.resolve("electron-updater/package.json"))("js-yaml");
+    const update = yaml.load(await readFile(join(resources, "app-update.yml"), "utf8"));
+    const publishers = Array.isArray(update.publisherName)
+      ? update.publisherName
+      : [update.publisherName];
+    if (
+      update.provider !== "generic" ||
+      update.url !== signedUpdate.publicUrl ||
+      update.channel !== "nightly" ||
+      update.useMultipleRangeRequest !== false ||
+      publishers.length !== 1 ||
+      publishers[0] !== resolveWindowsUpdatePublisher(signedUpdate.publisherCertificate)
+    )
+      throw Error("DESKTOP_SIGNED_UPDATE_CONFIG_MISMATCH");
+    const metadata = yaml.load(await readFile(join(artifactDirectory, "nightly.yml"), "utf8"));
+    if (
+      metadata.version !== input.desktopVersion ||
+      !metadata.files?.some((file) => file.url === files[0] && typeof file.sha512 === "string")
+    )
+      throw Error("DESKTOP_SIGNED_UPDATE_METADATA_MISMATCH");
+    const { inspectWindowsRuntimeSignature } = await import(
+      pathToFileURL(join(desktop, "scripts/windows-runtime-signature.mjs")).href
+    );
+    const signatures = [artifact, executable];
+    if (windowsInstaller)
+      signatures.push(join(folder, "Synear-GEA-" + input.desktopVersion + ".msi"));
+    const expectedThumbprint = new X509Certificate(
+      await readFile(signing.certificateFile),
+    ).fingerprint.replaceAll(":", "");
+    for (const path of signatures) {
+      const signature = await inspectWindowsRuntimeSignature(path);
+      if (
+        signature.status !== "Valid" ||
+        !signature.timestamped ||
+        signature.thumbprint?.toUpperCase() !== expectedThumbprint
+      )
+        throw Error("DESKTOP_INSTALLER_SIGNATURE_INVALID");
+    }
+  }
+  for (const cwd of [root, gea])
+    if (
+      execFileSync("git", ["status", "--porcelain"], {
+        cwd,
+        encoding: "utf8",
+      }).trim()
+    )
+      throw Error("BUILD_SOURCE_CHANGED");
+  const asar = createRequire(require.resolve("app-builder-lib/package.json"))("@electron/asar");
+  const packaged = JSON.parse(asar.extractFile(appRoot, "package.json").toString("utf8"));
+  if (
+    packaged.dshBuildCommit !== coreSha ||
+    packaged.dshBuildDirty !== false ||
+    packaged.geaBrandingCommit !== geaSha ||
+    packaged.version !== input.desktopVersion ||
+    packaged.main !== "official-main.cjs"
+  )
+    throw Error("DESKTOP_PACKAGED_SOURCE_MISMATCH");
+  const actualSeed = JSON.parse(await readFile(join(seed, "manifest.json"), "utf8"));
+  if (
     JSON.stringify(
-      await prepareDesktopRelease(artifactDirectory, geaSha, join(output, "result.json")),
+      actualSeed.packages.map(({ name, version, sha256 }) => ({
+        name,
+        version,
+        sha256,
+      })),
+    ) !==
+    JSON.stringify(
+      input.seed.packages.map(({ name, version, sha256 }) => ({
+        name,
+        version,
+        sha256,
+      })),
+    )
+  )
+    throw Error("DESKTOP_PACKAGED_SEED_MISMATCH");
+  const fileIdentity = async (path) => ({
+    path,
+    size: (await stat(path)).size,
+    sha256: createHash("sha256")
+      .update(await readFile(path))
+      .digest("hex"),
+  });
+  await writeFile(
+    join(output, "result.json"),
+    JSON.stringify(
+      {
+        status: "packaged-and-runtime-smoke-passed",
+        windowsInstaller,
+        coreSha,
+        coreReuse,
+        runtimeReuse,
+        cachePreflight: process.env.DSH_DELIVERY_PREFLIGHT
+          ? JSON.parse(await readFile(process.env.DSH_DELIVERY_PREFLIGHT, "utf8"))
+          : { reason: "unknown" },
+        skipped,
+        geaSha,
+        geaPluginSourceSha: pluginSource.head,
+        coreRoot: root,
+        geaRoot: gea,
+        artifact: files[0],
+        size: (await stat(artifact)).size,
+        sha256: createHash("sha256")
+          .update(await readFile(artifact))
+          .digest("hex"),
+        coreSourceUnchanged: true,
+        windowsHost: process.platform + "-" + process.arch,
+        unsigned: !signed,
+        windowsSigning: signing
+          ? {
+              provider: signing.provider,
+              publisher: signing.publisher,
+              fingerprint: signing.fingerprint,
+              updateUrl: signedUpdate.publicUrl,
+            }
+          : null,
+        publish: false,
+        freshCompanyProfileProvisioning: receipt,
+        pluginUpdateSubmit: "no real business or user update submitted",
+        nativeDeviceAcceptance: "not performed",
+        actualNativeUpdateAcceptance: false,
+        inputSha256: createHash("sha256").update(JSON.stringify(input)).digest("hex"),
+        executable: await fileIdentity(executable),
+        appAsar: await fileIdentity(appRoot),
+        entry: {
+          path: "official-main.cjs",
+          sha256: createHash("sha256")
+            .update(asar.extractFile(appRoot, "official-main.cjs"))
+            .digest("hex"),
+        },
+        packaged,
+        seed: actualSeed,
+        runner: {
+          name: process.env.RUNNER_NAME,
+          os: process.env.RUNNER_OS,
+          arch: process.env.RUNNER_ARCH,
+          image: process.env.ImageOS,
+          imageVersion: process.env.ImageVersion,
+          runId: process.env.GITHUB_RUN_ID,
+          runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+        },
+        stages,
+      },
       null,
       2,
     ),
   );
+
+  await writeFile(join(output, "stages.json"), JSON.stringify(stages, null, 2));
+  if (signed)
+    await writeFile(
+      join(output, "release-plan.json"),
+      JSON.stringify(
+        await prepareDesktopRelease(artifactDirectory, geaSha, join(output, "result.json")),
+        null,
+        2,
+      ),
+    );
+
+  if (qualification) {
+    const receiptPath = join(output, "result.json");
+    const current = JSON.parse(await readFile(receiptPath, "utf8"));
+    sequence.push(
+      await retainCandidate(destination, current, artifactDirectory, receiptPath, folder),
+    );
+  }
+}

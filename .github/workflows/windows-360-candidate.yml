@@ -6,7 +6,8 @@ on:
       - .github/workflows/windows-360-candidate.yml
       - scripts/windows-complete-local/360-candidate.json
       - scripts/windows-complete-local/360-msi.mjs
-      - scripts/windows-complete-local/360-update.mjs
+      - scripts/windows-complete-local/windows-update.mjs
+      - scripts/windows-complete-local/windows-predecessors.json
       - scripts/windows-complete-local/certum-migration.mjs
       - desktop/build/msi-update.nsi
       - scripts/windows-complete-local/360-migration.mjs
@@ -28,7 +29,7 @@ jobs:
         group: ${{ fromJSON(contains(github.event.head_commit.message, '[update-chain]') && '["F"]' || contains(github.event.head_commit.message, '[migrate]') && '["C","F"]' || contains(github.event.head_commit.message, '[msi]') && '["A","B"]' || contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
     name: GEA candidate ${{ matrix.group }}
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       DSH_DESKTOP_TARGET_PLATFORM: win32
       DSH_DESKTOP_TARGET_ARCH: x64
@@ -40,6 +41,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
+      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.902"
       GEA_MSI_UPDATE: ${{ contains(github.event.head_commit.message, '[update-chain]') }}
       GEA_MSI_MIGRATE: ${{ contains(github.event.head_commit.message, '[migrate]') }}
       GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}
@@ -72,7 +74,7 @@ jobs:
           persist-credentials: false
       - name: Initialize isolated delivery download paths
         run: node --input-type=module -e "import { appendFileSync } from 'node:fs'; import { join } from 'node:path'; for (const [name, directory] of [['COREPACK_HOME', 'corepack'], ['ELECTRON_CACHE', 'electron'], ['ELECTRON_BUILDER_CACHE', 'electron-builder']]) appendFileSync(process.env.GITHUB_ENV, name + '=' + join(process.env.RUNNER_TEMP, 'delivery-downloads', directory) + '\n')"
-      - name: Bind the 20261207.3 plugin inputs to the isolated candidate
+      - name: Bind the current 20261214.1 release inputs to the isolated candidate
         working-directory: gea
         shell: pwsh
         run: |
@@ -82,7 +84,10 @@ jobs:
           $inputPath = Join-Path $env:RUNNER_TEMP 'gea-desktop-input.json'
           $fixed = Get-Content scripts/windows-complete-local/360-candidate.json -Raw | ConvertFrom-Json
           $fixed | Add-Member -NotePropertyName geaSourceSha -NotePropertyValue $env:GITHUB_SHA
-          if ($env:GEA_MSI_UPDATE -eq 'true') { $fixed.desktopVersion = '0.2.0-rc.2.20261214.901' }
+          if ($env:GEA_MSI_UPDATE -eq 'true') {
+            $feed = Invoke-RestMethod -Uri 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/electron/win-x64-certum/nightly.yml' -TimeoutSec 30
+            if ([string]$feed -notmatch '(?m)^version: 0\.2\.0-rc\.2\.20261214\.1\s*$' -or !([string]$feed).Contains('ktuVM8DxBOnFQcAJFYilx9ovb/5i3/4zvZ2l7QYp1SPXDWWNFzLEoE6zOojEXNeUMhIJXO5ZrxYQXRyPQ9FjuA==')) { throw 'published-baseline-changed' }
+          }
           $fixed | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $inputPath -Encoding utf8
           node scripts/windows-complete-local/input.mjs --input $inputPath --source-sha $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

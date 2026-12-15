@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "desktopVersion": "0.2.0-rc.2.20261214.3601",
+  "desktopVersion": "0.2.0-rc.2.20261215.901",
   "seed": {
     "core": {
       "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",
@@ -82,21 +82,21 @@
     "packages": [
       {
         "name": "@cleverc2200/dsh-agent-workbench",
-        "version": "0.1.223",
-        "sha256": "2027e1f6912588c0dd8d4afd7f49015161ce428ab25e7881e9b6c4eee499e751",
-        "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/2027e1f6912588c0dd8d4afd7f49015161ce428ab25e7881e9b6c4eee499e751/cleverc2200-dsh-agent-workbench-0.1.223.tgz"
+        "version": "0.1.257",
+        "sha256": "591f60142a89fbc35eac632bf5f913f68acdec8fa6f2718f7124eb8a2c4601a1",
+        "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/591f60142a89fbc35eac632bf5f913f68acdec8fa6f2718f7124eb8a2c4601a1/cleverc2200-dsh-agent-workbench-0.1.257.tgz"
       },
       {
         "name": "dsh-agent-manage",
-        "version": "0.6.3-company.103",
-        "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/2692171fa28eda06bd318d8a286a6344a7d38c8d828709bd489989bd4efede91/dsh-agent-manage-0.6.3-company.103.tgz",
-        "sha256": "2692171fa28eda06bd318d8a286a6344a7d38c8d828709bd489989bd4efede91"
+        "version": "0.6.3-company.108",
+        "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/4beac6b82acf2c27861723758a9b78ae4629fe71756263cf846ff9d7d38fd6b0/dsh-agent-manage-0.6.3-company.108.tgz",
+        "sha256": "4beac6b82acf2c27861723758a9b78ae4629fe71756263cf846ff9d7d38fd6b0"
       },
       {
         "name": "@cleverc2200/gea-dsh-prototype",
-        "version": "0.0.426",
-        "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/bbee4775432a8c496b26aa8f06c7558dd5d98b79d46286cadcf004236b546c4a/cleverc2200-gea-dsh-prototype-0.0.426.tgz",
-        "sha256": "bbee4775432a8c496b26aa8f06c7558dd5d98b79d46286cadcf004236b546c4a"
+        "version": "0.0.464",
+        "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/5bd17d1b3941cd1d893c2aa12a6a8161290eaa21ed27df0fe13508dcc18f1914/cleverc2200-gea-dsh-prototype-0.0.464.tgz",
+        "sha256": "5bd17d1b3941cd1d893c2aa12a6a8161290eaa21ed27df0fe13508dcc18f1914"
       },
       {
         "name": "@cleverc2200/dsh-personal-memory",
@@ -107,5 +107,5 @@
       }
     ]
   },
-  "pluginSourceSha": "d7374ccb9d9bf5ef2a40e21c7fbc5d6fa6792aa2"
+  "pluginSourceSha": "7ba3781d9c8fd4da4297d36393b6e9c445566f34"
 }
