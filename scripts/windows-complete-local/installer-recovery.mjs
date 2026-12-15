@@ -9,21 +9,30 @@ function replaceOnce(source, anchor, replacement) {
 
 export function recoverableDirectoryInstaller(source) {
   const extractor = '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"';
-  const staged = replaceOnce(
+  let installer = replaceOnce(
     source.replaceAll("\r\n", "\n"),
+    "  CreateDirectory $dshNewDirectory",
+    "  Call GeaCreateStage",
+  );
+  installer = replaceOnce(
+    installer,
     extractor,
     [
       "  Call GeaStartDirectoryRecovery",
       "  ${If} ${Errors}",
       "    Call dshRollbackDirectories",
-      "    SetErrorLevel 2",
-      "    Quit",
+      "    Call GeaAbortInstall",
       "  ${EndIf}",
       extractor,
     ].join("\n"),
   );
-  const installer = replaceOnce(
-    staged,
+  installer = replaceOnce(
+    installer,
+    "Function dshPromoteDirectories",
+    "Function GeaPromoteDirectories",
+  );
+  installer = replaceOnce(
+    installer,
     "    Rename $dshFinalDirectory $dshOldDirectory",
     [
       "    Call GeaWaitDirectoryRecovery",
@@ -32,8 +41,18 @@ export function recoverableDirectoryInstaller(source) {
       "      SetErrors",
       "      Return",
       "    ${EndIf}",
-      "    Rename $dshFinalDirectory $dshOldDirectory",
+      '    !insertmacro GEA_MOVE_DIRECTORY backup "无法备份原安装目录" $dshFinalDirectory $dshOldDirectory',
     ].join("\n"),
+  );
+  installer = replaceOnce(
+    installer,
+    "  Rename $dshNewDirectory $dshFinalDirectory",
+    '  !insertmacro GEA_MOVE_DIRECTORY activate "无法启用新安装目录" $dshNewDirectory $dshFinalDirectory',
+  );
+  installer = replaceOnce(
+    installer,
+    "    Rename $dshOldDirectory $dshFinalDirectory",
+    '    !insertmacro GEA_MOVE_DIRECTORY restore "未能恢复原安装目录，请保留备份" $dshOldDirectory $dshFinalDirectory',
   );
   const cleanup = '    RMDir /r "\\\\?\\$dshOldDirectory"';
   return replaceOnce(installer, cleanup, "    Call GeaClearDirectoryRecovery\n" + cleanup);
@@ -52,13 +71,24 @@ export function recoverableInstaller(source, directories) {
     checkRunning,
     "    !insertmacro GEA_INSTALLER_RECOVERY_FUNCTIONS\n" + checkRunning,
   );
+  const running = '      MessageBox MB_OK|MB_ICONINFORMATION "$(INSTALLER_RUNNING)" /SD IDOK';
+  const checked = replaceOnce(
+    initialized,
+    running,
+    [
+      "      !ifndef BUILD_UNINSTALLER",
+      '        !insertmacro GEA_FAILURE running "$(INSTALLER_RUNNING)" "-"',
+      "      !endif",
+      running,
+    ].join("\n"),
+  );
   const selectedPath = "  StrCpy $InstallerPath $INSTDIR";
   return (
     '!include "' +
     hooks +
     '"\n' +
     replaceOnce(
-      initialized,
+      checked,
       selectedPath,
       selectedPath + "\n  !insertmacro GEA_RESTORE_REGISTERED_DIRECTORY",
     )
