@@ -87,6 +87,7 @@ export async function packageMsi({
   legacy,
   update = false,
 }) {
+  if (update && !legacy?.length) throw Error("INVALID_LEGACY_SOURCES");
   const require = createRequire(join(desktop, "package.json"));
   const { build, Platform, Arch } = require("electron-builder");
   const name = update ? "Synear-GEA-" + version + ".msi" : "Synear-GEA-unsigned.msi";

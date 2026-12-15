@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 
 const id = "6a6743eb-e8a2-51c1-bd58-37428caebe5c";
@@ -21,7 +22,12 @@ export function obsoleteFiles(listing, incoming) {
     if (
       !file ||
       win32.isAbsolute(file) ||
-      file.split("\\").some((part) => !part || part === ".." || part === ".") ||
+      file
+        .split("\\")
+        .some(
+          (part) =>
+            !part || /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part),
+        ) ||
       /[<>&"*?:|$]/.test(file)
     )
       throw Error("INVALID_LEGACY_FILE");
@@ -30,21 +36,47 @@ export function obsoleteFiles(listing, incoming) {
   return files;
 }
 
-export async function migrationFiles(path, scratch, incoming) {
+async function sha256(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export async function migrationFiles(sources, scratch, incoming) {
+  if (!Array.isArray(sources)) return archiveFiles(sources, scratch, incoming, true);
+  if (!sources.length || new Set(sources.map((source) => source.version)).size !== sources.length)
+    throw Error("INVALID_LEGACY_SOURCES");
+  const result = [];
+  for (const source of sources) {
+    installerVersion(source.version);
+    if ((await sha256(source.path)) !== source.sha256.toLowerCase())
+      throw Error("UNEXPECTED_LEGACY_INSTALLER");
+    const files = await archiveFiles(source.path, scratch, incoming, false);
+    result.push({ version: source.version, files });
+  }
+  return result;
+}
+
+async function archiveFiles(path, scratch, incoming, experimental) {
   const archive = join(scratch, "app-64.7z");
   execFileSync("7z.exe", ["e", path, "-r", "app-64.7z", "-o" + scratch]);
   if (
-    createHash("sha256")
-      .update(await readFile(archive))
-      .digest("hex") !== "ac167a6196ffb21a3c893a9283fb7e1ce0003b7556f0d88d9b1b4be80e69d6dd"
+    experimental &&
+    (await sha256(archive)) !== "ac167a6196ffb21a3c893a9283fb7e1ce0003b7556f0d88d9b1b4be80e69d6dd"
   )
     throw Error("UNEXPECTED_LEGACY_ARCHIVE");
   const listing = execFileSync("7z.exe", ["l", "-slt", "-ba", "-sccUTF-8", archive], {
     encoding: "utf8",
     maxBuffer: 10 * 1024 * 1024,
   });
+  await unlink(archive);
   const files = obsoleteFiles(listing, incoming);
-  if (files.length > 100) throw Error("UNEXPECTED_LEGACY_LAYOUT");
+  if (
+    !/^Path = GEA Desktop\.exe$/m.test(listing) ||
+    !/^Path = resources[\\/]app\.asar$/m.test(listing) ||
+    (experimental && files.length > 100)
+  )
+    throw Error("UNEXPECTED_LEGACY_LAYOUT");
   return files;
 }
 
@@ -66,16 +98,23 @@ export async function prepareMigration(project, obsolete, version) {
   };
   if (version) {
     const product = /(<Product [^>]* Version=")[^"]+"/;
-    const upgrade = '<MajorUpgrade AllowSameVersionUpgrades="yes"';
-    if (!product.test(xml) || !xml.includes(upgrade)) throw Error("MSI_TEMPLATE_DRIFT");
+    const upgrade =
+      /<MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage=(?:'[^']*'|"[^"]*")/;
+    if (!product.test(xml) || !upgrade.test(xml)) throw Error("MSI_TEMPLATE_DRIFT");
     xml = xml
       .replace(product, (_, start) => start + installerVersion(version) + '"')
       .replace(
         upgrade,
-        '<MajorUpgrade Schedule="afterInstallExecute" AllowSameVersionUpgrades="no"',
+        '<MajorUpgrade Schedule="afterInstallExecute" AllowSameVersionUpgrades="no" DowngradeErrorMessage="GEA_MSI_DOWNGRADE_BLOCKED"',
       );
   }
-  const rules = [...legacy, ...obsolete].map((file, index) => {
+  const sources =
+    typeof obsolete[0] === "object"
+      ? obsolete
+      : [{ version: "0.2.0-rc.2.20261207.3", files: obsolete }];
+  let index = 0;
+  const removeFile = (file) => {
+    index++;
     const dir = win32.dirname(file);
     let folder = "APPLICATIONFOLDER";
     if (dir !== ".") {
@@ -99,17 +138,34 @@ export async function prepareMigration(project, obsolete, version) {
       win32.basename(file) +
       '" On="install"/>'
     );
+  };
+  const match = (source) => 'GEA_OLD_VERSION = "' + source.version + '"';
+  const cleanup = sources.map((source, number) => {
+    installerVersion(source.version);
+    const [, date, serial] = source.version.split(".").slice(-3);
+    const guid = "48961468-E51C-405B-AD1D-" + date + serial.padStart(4, "0");
+    if (version && source.version.localeCompare(version, "en", { numeric: true }) >= 0)
+      throw Error("INVALID_LEGACY_VERSION");
+    return `
+    <Component Id="LegacyCleanup${number}" Guid="${guid}" Transitive="yes">
+      <Condition>NOT Installed AND ${match(source)}</Condition>
+      <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="Migrated-${source.version}" Type="integer" Value="1" KeyPath="yes"/>
+      <RemoveRegistryKey Id="LegacyInstall${number}" Root="HKCU" Key="${install}" Action="removeOnInstall"/>
+      <RemoveRegistryKey Id="LegacyUninstall${number}" Root="HKCU" Key="${uninstall}" Action="removeOnInstall"/>
+      ${[...legacy, ...source.files].map(removeFile).join("\n      ")}
+    </Component>`;
   });
   insert(
     "</Product>",
     `
+    ${version ? '<Property Id="GEA_FRESH" Secure="yes"/>' : ""}
     <Property Id="APPLICATIONFOLDER" Secure="yes">
       <RegistrySearch Id="FindGeaLocation" Root="HKCU" Key="${install}" Name="InstallLocation" Type="raw" Win64="yes"/>
     </Property>
     <Property Id="GEA_OLD_VERSION" Secure="yes">
       <RegistrySearch Id="FindGeaVersion" Root="HKCU" Key="${uninstall}" Name="DisplayVersion" Type="raw" Win64="yes"/>
     </Property>
-    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND (APPLICATIONFOLDER ~= "D:\\GEA" OR APPLICATIONFOLDER ~= "D:\\GEA\\") AND (GEA_OLD_VERSION = "0.2.0-rc.2.20261207.3" OR WIX_UPGRADE_DETECTED))</Condition>
+    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND APPLICATIONFOLDER AND (${sources.map(match).join(" OR ")} OR WIX_UPGRADE_DETECTED ${version ? 'OR WIX_DOWNGRADE_DETECTED OR (GEA_FRESH = "1" AND NOT GEA_OLD_VERSION)' : ""}))</Condition>
     <Property Id="REINSTALLMODE" Value="amus"/>
     ${
       version
@@ -127,12 +183,10 @@ export async function prepareMigration(project, obsolete, version) {
     <Component Id="GeaMigration" Guid="85AB5613-1131-4DD4-8EE4-C43BFC4ACA50">
       <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="InstallLocation" Type="string" Value="[APPLICATIONFOLDER]" KeyPath="yes"/>
       ${version ? `<RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="Version" Type="string" Value="${version}"/>` : ""}
-      <RemoveRegistryKey Id="LegacyInstall" Root="HKCU" Key="${install}" Action="removeOnInstall"/>
-      <RemoveRegistryKey Id="LegacyUninstall" Root="HKCU" Key="${uninstall}" Action="removeOnInstall"/>
       <RemoveFile Id="LegacyDesktop" Directory="DesktopFolder" Name="Synear GEA.lnk" On="uninstall"/>
       <RemoveFile Id="LegacyMenu" Directory="ProgramMenuFolder" Name="Synear GEA.lnk" On="uninstall"/>
-      ${rules.join("\n      ")}
-    </Component>`,
+    </Component>
+    ${cleanup.join("\n")}`,
   );
   insert(
     '<Directory Id="TARGETDIR" Name="SourceDir">',
