@@ -1017,6 +1017,7 @@ test("reject foreign or private phase data before publication and retain the ori
     { command: "private" },
     { previous: { url: "private" } },
     { image: "https://private" },
+    { msiControl: { package: "private" } },
     { candidates: ["private"] },
     { job: "z".repeat(9000) },
     {},
@@ -1052,6 +1053,10 @@ test("the guard control completes only after each required receipt is acknowledg
     "minute3",
     "minute4",
     "minute5",
+    "msi-before",
+    "msi-returned",
+    "msi-verified",
+    "msi-removed",
   ];
   assert.deepEqual(probeStages("A", true), stages);
   assert.deepEqual(probeStages("B", true), [...stages.slice(0, 2), "returned", ...stages.slice(2)]);
@@ -1065,8 +1070,20 @@ test("the guard control completes only after each required receipt is acknowledg
     "reopened",
   ]);
   const fixture = foregroundFixture(t);
-  for (const stage of stages) fixture.write(stage);
-  fixture.finish();
+  const sample = {
+    status: "incomplete",
+    definition: "b".repeat(64),
+    payload: "c".repeat(64),
+    package: "d".repeat(64),
+  };
+  for (const stage of stages) {
+    if (stage === "msi-returned") Object.assign(sample, { pid: 43, installCode: 0 });
+    if (stage === "msi-verified") Object.assign(sample, { content: true, perUser: true });
+    if (stage === "msi-removed")
+      Object.assign(sample, { removeCode: 0, removed: true, status: "passed" });
+    fixture.write(stage, stage.startsWith("msi-") ? { msiControl: sample } : {});
+  }
+  fixture.finish({ msiControl: sample });
   const ok = await observeProbe(fixture.child, fixture.env, {
     async uploadArtifact() {
       return { id: 74 };

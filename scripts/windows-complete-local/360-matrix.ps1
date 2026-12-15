@@ -399,7 +399,7 @@ function Test-GeaPreviousDesktop {
     $state.reason = $null
 }
 
-function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|ready|launched|minute[1-5]|installed|reopened)$')][string]$Name) {
+function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|ready|launched|minute[1-5]|msi-(before|returned|verified|removed)|installed|reopened)$')][string]$Name) {
     if (!$Checkpoints) { return }
     $directory = Join-Path $env:RUNNER_TEMP 'gea-checkpoints'
     $path = Join-Path $directory "$Name.json"
@@ -432,6 +432,7 @@ function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|read
         installerPid=$(if ($Group -eq 'D') { $stages.overwrite.installerPid } else { $stages['install-new'].installerPid })
         new=$stages.new.status; reopen=$stages.reopen.status; version=$stages['verify-new'].version
     }
+    if ($Name -like 'msi-*') { $record.msiControl = $report.msiControl }
     ConvertTo-GeaPublicReceipt $record | Set-Content -LiteralPath "$path.tmp" -Encoding utf8
     Move-Item -LiteralPath "$path.tmp" -Destination $path
     if ($Name -eq 'launched') { return }
@@ -441,4 +442,104 @@ function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|read
         if ([datetime]::UtcNow -gt $limit) { throw 'checkpoint-upload-timeout' }
         Start-Sleep -Milliseconds 250
     }
+}
+
+function Get-GeaControlMsiSource {
+    return @'
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="3B76F18A-3895-4532-9E32-A4A599608DA0" Name="Text Install Control" Manufacturer="Isolated QA" Version="1.0.0" Language="1033">
+    <Package InstallerVersion="500" InstallScope="perUser" InstallPrivileges="limited" Compressed="yes" />
+    <Media Id="1" Cabinet="sample.cab" EmbedCab="yes" />
+    <Condition Message="Missing test directory">Installed OR CONTROLROOT</Condition>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="CONTROLROOT" Name="Control">
+        <Component Id="Sample" Guid="01EED582-88FA-4389-83A0-5C37E2397232">
+          <File Id="Text" Source="sample.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Control" Title="Text" Level="1"><ComponentRef Id="Sample" /></Feature>
+  </Product>
+</Wix>
+'@
+}
+
+function Invoke-GeaControlMsi {
+    if (!$IsWindows -or !$GuardOnly -or $Qualification -or $Candidate -or !$Checkpoints -or
+        $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_JOB -ne 'windows-guard-only' -or
+        $env:GEA_CASE_ID -ne "guard-$Group" -or $report.stages.minute5.status -ne 'passed' -or
+        $report.runner.session -ne (Get-Process -Id $PID).SessionId -or $identity.IsSystem -or !$identity.IsAuthenticated) { throw 'isolated-msi-control-required' }
+    Set-GeaProbeStage 'msi-build'
+    $source = Get-GeaControlMsiSource
+    $product = ([xml]$source).Wix.Product
+    $code = '{' + $product.Id + '}'
+    $component = '{' + $product.Directory.Directory.Component.Guid + '}'
+    Add-Type -Namespace Gea -Name TextSample -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("msi.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+public static extern int MsiQueryProductStateW(string product);
+[System.Runtime.InteropServices.DllImport("msi.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+public static extern int MsiGetComponentPathExW(string product,string component,System.IntPtr user,int context,System.Text.StringBuilder path,ref uint length);
+'@
+    $root = Join-Path $env:RUNNER_TEMP "text-msi-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+    if ((Test-Path -LiteralPath $root) -or [Gea.TextSample]::MsiQueryProductStateW($code) -ne -1) { throw 'msi-control-occupied' }
+    $null = New-Item -ItemType Directory -Path $root
+    $target = Join-Path $root 'installed'
+    $package = Join-Path $root 'sample.msi'
+    if (!$env:WIX) { throw 'msi-control-toolset-unavailable' }
+    $tools = Join-Path $env:WIX 'bin'
+    $engine = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    $state = $report.msiControl = @{status='incomplete'}
+    Push-Location $root
+    try {
+        [IO.File]::WriteAllText((Join-Path $root 'control.wxs'),$source)
+        [IO.File]::WriteAllText((Join-Path $root 'sample.txt'),'Windows Installer per-user text control')
+        $state.definition = (Get-FileHash control.wxs).Hash
+        $state.payload = (Get-FileHash sample.txt).Hash
+        & "$tools\candle.exe" -nologo control.wxs
+        if ($LASTEXITCODE) { throw 'msi-control-compile' }
+        & "$tools\light.exe" -nologo -sval -out sample.msi control.wixobj
+        if ($LASTEXITCODE) { throw 'msi-control-link' }
+        $state.package = (Get-FileHash $package).Hash
+    } finally { Pop-Location }
+    $report.stages[$stage].status = 'passed'
+    Assert-GeaProbeGuard 'msi-before'
+    Write-GeaCheckpoint 'msi-before'
+    Set-GeaProbeStage 'msi-install'
+    if ((Test-Path -LiteralPath $target) -or (Get-FileHash -LiteralPath $package).Hash -ne $state.package) { throw 'msi-control-input-changed' }
+    $installProcess = Start-Process -FilePath $engine -ArgumentList "/i `"$package`" /qn /norestart CONTROLROOT=`"$target`"" -PassThru
+    $state.pid = $installProcess.Id
+    if (!$installProcess.WaitForExit(180000)) { throw 'msi-control-install-timeout' }
+    $state.installCode = $installProcess.ExitCode
+    $report.stages[$stage].status = if ($state.installCode -eq 0) { 'passed' } else { 'failed' }
+    $failure = $null
+    $file = Join-Path $target 'sample.txt'
+    try {
+        Assert-GeaProbeGuard 'msi-returned'
+        Write-GeaCheckpoint 'msi-returned'
+        if ($state.installCode -ne 0) { throw 'msi-control-install-failed' }
+        Set-GeaProbeStage 'msi-content'
+        $path = [Text.StringBuilder]::new(512)
+        [uint32]$length = $path.Capacity
+        $state.perUser = [Gea.TextSample]::MsiGetComponentPathExW($code,$component,[IntPtr]::Zero,2,$path,[ref]$length) -eq 3 -and $path.ToString() -eq $file
+        $state.content = (Get-FileHash -LiteralPath $file).Hash -eq $state.payload -and @(Get-ChildItem -LiteralPath $target -Force).Count -eq 1
+        if (!$state.content -or !$state.perUser) { throw 'msi-control-content-failed' }
+        $report.stages[$stage].status = 'passed'
+        Assert-GeaProbeGuard 'msi-verified'
+        Write-GeaCheckpoint 'msi-verified'
+    } catch { $failure = $_ }
+    if ($state.installCode -eq 0) {
+        try {
+            if (!$failure) { Set-GeaProbeStage 'msi-uninstall' }
+            $remove = Start-Process -FilePath $engine -ArgumentList "/x $code /qn /norestart" -PassThru
+            if (!$remove.WaitForExit(180000)) { throw 'msi-control-uninstall-timeout' }
+            $state.removeCode = $remove.ExitCode
+            $state.removed = $state.removeCode -eq 0 -and !(Test-Path -LiteralPath $file) -and [Gea.TextSample]::MsiQueryProductStateW($code) -eq -1
+            if (!$state.removed) { throw 'msi-control-uninstall-failed' }
+        } catch { $state.removed = $false; if (!$failure) { throw } }
+    }
+    if ($failure) { throw $failure }
+    $report.stages[$stage].status = 'passed'
+    Assert-GeaProbeGuard 'msi-removed'
+    $state.status = 'passed'
+    Write-GeaCheckpoint 'msi-removed'
 }

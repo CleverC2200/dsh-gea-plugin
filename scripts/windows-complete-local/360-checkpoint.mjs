@@ -19,7 +19,19 @@ export function probeStages(group, control) {
     if (!control || group === "B") stages.push("returned");
     stages.push("ready");
   }
-  if (control) return [...stages, "minute1", "minute2", "minute3", "minute4", "minute5"];
+  if (control)
+    return [
+      ...stages,
+      "minute1",
+      "minute2",
+      "minute3",
+      "minute4",
+      "minute5",
+      "msi-before",
+      "msi-returned",
+      "msi-verified",
+      "msi-removed",
+    ];
   if (["A", "B", "D"].includes(group)) stages.push("launched");
   if (group !== "H") stages.push("installed", "reopened");
   return stages;
@@ -47,7 +59,27 @@ function validateReceipt(identity, file) {
   for (const [key, value] of Object.entries(identity)) {
     if (record[key] !== value) throw Error("wrong_checkpoint");
   }
-  const { free = {}, previous = {}, candidates, ...fields } = record;
+  const { free = {}, previous = {}, candidates, msiControl, ...fields } = record;
+  if (identity.stage.startsWith("msi-")) {
+    checkFields(
+      msiControl,
+      "status definition payload package pid installCode content perUser removeCode removed",
+    );
+    if (
+      identity.scope !== "guard-only" ||
+      ![msiControl.definition, msiControl.payload, msiControl.package].every(
+        (hash) => typeof hash === "string" && /^[a-f0-9]{64}$/i.test(hash),
+      ) ||
+      !["incomplete", "passed"].includes(msiControl.status) ||
+      ["pid", "installCode", "removeCode"].some(
+        (key) => key in msiControl && !Number.isSafeInteger(msiControl[key]),
+      ) ||
+      ["content", "perUser", "removed"].some(
+        (key) => key in msiControl && typeof msiControl[key] !== "boolean",
+      )
+    )
+      throw Error("invalid_msi_control");
+  } else if (msiControl !== undefined) throw Error("unexpected_msi_control");
   checkFields(
     fields,
     "source run attempt job case stage scope status probePid started observed image boot session guardExpected guardVersion installedSignature sha256 signature publisherVerified exitCode active present baseline old shortcut fixture installerPid new reopen version",
@@ -145,7 +177,13 @@ export async function observeProbe(child, env, artifact) {
     result.group === env.GEA_SIGNED_GROUP &&
     !!result.completedUtc &&
     (control
-      ? result.status === "observed"
+      ? result.status === "observed" &&
+        result.msiControl?.status === "passed" &&
+        result.msiControl.installCode === 0 &&
+        result.msiControl.content === true &&
+        result.msiControl.perUser === true &&
+        result.msiControl.removeCode === 0 &&
+        result.msiControl.removed === true
       : result.status === "partial" && result.execution?.status === "passed");
   if (!ok) {
     result.status = "failed";

@@ -254,3 +254,28 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
         }
     } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
 }
+& {
+    $sample = Get-GeaControlMsiSource
+    $product = ([xml]$sample).Wix.Product
+    if ($product.Package.InstallScope -ne 'perUser' -or $product.Package.InstallPrivileges -ne 'limited' -or
+        @($product.SelectNodes('.//*[local-name()="File"]')).Count -ne 1 -or
+        $product.Directory.Directory.Component.File.Source -ne 'sample.txt' -or
+        $sample -match 'CustomAction|Registry|ServiceInstall|Shortcut|Environment|https://|Binary|RunOnce') { throw 'unsafe-msi-sample' }
+    try { Invoke-GeaControlMsi; throw 'unguarded-client-install' }
+    catch { if ($_.Exception.Message -ne 'isolated-msi-control-required') { throw } }
+}
+& {
+    $env:RUNNER_TEMP = [IO.Directory]::CreateTempSubdirectory('msi-checkpoint-').FullName
+    $Checkpoints = $true
+    try {
+        $root = New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'gea-checkpoints')
+        $report = @{scope='guard-only';stages=@{};msiControl=@{status='incomplete';installCode=0;pid=79}}
+        foreach ($name in 'msi-before','msi-returned','msi-verified','msi-removed') {
+            $null = New-Item -Type File (Join-Path $root "$name.done")
+            $report.stages[$name] = @{activeDefenseRunning=$true}
+            Write-GeaCheckpoint $name
+            $record = Get-Content -Raw (Join-Path $root "$name.json") | ConvertFrom-Json
+            if (!$record.active -or $record.msiControl.pid -ne 79) { throw 'msi-probe-state-missing' }
+        }
+    } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
+}

@@ -491,6 +491,7 @@ try {
             Assert-GeaProbeGuard "minute$minute"
             Write-GeaCheckpoint "minute$minute"
         }
+        Invoke-GeaControlMsi
         $report.status = 'observed'
         return
     }
