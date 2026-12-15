@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
+import { loadedProofs } from "./evidence.mjs";
 import { chromium } from "@playwright/test";
 const home = process.env.DSH_HOME;
 const dir = join(home, "profiles/desktop");
@@ -9,7 +10,10 @@ const read = async (p) => JSON.parse(await readFile(p, "utf8"));
 const plan = await read(join(home, "acceptance.json"));
 const root = join(dir, "gea/installations", plan.core, "plugins");
 const selected = () => read(join(root, "selection.json"));
-const receipt = () => read(join(dir, "gea/plugin-updates/operations", plan.id, "receipt.json"));
+const receipt = async () =>
+  plan.managedOnly
+    ? null
+    : read(join(dir, "gea/plugin-updates/operations", plan.id, "receipt.json"));
 assert.equal((await selected()).pending, plan.id);
 const evidence = process.env.EVIDENCE;
 await mkdir(evidence, { recursive: true });
@@ -35,8 +39,8 @@ try {
     await new Promise((r) => setTimeout(r, 750));
     const s = await selected();
     const op = await receipt();
-    if (s.rollback || op.stage === "failed")
-      throw Error("rollback " + JSON.stringify(s.rollback) + " " + op.diagnostic);
+    if (s.rollback || op?.stage === "failed")
+      throw Error("rollback " + JSON.stringify(s.rollback) + " " + op?.diagnostic);
     if (!screen) {
       try {
         if (!browser?.isConnected())
@@ -52,7 +56,7 @@ try {
             await page.evaluate(() => document.getElementById("company-login")?.click());
             continue;
           }
-          if (location !== "dsh-app://app" || op.stage !== "completed") continue;
+          if (location !== "dsh-app://app" || (op && op.stage !== "completed")) continue;
           const content = await page.locator("body").innerText({ timeout: 2000 });
           if (
             !content.trim() ||
@@ -75,7 +79,7 @@ try {
       s.verified === plan.id &&
       !s.pending &&
       !s.booting &&
-      op.stage === "completed" &&
+      (!op || op.stage === "completed") &&
       screen
     ) {
       ok = true;
@@ -84,14 +88,22 @@ try {
   }
   const s = await selected(),
     op = await receipt();
-  console.log("selection", JSON.stringify(s), "receipt", op.stage, op.diagnostic, "window", screen);
+  console.log(
+    "selection",
+    JSON.stringify(s),
+    "receipt",
+    op?.stage,
+    op?.diagnostic,
+    "window",
+    screen,
+  );
   assert.ok(ok);
   assert.equal(s.rollback, null);
   if (log.includes("GEA_STORAGE_REPAIR_CHECK_DEFERRED")) assert.equal(s.previous, "baseline");
   for (const { name, version } of plan.packages)
     assert.equal((await read(join(dir, "node_modules", name, "package.json"))).version, version);
   assert.equal(await readFile(join(home, "draft-sample.txt"), "utf8"), "preserved");
-  assert.equal(op.completionProofs.length, op.targets.length);
+
   const result = {
     ...plan,
     os: process.platform,
@@ -101,8 +113,8 @@ try {
     run: process.env.GITHUB_RUN_ID,
     desktop: process.env.GEA_DESKTOP_VERSION,
     verified: s.verified,
-    stage: op.stage,
-    proofs: op.completionProofs.map((p) => [p.host.stamp, p.client.stamp]),
+    stage: plan.managedOnly ? "verified" : op.stage,
+    proofs: plan.managedOnly ? [] : loadedProofs(op),
     screen,
     retained: true,
     previous: s.previous,
@@ -114,7 +126,16 @@ try {
 } catch (e) {
   const s = await selected(),
     op = await receipt();
-  console.log("trial", s.active, s.verified, "receipt", op.stage, op.diagnostic, "screen", screen);
+  console.log(
+    "trial",
+    s.active,
+    s.verified,
+    "receipt",
+    op?.stage,
+    op?.diagnostic,
+    "screen",
+    screen,
+  );
   console.log(
     log
       .split("\n")

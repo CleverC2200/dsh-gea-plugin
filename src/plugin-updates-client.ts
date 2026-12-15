@@ -220,7 +220,7 @@ export function createPluginDetailUpdates(
       timer: setTimeout(() => {
         if (owner.observation) owner.observation.expired = true;
         notify(owner, "unconfirmed");
-        if (!owner.observation?.accepted) endObservation(owner);
+        if (!owner.observation?.accepted && snapshot.submitting === null) endObservation(owner);
       }, pluginUpdateObservationMs),
     };
   };
@@ -533,6 +533,7 @@ export function createPluginDetailUpdates(
         }
       } finally {
         publish({ submitting: null });
+        if (owner.observation?.expired && !owner.observation.accepted) endObservation(owner);
       }
       if (page)
         await refresh(page).catch(() => {
