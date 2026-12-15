@@ -38,7 +38,7 @@ test("Windows installer and manual acceptance changes select the corresponding o
     [windows + "360-transfer.mjs", transfer],
     [".github/workflows/verify-msi-recovery.yml", recovery],
     [".github/workflows/windows-360-probe.yml", delivery],
-    [".github/workflows/windows-360-candidate.yml", transfer],
+    [".github/workflows/delivery-fixtures.yml", transfer],
   ]);
   for (const file of checks.keys()) fixture.change(fixture.own, file);
   for (const sourceOnly of [true, false]) {

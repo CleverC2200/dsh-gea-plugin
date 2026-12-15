@@ -964,12 +964,12 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/360-transfer(?:\\.test)?\\.mjs|\\.github/workflows/windows-360-(?:candidate|probe)\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/360-transfer(?:\\.test)?\\.mjs|\\.github/workflows/(?:windows-360-probe|delivery-fixtures)\\.yml)$",
       "tests": ["scripts/windows-complete-local/360-transfer.test.mjs"]
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/(?:360-(?:matrix|probe|candidate|transfer)(?:\\.test)?\\.(?:mjs|ps1|json)|resume-check\\.(?:ps1|mjs))|desktop/diagnostics/(?:InstallerEvidence|tests/LogRegression)\\.cs|\\.github/workflows/(?:windows-360-(?:candidate|probe)|verify-msi-recovery)\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-(?:matrix|probe|candidate|transfer)(?:\\.test)?\\.(?:mjs|ps1|json)|resume-check\\.(?:ps1|mjs))|desktop/diagnostics/(?:InstallerEvidence|tests/LogRegression)\\.cs|\\.github/workflows/(?:windows-360-probe|verify-msi-recovery)\\.yml)$",
       "tests": ["scripts/delivery-events.test.mjs"]
     },
     {

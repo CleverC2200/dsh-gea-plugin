@@ -760,20 +760,59 @@ test("signed candidate dispatch isolates the protected branch from all delivery 
     Object.keys(workflow.jobs).filter((id) =>
       Function("github", "inputs", `return (${workflow.jobs[id].if})`)(github, inputs),
     );
-  assert.deepEqual(selected(event), ["windows-candidate"]);
+  const candidateJobs = ["windows-candidate", "signed-acceptance", "recovery-fixtures"];
+  assert.deepEqual(selected(event), candidateJobs);
   for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
     assert.deepEqual(selected({ ...event, [key]: "other" }), []);
   }
+  inputs.windows_candidate_acceptance = false;
+  assert.deepEqual(
+    selected(event).filter((id) => candidateJobs.includes(id)),
+    [],
+  );
+});
+
+test("only the direct candidate job signs and only the isolated probe receives the transfer key", () => {
+  const signer = workflow.jobs["windows-candidate"];
+  assert.equal(signer.environment, "windows-certum");
+  assert.equal(signer.uses, undefined);
+  assert.equal(signer.secrets, undefined);
+  assert.equal(signer.outputs.cases, "${{ steps.plan.outputs.cases }}");
+  const auth = signer.steps.filter((step) => step.uses === "./gea/.github/actions/windows-certum");
+  assert.equal(auth.length, 1);
+  assert.deepEqual(auth[0].with, {
+    account: "${{ secrets.GEA_CERTUM_ACCOUNT }}",
+    seed: "${{ secrets.GEA_CERTUM_TOTP_SECRET }}",
+  });
+  const transfer = "${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}";
+  const seal = signer.steps.find((step) => step.run?.endsWith("360-transfer.mjs seal"));
+  assert.deepEqual(seal.env, { GEA_TRANSFER_KEY: transfer });
+  const others = signer.steps.filter((step) => step !== auth[0] && step !== seal);
+  assert.doesNotMatch(JSON.stringify({ ...signer, steps: others }), /\bsecrets\s*(?:\.|\[)/i);
+  const probe = workflow.jobs["signed-acceptance"];
+  assert.equal(probe.needs, "windows-candidate");
+  assert.equal(probe.uses, "./.github/workflows/windows-360-probe.yml");
+  assert.deepEqual(probe.with, { cases: "${{ needs.windows-candidate.outputs.cases }}" });
+  assert.deepEqual(probe.secrets, { transfer_key: transfer });
+  const recovery = workflow.jobs["recovery-fixtures"];
+  assert.equal(recovery.uses, "./.github/workflows/verify-msi-recovery.yml");
+  assert.equal(recovery.secrets, undefined);
 });
 
 test("candidate workflows retain only the encrypted input and sanitized evidence", () => {
-  const files = ["windows-360-candidate", "windows-360-probe", "verify-msi-recovery"];
+  const files = ["windows-360-probe", "verify-msi-recovery"];
   const jobs = files.flatMap((name) => {
     const config = parse(readFileSync(`.github/workflows/${name}.yml`, "utf8"));
     assert.deepEqual(Object.keys(config.on), ["workflow_call"]);
     assert.deepEqual(config.permissions, { contents: "read" });
+    assert.doesNotMatch(JSON.stringify(config), /GEA_CERTUM|windows-certum/);
+    assert.deepEqual(
+      config.on.workflow_call?.secrets,
+      name === "windows-360-probe" ? { transfer_key: { required: true } } : undefined,
+    );
     return Object.values(config.jobs);
   });
+  jobs.unshift(workflow.jobs["windows-candidate"]);
   assert.deepEqual(
     jobs.flatMap((job) => job.environment ?? []),
     ["windows-certum"],

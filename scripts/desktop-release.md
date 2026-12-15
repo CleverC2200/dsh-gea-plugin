@@ -26,7 +26,7 @@ corepack pnpm release:desktop --publish --source-sha FULL_GEA_SHA \
 
 普通 PR 在 [Company update](../.github/workflows/company-update.yml) 的 Windows startup 作业逐个运行离线 PowerShell 用例。候选源码检查覆盖迁移、恢复、签名输入传输和工作流分派。两者都不会触发 360 签名专项。普通签名机只构建单版，不运行 360。正式发布前须在隔离环境复验本次实际交付原件，核对摘要和连续两跳更新。候选专项回执仅对该次签名原件有效。
 
-本次 360 专项从 [Delivery fixtures](../.github/workflows/delivery-fixtures.yml) 手动选择 `codex/gea-360-signed-1215`，设置 `windows_candidate_acceptance=true`。仅限登记仓库及授权发起人，重新运行也核对操作者。签名作业使用既有 `windows-certum` 环境，签名安装包以与提交和运行编号绑定的密文传给隔离验收机器。按提交使用独立的 `GEA_QA_TRANSFER_<完整提交>` 密钥，勿在日志、回执或文档记录密钥值。专项读取已发布基线，在受控源验证两次更新，保持正式更新源、发布权限和客户端防护设置不变。
+本次 360 专项从 [Delivery fixtures](../.github/workflows/delivery-fixtures.yml) 手动选择 `codex/gea-360-signed-1215`，设置 `windows_candidate_acceptance=true`。仅限登记仓库及授权发起人，重新运行也核对操作者。交付入口的 `windows-candidate` 作业直接绑定 `windows-certum` 环境，仅认证步骤读取签名凭据。签名安装包以与提交和运行编号绑定的密文传给隔离验收机器。`signed-acceptance` 只接收场景清单和本次提交的传输密钥，恢复小样不接收密钥。按提交使用独立的 `GEA_QA_TRANSFER_<完整提交>` 密钥，勿在日志、回执或文档记录密钥值。专项读取已发布基线，在受控源验证两次更新，保持正式更新源、发布权限和客户端防护设置不变。
 
 - [签名场景](windows-complete-local/360-matrix.ps1)覆盖无防护对照、先装 360 或先装客户端、逐个历史版本覆盖、从 20261214.1 原生连续更新与数据核验、同版修复、安装中断及路径边界。
 - [恢复验收](../.github/workflows/verify-msi-recovery.yml)单独执行安装路径预检和中断、已提交免重装、回退、登录恢复四组小包验证。
