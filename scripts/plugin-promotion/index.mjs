@@ -39,24 +39,30 @@ async function checkSources() {
     const version = packages.stable.find((p) => p.name === name).version;
     assert.match(version, /^[a-zA-Z0-9.+-]+$/);
     assert.equal(api(path + "/commits/v" + version).sha, head, "TAG_MOVED " + repo);
-    const runs = api(
-      path + "/actions/workflows/source-quality.yml/runs?event=push&branch=main&head_sha=" + head,
-    ).workflow_runs;
-    const run = runs[0];
-    assert.ok(
-      run &&
-        run.head_sha === head &&
-        run.head_repository.full_name === repo &&
-        run.conclusion === "success" &&
-        run.status === "completed",
-      "MAIN_CI_REQUIRED " + repo,
-    );
-    const { jobs } = api(path + "/actions/runs/" + run.id + "/jobs?per_page=100");
-    assert.ok(
-      jobs.some((job) => job.name === "candidate-quality" && job.conclusion === "success"),
-      "QUALITY_REQUIRED " + repo,
-    );
+    requireQuality(repo, head);
+    if (repo === repository && main !== head) requireQuality(repo, main);
   }
+}
+
+function requireQuality(repo, head) {
+  const path = "repos/" + repo;
+  const runs = api(
+    path + "/actions/workflows/source-quality.yml/runs?event=push&branch=main&head_sha=" + head,
+  ).workflow_runs;
+  const run = runs[0];
+  assert.ok(
+    run &&
+      run.head_sha === head &&
+      run.head_repository.full_name === repo &&
+      run.conclusion === "success" &&
+      run.status === "completed",
+    "MAIN_CI_REQUIRED " + repo,
+  );
+  const { jobs } = api(path + "/actions/runs/" + run.id + "/jobs?per_page=100");
+  assert.ok(
+    jobs.some((job) => job.name === "candidate-quality" && job.conclusion === "success"),
+    "QUALITY_REQUIRED " + repo,
+  );
 }
 
 async function verifyNative(id, lane) {
@@ -77,7 +83,7 @@ async function verifyNative(id, lane) {
         "-R",
         repository,
         "-n",
-        "native-" + run.run_attempt + "-" + runner,
+        "native-" + lane + "-" + run.run_attempt + "-" + runner,
         "-D",
         dir,
       ]);

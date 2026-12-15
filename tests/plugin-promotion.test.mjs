@@ -111,6 +111,7 @@ test("native runners have read-only repository access and export no desktop scre
   assert.deepEqual(config.permissions, { contents: "read" });
   assert.equal(config.jobs.native.permissions, undefined);
   assert.deepEqual(config.jobs.native.strategy.matrix.os, ["windows-2025", "macos-15"]);
+  assert.match(config.jobs.native.steps.at(-1).with.name, /matrix\.lane.*run_attempt.*matrix\.os/);
   assert.equal(config.jobs.native.steps.at(-1).with.path, "proof/proof.json");
   assert.doesNotMatch(file, /secrets\.|contents: write|OSS_ACCESS/);
 });
