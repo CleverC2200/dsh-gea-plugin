@@ -159,15 +159,18 @@ function baselineFixture(t) {
     symlinkSync(packageRoot, join(directory, "node_modules", tool), "dir");
     symlinkSync(resolve(packageRoot, entry), join(directory, "node_modules/.bin", tool), "file");
   }
-  const original = spawnSync(
-    "git",
-    ["show", "041ef35e16effcf98ffe3b252b64512c704dc29a:src/host.ts"],
-    { cwd: root, encoding: "utf8" },
-  );
-  assert.equal(original.status, 0, original.stderr);
-  writeFileSync(join(directory, "src/host.ts"), original.stdout);
+  writeOriginal(directory, "src/html-query-batch.ts");
   fixtureRoots.set(t, directory);
   return directory;
+}
+
+function writeOriginal(directory, file) {
+  const original = spawnSync("git", ["show", "041ef35e16effcf98ffe3b252b64512c704dc29a:" + file], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(original.status, 0, original.stderr);
+  writeFileSync(join(directory, file), original.stdout);
 }
 function prepareFixtureTools(seed) {
   if (toolsError) throw toolsError;
@@ -189,11 +192,21 @@ function prepareFixtureTools(seed) {
   }
 }
 function checkFixture(directory, mode) {
-  return spawnSync(process.execPath, ["scripts/quality.mjs", mode, "src/host.ts"], {
+  return spawnSync(process.execPath, ["scripts/quality.mjs", mode, "src/html-query-batch.ts"], {
     cwd: directory,
     encoding: "utf8",
   });
 }
+
+test("restoring retired Host debt cannot recover the lint or format exemption", (t) => {
+  const directory = baselineFixture(t);
+  writeOriginal(directory, "src/host.ts");
+  for (const mode of ["lint", "format:check"]) {
+    const result = check(t, mode, "src/host.ts");
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /src\/host\.ts/);
+  }
+});
 
 test("baseline exempts only original bytes and rejects edits in both gates", (t) => {
   const directory = baselineFixture(t);
@@ -201,7 +214,10 @@ test("baseline exempts only original bytes and rejects edits in both gates", (t)
     const result = checkFixture(directory, mode);
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
-  appendFileSync(join(directory, "src/host.ts"), "\ndebugger;const unformatted={a:1};\n");
+  appendFileSync(
+    join(directory, "src/html-query-batch.ts"),
+    "\ndebugger;const unformatted={a:1};\n",
+  );
   for (const mode of ["lint", "format:check"]) {
     const result = checkFixture(directory, mode);
     assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -210,11 +226,11 @@ test("baseline exempts only original bytes and rejects edits in both gates", (t)
 
 test("updating a baseline SHA cannot absorb modified source bytes", (t) => {
   const directory = baselineFixture(t);
-  const file = join(directory, "src/host.ts");
+  const file = join(directory, "src/html-query-batch.ts");
   appendFileSync(file, "\ndebugger;const unformatted={a:1};\n");
   const baseline = JSON.parse(readFileSync(join(directory, "quality-baseline.json")));
   for (const kind of ["lint", "format"])
-    baseline[kind]["src/host.ts"].sha256 = createHash("sha256")
+    baseline[kind]["src/html-query-batch.ts"].sha256 = createHash("sha256")
       .update(readFileSync(file))
       .digest("hex");
   writeFileSync(join(directory, "quality-baseline.json"), JSON.stringify(baseline));
@@ -266,7 +282,11 @@ test("unexpected runner exit cannot be swallowed by an unchanged debt file", (t)
     directory,
     {
       diagnostics: [
-        { filename: "src/host.ts", code: "eslint(no-unused-vars)", message: "runner fixture" },
+        {
+          filename: "src/html-query-batch.ts",
+          code: "eslint(no-unused-vars)",
+          message: "runner fixture",
+        },
       ],
     },
     2,
@@ -280,7 +300,7 @@ test("parse or config errors without a lint rule cannot be swallowed as old debt
   const directory = baselineFixture(t);
   replaceLintRunner(
     directory,
-    { diagnostics: [{ filename: "src/host.ts", message: "parse fixture" }] },
+    { diagnostics: [{ filename: "src/html-query-batch.ts", message: "parse fixture" }] },
     1,
   );
   const result = checkFixture(directory, "lint");
