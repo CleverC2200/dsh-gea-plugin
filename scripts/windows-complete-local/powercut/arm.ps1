@@ -1,6 +1,6 @@
 param([string]$phase)
 $hold=$null
-if ($phase -eq 'before') { $hold=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker') }
+if ($phase -in @('before','repeat')) { $hold=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker') }
 if (Test-Path $plan) {throw 'baseline-not-clean'}
 Start-Sleep -Seconds 10
 CheckAccess
@@ -18,7 +18,7 @@ while ((Get-Date) -lt $limit) {
     $cut=$false
     if ($armed -and $phase -eq 'owner') {
         $cut=HasLog 'owner-mismatch'
-    } elseif ($armed -and $phase -eq 'before') {
+    } elseif ($armed -and $phase -in @('before','repeat')) {
         $cut=HasLog 'install-exit 1618'
     } elseif ($armed -and $phase -eq 'during' -and (Test-Path $journal)) {
         $tail=Get-Content -LiteralPath $journal -Tail 350 -ErrorAction SilentlyContinue

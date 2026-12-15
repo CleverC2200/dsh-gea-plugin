@@ -54,7 +54,7 @@ function Diagnostic {
     }
     foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
         $line=([string]$line).TrimStart([char]0)
-        if ($line -match '^\d{4}-.* (armed|owner-mismatch|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
+        if ($line -match '^\d{4}-.* (armed|registration-error|owner-mismatch|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
     }
 }
 

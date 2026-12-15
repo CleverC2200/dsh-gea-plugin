@@ -66,6 +66,15 @@ jobs:
           name: evidence-base-${{ github.run_attempt }}
           path: ${{ runner.temp }}/power.jsonl
           retention-days: 5
+      - name: Cold restart before MSI file transfer
+        if: always() && steps.base.outcome == 'success' && !cancelled()
+        run: python3 scripts/windows-complete-local/powercut/guest.py before
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-before-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/power.jsonl
+          retention-days: 5
       - name: Cold restart during MSI file transfer
         if: always() && steps.base.outcome == 'success' && !cancelled()
         run: python3 scripts/windows-complete-local/powercut/guest.py during
@@ -75,13 +84,13 @@ jobs:
           name: evidence-during-${{ github.run_attempt }}
           path: ${{ runner.temp }}/power.jsonl
           retention-days: 5
-      - name: Cold restart before MSI file transfer
+      - name: Cold restart repeat MSI file transfer
         if: always() && steps.base.outcome == 'success' && !cancelled()
-        run: python3 scripts/windows-complete-local/powercut/guest.py before
+        run: python3 scripts/windows-complete-local/powercut/guest.py repeat
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:
-          name: evidence-before-${{ github.run_attempt }}
+          name: evidence-repeat-${{ github.run_attempt }}
           path: ${{ runner.temp }}/power.jsonl
           retention-days: 5
       - name: Cold restart after MSI file transfer

@@ -142,7 +142,7 @@ if sys.argv[1] in ("base","base-owner"):
     sys.exit(0)
 failed=[]
 for scenario in [sys.argv[1]]:
-    assert scenario in ("owner","before","during","after")
+    assert scenario in ("owner","before","repeat","during","after")
     try:
         overlay=scenario+".qcow2"
         subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)
