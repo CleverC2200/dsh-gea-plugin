@@ -1760,6 +1760,7 @@ def source_event_title(category, source, titles):
 
 
 def preference_wording(text):
+    text = re.sub(r'^做([\u3400-\u9fff]{2,12}版混音)时[，,]我(?:想|希望|偏好|喜欢)', r'我偏好\1', text)
     text = re.sub(r'我(?:喜欢|偏好)', '我偏好', text, count=1)
     return re.sub(r'([，,；;])并(?=保留|附上|列出|使用|采用)', r'\1', text)
 

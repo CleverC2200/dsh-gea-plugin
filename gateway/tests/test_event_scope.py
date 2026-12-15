@@ -313,3 +313,12 @@ class OrdinaryEventTests(test_recall.RecallHTTPFixture):
                        dict(content=normalized.replace('不用', '用')),
                        dict(evidence=text[:-1])):
             self.assertIsNone(source_candidates(dict(candidates=[dict(item, **change)]), text, text, text, []))
+
+    def test_edition_rephrasing_cannot_change_target_duration_or_negation(self):
+        text = '我喜欢现场版混音突出人声，保留两秒原声，不加配乐。'
+        normalized = '做现场版混音时，我想突出人声，保留两秒原声，不加配乐。'
+        item = dict(candidate('sound', 'preference', '现场版混音', normalized), evidence=text)
+        self.assertEqual(source_candidates(dict(candidates=[item]), text, text, text, [])[0]['content'], text)
+        for old, new in [('两秒', '三秒'), ('现场', '电视'), ('不加', '加')]:
+            changed = dict(item, content=normalized.replace(old, new))
+            self.assertIsNone(source_candidates(dict(candidates=[changed]), text, text, text, []))
