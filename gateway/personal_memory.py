@@ -259,6 +259,8 @@ def recall_prohibition(value):
                      or before.endswith('我分') and re.match(r'别(?:' + STYLE_ACTIONS + r')用(?:什么|哪些)', value[action.start():]))):
                 continue
             if action[0] == '不用':
+                if before.endswith('用'):
+                    continue
                 subject = re.split(r'[，,。；;！？!?\n]', before)[-1].strip()
                 obj = re.split(r'[，,。；;！？!?\n]', value[action.end():], maxsplit=1)[0].strip()
                 descriptive = re.search(r'用$|(?:记得|记着|印象中|是不是|是否).+', subject)
@@ -270,6 +272,9 @@ def recall_prohibition(value):
 
 def recall_excluded(query, standalone=False):
     value = QUOTED_TEXT.sub('', query)
+    value = re.sub(r'用不用([^，,。；;！？!?\n]+)',
+                   lambda match: match[0] if re.search(RECALL_LOOKUP + r'|记忆|历史|资料|信息|偏好|习惯', match[1])
+                   else '是否使用' + match[1], value)
     boundary = r'[^，,。；;！？!?\n]'
     value = re.sub('^' + RECALL_COMMAND_PREFIX + '分别(?=' + RECALL_LOOKUP + ')', '', value)
     denial = r'(?:我)?' + RECALL_DENIAL
@@ -458,7 +463,7 @@ def missing_identity_topics(query, candidates):
             if not any(identity_content_supports(item['content'], topic, query) for row, item, hit in candidates)}
 
 
-RECALL_QUESTION = r'什么|哪些|哪天|哪里|哪儿|哪个|哪份|哪张|哪类|哪种|几点|何时|何处|谁|吗|怎么|如何|怎样|是否|是不是|是谁|要不要|还是|多[长少久]|几[号行点]|周几|\b(?:what|when|where|how|which|who)\b'
+RECALL_QUESTION = r'什么|哪些|哪天|哪里|哪儿|哪个|哪份|哪张|哪类|哪种|几点|何时|何处|谁|吗|怎么|如何|怎样|是否|是不是|是谁|要不要|用不用|加不加|还是|多[长少久]|几[号行点]|周几|\b(?:what|when|where|how|which|who)\b'
 
 
 def recall_protected_spans(query, rows):
@@ -873,7 +878,7 @@ def review_candidates(query, queries, requirement, candidates, reliable, ranking
     choices = [candidate for _, candidate in ranked]
     if requirement.subject:
         choices, _ = recall_coverage(requirement, choices, pending_review=True, known=reliable)
-    return choices[:max(2, requirement.count)]
+    return choices[:6]
 
 
 def recall_query_groups(query, rows=()):
@@ -975,15 +980,15 @@ def recall_answer_groups(query, rows):
     sentences = recall_split(query, r'[？?；;。\n]', rows)
     if len(sentences) > 1:
         return [group for sentence in sentences for group in recall_answer_groups(sentence, rows)]
-    if re.fullmatch(r'(?:请|帮我)?(?:分开写|分别写|逐项核实|按.{1,12}分开列|别把.{1,12}加起来|给我.{1,4}短答案)[。？?]?', query):
+    if re.fullmatch(r'(?:请|帮我)?(?:分开写|分别写|逐项核实|按.{1,12}分开列|别把.{1,12}加起来|各怎么填|给我.{1,4}短答案)[。？?]?', query):
         return []
     clauses = recall_split(query, r'[，,]', rows)
     if len(clauses) > 1:
         clauses = [part for part in clauses if not re.fullmatch(
-            r'(?:请|帮我)?(?:分开写|分别写|逐项核实|按[^，,。？?]{1,12}分开列|别把[^，,。？?]+加起来|给我.{1,4}短答案)[。？?]?', part)]
+            r'(?:请|帮我)?(?:分开写|分别写|逐项核实|按[^，,。？?]{1,12}分开列|别把[^，,。？?]+加起来|各怎么填|给我.{1,4}短答案)[。？?]?', part)]
         if not clauses:
             return []
-        if len(clauses) > 1 and any(re.match(r'^(?:再报|最后(?:说明|确认|核对)|还有我|再按我的|再列出|以及给)', part) for part in clauses[1:]):
+        if len(clauses) > 1 and any(re.match(r'^(?:再报|最后(?:说明|确认|核对)|还有我|再按我的|再列出|以及给|再补|还要写)', part) for part in clauses[1:]):
             return [group for part in clauses for group in recall_answer_groups(part, rows)]
         if (len(clauses) > 1 and all(re.match(r'^(?:分别|各自|各|均|哪些)', part) for part in clauses[1:])
             and not re.search(RECALL_QUESTION, clauses[0])):
@@ -2232,8 +2237,19 @@ class Gateway:
                 remaining -= 1
             review_limited_groups = {group.group for index, group in enumerate(disputed_groups)
                                      if index >= len(review_slots) or len(group.disputed) > review_slots[index]}
-            disputed_groups = [group._replace(disputed=group.disputed[:slots])
-                               for group, slots in zip(disputed_groups, review_slots)]
+            allocated = [[] for _ in review_slots]
+            covered = {item['id'] for group in selected_groups for _, item, _ in group}
+            for slot in range(max(review_slots, default=0)):
+                for index, limit in enumerate(review_slots):
+                    if slot >= limit:
+                        continue
+                    candidates = [candidate for candidate in disputed_groups[index].disputed
+                                  if candidate not in allocated[index]]
+                    candidate = next((candidate for candidate in candidates if candidate[1]['id'] not in covered), candidates[0])
+                    allocated[index].append(candidate)
+                    covered.add(candidate[1]['id'])
+            disputed_groups = [group._replace(disputed=allocated[index])
+                               for index, group in enumerate(disputed_groups[:len(review_slots)])]
             payload = {'groups': []}
             for review_group in disputed_groups:
                 values = []

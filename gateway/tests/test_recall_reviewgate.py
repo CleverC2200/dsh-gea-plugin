@@ -152,7 +152,7 @@ class ReviewGateHTTPTests(test_recall.RecallHTTPFixture):
                                  [('unavailable', 0)])
                 self.assertNotIn('sensitive-review-error', str(result) + str(events))
 
-    def test_each_disputed_question_has_two_opaque_candidates_in_one_review(self):
+    def test_each_disputed_question_has_opaque_candidates_in_one_bounded_review(self):
         self.save([
             {'key': 'alert', 'category': 'preference', 'title': '值班提醒', 'content': '我的值班提醒只发文字，不发图片。'},
             {'key': 'damage', 'category': 'habit', 'title': '破损处理', 'content': '我发现破损时先拍照片。'},
@@ -171,7 +171,8 @@ class ReviewGateHTTPTests(test_recall.RecallHTTPFixture):
         self.assertEqual(self.recall('轮班通知给我发照片行不行？我上班先做什么？')['memories'], [])
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(calls[0]['groups']), 2)
-        self.assertTrue(all(len(group['candidates']) == 2 for group in calls[0]['groups']))
+        self.assertTrue(all(len(group['candidates']) >= 2 for group in calls[0]['groups']))
+        self.assertLessEqual(sum(len(group['candidates']) for group in calls[0]['groups']), 6)
         self.assertTrue(all(set(group) == {'id', 'query', 'candidates'} for group in calls[0]['groups']))
         self.assertTrue(all(set(candidate) == {'id', 'title', 'content'} for group in calls[0]['groups'] for candidate in group['candidates']))
         self.assertTrue(all(identifier not in json.dumps(calls) for identifier in identifiers))
