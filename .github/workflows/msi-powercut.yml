@@ -1,0 +1,24 @@
+name: GEA cold boot verification
+on:
+  push:
+    branches: [codex/gea-powercut-1215]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify isolated VM host
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h / /mnt
+          nproc
+          ls -l /dev/kvm
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          python3 -c 'import os,fcntl; print("KVM API", fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0))'
+          curl -fsSI --retry 2 --max-time 20 'https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso' | grep -Ei '^(HTTP|Content-Length|Last-Modified)'
