@@ -23,6 +23,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 50
     env:
+      GEA_CASE_ID: ${{ matrix.id }}
       GEA_WINDOWS_SIGNED: "1"
       GEA_MSI_UPDATE: "true"
       GEA_MSI_MIGRATE: "true"
@@ -83,11 +84,39 @@ jobs:
         timeout-minutes: 44
         env:
           GEA_LAUNCH_WITHOUT_PROCMON: "true"
-          GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
-          GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
           GEA_SIGNED_GROUP: ${{ matrix.group }}
           GEA_SIGNED_BASELINE: ${{ matrix.baseline }}
-        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Qualification -Group $env:GEA_SIGNED_GROUP -Baseline $env:GEA_SIGNED_BASELINE
+        run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Start
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group != 'A'
+        with:
+          phase: prepared
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group != 'A'
+        with:
+          phase: verified
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group != 'A'
+        with:
+          phase: returned
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group != 'A'
+        with:
+          phase: ready
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group == 'A' || matrix.group == 'B' || matrix.group == 'D'
+        with:
+          phase: launched
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group != 'H'
+        with:
+          phase: installed
+      - uses: ./gea/.github/actions/360-checkpoint
+        if: matrix.group != 'H'
+        with:
+          phase: reopened
+      - name: Verify terminal receipt and probe exit
+        run: ./gea/scripts/windows-complete-local/360-checkpoint.ps1 Finish
       - name: Summarize the observed stages
         if: always() && steps.desktop.outcome != 'skipped'
         shell: pwsh

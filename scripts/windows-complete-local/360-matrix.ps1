@@ -398,3 +398,46 @@ function Test-GeaPreviousDesktop {
     $state.status = 'usable'
     $state.reason = $null
 }
+
+function Write-GeaCheckpoint([ValidatePattern('^(prepared|verified|returned|ready|launched|minute[1-5]|installed|reopened)$')][string]$Name) {
+    if (!$Checkpoints) { return }
+    $directory = Join-Path $env:RUNNER_TEMP 'gea-checkpoints'
+    $path = Join-Path $directory "$Name.json"
+    if (Test-Path -LiteralPath $path) { return }
+    $stages = $report.stages
+    $security = switch ($Name) {
+        'prepared' { 'initial-security-state' }
+        'verified' { 'initial-security-state' }
+        'returned' { 'install-360' }
+        'launched' { if ($Group -eq 'D') { 'guard-before-overwrite' } else { 'guard-before-install-new' } }
+        'installed' { 'guard-after-install' }
+        'reopened' { 'guard-after-reopen' }
+        'ready' { 'guard-ready' }
+        default { $Name }
+    }
+    $record = [ordered]@{
+        source=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; job=$env:GITHUB_JOB; case=$env:GEA_CASE_ID
+        stage=$Name; scope=$report.scope; status=$report.status; started=$report.startedUtc; observed=[datetime]::UtcNow.ToString('o')
+        image=$report.runner.imageVersion; boot=$report.runner.bootUtc; session=$report.runner.session; free=$report.runner.freeBytes
+        guardExpected=$report.guard.expected; guardVersion=$report.guard.installedVersion; installedSignature=$report.guard.signature
+        sha256=$stages['download-360'].sha256; signature=$stages['download-360'].signature; publisherVerified=$stages['download-360'].publisherVerified
+        exitCode=$stages['install-360'].exitCode; active=$stages[$security].activeDefenseRunning; present=$stages[$security].componentsPresent
+        candidates=@($stages['build-updates'].candidates | Where-Object sha256 | ForEach-Object sha256)
+        baseline=$report.baseline; old=$stages.old.status; shortcut=$report.originalShortcut.sha256; fixture=$report.preservation.created
+        previous=@{
+            installer=$stages['download-old'].sha256; version=$stages['verify-old'].version; signature=$stages['verify-old'].signature
+            pid=$stages.old.launch.pid; exited=$stages.old.exited; profile=$report.preservation.profile
+            fixtureHash=$script:geaPreservationHash; history=$stages['history-create'].status
+        }
+        installerPid=$(if ($Group -eq 'D') { $stages.overwrite.installerPid } else { $stages['install-new'].installerPid })
+        new=$stages.new.status; reopen=$stages.reopen.status; version=$stages['verify-new'].version
+    }
+    ConvertTo-GeaPublicReceipt $record | Set-Content -LiteralPath "$path.tmp" -Encoding utf8
+    Move-Item -LiteralPath "$path.tmp" -Destination $path
+    if ($Name -eq 'launched') { return }
+    $limit = [datetime]::UtcNow.AddSeconds(90)
+    while (!(Test-Path -LiteralPath (Join-Path $directory "$Name.done"))) {
+        if ([datetime]::UtcNow -gt $limit) { throw 'checkpoint-upload-timeout' }
+        Start-Sleep -Milliseconds 250
+    }
+}

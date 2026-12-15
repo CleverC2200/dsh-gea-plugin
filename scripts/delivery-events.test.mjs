@@ -165,6 +165,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_certum_bridge",
     "windows_complete_input",
     "windows_diagnostics",
+    "windows_guard_only",
     "windows_online_update",
     "windows_overwrite_artifact_run",
     "windows_recovery_only",
@@ -179,6 +180,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
         "windows_signed",
         "windows_candidate_acceptance",
         "windows_recovery_only",
+        "windows_guard_only",
         "windows_certificate_test",
         "windows_diagnostics",
         "windows_certum_bridge",
@@ -234,7 +236,7 @@ test("macOS complete delivery uses the main-only signed reusable workflow", () =
   const job = workflow.jobs["mac-complete-package"];
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
   );
   assert.equal(job.uses, "./.github/workflows/mac-source-package.yml");
   assert.deepEqual(job.with, { desktop_input: "${{ inputs.mac_complete_input }}" });
@@ -347,7 +349,7 @@ test("Windows delivery selects checkout and build metadata from the required Cor
 test("Windows complete packaging uses its own input or Native bundle without selecting macOS", () => {
   assert.equal(
     workflow.jobs["windows-complete-package"].if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
   );
 });
 
@@ -356,7 +358,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
+    "(github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
   );
   assert.deepEqual(
     steps
@@ -499,7 +501,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);
@@ -786,7 +788,17 @@ test("signed and recovery-only dispatch isolate the protected branch from delive
   }
   inputs.windows_recovery_only = true;
   assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  inputs.windows_guard_only = true;
+  assert.deepEqual(selected(event), []);
   inputs.windows_recovery_only = false;
+  assert.deepEqual(selected(event), ["windows-guard-only"]);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
+    assert.deepEqual(selected({ ...event, [key]: "other" }), []);
+  }
+  inputs.windows_candidate_acceptance = true;
+  assert.deepEqual(selected(event), []);
+  inputs.windows_candidate_acceptance = false;
+  inputs.windows_guard_only = false;
   assert.deepEqual(
     selected(event).filter((id) => candidateJobs.includes(id) || id === "windows-recovery-only"),
     [],
@@ -891,4 +903,36 @@ test("candidate workflows retain only the encrypted input and sanitized evidence
     ["seal", "open"],
   );
   assert.ok(steps.some((step) => step.run?.includes("360-*.test.ps1")));
+});
+
+test("the control pair uploads observations without access to packages, signing or transfer keys", () => {
+  const control = workflow.jobs["windows-guard-only"];
+  assert.deepEqual(control.strategy.matrix.group, ["A", "B"]);
+  assert.equal(control.strategy["max-parallel"], 1);
+  assert.equal(control.strategy["fail-fast"], false);
+  assert.deepEqual(control.permissions, { contents: "read" });
+  assert.doesNotMatch(
+    JSON.stringify(control),
+    /secrets|environment|signing|download-artifact|gea-updates/i,
+  );
+  const probe = parse(readFileSync(".github/workflows/windows-360-probe.yml", "utf8")).jobs.probe;
+  const phases = (job) =>
+    job.steps.filter((step) => step.with?.phase).map((step) => step.with.phase);
+  const shared = ["prepared", "verified", "returned", "ready"];
+  assert.deepEqual(phases(control), [
+    ...shared,
+    "minute1",
+    "minute2",
+    "minute3",
+    "minute4",
+    "minute5",
+  ]);
+  assert.deepEqual(phases(probe), [...shared, "launched", "installed", "reopened"]);
+  const action = parse(readFileSync(".github/actions/360-checkpoint/action.yml", "utf8"));
+  assert.doesNotMatch(JSON.stringify(action), /secrets|download-artifact|gea-updates/i);
+  const upload = action.runs.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(upload.with.path, "${{ runner.temp }}/gea-checkpoints/${{ inputs.phase }}.json");
+  assert.equal(upload.with["if-no-files-found"], "error");
 });

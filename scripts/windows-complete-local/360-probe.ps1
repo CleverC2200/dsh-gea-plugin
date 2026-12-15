@@ -2,6 +2,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'OldDll', 'Seed', 'GuardedSeed', 'G', 'H')][string]$Group,
     [switch]$Qualification,
     [switch]$Preflight,
+    [switch]$GuardOnly,
+    [switch]$Checkpoints,
     [string]$Baseline,
     [switch]$Candidate
 )
@@ -13,6 +15,12 @@ $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
 $exe = 'D:\GEA\GEA Desktop.exe'
 $plan = Get-GeaProbePlan $Group -Qualification:$Qualification
+if ($GuardOnly) {
+    $plan.mode = 'guard-only'
+    $plan.scenario = 'environment'
+    $plan.launch = $false
+    $plan.guard = if ($Group -eq 'B') { 'before-observation' } else { 'none' }
+}
 $guardRequired = $plan.guard -ne 'none'
 $sourceCheck = $plan.scenario -eq 'seed'
 $launchUi = $plan.launch
@@ -27,7 +35,7 @@ $report = [ordered]@{
     schemaVersion = 1
     group = $Group
     mode = $plan.mode
-    scope = if ($Preflight) { 'input-only' } else { 'execution' }
+    scope = if ($GuardOnly) { 'guard-only' } elseif ($Preflight) { 'input-only' } else { 'execution' }
     scenario = $plan.scenario
     baseline = $Baseline
     status = 'incomplete'
@@ -107,6 +115,7 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
             throw 'installer-launch-failed'
         }
         $report.stages[$Name].installerPid = $process.Id
+        if ($Checkpoints -and $Group -in 'A','B','D' -and $Name -in 'install-new','overwrite') { Write-GeaCheckpoint launched }
         if ($observe) {
             try {
                 while (!$watch -and $timer.ElapsedMilliseconds -lt 60000 -and !$process.WaitForExit(100)) {
@@ -188,8 +197,20 @@ function Assert-GeaProbeGuard([string]$Name, [bool]$Expected = $guardRequired) {
 }
 
 function Install-GeaProbeGuard {
+    if ($GuardOnly -or $Qualification) {
+        $env:GEA_GUARD_URL = 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe'
+        $env:GEA_GUARD_SHA256 = 'DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373'
+    }
+    Write-GeaCheckpoint prepared
     $guardInstaller = Receive-GeaProbeInstaller $env:GEA_GUARD_URL '360' $env:GEA_GUARD_SHA256 '^CN="?Beijing Qihu Technology Co\., Ltd\.'
+    Write-GeaCheckpoint verified
+    if ($GuardOnly -and !$guardRequired) {
+        Assert-GeaProbeGuard 'guard-ready' $false
+        Write-GeaCheckpoint ready
+        return
+    }
     Install-GeaProbePackage $guardInstaller 'install-360' '/S' 300000 @(0, 1)
+    Write-GeaCheckpoint returned
     $deadline = [DateTime]::UtcNow.AddSeconds(75)
     do {
         $guardState = Get-GeaProbeGuardState
@@ -208,6 +229,7 @@ function Install-GeaProbeGuard {
     if ($guardSignature.Status -ne 'Valid') { throw 'installed-guard-verification-failed' }
     $report.stages['verify-360'].status = 'passed'
     Save-GeaReport
+    Write-GeaCheckpoint ready
 }
 
 function Start-GeaFirstLaunchObservation {
@@ -311,6 +333,10 @@ function Assert-GeaProbeInstalled([string]$Name, [string]$Version, [string]$ExeH
     } elseif ($signature.Status -ne 'Valid' -or !$report.stages[$Name].publisherVerified) { throw 'installed-signature-invalid' }
     $report.stages[$Name].status = 'passed'
     Save-GeaReport
+    if ($Checkpoints -and $Name -eq $(if ($firstLaunchAfterGuard) { 'verify-new-after-360' } else { 'verify-new' })) {
+        Assert-GeaProbeGuard 'guard-after-install'
+        Write-GeaCheckpoint installed
+    }
 }
 
 function Get-GeaProbeShortcut {
@@ -422,6 +448,10 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
         if ($report.stages[$Phase].bootstrapReceipt.status -ne 'installed' -or $layout.modules -ne 'directory' -or $layout.linkedDirectories -ne 0 -or
             $layout.seed.storeLinks.Count -ne 1 -or $layout.seed.storeLinks[0] -ne 'directory' -or $layout.seed.projectEntries.Count) { throw 'fresh-install-layout-unverified' }
     }
+    if ($Checkpoints -and $Phase -eq 'reopen') {
+        Assert-GeaProbeGuard 'guard-after-reopen'
+        Write-GeaCheckpoint reopened
+    }
 }
 
 try {
@@ -437,6 +467,8 @@ try {
         build = $os.BuildNumber
         imageOS = $env:ImageOS
         imageVersion = $env:ImageVersion
+        bootUtc = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+        freeBytes = @{ C=(Get-PSDrive C).Free; D=(Get-PSDrive D).Free }
         session = (Get-Process -Id $PID).SessionId
         interactive = [Environment]::UserInteractive
         elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -447,6 +479,21 @@ try {
     $report.stages.runner.status = 'passed'
     Save-GeaReport
     New-Item -ItemType Directory -Path $downloads -Force | Out-Null
+    if ($GuardOnly) {
+        if ($Group -notin 'A','B' -or $Candidate -or $Qualification -or !$Checkpoints -or $env:GEA_GUARD_ONLY -ne 'true' -or
+            $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_REF -ne 'refs/heads/codex/gea-360-signed-1215' -or
+            $env:GITHUB_REPOSITORY -ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_ACTOR -ne 'CleverC2200' -or
+            $env:GITHUB_TRIGGERING_ACTOR -ne 'CleverC2200') { throw 'invalid-guard-control' }
+        Assert-GeaProbeGuard 'initial-security-state' $false
+        Install-GeaProbeGuard
+        foreach ($minute in 1..5) {
+            Start-Sleep -Seconds 60
+            Assert-GeaProbeGuard "minute$minute"
+            Write-GeaCheckpoint "minute$minute"
+        }
+        $report.status = 'observed'
+        return
+    }
     $env:GEA_DIAG_DIR = Join-Path $env:RUNNER_TEMP 'gea-360-installer-stages'
     Set-GeaProbeStage 'modules'
     . (Join-Path $PSScriptRoot '360-ui.ps1')
@@ -467,7 +514,6 @@ try {
         New-GeaUpdatePackages
         if ($Preflight) {
             $report.execution = @{ status='not-started' }
-            $report.runner.freeBytes = @{ C=(Get-PSDrive C).Free; D=(Get-PSDrive D).Free }
             $report.status = 'verified-inputs'
             return
         }

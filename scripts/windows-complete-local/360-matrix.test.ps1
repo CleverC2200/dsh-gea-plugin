@@ -205,3 +205,64 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
         }
     } finally { [IO.Directory]::Delete($install,$true) }
 }
+& {
+    $Checkpoints = $true
+    $env:GEA_CASE_ID = 'D-20261211.2'
+    $env:RUNNER_TEMP = [IO.Directory]::CreateTempSubdirectory('checkpoint-test-').FullName
+    try {
+        $root = New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'gea-checkpoints')
+        $report = @{
+            group='D'; status='incomplete'; scope='execution'; runner=@{imageVersion='20261207.335.1';user='private'}
+            guard=@{expected=$true;installedVersion='14.0';signature='Valid'}
+            preservation=@{created=$true;profile='legacy';path='private'}
+            originalShortcut=@{sha256=('a' * 64);path='private'}
+            stages=@{
+                'download-360'=@{sha256=('b' * 64);signature='Valid';url='https://private.invalid'}
+                'install-360'=@{exitCode=1;command='private'}
+                'guard-ready'=@{activeDefenseRunning=$true}
+                'verify-old'=@{version='0.2.0-rc.2.20261211.2';signature='Valid'}
+                'history-create'=@{status='passed'}
+                'build-updates'=@{candidates=@(@{sha256=('c' * 64);input='private'})}
+                old=@{status='passed';launch=@{pid=1234}}
+            }
+        }
+        $null = New-Item -Type File (Join-Path $root 'ready.done')
+        Write-GeaCheckpoint ready
+        $json = Get-Content (Join-Path $root 'ready.json') -Raw
+        $checkpoint = $json | ConvertFrom-Json
+        if ($checkpoint.previous.signature -ne 'Valid' -or $checkpoint.previous.history -ne 'passed' -or !$checkpoint.fixture) { throw 'old-data-checkpoint-missing' }
+        if ($json -match 'private|https?://|command' -or $checkpoint.stage -ne 'ready' -or !$checkpoint.active -or
+            $checkpoint.exitCode -ne 1 -or $checkpoint.shortcut -ne ('a' * 64) -or $checkpoint.candidates[0] -ne ('c' * 64) -or
+            $checkpoint.source -ne $env:GITHUB_SHA -or $checkpoint.status -ne 'incomplete') { throw 'unsafe-or-missing-observation' }
+        $report.status = 'passed'
+        Write-GeaCheckpoint ready
+        if ((Get-Content (Join-Path $root 'ready.json') -Raw) -ne $json) { throw 'overwrote-immutable-checkpoint' }
+    } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
+}
+& {
+    $env:RUNNER_TEMP = [IO.Directory]::CreateTempSubdirectory('guard-test-').FullName
+    try {
+        foreach ($group in 'A','B') {
+            & (Join-Path $PSScriptRoot '360-probe.ps1') -GuardOnly -Group $group
+            $result = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
+            if ($result.scope -ne 'guard-only' -or $result.failure.reason -ne 'github-hosted-windows-required' -or
+                $result.guard.expected -ne ($group -eq 'B') -or $result.stages.new.status -ne 'not-applicable' -or
+                $result.stages.reopen.status -ne 'not-applicable') { throw 'guard-observation-claims-acceptance' }
+        }
+    } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
+}
+& {
+    $env:RUNNER_TEMP = [IO.Directory]::CreateTempSubdirectory('wait-test-').FullName
+    $env:GEA_GUARD_ONLY = 'true'
+    $env:GEA_SIGNED_GROUP = 'B'
+    $worker = Join-Path $PSScriptRoot '360-checkpoint.ps1'
+    try {
+        & $worker Start
+        try { & $worker Wait verified; throw 'missing-upload-accepted' }
+        catch { if ($_.Exception.Message -ne 'probe-exited-before-checkpoint') { throw } }
+        $failure = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
+        if ($failure.failure.reason -ne 'github-hosted-windows-required') { throw 'lost-original-probe-failure' }
+        try { & $worker Finish; throw 'failed-worker-accepted' }
+        catch { if ($_.Exception.Message -ne 'probe-execution-failed') { throw } }
+    } finally { Remove-Item $env:RUNNER_TEMP -Recurse -Force }
+}

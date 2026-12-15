@@ -35,6 +35,8 @@ test("Windows installer and manual acceptance changes select the corresponding o
     [windows + "resume-check.mjs", update],
     [windows + "resume-check.ps1", recovery],
     [windows + "360-matrix.test.ps1", delivery],
+    [windows + "360-checkpoint.ps1", delivery],
+    [".github/actions/360-checkpoint/action.yml", delivery],
     [windows + "360-shortcut.test.ps1", update],
     [windows + "360-layout-changes.json", windows + "360-msi.test.mjs"],
     [windows + "360-transfer.mjs", transfer],
