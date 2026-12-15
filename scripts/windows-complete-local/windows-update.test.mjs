@@ -139,11 +139,35 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
     ["InstallShortcuts.cs", "Payload.cs", "RollbackFiles.cs", "UpdateRecovery.cs"],
   );
   assert.ok(args.includes("/resource:" + join(folder, "rollback.txt") + ",Rollback.txt"));
+  const runtime = await readFile(helper + ".config", "utf8");
+  assert.match(
+    runtime,
+    /Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false/,
+  );
   if (process.platform === "win32") {
     const { execFileSync } = await import("node:child_process");
     execFileSync(compiler, args, { cwd: folder, stdio: "inherit" });
     const image = await readFile(helper);
     assert.equal(image.toString("ascii", 0, 2), "MZ");
     assert.ok(image.includes(await readFile(join(folder, "rollback.txt"))));
+    const { fileURLToPath } = await import("node:url");
+    const fixture = join(folder, "framework-check.exe");
+    const source = fileURLToPath(new URL("./360-rollback-framework.cs", import.meta.url));
+    const options = { cwd: folder, stdio: "inherit" };
+    execFileSync(
+      compiler,
+      [
+        "/nologo",
+        "/platform:x64",
+        "/target:exe",
+        "/out:" + fixture,
+        "/reference:System.IO.Compression.dll",
+        "/reference:" + helper,
+        source,
+      ],
+      options,
+    );
+    await writeFile(fixture + ".config", runtime);
+    execFileSync(fixture, [], options);
   }
 });

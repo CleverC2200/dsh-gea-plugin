@@ -104,6 +104,11 @@ export async function recoveryCompilation({ folder, unpacked, version, incoming,
     flag: "wx",
   });
   const helper = join(folder, "GEA-Recovery.exe");
+  await writeFile(
+    helper + ".config",
+    '<configuration><runtime><AppContextSwitchOverrides value="Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false"/></runtime></configuration>',
+    { flag: "wx" },
+  );
   const config = join(folder, "Payload.cs");
   const executable = await identity(join(unpacked, "GEA Desktop.exe"));
   const archive = await identity(join(unpacked, "resources/app.asar"));

@@ -127,10 +127,14 @@ namespace GeaUpdate {
             string legacy = Read(Uninstall, "DisplayVersion") ?? "";
             if ((version == "") == (legacy == "")) return 1605;
             try {
+                Record("legacy-backup-stage scope");
                 var files = Scope(dir, legacy, true);
+                Record("legacy-backup-stage snapshot");
                 var id = Guid.NewGuid();
                 string file = Snapshot(id);
-                string digest = RollbackFiles.Save(dir, file, files, new DriveInfo(Path.GetPathRoot(file)).AvailableFreeSpace);
+                string digest = RollbackFiles.Save(dir, file, files, new DriveInfo(Path.GetPathRoot(file)).AvailableFreeSpace,
+                    stage => Record("legacy-backup-stage " + stage));
+                Record("legacy-backup-stage register");
                 using (var key = Registry.CurrentUser.CreateSubKey(Rollback)) {
                     key.SetValue("Active", String.Join("|", Payload.Version, dir, version, legacy, id.ToString("N"), digest, Payload.Exe, Payload.Archive));
                     key.Flush();

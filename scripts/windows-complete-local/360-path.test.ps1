@@ -14,6 +14,7 @@ $null = New-Item -ItemType Directory -Path $dir
 $exe = Join-Path $dir 'preflight.exe'
 $fixture = Join-Path $dir 'fixture.msi'
 Set-Content $fixture 'preflight-only'
+Set-Content "$fixture.config" '<configuration/>'
 $nsi = Join-Path $dir 'preflight.nsi'
 $lines = for ($n=0; $n -lt $template.Count; $n++) {
     $line = $template[$n]

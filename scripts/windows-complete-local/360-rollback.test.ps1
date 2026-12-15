@@ -29,6 +29,23 @@ try {
     if ([IO.File]::ReadAllText($exe) -ne 'old') { throw 'Backup failure damaged current version' }
     Refused { [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, 1) }
     if ([IO.File]::Exists($backup) -or [IO.File]::ReadAllText($exe) -ne 'old') { throw 'Space preflight changed files' }
+    $damaged = Join-Path $homeDir 'damaged.zip'
+    $steps = [Collections.Generic.List[string]]::new()
+    $interfere = [Action[string]]{
+        param($stage)
+        $steps.Add($stage)
+        if ($stage -eq 'verify') {
+            $copy = [IO.Compression.ZipFile]::Open($damaged, [IO.Compression.ZipArchiveMode]::Update)
+            try {
+                $copy.GetEntry('GEA Desktop.exe').Delete()
+                $changed = $copy.CreateEntry('GEA Desktop.exe').Open()
+                try { $changed.WriteByte(1) } finally { $changed.Dispose() }
+            } finally { $copy.Dispose() }
+            $steps.Add('tampered')
+        }
+    }
+    Refused { [GeaUpdate.RollbackFiles]::Save($dir, $damaged, $scope, [long]::MaxValue, $interfere) }
+    if ($steps[-1] -ne 'tampered' -or [IO.File]::ReadAllText($exe) -ne 'old') { throw 'Missing archive verification before MSI' }
     $digest = [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, [long]::MaxValue)
     if ($digest -ne (Get-FileHash $backup).Hash) { throw 'Backup identity' }
     $installed = '0.2.0-rc.2.20261215.922'

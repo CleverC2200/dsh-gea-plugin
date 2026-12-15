@@ -38,6 +38,11 @@ namespace GeaUpdate {
         }
 
         public static string Save(string root, string archive, IDictionary<string, string> files, long available) {
+            return Save(root, archive, files, available, delegate { });
+        }
+
+        public static string Save(string root, string archive, IDictionary<string, string> files, long available, Action<string> stage) {
+            stage("scan");
             var present = new List<string>();
             long required = 65536;
             long largest = 0;
@@ -51,25 +56,50 @@ namespace GeaUpdate {
             }
             if (String.Equals(Path.GetPathRoot(root), Path.GetPathRoot(archive), StringComparison.OrdinalIgnoreCase))
                 required = checked(required + largest);
+            stage("capacity");
             if (required > available) throw new IOException("Insufficient space");
-            string digest;
-            using (var output = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var sha = SHA256.Create())
-            using (var writer = new CryptoStream(output, sha, CryptoStreamMode.Write)) {
-                using (var zip = new ZipArchive(writer, ZipArchiveMode.Create, true)) {
+            stage("write");
+            var saved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var buffer = new byte[81920];
+            using (var output = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true)) {
                     foreach (string relative in present) {
                         string path = Resolve(root, relative, false);
                         if (!Exists(path, false)) throw new InvalidDataException();
                         using (var source = File.OpenRead(path))
-                        using (var entry = zip.CreateEntry(relative, CompressionLevel.NoCompression).Open()) source.CopyTo(entry);
+                        using (var entry = zip.CreateEntry(relative, CompressionLevel.NoCompression).Open())
+                        using (var sha = SHA256.Create()) {
+                            int length;
+                            while ((length = source.Read(buffer, 0, buffer.Length)) > 0) {
+                                entry.Write(buffer, 0, length);
+                                sha.TransformBlock(buffer, 0, length, buffer, 0);
+                            }
+                            sha.TransformFinalBlock(buffer, 0, 0);
+                            saved.Add(relative, Hex(sha.Hash));
+                        }
                     }
+                    stage("finalize");
                 }
-                writer.FlushFinalBlock();
+                stage("flush");
                 output.Flush(true);
-                digest = Hex(sha.Hash);
             }
-            using (var check = File.OpenRead(archive)) if (Digest(check) != digest) throw new InvalidDataException();
-            return digest;
+            stage("verify");
+            if (!Exists(archive, false)) throw new InvalidDataException();
+            using (var check = File.OpenRead(archive)) {
+                using (var zip = new ZipArchive(check, ZipArchiveMode.Read, true)) {
+                    foreach (var entry in zip.Entries) {
+                        string relative = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                        string expected;
+                        if (!saved.TryGetValue(relative, out expected)) throw new InvalidDataException();
+                        using (var content = entry.Open()) if (Digest(content) != expected) throw new InvalidDataException();
+                        saved.Remove(relative);
+                    }
+                    if (saved.Count != 0) throw new InvalidDataException();
+                }
+                stage("digest");
+                check.Position = 0;
+                return Digest(check);
+            }
         }
 
         public static void VerifyPriorCommit(string[] marker, string root, string location, string version, string archive) {

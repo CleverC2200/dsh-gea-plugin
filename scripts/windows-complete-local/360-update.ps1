@@ -23,9 +23,13 @@ function New-GeaUpdatePackages {
 }
 
 function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines) {
-    $state = @{ status='unknown'; errors=@(); systemErrors=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@() }
+    $state = @{ status='unknown'; errors=@(); systemErrors=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@() }
     if (Test-Path -LiteralPath $RecoveryLog -PathType Leaf) {
-        $state.recovery = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines | ForEach-Object {
+        $events = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines)
+        $state.backupStages = @($events | ForEach-Object {
+            if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-backup-stage (scope|snapshot|scan|capacity|write|finalize|flush|verify|digest|register)$') { $Matches[1] }
+        } | Select-Object -Last 12)
+        $state.recovery = @($events | ForEach-Object {
             if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ (legacy-(?:backup|restore)-(?:verified|failed))(?: [A-Za-z0-9_]+Exception(?: retain-backup)?)?$') { $Matches[1] }
         } | Select-Object -Last 12)
     }

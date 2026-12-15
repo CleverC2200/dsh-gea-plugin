@@ -19,6 +19,10 @@ try {
         if ($fresh) { Set-Content -LiteralPath $log -Value $fresh }
         if ($args[1] -eq 'overwrite') { Add-Content -LiteralPath $recovery -Value @('2026-12-15T01:02:00.000Z legacy-backup-verified',
             '2026-12-15T01:03:00.000Z legacy-restore-failed InvalidDataException retain-backup',
+            '2026-12-15T01:03:01.000Z legacy-backup-stage write',
+            '2026-12-15T01:03:02.000Z legacy-backup-stage verify',
+            '2026-12-15T01:03:03.000Z legacy-backup-stage private',
+            '2026-12-15T01:03:04.000Z legacy-backup-stage register token',
             '2026-12-15T01:04:00.000Z legacy-backup-failed IOException',
             '2026-12-15T01:05:00.000Z legacy-restore-failed private token',
             'private') }
@@ -32,11 +36,12 @@ try {
         'Action ended 15:01:03: INSTALL. Return value 3.'
     )
     $recovery = Join-Path $dir "Synear-GEA-$($candidate.version)-recovery.log"
-    Set-Content $recovery 'old legacy-restore-verified'
+    Set-Content $recovery @('old legacy-restore-verified','2026-12-15T01:00:01.000Z legacy-backup-stage digest')
     Invoke-GeaUpdatePackage $candidate 'overwrite' '/S'
     $failure = $report.stages.overwrite.msi
     if ($failure.errors -notcontains 1303 -or $failure.systemErrors -notcontains 5 -or $failure.precedingOperations[0] -ne 'FileCopy' -or $failure.precedingTargets -notcontains 'main-exe' -or $failure.affected.Count) { throw 'msi-details-missing' }
     if (($failure.recovery -join ',') -ne 'legacy-backup-verified,legacy-restore-failed,legacy-backup-failed') { throw 'missing-recovery-steps' }
+    if (($failure.backupStages -join ',') -ne 'write,verify') { throw 'missing-or-stale-backup-stages' }
     if (($failure | ConvertTo-Json) -match 'private|token|secret|Exception|retain-backup|legacy-restore-verified|D:') { throw 'unsafe-or-stale-evidence' }
     $path = Join-Path $dir "Synear-GEA-$($candidate.version).log"
     foreach ($fresh in @('', 'MainEngineThread is returning 1603', 'Property(S): GEA_MSI_DOWNGRADE_BLOCKED = 1')) {

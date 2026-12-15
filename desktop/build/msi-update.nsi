@@ -155,9 +155,7 @@ Function ExtractRecovery
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=GEA-Recovery.exe "@RECOVERY@"
-  FileOpen $0 "$PLUGINSDIR\GEA-Recovery.exe.config" w
-  FileWrite $0 '<configuration><runtime><AppContextSwitchOverrides value="Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false"/></runtime></configuration>'
-  FileClose $0
+  File /oname=GEA-Recovery.exe.config "@RECOVERY@.config"
   StrCpy $OUTDIR "$INSTDIR"
   StrCpy $2 0
   ${Do}
