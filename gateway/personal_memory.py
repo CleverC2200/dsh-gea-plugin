@@ -149,7 +149,7 @@ def extraction_text(text):
     return '\n'.join(statements)
 
 
-def validate_candidates(response, text, original_text):
+def validate_candidates(response, text, original_text, event_source=None):
     values = response.get('candidates') if isinstance(response, dict) else None
     if not isinstance(values, list) or len(values) > 5:
         raise ExtractionResponseError()
@@ -160,7 +160,7 @@ def validate_candidates(response, text, original_text):
             if any(isinstance(item.get(field), str) and SENSITIVE_TEXT.search(item[field]) for field in ('key', 'title', 'content', 'evidence')):
                 repairable = False
             evidence = item.get('evidence')
-            if isinstance(evidence, str) and (evidence not in original_text or not any(evidence in segment for segment in text.split('\n'))):
+            if isinstance(evidence, str) and evidence != event_source and (evidence not in original_text or not any(evidence in segment for segment in text.split('\n'))):
                 compact = lambda value: re.sub(r'[\W_]+', '', value)
                 if (len(compact(evidence)) < 6 or compact(evidence) not in compact(original_text) or
                     not any(compact(evidence) in compact(segment) for segment in text.split('\n'))):
@@ -170,7 +170,8 @@ def validate_candidates(response, text, original_text):
             any(not isinstance(item.get(field), str) or not item[field].strip() for field in ('title', 'content', 'evidence')) or
             len(item['title']) > 200 or len(item['content']) > 1000 or
             item['evidence'] not in original_text or
-            not any(item['evidence'] in segment for segment in text.split('\n')) or
+            not (any(item['evidence'] in segment for segment in text.split('\n'))
+                 or event_source == item['evidence'] == item['content'] and event_structure(item, event_source)) or
             (re.search(r'[\u3400-\u9fff]', item['evidence']) and
              any(not re.search(r'[\u3400-\u9fff]', item[field]) for field in ('title', 'content'))) or
             any(SENSITIVE_TEXT.search(item[field]) for field in ('key', 'title', 'content', 'evidence'))):
@@ -1384,7 +1385,7 @@ def recall_local_instructions(query):
             return '', [], True
         if standalone and re.search(r'记忆|历史|个性化|约定|规则|格式|存|保存|以前|之前|过去|原来|自己', target):
             return '', [], True
-        if standalone and '要求' in target and not re.fullmatch(r'.{2,}的要求', generic):
+        if standalone and '要求' in target and not re.fullmatch(r'(?:.{2,}的|[\u3400-\u9fff]{2,12}版混音)要求', generic):
             return '', [], True
         target = re.sub(r'^(?:我的?|本人(?:的)?|个人)?(?:记忆|历史信息|资料)(?:来)?(?:解释|说明)', '', target)
         if re.search(r'记忆|个人资料|个人历史|关于我的', target):
@@ -1614,6 +1615,282 @@ def separate_candidates(candidates, existing):
     return [fact for group in groups for fact in group]
 
 
+EVENT_EXTRACTION = """If this entire input describes a single recurring meeting, recording route, mix version, writing context or personal assignment, keep its linked details as one fact. In that case only, copy the entire input verbatim for both content and evidence, preserving every sentence and punctuation mark. Title it with the exact meeting name, location and route type, version and mix, writing target, or project and responsibility. Preserve limits and negative duties. Otherwise use the normal single-statement rules."""
+
+
+def linked_event_source(text, safe_text):
+    source = text.strip()
+    if (not source or source != safe_text.replace('\n', '') or len(source) > 1000
+        or not re.fullmatch(r'[\u3400-\u9fff\d]{2,48}(?:[，,。；;][\u3400-\u9fff\d]{2,48}){1,7}。?', source)):
+        return None
+    if re.match(EVENT_TIME + r'(?:参加|我?到|[，,]我在)|(?:做|我喜欢|我希望|我偏好).+版混音|(?:给|写|编写|撰写).+时[，,]我|我(?:负责|参与)', source):
+        return source
+    return None
+
+
+class EventScope(NamedTuple):
+    kind: str
+    fields: tuple
+    digest: str
+    alias: str
+
+
+EVENT_CATEGORIES = {'meeting': 'habit', 'route': 'habit', 'edition': 'preference', 'writing': 'preference', 'assignment': 'background'}
+EVENT_FIELDS = {
+    'meeting': {
+        'report': r'(?:我)?(?:在)?会上(?:汇报|同步|报告).+',
+        'before': r'(?:开会前|会前|我习惯提前|我会提前).+',
+        'after': r'(?:会议结束后|散会后|会后).+',
+    },
+    'route': {
+        'before': r'(?:开录前|出发前|录制前|拍摄前).+',
+        'after': r'(?:收工后|录完后|拍摄后|录制结束后).+',
+    },
+    'edition': {
+        'duration': r'(?:保留|留出|留下)[零一二三四五六七八九十百两\d]+秒.+',
+        'sound': r'(?:结尾|开头|片头|片尾|不加|不放|配乐).+',
+    },
+    'writing': {
+        'language': r'我(?:喜欢|希望|偏好|习惯|要求).+',
+        'structure': r'(?:先|按|分|每段|每节).+',
+        'style': r'(?:少用|多用|不用|避免|保留|附上|列出|比较|对比).+',
+    },
+    'assignment': {
+        'code': r'(?:这个|该|本)?(?:长期)?项目的?(?:内部)?代号(?:是|为).+',
+        'duty': r'(?:我)?(?:负责|核验|核对|检查|执行|跟进).+',
+        'boundary': r'(?:我)?不(?:经手|负责|做|参与|承担|处理).+',
+        'owner': r'[^，。；]+由[\u3400-\u9fff]{2,4}负责',
+    },
+}
+EVENT_TIME = r'我?每(?:个?工作日|天|周[一二三四五六日天]|月\d+日)(?:清晨|早上|上午|中午|下午|晚上|夜间)?[一二三四五六七八九十两\d]+点(?:[零一二三四五六七八九十两\d]+分?|半|一刻|三刻)?'
+
+
+def event_fields(kind, clauses):
+    fields = []
+    for clause in clauses:
+        field = next((key for key, pattern in EVENT_FIELDS[kind].items() if re.fullmatch(pattern, clause)), None)
+        if not field:
+            return ()
+        fields.append(field)
+    return tuple(fields)
+
+
+def event_structure(row, content):
+    subject = recall_metadata_subject(row)
+    if (not 3 <= len(subject) <= 32 or not re.fullmatch(r'[\u3400-\u9fff]+', subject)
+        or re.search(r'或|以及|另|同时|兼|和|(?<!参)与|还|并|同事|合作方|客户|朋友|他人|别人|他在|她在|如果|除非|改为|改成|以前|过去|不再|取消|原来|临时|据说|未确认|可能|假如|假设|但|改到|原定|暂停', subject + content)
+        or SENSITIVE_TEXT.search(content)):
+        return None
+    clauses = re.split(r'[，,。；;]', content.removesuffix('。'))
+    if not 2 <= len(clauses) <= 8 or not all(re.fullmatch(r'[\u3400-\u9fff\d]{2,48}', part) for part in clauses):
+        return None
+    head, *tail = clauses
+    payload = content.replace(subject, '', 1)
+    remainder = re.sub(r'(?:^|[，,。；;])(?:会议结束后|开会前|散会后|会前|会后|我?在?会上)|我会', '', payload)
+    if (re.search(r'会|登记卡|档案|部门|岗位|姓名|常驻|身份|同伴|领导|上司|同学|团队的|据称|将要|也要|顺便', remainder)
+        or '项目' in payload and not subject.endswith(('职责', '分工'))
+        or '版' in payload and '混音' not in subject
+        or '路线' in payload or '混音' in payload and '混音' not in subject):
+        return None
+    if subject.endswith('会') and re.fullmatch(EVENT_TIME, head):
+        if not re.fullmatch(r'我在' + re.escape(subject) + r'上(?:汇报|同步|报告).+', tail[0]):
+            return None
+        head_fields, kind, tail = ('schedule', 'report'), 'meeting', tail[1:]
+    elif subject.endswith('会') and re.fullmatch(EVENT_TIME + '参加' + re.escape(subject), head) and head.startswith('我'):
+        head_fields, kind = ('schedule',), 'meeting'
+    elif subject.endswith('路线'):
+        route = re.fullmatch(EVENT_TIME + r'我?到(.{2,16}?)(?:录|拍摄|采集).+', head)
+        if not route or not (head.startswith('我') or '我到' in head):
+            return None
+        location = event_title(row, 'route')
+        venue = re.sub(r'渡码头$', '渡口', route[1])
+        if len(location) < 2 or not (location in route[1] or location in venue):
+            return None
+        head_fields, kind = ('schedule', 'location', 'activity'), 'route'
+    elif re.fullmatch(r'[\u3400-\u9fff]{2,12}版混音(?:偏好|要求)?', subject):
+        version = subject.split('版', 1)[0] + '版'
+        if content.count('版') != 1 or version + '混音' not in head:
+            return None
+        if head == '做' + version + '混音时' and tail[0].startswith(('我想', '我喜欢', '我希望')):
+            tail = tail[1:]
+        elif not re.fullmatch(r'我(?:喜欢|希望|偏好)' + version + '混音.+', head):
+            return None
+        head_fields, kind = ('mix',), 'edition'
+    elif row['category'] == 'preference' and head.endswith('时') and re.search(r'写|撰写|编写|整理', head):
+        if not (subject in head or subject in head.replace('写', '')) or not tail[0].startswith('我'):
+            return None
+        head_fields, kind = ('document',), 'writing'
+    elif subject.endswith(('职责', '分工')) and head.startswith(('我负责', '我参与')):
+        if len(subject) < 5 or not re.fullmatch(r'我(?:负责|参与的?)' + subject[:-2] + r'(?:项目代号(?:是|为).{2,10})?', head):
+            return None
+        if head.startswith('我参与') and not re.search('代号(?:是|为)', head):
+            return None
+        head_fields, kind = (('duty',) if head.startswith('我负责') else ('code',)), 'assignment'
+    else:
+        return None
+    if row['category'] != EVENT_CATEGORIES[kind]:
+        return None
+    fields = event_fields(kind, tail)
+    if (tail and not fields) or (kind == 'assignment' and content.count('项目') > 1):
+        return None
+    return kind, head_fields + fields
+
+
+def event_proof(bank, row, content):
+    structure = event_structure(row, content)
+    if not structure:
+        return None
+    kind, fields = structure
+    alias = re.search(r'代号(?:是|为)([\u3400-\u9fff]{2,10})(?:[。，]|$)', content) if kind == 'assignment' else None
+    alias_id = fingerprint([row['backend_id'], alias[1]]) if alias else ''
+    event = EventScope(kind, fields, fingerprint([bank, row['backend_id'], content]), alias_id)
+    details = ['event', *event]
+    return json.dumps([topic_proof_binding(bank, row['backend_id'], row['version'], row, details), details], separators=(',', ':'))
+
+
+def event_title(row, kind):
+    title = recall_metadata_subject(row)
+    if kind == 'edition':
+        return title.split('版', 1)[0] + '版'
+    if kind == 'route':
+        return re.sub(r'(?:采声|采集|录制|外录|拍摄)?路线$', '', title)
+    if kind == 'meeting':
+        return re.sub(r'(?:碰头|例|晨|周)?会$', '', title)
+    if kind == 'writing':
+        return re.sub(r'(?:说明|文稿|稿件|材料|文案)$', '', title)
+    return title[:-2]
+
+
+EVENT_COLLECTION = {
+    'meeting': r'(?:场|个)(?:固定|日常|定期)?(?:会|会议|例会)',
+    'route': r'条(?:固定|日常|定期)?(?:外录|采声|录制|拍摄)?路线',
+    'edition': r'(?:个|类|种)(?:混音|混音版本)',
+}
+
+
+def event_count(query, kind):
+    if kind not in EVENT_COLLECTION:
+        return 0
+    match = re.search(r'(?<!第)([两二三四五2-5])' + EVENT_COLLECTION[kind], query)
+    if not match:
+        return 0
+    return int(match[1]) if match[1].isdigit() else '一二三四五'.index(match[1].replace('两', '二')) + 1
+
+
+def event_requested(query, kind, label, alias, identifier):
+    if len(label) < 2 or QUOTED_TEXT.search(query) or re.search(
+            r'同事|客户|朋友|别人|对方|以前|曾经|上次|临时|前一|合作方|他们|她的|他的|取消|撤回|不问|别问|不用查|不要|不想', query):
+        return False
+    if event_count(query, kind):
+        return True
+    boundary = r'(?:^|[，,、]|查|核对|核实|问|确认|告诉我|只要|去|我的|我在|关于|说)'
+    if kind == 'meeting':
+        names = [label, label[-2:]] if len(label) > 2 else [label]
+        return any(re.search(boundary + re.escape(name) + r'(?:碰头|例|晨|周)?会', query) for name in names)
+    if re.search(boundary + re.escape(label), query):
+        return True
+    if kind == 'assignment':
+        anchor = re.sub(r'(?:核对|审核|修复|管理|维护)$', '', label)
+        if len(anchor) >= 3 and re.search(boundary + re.escape(anchor), query):
+            return True
+        if alias:
+            return any(fingerprint([identifier, name]) == alias for name in re.findall(
+                r'在([\u3400-\u9fff]{2,10}?)的(?:职责|分工|任务|角色)', query))
+    return False
+
+
+def exclusion_kind(item, events):
+    if re.fullmatch(r'(?:个人)?身份(?:档案|信息)?|[\u3400-\u9fff]{2,8}登记卡', item):
+        return 'profile'
+    if re.fullmatch(r'(?:文案|文稿|写作|排版)偏好|[两二三四五2-5](?:类|种|份)稿', item):
+        return 'writing'
+    if re.fullmatch(r'[两二三四五2-5]条(?:固定)?(?:外录|采声|录制|拍摄)?路线(?:记录)?', item):
+        return 'route'
+    if re.fullmatch(r'[\u3400-\u9fff]{2,12}项目', item) and any(
+            item[:-2] in name for name, kind in events if kind == 'assignment'):
+        return 'assignment'
+    matches = [(name, kind) for name, kind in events if len(name) >= 2 and item.startswith(name)]
+    if len(matches) != 1:
+        return None
+    name, kind = matches[0]
+    suffixes = {'meeting': r'(?:碰头|晨|例|周)?会', 'route': r'(?:采声|录制|外录|拍摄)(?:记录|路线)',
+                'writing': r'(?:说明|材料|文稿|稿件|表达偏好)?', 'edition': r'混音(?:偏好|要求)?',
+                'assignment': r'(?:分工|职责|项目)'}
+    return kind if re.fullmatch(suffixes[kind], item[len(name):]) else None
+
+
+def allowed_event_ids(query, denied, records, events):
+    targets = [(identifier, proof, label) for identifier, proof, label in records
+               if event_requested(query, proof.kind, label, proof.alias, identifier)]
+    if not targets:
+        return set()
+    kind = targets[0][1].kind
+    count = event_count(query, kind)
+    if (len(targets) != (count or 1) or any(proof.kind != kind for _, proof, _ in targets)
+        or count and (any(label in query for _, _, label in targets) or not re.search(r'各|分别|都|每', query))
+        or len({label for _, _, label in targets}) != len(targets)
+        or not any(re.search(pattern, query) for pattern in EVENT_QUESTIONS[kind].values())):
+        return set()
+    for item in denied:
+        excluded = exclusion_kind(item, events)
+        if not excluded or any(label in item or item in label for _, _, label in targets):
+            return set()
+        if excluded == kind and not any(item.startswith(name) for name, family in events if family == kind):
+            return set()
+    return {identifier for identifier, _, _ in targets}
+
+
+def restricted_event_queries(query, queries, events):
+    if not events:
+        return queries
+    query = re.sub(r'^我(?:本来|原先)想查[^，,]+[，,]', '', query)
+    query = re.sub(r'[，,][^，,]+那一问撤回$', '', query)
+    parts = recall_split(query, r'[，,](?=另外查|另问|再告诉我|以及|另外问)')
+    if any(event_count(query, kind) or len(name) >= 2 and name in query for name, kind in events):
+        return parts
+    return queries
+
+
+EVENT_QUESTIONS = {
+    'meeting': {'schedule': r'几点|时间|何时|哪天', 'report': r'汇报|同步|会上报', 'before': r'会前|准备|开会前', 'after': r'会后|散会后'},
+    'route': {'schedule': r'时间|几点|何时', 'activity': r'录什么|采集什么|拍什么', 'location': r'在哪|哪里|哪儿',
+              'before': r'开录前|出发前|录制前|拍摄前', 'after': r'收工|结束后|录完'},
+    'edition': {'duration': r'多久|时长|几秒|多少秒', 'sound': r'乐器|音乐|配乐|结尾|收尾', 'mix': r'位置|声像|走向'},
+    'writing': {'document': r'稿件|文稿', 'language': r'语言|语气', 'structure': r'步骤|顺序|排序|段落|结构', 'style': r'表格|示例|对照|比较|术语'},
+    'assignment': {'code': r'代号|项目名', 'duty': r'负责|任务|核对|核验|职责', 'boundary': r'边界|是否由我|不负责', 'owner': r'交给谁|谁负责|由谁'},
+}
+
+
+def supported_event_part(query, proof, content):
+    if not isinstance(proof, EventScope):
+        return False
+    parts = recall_split(query, r'[，,、]|以及|和')
+    return len(parts) > 1 and any(
+        recall_attribute_supported(part, content) and any(re.search(EVENT_QUESTIONS[proof.kind][field], part) for field in proof.fields)
+        for part in parts)
+
+
+def event_coverage(query, entries, proven):
+    scopes = [proven.get(row['backend_id']) for row, _, _ in entries]
+    if not scopes or not all(isinstance(scope, EventScope) for scope in scopes):
+        return None
+    kinds = {scope.kind for scope in scopes}
+    if len(kinds) != 1:
+        return False
+    kind = scopes[0].kind
+    remaining = query
+    for pattern in EVENT_QUESTIONS[kind].values():
+        remaining = re.sub(pattern, '', remaining)
+    if re.search(r'会议室|地点|地址|在哪|哪里|哪儿|多久|时长|持续|几分钟|几小时|主持|参会人|负责人|费用|预算|日期|电话', remaining):
+        return False
+    requested = re.findall(r'示例|表格|术语|配乐|片头|片尾|结尾|开头|声像|语气|段落|清单|签字|审批|终审|复核', query)
+    if any(token not in item['content'] for _, item, _ in entries for token in requested):
+        return False
+    required = {field for field, pattern in EVENT_QUESTIONS[kind].items() if re.search(pattern, query)}
+    return (len(scopes) == (event_count(query, kind) or 1) and bool(required)
+            and all(required.issubset(scope.fields) for scope in scopes))
+
+
 def topic_proof_binding(bank, identifier, version, row, details):
     return fingerprint(['topic-v1', bank, row['id'], identifier, version, row['category'], row['title'], row['topic_key'], details])
 
@@ -1638,6 +1915,15 @@ def current_topic_proof(bank, row):
         binding, details = json.loads(encoded)
         if binding != topic_proof_binding(bank, row['backend_id'], row['version'], row, details):
             return None
+        if isinstance(details, list) and len(details) == 5 and details[0] == 'event':
+            _, kind, fields, digest, alias = details
+            if (isinstance(kind, str) and EVENT_CATEGORIES.get(kind) == row['category']
+                and isinstance(fields, list) and 1 <= len(fields) <= 12
+                and all(isinstance(field, str) and field in EVENT_QUESTIONS[kind] for field in fields)
+                and isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest)
+                and isinstance(alias, str) and (not alias or kind == 'assignment' and re.fullmatch('[a-f0-9]{64}', alias))):
+                return EventScope(kind, tuple(fields), digest, alias)
+            return None
         if details == []:
             return True
         if details == ['profile'] and row['category'] == 'background':
@@ -1653,11 +1939,13 @@ def current_topic_proof(bank, row):
         return None
 
 
-def recall_document_allowed(row, query, denied, subjects, lookup_denied, proof, preferences, paired):
+def recall_document_allowed(row, query, denied, subjects, lookup_denied, proof, preferences, paired, events, permitted):
     if row['manually_edited'] or not row['topic_key'] or recall_denied_document(row, denied):
         return False
     title = row['title'].casefold()
     subject = recall_metadata_subject(row)
+    if isinstance(proof, EventScope):
+        return subjects[subject] == 1 and row['backend_id'] in permitted
     if isinstance(proof, PreferenceScope):
         target, attribute = proof.split(subject)
         explicit = re.escape(target) + '(?:选的|的)?' + re.escape(attribute)
@@ -1674,6 +1962,8 @@ def recall_document_allowed(row, query, denied, subjects, lookup_denied, proof, 
             if len(adjacent) != 1 or adjacent[0] not in proof.disjoint_versions:
                 return False
         return True
+    if proof == 'profile' and all(exclusion_kind(item, events) == 'assignment' for item in denied):
+        return subjects[subject] == 1 and bool(re.fullmatch(r'(?:先)?(?:确认|查|核对)?我的' + re.escape(title), query))
     if row['category'] == 'preference':
         possible = set(title + STYLE_ACTIONS + STYLE_VALUES + '我本人用户写给时形式格式回复回答表达')
         if any(set(item.casefold()) <= possible for item in denied):
@@ -2010,7 +2300,14 @@ class Gateway:
     def record_topic_scope(self, scope, generation, row, content, rows):
         if not row['backend_id']:
             return
-        proof = topic_proof(bank_id(scope, generation), row['backend_id'], row['version'], row, content, rows)
+        bank = bank_id(scope, generation)
+        current = current_topic_proof(bank, row)
+        if isinstance(current, EventScope):
+            if current.digest == fingerprint([bank, row['backend_id'], content]):
+                return
+            proof = None
+        else:
+            proof = topic_proof(bank, row['backend_id'], row['version'], row, content, rows)
         if proof == row['topic_proof']:
             return
         with self.metadata.transaction() as db:
@@ -2067,15 +2364,17 @@ class Gateway:
             raise MemoryError('MEMORY_INVALID_MODEL_RESPONSE', 503)
 
     def extract(self, scope, body, text, existing):
-        data = {'input': text, 'existing': existing}
+        event_source = linked_event_source(body['text'], text)
+        data = {'input': event_source or text, 'existing': existing}
+        prompt = EXTRACTION_PROMPT + ('\n' + EVENT_EXTRACTION if event_source else '')
         for attempt in range(2):
             if attempt:
                 with self.metadata.scope_lock(scope), self.metadata.transaction() as db:
                     if not self.admitted(self.metadata.state(db, scope), body):
                         raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
             try:
-                response = self.model(EXTRACTION_PROMPT + ('\n' + EXTRACTION_CORRECTION if attempt else ''), data)
-                candidates = validate_candidates(response, text, body['text'])
+                response = self.model(prompt + ('\n' + EXTRACTION_CORRECTION if attempt else ''), data)
+                candidates = validate_candidates(response, text, body['text'], event_source)
                 proposed = Counter(item['key'] for item in candidates)
                 selected = []
                 seen = set()
@@ -2189,6 +2488,13 @@ class Gateway:
                 subject = recall_metadata_subject(row)
                 if isinstance(proof, PreferenceScope) and subjects[subject] == 1:
                     preferences[proof.split(subject)] = row['backend_id']
+            records = [(row['backend_id'], proof, event_title(row, proof.kind)) for row in rows
+                       if isinstance(proof := proven.get(row['backend_id']), EventScope)]
+            events = [(label, proof.kind) for _, proof, label in records]
+            if any(item.endswith('版混音要求') and exclusion_kind(item, events) != 'edition' for item in denied):
+                self.recall_metric('request', 'skipped', 0, time.monotonic())
+                return {'scope': scope, 'memories': [], 'candidateCount': 0, 'partial': False, 'skipped': True}
+            queries = restricted_event_queries(request_query, queries, events)
             paired = recall_preference_pair(request_query, preferences)
             if paired:
                 queries = list(paired)
@@ -2211,10 +2517,11 @@ class Gateway:
                            and (not name_query or name_topic(row)) and (not background_topic or background_topic in row['title'])
                            and (not identity_topics or any(identity_topic_matches(row, topic) for topic in identity_topics))]
             if denied:
+                permitted = allowed_event_ids(query, denied, records, events)
                 hits = [{'document_id': row['backend_id'] or row['id']} for row in matches
                         if (not paired or row['backend_id'] == paired[query])
                         and row['backend_id'] in proven and recall_document_allowed(
-                            row, query, denied, subjects, lookup_denied, proven[row['backend_id']], preferences, paired)]
+                            row, query, denied, subjects, lookup_denied, proven[row['backend_id']], preferences, paired, events, permitted)]
                 unavailable_name = name_query and not matches and any(name_topic(row) for row in rows)
                 if (not hits and (matches or unavailable_name)) or any(
                     row['backend_id'] not in proven and not recall_denied_document(row, denied)
@@ -2360,6 +2667,10 @@ class Gateway:
                             return False
                         continue
                 item = documents[doc_id]
+                if denied and isinstance(proven.get(doc_id), EventScope):
+                    if proven[doc_id].digest != fingerprint([bank, doc_id, item['content']]):
+                        restricted_groups.add(group_index)
+                        continue
                 if recall_denied_document(by_id[doc_id], denied, item['content']):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'forbidden_topic', self.recall_ranking_source), group=group_index))
                     continue
@@ -2367,7 +2678,8 @@ class Gateway:
                     or continuation and not recall_duration_applicable(previous, continuation[1], item['content'])):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'inapplicable_fact', self.recall_ranking_source), group=group_index))
                     continue
-                if (directory or identity_topics) and not recall_attribute_supported(query, item['content']):
+                if ((directory or identity_topics) and not recall_attribute_supported(query, item['content'])
+                    and not (denied and supported_event_part(query, proven.get(doc_id), item['content']))):
                     emit_recall_diagnostic(self.recall_diagnostics, dict(recall_diagnostic(hit, rank, False, 'candidate_filter', 'unsupported_attribute', self.recall_ranking_source), group=group_index))
                     continue
                 if identity_topics and (by_id[doc_id]['category'] != 'background' or not any(identity_content_supports(item['content'], topic, query) for topic in identity_topics)):
@@ -2488,7 +2800,11 @@ class Gateway:
                 continue
             reliable = (candidates if directory or identity_topics or requirement.subject else
                         recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
-            reliable, complete = recall_coverage(requirement, reliable)
+            event_complete = event_coverage(query, reliable, proven) if denied else None
+            if event_complete is None:
+                reliable, complete = recall_coverage(requirement, reliable)
+            else:
+                complete = event_complete
             if time.monotonic() >= deadline:
                 timed_out.add(group_index)
                 selected_groups.append([])
@@ -2603,7 +2919,8 @@ class Gateway:
                              for entry in peers if entry[1]['id'] in delivered and entry[0]['category'] == 'background'
                              and identity_content_supports(entry[1]['content'], profile, other)
                              and re.search(r'^(?:我叫|我的姓名是|本人姓名为|用户姓名为)[\u3400-\u9fff]{2,8}(?:[，。；]|$)', entry[1]['content'])]
-            missing = not recall_answered(query, requirement, available, directory)
+            event_complete = event_coverage(query, available, proven) if denied else None
+            missing = not (recall_answered(query, requirement, available, directory) if event_complete is None else event_complete)
             if not missing and index not in restricted_groups and index not in timed_out:
                 continue
             incomplete = True
@@ -2715,6 +3032,8 @@ class Gateway:
                     if fact['category'] == 'preference':
                         preferences[doc_id] = (fact, candidate['content'])
                     proof = topic_proof(bank, physical_id, version, fact, candidate['content'], (row for row, _ in preferences.values()))
+                    if not proof and candidate['content'] == candidate['evidence'] == linked_event_source(text, safe_text):
+                        proof = event_proof(bank, fact, candidate['content'])
                     recovery = {'topicProof': proof, 'expectedRevision': body['expectedRevision'], 'bankGeneration': state['bankGeneration'],
                                 'previousVersion': previous['version'] if previous else None, 'topicKey': candidate['key'],
                                 'partial': bool(rejected or candidate_index + 1 < len(candidates)), 'updated': bool(updated_count)}
