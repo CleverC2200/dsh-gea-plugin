@@ -123,7 +123,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
-      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.926"
+      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.928"
       GEA_MSI_UPDATE: "true"
     steps:
       - uses: actions/checkout@v4
