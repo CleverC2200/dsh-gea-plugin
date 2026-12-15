@@ -4,6 +4,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      windows_diagnostics:
+        description: "Build the standalone log collector and run its privacy and durable-state regressions"
+        default: false
+        required: false
+        type: boolean
       prepare_windows_cache:
         description: "Prepare shared Windows Core/runtime caches only; actual default branch dispatch required"
         default: false
@@ -85,6 +90,44 @@ permissions:
   contents: read
 
 jobs:
+  windows-diagnostics:
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the standalone collector
+        run: ./desktop/diagnostics/build.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'diagnostics-build')
+      - name: Check log projection and durable update records
+        run: ./desktop/diagnostics/tests/run.ps1 -BuildDirectory (Join-Path $env:RUNNER_TEMP 'diagnostics-build') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'diagnostics-regressions')
+      - name: Verify ordinary-user default desktop launch and actions
+        run: |
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $runner = Join-Path $env:RUNNER_TEMP 'ordinary-runner.exe'
+          & $compiler /nologo /target:exe /codepage:65001 /out:$runner (Join-Path $PWD 'desktop/diagnostics/tests/OrdinaryRunner.cs')
+          if ($LASTEXITCODE -ne 0) { throw 'ORDINARY_RUNNER_COMPILE_FAILED' }
+          & $runner (Join-Path $PWD 'desktop/diagnostics/tests/DesktopAcceptance.ps1') (Join-Path $env:RUNNER_TEMP 'diagnostics-build/GEA日志采集.exe') (Join-Path $env:RUNNER_TEMP 'diagnostics-ui')
+          if ($LASTEXITCODE -ne 0) { throw 'ORDINARY_UI_ACCEPTANCE_FAILED' }
+      - name: Retain collector and original test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GEA-log-collector-${{ github.run_id }}
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/diagnostics-build/GEA日志采集.exe
+            ${{ runner.temp }}/diagnostics-build/build-result.json
+            ${{ runner.temp }}/diagnostics-regressions/log-regression.json
+            ${{ runner.temp }}/diagnostics-regressions/execution-regression.json
+            ${{ runner.temp }}/diagnostics-ui/*.json
+            ${{ runner.temp }}/diagnostics-ui/*.png
+            ${{ runner.temp }}/diagnostics-ui/*.zip
+
   windows-overwrite-recheck:
     if: github.event_name == 'workflow_dispatch' && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update)
     runs-on: windows-2025
@@ -262,7 +305,7 @@ jobs:
           path: ${{ runner.temp }}/gea-certificate-result/result.json
           if-no-files-found: warn
   core-cache-fixtures:
-    if: github.event_name == 'workflow_dispatch' && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -285,7 +328,7 @@ jobs:
       desktop_input: ${{ inputs.mac_complete_input }}
 
   delivery-fixtures:
-    if: (github.event_name == 'workflow_dispatch' && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    if: (github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

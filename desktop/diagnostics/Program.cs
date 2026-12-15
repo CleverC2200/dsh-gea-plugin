@@ -15,11 +15,7 @@ namespace GeaDiagnostics {
                 if (args.Length == 4 && args[0] == "--probe" && args[2] == "--run") {
                     if (!Probe.Groups.Contains(args[1])) return 2;
                     string directory = Path.Combine(args[3], args[1] + "-data");
-                    new Probe(CollectionPlan.Load(args[3]), args[1], directory).Run();
-                    var files = Directory.GetFiles(directory).ToDictionary(Path.GetFileName, File.ReadAllText);
-                    byte[] payload = new System.Text.UTF8Encoding(false).GetBytes(Privacy.Json.Serialize(files) + "\n");
-                    using (var stdout = Console.OpenStandardOutput()) stdout.Write(payload, 0, payload.Length);
-                    return 0;
+                    return new Probe(CollectionPlan.Load(args[3]), args[1], directory).Run();
                 }
                 string acceptance = args.Length >= 2 && args[0] == "--acceptance" ? args[1] : null;
                 if (args.Contains("--headless") && acceptance != null) {
@@ -56,8 +52,8 @@ namespace GeaDiagnostics {
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(30), ColumnCount = 1, RowCount = 7 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 12)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-            root.Controls.Add(new Label { Text = "GEA日志采集", Font = new Font(Font.FontFamily, 20F, FontStyle.Bold), Dock = DockStyle.Fill, ForeColor = Color.FromArgb(155, 20, 33) }, 0, 0);
-            root.Controls.Add(new Label { Text = "自动整理排障信息，完成后将日志包发给技术支持。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
+            root.Controls.Add(new Label { Text = "GEA日志采集  " + BuildInfo.Version, Font = new Font(Font.FontFamily, 20F, FontStyle.Bold), Dock = DockStyle.Fill, ForeColor = Color.FromArgb(155, 20, 33) }, 0, 0);
+            root.Controls.Add(new Label { Text = "更新卡住时请保留安装窗口，直接开始采集。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
             var list = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2, Padding = new Padding(0, 9, 0, 0) };
             list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             string[] names = { "系统环境与软件版本", "客户端启动与崩溃", "安装与更新记录", "页面与接口错误", "Windows 相关事件", "进程与资源采样" };
