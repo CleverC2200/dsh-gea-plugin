@@ -7,6 +7,7 @@ on:
       - scripts/windows-complete-local/360-candidate.json
       - scripts/windows-complete-local/360-msi.mjs
       - scripts/windows-complete-local/windows-update.mjs
+      - scripts/windows-complete-local/360-native.mjs
       - scripts/windows-complete-local/windows-predecessors.json
       - scripts/windows-complete-local/certum-migration.mjs
       - desktop/build/msi-update.nsi

@@ -47,6 +47,7 @@ function Save-GeaReport {
 }
 
 function Set-GeaProbeStage([string]$Name) {
+    Write-Host "GEA stage $Name"
     $script:stage = $Name
     $report.stages[$Name] = [ordered]@{ status = 'started'; startedUtc = [DateTime]::UtcNow.ToString('o') }
     Save-GeaReport
