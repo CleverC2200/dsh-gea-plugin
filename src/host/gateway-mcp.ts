@@ -13,6 +13,12 @@ export type GatewayMcpTransport = {
   readonly maxResponseBytes?: number;
 };
 
+type GatewayMcpRouting = {
+  cubeMcpCode?: string;
+  dedicatedMcpCode?: string;
+  maxResponseBytes?: number;
+};
+
 const nonempty = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
 
@@ -44,11 +50,7 @@ export async function prepareGatewayMcp(
   identity: AbortSignal,
   timeoutMs: number,
   fetchImpl: typeof fetch = fetch,
-  routing: {
-    cubeMcpCode?: string;
-    setupSignal?: AbortSignal;
-    maxResponseBytes?: number;
-  } = {},
+  routing: GatewayMcpRouting & { setupSignal?: AbortSignal } = {},
 ): Promise<GatewayMcpTransport> {
   const setup = AbortSignal.any([identity, ...(routing.setupSignal ? [routing.setupSignal] : [])]);
   const meta = await prepareGatewaySession(base, auth, consumer, setup, timeoutMs, fetchImpl);
@@ -66,7 +68,7 @@ export function gatewayMcpTransport(
   identity: AbortSignal,
   timeoutMs: number,
   fetchImpl: typeof fetch = fetch,
-  routing: { cubeMcpCode?: string; maxResponseBytes?: number } = {},
+  routing: GatewayMcpRouting = {},
 ): GatewayMcpTransport {
   if (routing.cubeMcpCode !== undefined && !nonempty(routing.cubeMcpCode))
     throw Error("GEA_MCP_CUBE_SOURCE_INVALID");
@@ -311,6 +313,11 @@ export function gatewayMcpTransport(
         if (!discovery || reply.id !== discovery.id || !Array.isArray(reply.result?.tools))
           continue;
         const selectedTools = reply.result.tools.filter((tool) => {
+          if (routing.dedicatedMcpCode)
+            return (
+              tool?._meta?.sourceType === "MCP" &&
+              tool?._meta?.sourceCode === routing.dedicatedMcpCode
+            );
           if (["query_business_data", "inspect_cube_model"].includes(tool?.name))
             return (
               !!routing.cubeMcpCode &&

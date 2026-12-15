@@ -81,6 +81,7 @@ export async function prepareGatewaySession(
         code: "AGENT_ACCESS_DENIED",
         accessDecisionCode:
           typeof decision.code === "string" ? decision.code : "AGENT_ACCESS_DENIED",
+        accessDecisionStage: typeof decision.stage === "string" ? decision.stage : undefined,
         retryable: false,
       },
     );

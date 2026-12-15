@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { build } from "esbuild";
+import { openGatewayMcp } from "../src/host/gateway-mcp-client.ts";
 const { outputFiles } = await build({
   entryPoints: ["src/host/gateway-mcp.ts"],
   bundle: true,
@@ -26,6 +27,59 @@ const session = () => ({
     },
     delegationToken: "delegation-secret",
   },
+});
+
+test("dedicated OpenBKN discovery and calls use only the authorized source", async () => {
+  const calls = [];
+  const signal = new AbortController().signal;
+  const tool = (name, sourceCode) => ({
+    name,
+    inputSchema: { type: "object" },
+    _meta: { sourceType: "MCP", sourceCode },
+  });
+  const name = "query_object_instance";
+  const bkn = "openbkn";
+  const deniedName = "run_cypher";
+  const transport = await prepareGatewayMcp(
+    "https://gea.example",
+    auth,
+    consumer,
+    signal,
+    5000,
+    async (url, init) => {
+      if (url.endsWith("/session")) return Response.json(session());
+      const { method, id, params } = JSON.parse(init.body);
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      const result = {
+        initialize: { protocolVersion: "2025-11-25" },
+        "tools/list": {
+          tools: [tool(name, "other"), tool(name, bkn), tool(deniedName, bkn)],
+        },
+        "tools/call": {
+          structuredContent: { total_count: 1 },
+          content: [{ type: "text", text: "ok" }],
+        },
+      }[method];
+      if (method === "tools/call") calls.push(params);
+      return Response.json({ jsonrpc: "2.0", id, result });
+    },
+    { dedicatedMcpCode: bkn },
+  );
+  const module = await openGatewayMcp(transport, signal, [name]);
+  assert.deepEqual(
+    module.tools().map((tool) => tool.name),
+    [name],
+  );
+  await assert.rejects(module.call(deniedName, {}, signal), /GEA_MCP_TOOL_UNAVAILABLE/);
+  await assert.rejects(
+    module.call(name, { mcpCode: "other" }, signal),
+    /PLATFORM_ARGUMENT_REJECTED/,
+  );
+  const args = { kn_id: "aged_product_handsmade" };
+  assert.equal(JSON.parse(await module.call(name, args, signal)).structuredContent.total_count, 1);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].arguments, args);
+  assert.equal(calls[0]._meta.mcpCode, bkn);
 });
 
 test("MCP HTTP sends carry distinct request IDs through handshake, reconnect and resources", async (t) => {
@@ -740,12 +794,16 @@ test("网关拒绝 MCP 会话时给出稳定错误码，宿主据此止损", asy
             accessDecision: {
               allowed: false,
               code: "AGENT_ACCESS_DENIED",
+              stage: "AGENT",
               message: "当前用户无权访问该Agent",
             },
           },
         }),
     ),
-    (error) => error.code === "AGENT_ACCESS_DENIED" && /无权访问/.test(error.message),
+    (error) =>
+      error.code === "AGENT_ACCESS_DENIED" &&
+      error.accessDecisionStage === "AGENT" &&
+      /无权访问/.test(error.message),
   );
 
   await assert.rejects(

@@ -103,7 +103,7 @@ export function registerGeaTools(
   registerOrderAmendmentTool(ctx, business, htmlPackages);
   registerOrderKpiTool(ctx, business, htmlPackages);
   registerOrderOntimeTool(ctx, business, htmlPackages);
-  registerAgedSalesTool(ctx);
+  registerAgedSalesTool(ctx, business);
 
   const channelsFor = (sessionId: string): ChannelPlan => {
     const page = business.currentPageIdentity?.(sessionId);
