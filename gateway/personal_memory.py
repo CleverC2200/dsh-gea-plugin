@@ -643,7 +643,14 @@ def recall_profile_request(query):
     return None
 
 
-def recall_review_conflict(query, content):
+def recall_review_conflict(query, content, title=''):
+    named = re.match(r'^([\u3400-\u9fff]{2,4})的', title)
+    if named and named[1] not in query and not recall_personal_evidence(content) and re.match(re.escape(named[1]) + r'(?:在|每|负责|的)', content):
+        return True
+    if (not re.search(r'合作方|外部|对方|客户|同事|他|她|朋友|领导|供应商', query)
+        and re.search(r'(?:没有|未|并未)(?:记录|登记|确认|说明)(?:过)?我(?:的)?(?:是否)?(?:参与|参加|参会|任职)', content)
+        and not recall_personal_evidence(content)):
+        return True
     return (not re.search(r'合作方|外部|对方|客户', query)
             and bool(re.search(r'(?:记录|描述|说明)(?:的)?是合作方的', content))
             and not any(name in query for name in re.findall(r'^([^，。；的]{2,12})的', content)))
@@ -711,6 +718,35 @@ def recall_answered(query, requirement, available, directory=False):
         if not any(recall_terms(topic) & recall_terms(fact) for fact in facts):
             return False
     return True
+
+
+def recall_personal_comparison(query, candidates):
+    if re.search(r'同事|领导|家人|朋友|客户|合作方|别人|他|她|供应商', query):
+        return None
+    location = re.fullmatch(r'我(?:是)?在(.{2,16})常驻吗[？?。]?', query)
+    role = re.fullmatch(r'我(?:做的|从事的|担任的)是(.{2,16})还是(.{2,16})[？?。]?', query)
+    if not location and not role:
+        return None
+    topic = 'location' if location else 'role'
+    supported = [item for item in candidates if item[0]['category'] == 'background'
+                 and identity_content_supports(item[1]['content'], topic, query)
+                 and (not role or any(value in item[1]['content'] for value in role.groups()))]
+    return supported if len(supported) == 1 else []
+
+
+def recall_missing_attributes(query, memories):
+    facts = [item['content'] for item in memories]
+    for part in recall_split(query, r'[，,。；;？?！!\n]'):
+        if not re.search(RECALL_QUESTION + r'|哪[一套]|几分钟|几小时', part):
+            continue
+        if 'duration' in recall_facets(part) and not any(recall_duration_supported(part, fact) for fact in facts):
+            return True
+        fields = re.findall(r'型号|规格|序列号|品牌|预算|金额|单价|字体|字号|绩效等级|直属领导|工号|车牌号', part)
+        if '字体' in fields and any(re.search(r'(?:宋|黑|楷|隶|明|仿宋|圆|等线)体|微软雅黑|思源|[A-Za-z]+\s*(?:Sans|Serif)', fact) for fact in facts):
+            fields.remove('字体')
+        if any(not any(field in fact for fact in facts) for field in fields):
+            return True
+    return False
 
 
 def recall_unresolved_parts(query, queries, rows):
@@ -833,6 +869,21 @@ def hindsight_reviewer(api_key):
     return review
 
 
+def recall_personal_evidence(content):
+    return bool(re.search(r'(?:^|[，,。；;！？!?\n]|[时前后点半晨晚]|[零一二三四五六七八九十两\d])\s*'
+                          r'(?:我(?!们|的?(?:同事|领导|客户|朋友))|本人|用户)', QUOTED_TEXT.sub('', content)))
+
+
+def recall_expected_category(query):
+    if re.search(r'偏好|喜欢|文案|写作|语言|段落|格式|表达|版本|配乐|排版', query):
+        return 'preference'
+    if re.search(r'每周|每个|工作日|例会|会议|点到|出勤|开工|收工|开录|会前|会上|会后|汇报|路线|外景|外录', query):
+        return 'habit'
+    if recall_profile_request(query) or re.search(r'常驻|职位|单位|任职|姓名|分工|职责|代号', query):
+        return 'background'
+    return None
+
+
 def review_candidates(query, queries, requirement, candidates, reliable, ranking_source):
     def terms(text):
         return {term for term in recall_terms(text) if not re.search('[我你他她它的了在是要有]', term)}
@@ -844,6 +895,9 @@ def review_candidates(query, queries, requirement, candidates, reliable, ranking
     subject = terms(query[:question.start()]) if question else set()
     anchored = any(len(subject & terms(item['content'])) >= 2 for _, item, _ in candidates)
     personal = re.search(r'我(?!们)|本人|\bmy\b', query, re.I)
+    expected = recall_expected_category(query)
+    personal_scope = (len(queries) > 1 and (len(queries) >= 3 or requirement.subject or recall_context_topic(query) != query)
+                      and not re.search(r'他|她|同事|合作方|对方|客户|朋友|领导|别人|供应商|家人|上司|老板|第三方', query))
     ranked = []
     for candidate in candidates:
         row, item, hit = candidate
@@ -871,6 +925,14 @@ def review_candidates(query, queries, requirement, candidates, reliable, ranking
         ranked.append((priority, candidate))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     choices = [candidate for _, candidate in ranked]
+    if personal_scope and not identity and len(choices) > 1:
+        owned = [c for c in choices if recall_personal_evidence(c[1]['content'])]
+        aligned = [c for c in owned if c[0]['category'] == expected]
+        if aligned and (requirement.subject or recall_context_topic(query) != query or len(aligned) >= 2 or re.search(r'各|分别|都|均', query)
+                        or choices[0] not in aligned or not re.search(RECALL_QUESTION, query)):
+            choices = aligned
+        elif owned and (requirement.subject or not recall_personal_evidence(choices[0][1]['content'])):
+            choices = owned
     if requirement.subject:
         choices, _ = recall_coverage(requirement, choices, pending_review=True, known=reliable)
     return choices[:max(2, requirement.count)]
@@ -1149,8 +1211,12 @@ def recall_attribute_supported(query, content):
         clock = r'(?:[0-9一二三四五六七八九十两]{1,3}(?:点|时)(?:半|[0-9一二三四五六七八九十两]{1,3}分)?|[0-2]?\d[:：][0-5]\d)'
         value = clock if re.search(r'几点|几时|what time', query, re.I) else r'(?:' + clock + r'|(?:每)?(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}[日号])'
         if re.search(r'(?:几点|几时|何时)到|开工|到达|日子和时间', query):
-            minutes = r'(?:[0-5]?\d|[一二三四五]?十[一二三四五六七八九]?|[零〇]?[一二三四五六七八九])?'
+            minutes = r'(?:一刻|三刻|[0-5]?\d|[一二三四五]?十[一二三四五六七八九]?|[零〇]?[一二三四五六七八九])?'
             arrival = clock + minutes + r'\s*(?:我|本人|用户)?到(?!\d|[一二三四五六七八九十]+点)'
+            if re.fullmatch(r'(?:我|本人)(?:几点|几时|何时)到[？?。]?', query):
+                weekday = r'(?:每)?(?:周|星期)[一二三四五六日天](?:早上|上午|下午|晚上|清晨)?'
+                if re.search(r'(?:^|[，,。；;\n])(?:我|本人)' + weekday + arrival, content):
+                    return True
             return any((evidence := re.search(arrival, statement)) and
                        recall_attribute_object_supported(query, attribute, statement, evidence)
                        for statement in re.split(r'[，,。；;\n]', content))
@@ -2182,6 +2248,28 @@ class Gateway:
             candidate_ids.update(current_hit_ids(supplement))
             collect(group_index, supplement, candidates, supplement=True)
 
+        if not denied and len(groups) > 1:
+            for index, (query, _, directory) in enumerate(groups):
+                if candidate_groups[index] or index in timed_out:
+                    continue
+                if not re.fullmatch(r'(?:还想|想|请|确认|核对|告诉我|说说)*(?:我的|本人的)(?:姓名|名字|岗位|职务|职位)(?:是什么)?[。？?]?', query):
+                    continue
+                topics = recall_identity_topics(query) or set()
+                shared = [identifier for identifier, item in documents.items()
+                          if by_id[identifier]['category'] == 'background'
+                          and re.search(r'^(?:我叫|我的姓名是|本人姓名为|用户姓名为)[\u3400-\u9fff]{2,8}(?:[，。；]|$)', item['content'])
+                          and all(identity_content_supports(item['content'], topic, query) for topic in topics)]
+                if len(shared) == 1:
+                    collect(index, [{'document_id': shared[0]}], candidate_groups[index])
+
+        comparison = None
+        if not denied and len(groups) == 2 and re.fullmatch(
+                r'(?:我|请|按|根据|已存|保存的|个人)*(?:记忆|信息|资料)(?:里|中)?(?:怎么写的|纠正|更正|核实)[。？?]?', groups[1][0]):
+            comparison = recall_personal_comparison(groups[0][0], candidate_groups[0])
+            if comparison is not None:
+                groups = groups[:1]
+                queries = queries[:1]
+
         for group_index, (query, hits, directory) in enumerate(groups):
             candidates = candidate_groups[group_index]
             requirement = recall_requirement(query)
@@ -2190,6 +2278,15 @@ class Gateway:
             if time.monotonic() >= deadline:
                 timed_out.add(group_index)
                 selected_groups.append([])
+                continue
+            if group_index and not denied and re.fullmatch(r'(?:我|本人)?(?:几点|何时|几时)到[。？?]?', query):
+                previous = groups[group_index - 1][0]
+                period = re.search(r'(?:周|星期)[一二三四五六日天]', previous)
+                if period and re.search(r'到哪|去哪', previous):
+                    candidates = [candidate for candidate in candidates if recall_fact_applicable(
+                        period[0] + query, candidate[1]['content'])]
+            if comparison is not None:
+                selected_groups.append(comparison)
                 continue
             reliable = (candidates if directory or identity_topics or requirement.subject else
                         recall_related(query, candidates, self.recall_ranking_source, diagnostics, allow_grounded=len(queries) > 1 and query != request_query))
@@ -2246,7 +2343,7 @@ class Gateway:
                 accepted = accepted - {
                     'g' + str(group.group) + 'c' + str(index)
                     for group in disputed_groups for index, item in enumerate(group.disputed)
-                    if recall_review_conflict(group.query, item[1]['content'])
+                    if recall_review_conflict(group.query, item[1]['content'], item[1]['title'])
                 }
                 for review_group in disputed_groups:
                     group = selected_groups[review_group.group]
@@ -2296,7 +2393,8 @@ class Gateway:
         if any(active.get(row['id']) != (row['version'], row['backend_id'] or row['id']) for row, item, hit in selected):
             raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
         delivered = {item['id'] for item in memories}
-        incomplete = not denied and recall_unresolved_parts(request_query, queries, rows)
+        incomplete = not denied and (comparison is None and recall_unresolved_parts(request_query, queries, rows)
+                                     or recall_missing_attributes(request_query, memories))
         for index, ((query, hits, directory), group) in enumerate(zip(groups, selected_groups)):
             requirement = recall_requirement(query)
             available = [candidate for candidate in group if candidate[1]['id'] in delivered]
