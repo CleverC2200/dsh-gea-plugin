@@ -1735,6 +1735,80 @@ def event_structure(row, content):
     return kind, head_fields + fields
 
 
+def source_event_title(category, source, titles):
+    if category == 'habit':
+        meeting = re.match(EVENT_TIME + r'(?:参加|[，,]我在)([^，,。]+?会)(?:上|[，,。])', source)
+        if meeting and any(meeting[1] in title for title in titles):
+            return meeting[1]
+        route = re.match(EVENT_TIME + r'我?到(.{2,16}?)(录|拍摄|采集)', source)
+        if route and any(route[1] in title for title in titles):
+            return route[1] + ('录制' if route[2] == '录' else route[2]) + '路线'
+    if category == 'preference':
+        writing = re.match(r'(?:给([^，,。]+?))?(?:撰写|编写|写)([^，,。]+?)时[，,]我', source)
+        if writing:
+            subject = (writing[1] or '') + writing[2]
+            if any(subject in title.replace('写', '') for title in titles):
+                return subject + '的表达偏好'
+        edition = re.match(r'(?:做|我喜欢|我希望|我偏好)(.{2,12}?版混音)', source)
+        if edition and any(edition[1] in title for title in titles):
+            return edition[1]
+    if category == 'background':
+        project = re.match(r'我(?:负责|参与的?)([^，,。]+?)(?:项目代号|[，,。])', source)
+        if project and any(project[1] in title for title in titles):
+            return project[1] + '分工'
+    return None
+
+
+def source_candidates(response, text, original, event_source, existing):
+    source = event_source or (text if text == original.strip() and employment_facts(text.removesuffix('。')) else None)
+    if not source:
+        return None
+    values = response.get('candidates') if isinstance(response, dict) else None
+    if not isinstance(values, list) or not values:
+        return None
+    candidates = validate_candidates(response, source, source)
+    if len(candidates) != len(values) or len({item['key'] for item in candidates}) != len(values):
+        return None
+    first = candidates[0]
+    category = first['category']
+    if any(item['category'] != category for item in candidates):
+        return None
+    evidence = {item['evidence'] for item in candidates}
+    keys = {item['key'] for item in candidates}
+    profile = employment_facts(source.removesuffix('。')) if category == 'background' else None
+    if profile:
+        if not all(any(re.sub(r'^我(?:叫|任职于|属于|担任|常驻)', '', clause) in item['content']
+                       for item in candidates) for _, clause in profile):
+            return None
+        clauses = re.split(r'[，,]', source.removesuffix('。'))
+        if not all(any(clause in quote for quote in evidence) for clause in clauses):
+            return None
+        facts = independent_facts(dict(first, content=source, evidence=source), existing)
+        generated = {fact['key'] for fact in facts}
+        if len(facts) > 1 and not any(item['key'] in keys - generated for item in existing):
+            return facts
+        return None
+    if len(candidates) == 1:
+        if first['content'] != source:
+            return None
+        if event_structure(first, source) and not first['title'].startswith(('给', '写')):
+            return None
+    statements = set(original_statements(source)) - {''}
+    if evidence != {source} and evidence != statements:
+        return None
+    title = source_event_title(category, source, [item['title'] for item in candidates])
+    if not title:
+        return None
+    canonical = fact_key(category, title)
+    key = canonical if len(candidates) > 1 or any(item['key'] == canonical for item in existing) else first['key']
+    if any((item['key'] in keys or item['key'] == key or item['title'] == title)
+           and (item['key'] != key or item['title'] != title or item['category'] != category or item['manuallyEdited'])
+           for item in existing):
+        return None
+    event = dict(first, key=key, title=title, content=source, evidence=source)
+    return [event] if event_structure(event, source) else None
+
+
 def event_proof(bank, row, content):
     structure = event_structure(row, content)
     if not structure:
@@ -2384,6 +2458,9 @@ class Gateway:
                         raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
             try:
                 response = self.model(prompt + ('\n' + EXTRACTION_CORRECTION if attempt else ''), data)
+                grounded = source_candidates(response, text, body['text'], event_source, existing)
+                if grounded:
+                    return grounded, 0
                 candidates = validate_candidates(response, text, body['text'], event_source)
                 proposed = Counter(item['key'] for item in candidates)
                 selected = []

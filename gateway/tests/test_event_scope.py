@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 import test_recall
-from personal_memory import event_structure
+from personal_memory import event_structure, extraction_text, linked_event_source, source_candidates
 from test_fact_storage import candidate
 from test_generation import GenerationUpstream
 
@@ -179,3 +179,71 @@ class EventScopeTests(test_recall.RecallHTTPFixture):
             ('background', '库存核对职责', '我负责库存核对，我不负责调拨项目。项目代号是青山。')):
             with self.subTest(text=text):
                 self.assertIsNone(event_structure(dict(category=category, title=title), text))
+
+    def test_descriptive_title_is_reduced_to_the_meeting_in_the_source(self):
+        text = '我每周二上午十点参加仓库例会，在会上汇报异常数量。会前我检查台账。'
+        items = self.save([candidate('weekly', 'habit', '每周仓库例会的工作安排', text)])
+        self.assertEqual([item['title'] for item in items], ['仓库例会'])
+        self.assertEqual(len(GenerationUpstream.model_inputs), 1)
+        self.assertEqual(self.recall('别查我的身份。仓库例会几点开？')['memories'][0]['content'], text)
+
+    def test_all_linked_statements_are_required_for_one_project(self):
+        duty = '我负责货架维护，核对物料，我不负责采购。'
+        code = '该项目代号为海风。'
+        facts = [candidate('duty', 'background', '货架维护职责', duty),
+                 candidate('code', 'background', '维护代号', code)]
+        GenerationUpstream.candidates = facts
+        self.assertEqual(self.capture(text=duty + code)[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        result = self.recall('别查文案偏好。请查我在海风的职责边界。')
+        self.assertEqual([m['content'] for m in result['memories']], [duty + code])
+
+    def test_split_writing_candidates_share_only_the_exact_evidence(self):
+        text = '写员工通知时，我喜欢中文，按步骤列清单；保留两个示例。'
+        facts = [candidate('language', 'preference', '员工通知语言', '通知用中文。'),
+                 candidate('examples', 'preference', '员工通知示例', '通知保留示例。')]
+        GenerationUpstream.candidates = [dict(x, evidence=text) for x in facts]
+        self.assertEqual(self.capture(text=text)[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        self.assertEqual(GenerationUpstream.writes[0]['items'][0]['content'], text)
+        GenerationUpstream.candidates.reverse()
+        self.assertEqual(self.capture(text=text, operationId='repeat-notice')[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+
+    def test_incomplete_or_conflicting_fragments_do_not_authorize_full_source(self):
+        text = '我负责货架维护，核对物料。我不负责采购。该项目代号为海风。'
+        safe = extraction_text(text)
+        source = linked_event_source(text, safe)
+        self.assertEqual(source, text)
+        facts = [candidate('duty', 'background', '货架维护职责', '我负责货架维护，核对物料。'),
+                 candidate('code', 'background', '代号', '该项目代号为海风。')]
+        self.assertIsNone(source_candidates(dict(candidates=facts), safe, text, source, []))
+        facts.insert(1, candidate('limit', 'background', '责任边界', '我不负责采购。'))
+        self.assertTrue(source_candidates(dict(candidates=facts), safe, text, source, []))
+        existing = [dict(key='duty', category='background', title='货架维护职责', manuallyEdited=True)]
+        self.assertIsNone(source_candidates(dict(candidates=facts), safe, text, source, existing))
+        for attr in (dict(category='habit'), dict(key='code'), dict(title='其他任务')):
+            with self.subTest(attr=attr):
+                changed = [dict(facts[0], **attr), *facts[1:]]
+                self.assertIsNone(source_candidates(dict(candidates=changed), safe, text, source, []))
+
+    def test_employment_normalization_requires_the_model_to_report_each_value(self):
+        text = '我在白云公司的运营部担任运营经理。'
+        fact = candidate('company-team', 'background', '单位与部门', '用户在白云公司的运营部任职。')
+        GenerationUpstream.candidates = [dict(fact, evidence=text)]
+        self.assertEqual(self.capture(text=text)[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        self.assertNotIn('经理', GenerationUpstream.writes[0]['items'][0]['content'])
+
+    def test_employment_combined_fields_are_rebuilt_from_first_person_evidence(self):
+        text = '我在白云公司的运营部担任运营经理，常驻北楼。'
+        fields = [('company-team', '单位与部门', '用户就职于白云公司的运营部。'),
+                  ('role', '职务', '用户是运营经理。'), ('location', '位置', '用户常驻北楼。')]
+        GenerationUpstream.candidates = [dict(candidate(k, 'background', title, content), evidence=text)
+                                         for k, title, content in fields]
+        self.assertEqual(self.capture(text=text)[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 4)
+        reads = self.observe()
+        result = self.recall('别查我的部门。我的岗位是什么？')
+        self.assertEqual([m['content'] for m in result['memories']], ['我担任运营经理。'])
+        self.assertEqual(len(reads), 1)
