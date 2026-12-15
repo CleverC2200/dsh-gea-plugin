@@ -12,6 +12,38 @@ function Get-GeaProcessRole([string]$Command) {
     return 'unknown'
 }
 
+function Get-GeaRetainedFiles($Files) {
+    $result = @{status='observed';states=@{}}
+    foreach ($key in $Files.Keys) {
+        $source = $Files[$key]
+        try {
+            if (!$source.file -or $source.hash -notmatch '^[a-f0-9]{64}$') { throw 'unverified-source' }
+            $state = if (!(Test-Path -LiteralPath $source.file -PathType Leaf -ErrorAction Stop)) { 'missing' }
+                elseif ((Get-FileHash -LiteralPath $source.file -ErrorAction Stop).Hash -eq $source.hash) { 'matched' }
+                else { 'changed' }
+            $result[$key] = $state -eq 'matched'
+            $result.states[$key] = $state
+        } catch {
+            $result.states[$key] = 'unknown'
+            $result.status = 'partial'
+        }
+    }
+    return $result
+}
+
+function Get-GeaLaunchFailure($Exception, [string]$File) {
+    $errorInfo = @{type=$Exception.GetType().Name; hresult=$Exception.HResult; file='unknown'}
+    $cause = $Exception.GetBaseException()
+    if ($cause -is [ComponentModel.Win32Exception]) { $errorInfo.nativeCode = $cause.NativeErrorCode }
+    if ($File) {
+        try {
+            $errorInfo.file = if (Test-Path -LiteralPath $File -PathType Leaf -ErrorAction Stop) { 'present' } else { 'missing' }
+            if ($errorInfo.file -eq 'present') { $errorInfo.sha256 = (Get-FileHash -LiteralPath $File -ErrorAction Stop).Hash }
+        } catch { $errorInfo.readable = $false }
+    }
+    return $errorInfo
+}
+
 function Start-GeaTrace {
     $script:geaTraceJob = $null
     $report.trace = [ordered]@{
@@ -27,14 +59,17 @@ function Start-GeaTrace {
     $report.trace.guard.reason = 'not-collected'
     $report.trace.crashes.reason = 'not-collected'
     try {
-        $script:geaTraceJob = Start-Job -ArgumentList $exe, ${function:Get-GeaProcessRole}.ToString() -ScriptBlock {
-            param($Executable, $RoleReader)
+        $installers = @($report.stages['build-updates'].candidates.artifact | Where-Object { $_ -cmatch '^Synear-GEA-0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}-win-x64-signed\.exe$' })
+        $traceNames = @('GEA Desktop.exe','dsh-7za.exe','GEA-Recovery.exe','msiexec.exe') + $installers
+        $filter = ($traceNames | ForEach-Object { "ProcessName = '$_'" }) -join ' OR '
+        $script:geaTraceJob = Start-Job -ArgumentList $exe, $filter, ${function:Get-GeaProcessRole}.ToString() -ScriptBlock {
+            param($Executable, $Filter, $RoleReader)
             Set-Item Function:Get-GeaProcessRole ([scriptblock]::Create($RoleReader))
             $ErrorActionPreference = 'Stop'
             $subscriptions = @()
             try {
                 foreach ($entry in @(@('create', 'Win32_ProcessStartTrace'), @('exit', 'Win32_ProcessStopTrace'))) {
-                    $subscriptions += Register-CimIndicationEvent -Query ("SELECT * FROM " + $entry[1] + " WHERE ProcessName = 'GEA Desktop.exe' OR ProcessName = 'dsh-7za.exe'") -SourceIdentifier ('gea-trace-' + $entry[0])
+                    $subscriptions += Register-CimIndicationEvent -Query ("SELECT * FROM " + $entry[1] + " WHERE " + $Filter) -SourceIdentifier ('gea-trace-' + $entry[0])
                 }
                 [pscustomobject]@{ kind = 'ready' }
                 $known = @{}
@@ -53,6 +88,13 @@ function Start-GeaTrace {
                             $process = Get-CimInstance Win32_Process -Filter "ProcessId=$processId" -OperationTimeoutSec 2 -ErrorAction SilentlyContinue
                             if ($item.ProcessName -eq 'dsh-7za.exe') {
                                 $role = 'installer-extractor'
+                                $known[$processId] = $role
+                            } elseif ($item.ProcessName -ne 'GEA Desktop.exe') {
+                                $role = switch ($item.ProcessName) {
+                                    'GEA-Recovery.exe' { 'recovery-helper-name' }
+                                    'msiexec.exe' { 'msi-engine-name' }
+                                    default { 'candidate-installer-name' }
+                                }
                                 $known[$processId] = $role
                             } elseif ($process -and $process.ExecutablePath -eq $Executable) {
                                 $command = [string]$process.CommandLine

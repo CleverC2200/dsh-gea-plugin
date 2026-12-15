@@ -223,3 +223,37 @@ $pending.closed = $false
 Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $installer -UpdatedPid 999
 Assert-UiResult $report.stages.old.status 'unexpected-successor'
 Assert-UiResult $pending.shortcuts 0
+
+foreach ($scenario in 'retry','other-window','never-open') {
+    $sample = @{state='workspace';pid=1632;attempts=0}
+    $driver = {
+        param($Action, $Value)
+        switch ($Action) {
+            snapshot { @{state=$sample.state;running=$sample.state -ne 'absent';pid=$sample.pid} }
+            wait {}
+            menu { $true }
+            close { $sample.state='background'; $true }
+            shortcut { $sample.state='workspace' }
+            'tray-exit' { $false }
+            'application-exit' {
+                $sample.attempts++
+                if ($sample.attempts -gt 1 -and $scenario -eq 'retry') {
+                    $sample.state='absent'
+                    return @{requested=$true;method='application-menu-control'}
+                }
+                if ($scenario -eq 'other-window') { $sample.pid=999 }
+                return @{requested=$false;method='application-menu-control';reason='exit-control-missing-menu-not-open'}
+            }
+            default { throw "Unexpected UI action $Action" }
+        }
+    }
+    Invoke-GeaDesktop -Phase new -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
+    if ($scenario -eq 'retry') {
+        Assert-UiResult $report.stages.new.status 'passed'
+        Assert-UiResult $report.stages.new.normalExit.attempts 2
+        Assert-UiResult $report.stages.new.normalExit.exited $true
+    } else {
+        Assert-UiResult $report.stages.new.status 'exit-failed'
+        Assert-UiResult $sample.attempts $(if ($scenario -eq 'other-window') { 1 } else { 3 })
+    }
+}

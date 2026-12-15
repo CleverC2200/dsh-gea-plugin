@@ -63,21 +63,23 @@ function Get-GeaSignedCases([string[]]$Versions) {
     if (@($required | Where-Object { "0.2.0-rc.2.$_" -notin $Versions }).Count -or
         $Versions[-1] -ne '0.2.0-rc.2.20261214.1' -or ($Versions -cnotmatch '^0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}$') -or
         @($Versions | Sort-Object -Unique).Count -ne $Versions.Count) { throw 'invalid-signed-baselines' }
-    foreach ($name in 'A','B','C') { @{ id=$name; group=$name; baseline='' } }
+    @{ id='E-I'; group='E'; baseline=$Versions[-1] }
+    @{ id='B'; group='B'; baseline='' }
+    @{ id='G'; group='G'; baseline='0.2.0-rc.2.20261211.2' }
+    @{ id='D-20261211.2'; group='D'; baseline='0.2.0-rc.2.20261211.2' }
+    foreach ($name in 'A','C') { @{ id=$name; group=$name; baseline='' } }
     foreach ($version in $Versions[0..($Versions.Count - 2)]) {
+        if ($version -eq '0.2.0-rc.2.20261211.2') { continue }
         @{ id='D-' + $version.Substring('0.2.0-rc.2.'.Length); group='D'; baseline=$version }
     }
-    @{ id='E-I'; group='E'; baseline=$Versions[-1] }
     @{ id='F'; group='F'; baseline='' }
-    @{ id='G'; group='G'; baseline='0.2.0-rc.2.20261211.2' }
     @{ id='H'; group='H'; baseline='' }
 }
 
-function Assert-GeaPredecessorSignature($Row, $Signature, [switch]$BeforeInstall) {
+function Assert-GeaPredecessorSignature($Row, $Signature) {
     $bridge = $Row.version -eq '0.2.0-rc.2.20261125.1' -and $Row.signer -eq 'bridge'
     $expected = if ($bridge) { 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' } else { $env:GEA_WINDOWS_STORE_CERT_SHA1 }
-    $valid = $Signature.Status -eq 'Valid' -or ($bridge -and $BeforeInstall -and $Signature.Status -eq 'NotTrusted')
-    if (!$expected -or !$valid -or !$Signature.TimeStamperCertificate -or $Signature.SignerCertificate.Thumbprint -ne $expected) { throw 'invalid-predecessor-signature' }
+    if (!$expected -or $Signature.Status -ne 'Valid' -or !$Signature.TimeStamperCertificate -or $Signature.SignerCertificate.Thumbprint -ne $expected) { throw 'invalid-predecessor-signature' }
 }
 
 function Initialize-GeaBridgeTrust($Row) {
@@ -89,7 +91,73 @@ function Initialize-GeaBridgeTrust($Row) {
     $build = Join-Path $PSScriptRoot '../../desktop/build'
     $certificate = Join-Path $build 'codesign.cer'
     if ((Get-FileHash -LiteralPath $certificate).Hash -ne '5c92aed94a898073e90c7472e5ff4749b0308b2359e7d49acaae525cd1885fd7') { throw 'bridge-certificate-mismatch' }
+    $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate)
+    if ($public.Thumbprint -ne 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' -or $public.HasPrivateKey) { throw 'bridge-certificate-mismatch' }
     & (Join-Path $build 'install-certificate.ps1') -CertificatePath $certificate -StoreLocation LocalMachine
+}
+
+function Get-GeaProfileKind([string]$Version) {
+    if ($Version -in '0.2.0-rc.2.20261125.1','0.2.0-rc.2.20261125.2','0.2.0-rc.2.20261125.4',
+        '0.2.0-rc.2.20261126.2','0.2.0-rc.2.20261127.1','0.2.0-rc.2.20261130.2','0.2.0-rc.2.20261202.1') { return 'legacy' }
+    return 'company'
+}
+
+function New-GeaPreservationFixture([string]$Version) {
+    $kind = if ($migrate) { Get-GeaProfileKind $Version } else { 'electron' }
+    $directory = switch ($kind) {
+        'legacy' {
+            if (Test-Path -LiteralPath (Join-Path $env:APPDATA 'Synear GEA/DSH')) { throw 'migration-destination-exists' }
+            Join-Path $env:USERPROFILE '.dsh/profiles/desktop'
+        }
+        'company' { Join-Path $env:APPDATA 'Synear GEA/DSH/profiles/desktop' }
+        'electron' { Join-Path $env:APPDATA 'GEA Desktop' }
+    }
+    $report.preservation = @{ status = 'partial'; profile = $kind; scope = 'synthetic-file-only'; created = $false; checks = [ordered]@{}; workspaceDraft = 'not-verified'; workspaceHistory = 'not-verified' }
+    if (!(Test-Path -LiteralPath $directory -PathType Container)) {
+        $report.preservation.reason = 'application-data-directory-not-created'
+        Save-GeaReport
+        return
+    }
+    if ($Version -and (!(Test-Path -LiteralPath (Join-Path $directory 'package.json') -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $directory 'cordis.patch.yml') -PathType Leaf) -or
+        (!(Test-Path -LiteralPath (Join-Path $directory 'gea/installation.json') -PathType Leaf) -and
+        !(Test-Path -LiteralPath (Join-Path $directory 'gea/bootstrap/receipt.json') -PathType Leaf)))) { throw 'old-profile-incomplete' }
+    $script:geaPreservationPath = Join-Path $directory ('360-file-preservation-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $script:geaPreservationContent = '{"fixture":"synthetic-file-only","purpose":"overwrite-and-reopen-preservation"}'
+    if ($migrate) {
+        $drafts = Join-Path $directory 'gea\approval-drafts'
+        $null = New-Item -ItemType Directory -Path $drafts -Force
+        $script:geaPreservationPath = Join-Path $drafts ('migration-' + [guid]::NewGuid().ToString('N') + '.json')
+        $script:geaPreservationContent = '{"draft":{"text":"GEA migration QA"},"storage":"host"}'
+        $report.preservation.scope = 'synthetic-approval-draft-file'
+    }
+    [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
+    $script:geaPreservationHash = (Get-FileHash -LiteralPath $script:geaPreservationPath).Hash
+    $report.preservation.created = $true
+    Save-GeaReport
+}
+
+function Assert-GeaPreservationFixture([string]$Phase) {
+    if (!$report.preservation.created) {
+        $report.preservation.checks[$Phase] = @{ status = 'unknown'; reason = 'file-fixture-not-created' }
+        Save-GeaReport
+        return
+    }
+    $preserved = (Test-Path -LiteralPath $script:geaPreservationPath) -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
+    $check = @{ original = $preserved }
+    if ($report.preservation.profile -eq 'legacy') {
+        $destinationHome = Join-Path $env:APPDATA 'Synear GEA/DSH'
+        if ($Phase -eq 'after-overwrite' -and (Test-Path -LiteralPath $destinationHome)) { throw 'migration-destination-exists' }
+        if ($Phase -in 'after-reopen','after-removal') {
+            $copy = Join-Path $destinationHome 'profiles/desktop/gea/approval-drafts' ([IO.Path]::GetFileName($script:geaPreservationPath))
+            $check.migratedCopy = (Test-Path -LiteralPath $copy -PathType Leaf) -and [IO.File]::ReadAllText($copy) -ceq $script:geaPreservationContent
+            $preserved = $preserved -and $check.migratedCopy
+        }
+    }
+    $check.status = if ($preserved) { 'passed' } else { 'failed' }
+    $report.preservation.checks[$Phase] = $check
+    Save-GeaReport
+    if (!$preserved) { throw 'synthetic-file-preservation-failed' }
 }
 
 function Install-GeaPredecessor($Row) {
@@ -102,14 +170,15 @@ function Install-GeaPredecessor($Row) {
     $report.stages[$stage].signature = [string]$signature.Status
     $report.stages[$stage].signer = $signature.SignerCertificate.Thumbprint
     if ($report.stages[$stage].sha256 -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
-    Assert-GeaPredecessorSignature $Row $signature -BeforeInstall
-    if ($signature.Status -eq 'NotTrusted') {
+    if ($Row.version -eq '0.2.0-rc.2.20261125.1' -and $Row.signer -eq 'bridge' -and
+        $signature.SignerCertificate.Thumbprint -eq 'CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2' -and
+        $signature.Status -in 'NotTrusted','UnknownError') {
         Initialize-GeaBridgeTrust $Row
         $signature = Get-AuthenticodeSignature -LiteralPath $file
         $report.stages[$stage].signatureAfterTrust = [string]$signature.Status
         if ((Get-FileHash -LiteralPath $file).Hash -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
-        Assert-GeaPredecessorSignature $Row $signature
     }
+    Assert-GeaPredecessorSignature $Row $signature
     $report.stages[$stage].status = 'passed'
     Install-GeaProbePackage $file 'install-old' "/S /D=$install" 300000
     Assert-GeaProbeInstalled 'verify-old' $Row.version $Row.exeHash $Row.asarHash -Predecessor $Row
@@ -119,8 +188,10 @@ function Install-GeaPredecessor($Row) {
     $report.originalShortcut = Get-GeaProbeShortcutRecord $shortcut
     $report.stages[$stage].status = 'passed'
     Invoke-GeaProbeDesktop 'old' $shortcut
-    New-GeaPreservationFixture
+    Set-GeaProbeStage 'profile-old'
+    New-GeaPreservationFixture $Row.version
     if (!$report.preservation.created) { throw 'profile-fixture-required' }
+    $report.stages[$stage].status = 'passed'
     Test-GeaHistory 'create'
 }
 
@@ -135,13 +206,14 @@ function Test-GeaSignedPaths($Item, $Legacy) {
     Test-GeaEarlierInstall $installer
     Install-GeaProbeGuard
     $inputReceipt = $Item
+    Set-GeaProbeStage 'prepare-paths'
+    $report.stages['reject-redirect'] = @{ status='not-applicable'; scope='isolated-preflight-only' }
     $occupied = 'D:\GEA Occupied'
     $empty = 'D:\GEA Empty'
     $null = New-Item -ItemType Directory -Path $occupied,$empty
     Set-Content "$occupied\example" 'fixture'
-    $null = New-Item -Type Junction -Path 'D:\GEA Link' -Target $empty
+    $report.stages[$stage].status = 'passed'
     Invoke-GeaUpdatePackage $Item 'reject-occupied' "/S /D=$occupied" 1605
-    Invoke-GeaUpdatePackage $Item 'reject-redirect' '/S /D=D:\GEA Link\New' 1605
     if ((Get-Content "$occupied\example") -ne 'fixture' -or @(Get-ChildItem $empty -Force).Count -or @(Get-GeaMsiProducts).Count) { throw 'unexpected-path-write' }
     $null = New-Item -Type Directory -Path "$env:APPDATA\Synear GEA\DSH\profiles\desktop" -Force
     New-GeaPreservationFixture

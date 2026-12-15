@@ -3,6 +3,12 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory -Path $dir
 try {
+    $root = New-Item -Type Directory -Path (Join-Path $dir 'root')
+    $target = New-Item -Type Directory -Path (Join-Path $dir 'target')
+    if ((Get-GeaInstalledRedirectCount $root.FullName) -ne 0) { throw 'plain-directory-rejected' }
+    $link = Join-Path $root.FullName 'redirect'
+    $null = New-Item -Type SymbolicLink -Path $link -Target $target.FullName
+    if ((Get-GeaInstalledRedirectCount $root.FullName) -ne 1 -or (Get-GeaInstalledRedirectCount $link) -ne 1) { throw 'redirect-accepted' }
     $env:TEMP = $dir
     $updateRoot = $dir
     $report = @{stages=@{}}
@@ -11,7 +17,23 @@ try {
     function Install-GeaProbePackage {
         $report.stages[$args[1]] = @{}
         if ($fresh) { Set-Content -LiteralPath $log -Value $fresh }
+        if ($args[1] -eq 'overwrite') { Add-Content -LiteralPath $recovery -Value @('2026-12-15T01:02:00.000Z legacy-backup-verified','2026-12-15T01:03:00.000Z legacy-restore-failed','private') }
     }
+    $fresh = @(
+        'MSI (s) (10:18): Executing op: FileCopy(SourceName=private,DestName=GEA Desktop.exe,SourceCabKey=token)',
+        'MSI (s) (10:18): Note: 1: 1303 2: D:\GEA\private 3: 5',
+        'Error 1303. Insufficient privileges. System error 5.',
+        'Action ended 15:01:02: InstallExecute. Return value 3.',
+        'MSI (s) (10:18): Executing op: FileRemove(FileName=secret.dll)',
+        'Action ended 15:01:03: INSTALL. Return value 3.'
+    )
+    $recovery = Join-Path $dir "Synear-GEA-$($candidate.version)-recovery.log"
+    Set-Content $recovery 'old legacy-restore-verified'
+    Invoke-GeaUpdatePackage $candidate 'overwrite' '/S'
+    $failure = $report.stages.overwrite.msi
+    if ($failure.errors -notcontains 1303 -or $failure.systemErrors -notcontains 5 -or $failure.precedingOperations[0] -ne 'FileCopy' -or $failure.precedingTargets -notcontains 'main-exe' -or $failure.affected.Count) { throw 'msi-details-missing' }
+    if (($failure.recovery -join ',') -ne 'legacy-backup-verified,legacy-restore-failed') { throw 'missing-recovery-steps' }
+    if (($failure | ConvertTo-Json) -match 'private|token|secret|legacy-restore-verified|D:') { throw 'unsafe-or-stale-evidence' }
     $path = Join-Path $dir "Synear-GEA-$($candidate.version).log"
     foreach ($fresh in @('', 'MainEngineThread is returning 1603', 'Property(S): GEA_MSI_DOWNGRADE_BLOCKED = 1')) {
         Set-Content -LiteralPath $path -Value 'Product: Synear GEA -- GEA_MSI_DOWNGRADE_BLOCKED'

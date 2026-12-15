@@ -17,6 +17,7 @@ jobs:
     name: Windows ${{ matrix.id }}
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include: ${{ fromJSON(inputs.cases) }}
     runs-on: windows-2025
@@ -61,6 +62,21 @@ jobs:
           npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
+      - name: Verify candidate signatures and isolated runner before installation
+        id: preflight
+        shell: pwsh
+        env:
+          GEA_SIGNED_GROUP: ${{ matrix.group }}
+          GEA_SIGNED_BASELINE: ${{ matrix.baseline }}
+        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Qualification -Preflight -Group $env:GEA_SIGNED_GROUP -Baseline $env:GEA_SIGNED_BASELINE
+      - name: Keep preflight evidence separately from installation results
+        if: always() && steps.preflight.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-input-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-360-input/result.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Check the selected Windows case
         id: desktop
         shell: pwsh

@@ -39,4 +39,5 @@ foreach ($target in 'D:\GEA Clean', 'D:\GEA', $empty, $occupied, 'D:\', $link, "
     Write-Host "$target -> $($result.ExitCode)"
     if (($target -in @($occupied,'D:\',$link,"$link\New")) -ne ($result.ExitCode -ne 0)) { $bad++ }
 }
-if ($bad) { throw 'directory-preflight-failed' }
+if ($bad -or @(Get-ChildItem $empty -Force).Count -or (Get-Content "$occupied\example") -ne 'fixture') { throw 'directory-preflight-failed' }
+Write-Host 'PASS isolated path preflight rejected junction and child without writing to target'

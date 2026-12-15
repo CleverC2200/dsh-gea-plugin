@@ -92,3 +92,28 @@ try {
     $env:GEA_DIAG_DIR = $previousStageDirectory
     Remove-Item -LiteralPath $root -Recurse -Force
 }
+$dir = [IO.Directory]::CreateTempSubdirectory('gea-retention-').FullName
+try {
+    $asar = Join-Path $dir 'private.asar'
+    $link = Join-Path $dir 'private.lnk'
+    $draft = Join-Path $dir 'private.json'
+    foreach ($file in $asar,$link,$draft) { [IO.File]::WriteAllText($file,'synthetic') }
+    $hash = (Get-FileHash $asar).Hash
+    $files = @{
+        exe=@{file=(Join-Path $dir 'missing.exe');hash=$hash}
+        asar=@{file=$asar;hash=$hash}
+        shortcut=@{file=$link;hash=$hash}
+        fixture=@{file=$draft;hash=$hash}
+    }
+    $result = Get-GeaRetainedFiles $files
+    if ($result.exe -ne $false -or !$result.asar -or !$result.shortcut -or !$result.fixture -or $result.status -ne 'observed') { throw 'incomplete-rollback-diagnosis' }
+    if ($result.states.exe -ne 'missing' -or $result.states.asar -ne 'matched') { throw 'wrong-rollback-state' }
+    [IO.File]::WriteAllText($asar,'changed')
+    if ((Get-GeaRetainedFiles $files).states.asar -ne 'changed') { throw 'changed-archive-accepted' }
+    $failure = [InvalidOperationException]::new('private-path-secret',[ComponentModel.Win32Exception]::new(5))
+    $observation = Get-GeaLaunchFailure $failure $link
+    if ($observation.nativeCode -ne 5 -or $observation.sha256 -ne $hash -or $observation.file -ne 'present') { throw 'incomplete-launch-failure' }
+    if (((@($result,$observation) | ConvertTo-Json -Depth 6)) -match 'private|secret|synthetic|gea-retention|missing.exe') { throw 'retention-private-data' }
+} finally {
+    Remove-Item -LiteralPath $dir -Recurse -Force
+}

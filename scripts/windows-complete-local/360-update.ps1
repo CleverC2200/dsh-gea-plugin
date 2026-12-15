@@ -22,14 +22,54 @@ function New-GeaUpdatePackages {
     Save-GeaReport
 }
 
+function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines) {
+    $state = @{ status='unknown'; errors=@(); systemErrors=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@() }
+    if (Test-Path -LiteralPath $RecoveryLog -PathType Leaf) {
+        $state.recovery = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines | ForEach-Object {
+            if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ (legacy-(?:backup|restore)-(?:verified|failed))$') { $Matches[1] }
+        } | Select-Object -Last 12)
+    }
+    if (!(Test-Path -LiteralPath $Log -PathType Leaf)) { return $state }
+    $operation = $null
+    $affected = $null
+    foreach ($line in [IO.File]::ReadLines($Log)) {
+        if ($line -match 'Executing op: (FileCopy|FileRemove|FileRename|FileMove|InstallFiles|RemoveFiles|RegAddValue|RegRemoveValue|InstallFinalize|InstallExecute|SetTargetFolder|CreateFolder|RemoveFolder)\(') {
+            $operation = $Matches[1]
+            $affected = if ($line -match 'GEA Desktop\.exe\b') { 'main-exe' } elseif ($line -match 'app\.asar\b') { 'app-asar' }
+            continue
+        }
+        if ($line -notmatch '\b(?:Error|Return value|LastError)\b|Note: 1:') { continue }
+        if ($line -match '\b(?:Error\s+|Note: 1: )(1[0-9]{3}|2[0-9]{3})\b') {
+            $code = [int]$Matches[1]
+            if ($code -notin $state.errors -and $state.errors.Count -lt 20) { $state.errors += $code }
+        }
+        if ($line -match '(?:system error|LastError)[:= ]+(\d{1,6})\b') {
+            $code = [int]$Matches[1]
+            if ($code -notin $state.systemErrors -and $state.systemErrors.Count -lt 12) { $state.systemErrors += $code }
+        }
+        if ($line -match 'Return value 3|\bError\s+\d{3,4}\b|Note: 1: 1[23]\d\d\b') {
+            if ($affected -and $affected -notin $state.precedingTargets) { $state.precedingTargets += $affected }
+            if ($operation -and $operation -notin $state.precedingOperations) { $state.precedingOperations += $operation }
+            if ($line -match 'GEA Desktop\.exe\b' -and 'main-exe' -notin $state.affected) { $state.affected += 'main-exe' }
+            if ($line -match 'app\.asar\b' -and 'app-asar' -notin $state.affected) { $state.affected += 'app-asar' }
+        }
+    }
+    $state.status = 'observed'
+    return $state
+}
+
 function Invoke-GeaUpdatePackage($Item, [string]$Action, [string]$Parameters, [int]$Expected = 0, [switch]$BeforeGuard) {
     $file = Join-Path $updateRoot "$($Item.version)\artifacts\$($Item.artifact)"
     Assert-GeaProbeGuard "guard-before-$Action" ($guardRequired -and !$BeforeGuard)
     $log = Join-Path $env:TEMP "Synear-GEA-$($Item.version).log"
+    $recoveryLog = Join-Path $env:TEMP "Synear-GEA-$($Item.version)-recovery.log"
+    $skip = if (Test-Path -LiteralPath $recoveryLog) { @(Get-Content -LiteralPath $recoveryLog).Count } else { 0 }
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
     try {
         Install-GeaProbePackage $file $Action $Parameters 720000 @($Expected)
     } finally {
+        try { $report.stages[$Action].msi = Get-GeaMsiObservation $log $recoveryLog $skip }
+        catch { $report.stages[$Action].msi = @{ status='unknown'; reason='diagnostics-unavailable' } }
         if (Test-Path -LiteralPath $log) {
             $report.stages[$Action].returnCodes = @(Select-String -LiteralPath $log -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
             $report.stages[$Action].failedActions = @(Select-String -LiteralPath $log -Pattern 'Action ended [0-9:]+: ([A-Za-z0-9_]+)\. Return value 3' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique -First 6)
@@ -185,6 +225,12 @@ function Test-GeaEarlierInstall($LegacyInstaller) {
     if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut) -or @(Get-GeaMsiProducts).Count) { throw 'earlier-removal-failed' }
 }
 
+function Get-GeaInstalledRedirectCount([string]$Directory) {
+    $root = Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
+    if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 1 }
+    return @(Get-ChildItem -LiteralPath $Directory -Force -Recurse -Attributes ReparsePoint -ErrorAction Stop).Count
+}
+
 function Test-GeaEmptyInstall($Item, [string]$Variant = 'empty') {
     $install = switch ($Variant) {
         'empty' { 'D:\GEA Clean' }
@@ -198,7 +244,9 @@ function Test-GeaEmptyInstall($Item, [string]$Variant = 'empty') {
     Set-GeaProbeStage "verify-$Variant"
     $link = Get-GeaProbeShortcutRecord (Get-GeaProbeShortcut)
     if ($link.target -ne $exe -or (Get-GeaProbeInstalledVersion) -ne $Item.version -or (Get-FileHash -LiteralPath $exe).Hash -ne $Item.exeHash -or (Get-FileHash -LiteralPath (Join-Path $install 'resources\app.asar')).Hash -ne $Item.asarHash) { throw 'empty-install-mismatch' }
-    $report.stages[$stage] = @{status='passed'; directory=$(if ($Variant -eq 'default') { '<default>' } else { $install }); shortcutCreated=$true; version=$Item.version}
+    $redirects = Get-GeaInstalledRedirectCount $install
+    if ($redirects -ne 0) { throw 'unexpected-install-redirect' }
+    $report.stages[$stage] = @{status='passed'; redirects=$redirects; directory=$(if ($Variant -eq 'default') { '<default>' } else { $install }); shortcutCreated=$true; version=$Item.version}
     $package = Join-Path $updateRoot "$($Item.version)\Synear-GEA-$($Item.version).msi"
     Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') "remove-$Variant" "/x `"$package`" /qn /norestart" 300000
     if ((Test-Path -LiteralPath $exe) -or @(Get-GeaMsiProducts).Count) { throw 'empty-removal-failed' }

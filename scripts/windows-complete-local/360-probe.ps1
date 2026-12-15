@@ -1,13 +1,14 @@
 param(
     [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'OldDll', 'Seed', 'GuardedSeed', 'G', 'H')][string]$Group,
     [switch]$Qualification,
+    [switch]$Preflight,
     [string]$Baseline,
     [switch]$Candidate
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '360-matrix.ps1')
-$evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
+$evidence = Join-Path $env:RUNNER_TEMP $(if ($Preflight) { 'gea-360-input' } else { 'gea-360-evidence' })
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
 $exe = 'D:\GEA\GEA Desktop.exe'
@@ -26,6 +27,7 @@ $report = [ordered]@{
     schemaVersion = 1
     group = $Group
     mode = $plan.mode
+    scope = if ($Preflight) { 'input-only' } else { 'execution' }
     scenario = $plan.scenario
     baseline = $Baseline
     status = 'incomplete'
@@ -94,7 +96,12 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
     $beforePids = if ($isGeaInstaller) { @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id) } else { @() }
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+        try { $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -ErrorAction Stop }
+        catch {
+            $report.stages[$Name].elapsedMs = $timer.ElapsedMilliseconds
+            $report.stages[$Name].launchFailure = Get-GeaLaunchFailure $_.Exception $File
+            throw 'installer-launch-failed'
+        }
         $report.stages[$Name].installerPid = $process.Id
         if ($observe) {
             try {
@@ -118,16 +125,13 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
         Save-GeaReport
     } finally {
         if ($Name -eq 'overwrite' -and $report.stages[$Name].status -ne 'passed') {
-            $rollback = @{ status = 'unknown' }
-            $report.stages[$Name].retained = $rollback
-            try {
-                $old = $report.stages['verify-old']
-                $rollback.exe = (Get-FileHash -LiteralPath $exe).Hash -eq $old.exeSha256
-                $rollback.asar = (Get-FileHash -LiteralPath (Join-Path $install 'resources\app.asar')).Hash -eq $old.appAsarSha256
-                $rollback.shortcut = (Get-FileHash -LiteralPath $shortcut).Hash -eq $report.originalShortcut.sha256
-                $rollback.fixture = $report.preservation.created -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
-                $rollback.status = 'observed'
-            } catch { $rollback.status = 'partial' }
+            $old = $report.stages['verify-old']
+            $report.stages[$Name].retained = Get-GeaRetainedFiles @{
+                exe=@{file=$exe;hash=$old.exeSha256}
+                asar=@{file=(Join-Path $install 'resources/app.asar');hash=$old.appAsarSha256}
+                shortcut=@{file=$shortcut;hash=$report.originalShortcut.sha256}
+                fixture=@{file=$script:geaPreservationPath;hash=$script:geaPreservationHash}
+            }
         }
         if ($watch) {
             try { Stop-GeaInstallWatch $watch $sample } catch { $sample.status = 'partial' }
@@ -330,40 +334,6 @@ function Get-GeaProbeShortcutRecord([string]$Path) {
     return $record
 }
 
-function New-GeaPreservationFixture {
-    $directory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $(if ($migrate) { 'Synear GEA\DSH\profiles\desktop' } else { 'GEA Desktop' })
-    $report.preservation = @{ status = 'partial'; scope = 'synthetic-file-only'; created = $false; checks = [ordered]@{}; workspaceDraft = 'not-verified'; workspaceHistory = 'not-verified' }
-    if (!(Test-Path -LiteralPath $directory -PathType Container)) {
-        $report.preservation.reason = 'application-data-directory-not-created'
-        Save-GeaReport
-        return
-    }
-    $script:geaPreservationPath = Join-Path $directory ('360-file-preservation-' + [Guid]::NewGuid().ToString('N') + '.json')
-    $script:geaPreservationContent = '{"fixture":"synthetic-file-only","purpose":"overwrite-and-reopen-preservation"}'
-    if ($migrate) {
-        $drafts = Join-Path $directory 'gea\approval-drafts'
-        $null = New-Item -ItemType Directory -Path $drafts -Force
-        $script:geaPreservationPath = Join-Path $drafts ('migration-' + [guid]::NewGuid().ToString('N') + '.json')
-        $script:geaPreservationContent = '{"draft":{"text":"GEA migration QA"},"storage":"host"}'
-        $report.preservation.scope = 'synthetic-approval-draft-file'
-    }
-    [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
-    $report.preservation.created = $true
-    Save-GeaReport
-}
-
-function Assert-GeaPreservationFixture([string]$Phase) {
-    if (!$report.preservation.created) {
-        $report.preservation.checks[$Phase] = @{ status = 'unknown'; reason = 'file-fixture-not-created' }
-        Save-GeaReport
-        return
-    }
-    $preserved = (Test-Path -LiteralPath $script:geaPreservationPath) -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
-    $report.preservation.checks[$Phase] = @{ status = if ($preserved) { 'passed' } else { 'failed' } }
-    Save-GeaReport
-    if (!$preserved) { throw 'synthetic-file-preservation-failed' }
-}
-
 function Get-GeaBootstrapObservation {
     $path = Join-Path $env:APPDATA 'Synear GEA\DSH\profiles\desktop\gea\bootstrap\receipt.json'
     try {
@@ -452,6 +422,7 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
 
 try {
     Save-GeaReport
+    if ($Preflight -and !$Qualification) { throw 'signed-qualification-required' }
     if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'github-hosted-windows-required' }
     if (!(Test-Path 'D:\') -or (Test-Path -LiteralPath $install)) { throw 'clean-fixed-install-path-required' }
     $os = Get-CimInstance Win32_OperatingSystem
@@ -490,6 +461,12 @@ try {
         . (Join-Path $PSScriptRoot '360-source.ps1')
         $updateRoot = Join-Path $env:RUNNER_TEMP 'gea-updates'
         New-GeaUpdatePackages
+        if ($Preflight) {
+            $report.execution = @{ status='not-started' }
+            $report.runner.freeBytes = @{ C=(Get-PSDrive C).Free; D=(Get-PSDrive D).Free }
+            $report.status = 'verified-inputs'
+            return
+        }
         Invoke-GeaSignedCase
         return
     }
@@ -668,6 +645,8 @@ try {
     $report.status = 'failed'
     $failureCode = if ($_.Exception.Message -match '^[a-z][a-z0-9-]{1,79}$') { $_.Exception.Message } else { 'probe-stage-failed' }
     $report.failure = @{ stage = $stage; reason = $failureCode; line = $_.InvocationInfo.ScriptLineNumber; errorType = $_.Exception.GetType().Name }
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -is [ComponentModel.Win32Exception]) { $report.failure.nativeCode = $cause.NativeErrorCode }
     Write-Host "Failure code: $failureCode; source line: $($report.failure.line)"
     if ($report.stages.Contains($stage) -and $report.stages[$stage].status -eq 'started') { $report.stages[$stage].status = 'failed' }
     foreach ($dependent in @('old', 'new', 'reopen')) {

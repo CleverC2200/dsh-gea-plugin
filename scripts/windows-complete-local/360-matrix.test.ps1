@@ -6,7 +6,7 @@ $restored = $output | ConvertFrom-Json
 if ($output -match 'http|private|secret|downloadUrl|candidateFeedUrl' -or $restored.stages.native.acceptance.pid -ne 742 -or !$restored.stages.native.hops[0].draft) { throw 'unsafe-or-incomplete-receipt' }
 $versions = '20261125.1','20261125.4','20261130.2','20261207.3','20261211.2','20261214.1' | ForEach-Object { "0.2.0-rc.2.$_" }
 $cases = @(Get-GeaSignedCases $versions)
-if (($cases.id -join ',') -ne 'A,B,C,D-20261125.1,D-20261125.4,D-20261130.2,D-20261207.3,D-20261211.2,E-I,F,G,H') { throw 'signed-case-missing' }
+if (($cases.id -join ',') -ne 'E-I,B,G,D-20261211.2,A,C,D-20261125.1,D-20261125.4,D-20261130.2,D-20261207.3,F,H') { throw 'signed-case-missing' }
 if (($cases | Where-Object id -eq 'E-I').baseline -ne $versions[-1]) { throw 'wrong-live-baseline' }
 foreach ($invalid in @(@($versions[1..5]),@($versions+$versions[0]),@($versions[0..4]))) {
     try { Get-GeaSignedCases $invalid }
@@ -16,6 +16,9 @@ foreach ($invalid in @(@($versions[1..5]),@($versions+$versions[0]),@($versions[
 $env:RUNNER_TEMP = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 $env:GITHUB_ACTIONS = 'false'
 try {
+    & (Join-Path $PSScriptRoot '360-probe.ps1') -Candidate -Qualification -Preflight -Group 'B'
+    $early = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-input/result.json') -Raw | ConvertFrom-Json
+    if ($early.scope -ne 'input-only' -or $early.status -ne 'failed' -or (Test-Path (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json'))) { throw 'preflight-not-isolated' }
     foreach ($case in $cases) {
         & (Join-Path $PSScriptRoot '360-probe.ps1') -Candidate -Qualification -Group $case.group -Baseline $case.baseline
         $receipt = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
@@ -29,14 +32,13 @@ try {
 }
 $bridge = @{version='0.2.0-rc.2.20261125.1';signer='bridge'}
 $signature = @{Status='NotTrusted';SignerCertificate=@{Thumbprint='CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2'};TimeStamperCertificate=$true}
-Assert-GeaPredecessorSignature $bridge $signature -BeforeInstall
 foreach ($errorCase in 'installed','modern','thumbprint','tampered') {
     $row = $bridge.Clone()
     $sample = $signature.Clone()
     if ($errorCase -eq 'modern') { $row.version='0.2.0-rc.2.20261214.1' }
     if ($errorCase -eq 'thumbprint') { $sample.SignerCertificate=@{Thumbprint='wrong'} }
     if ($errorCase -eq 'tampered') { $sample.Status='HashMismatch' }
-    try { Assert-GeaPredecessorSignature $row $sample -BeforeInstall:($errorCase -ne 'installed') }
+    try { Assert-GeaPredecessorSignature $row $sample }
     catch { if ($_.Exception.Message -eq 'invalid-predecessor-signature') { continue }; throw }
     throw 'unexpected-legacy-signer-accepted'
 }
@@ -73,7 +75,66 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
     try { Install-GeaPredecessor $row; throw 'bridge-requires-valid-status' }
     catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
     $check.prepared = $false
+    $signature = $signature.Clone()
+    $signature.Status = 'UnknownError'
+    $signature.TimeStamperCertificate = $null
+    $check.after = 'UnknownError'
+    try { Install-GeaPredecessor $row; throw 'unknown-bridge-accepted' }
+    catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
+    $check.prepared = $false
     $check.after = 'Valid'
+    try { Install-GeaPredecessor $row; throw 'untimestamped-bridge-accepted' }
+    catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
+    $check.prepared = $false
+    $signature.TimeStamperCertificate = $true
     try { Install-GeaPredecessor $row; throw 'missing-install' }
     catch { if ($_.Exception.Message -ne 'install-started' -or $report.stages[$stage].signatureAfterTrust -ne 'Valid') { throw } }
+}
+& {
+    $root = [IO.Directory]::CreateTempSubdirectory('gea-profile-').FullName
+    $priorApp = $env:APPDATA
+    $priorUser = $env:USERPROFILE
+    try {
+        $env:APPDATA = Join-Path $root 'Roaming'
+        $env:USERPROFILE = $root
+        $old = Join-Path $root '.dsh/profiles/desktop'
+        $current = Join-Path $env:APPDATA 'Synear GEA/DSH/profiles/desktop'
+        $report = @{stages=@{}}
+        $migrate = $true
+        function Save-GeaReport {}
+        $versions = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-predecessors.json') -Raw | ConvertFrom-Json).version
+        foreach ($version in $versions[0..6]) {
+            if ((Get-GeaProfileKind $version) -ne 'legacy') { throw 'legacy-profile-mismatch' }
+        }
+        foreach ($version in $versions[7..10]) {
+            if ((Get-GeaProfileKind $version) -ne 'company') { throw 'company-profile-mismatch' }
+        }
+        New-GeaPreservationFixture $versions[6]
+        if ($report.preservation.created -or (Test-Path $old) -or (Test-Path $current)) { throw 'fabricated-profile' }
+        $null = New-Item -Type Directory -Path "$old/gea/bootstrap" -Force
+        Set-Content "$old/cordis.patch.yml" '[]'
+        Set-Content "$old/package.json" '{}'
+        Set-Content "$old/gea/bootstrap/receipt.json" '{"status":"installed"}'
+        New-GeaPreservationFixture $versions[6]
+        if (!$report.preservation.created -or (Test-Path $current)) { throw 'legacy-draft-not-created-in-original-profile' }
+        Assert-GeaPreservationFixture 'after-overwrite'
+        try { Assert-GeaPreservationFixture 'after-reopen'; throw 'missing-migrated-draft-accepted' }
+        catch { if ($_.Exception.Message -ne 'synthetic-file-preservation-failed') { throw } }
+        $null = New-Item -Type Directory -Path (Split-Path $current) -Force
+        Copy-Item $old $current -Recurse
+        Assert-GeaPreservationFixture 'after-reopen'
+        if (!$report.preservation.checks['after-reopen'].migratedCopy) { throw 'migration-not-verified' }
+        [IO.File]::WriteAllText($script:geaPreservationPath,'changed')
+        try { Assert-GeaPreservationFixture 'after-reopen'; throw 'damaged-original-draft-accepted' }
+        catch { if ($_.Exception.Message -ne 'synthetic-file-preservation-failed') { throw } }
+        try { New-GeaPreservationFixture $versions[0]; throw 'existing-destination-accepted' }
+        catch { if ($_.Exception.Message -ne 'migration-destination-exists') { throw } }
+        New-GeaPreservationFixture $versions[7]
+        Assert-GeaPreservationFixture 'after-reopen'
+        if ($report.preservation.profile -ne 'company') { throw 'company-home-required' }
+    } finally {
+        $env:APPDATA = $priorApp
+        $env:USERPROFILE = $priorUser
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
 }
