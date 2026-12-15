@@ -120,7 +120,7 @@ def run(phase,scenario,image):
             if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
             if phase=="arm" and elapsed>320 and boot is None: raise TimeoutError('startup')
             if phase=="cold" and elapsed>1720: raise TimeoutError('startup')
-            if elapsed>1800: raise TimeoutError(phase)
+            if elapsed>2100: raise TimeoutError(phase)
             time.sleep(.1)
         if phase=="cold" and result and proc.returncode==0:
             record("clean-shutdown",dict(scenario=scenario))

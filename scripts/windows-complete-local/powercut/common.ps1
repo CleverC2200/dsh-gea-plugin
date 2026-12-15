@@ -77,6 +77,16 @@ function CheckAccess {
 function FailureTrace {
     if (!(Test-Path $journal)) {return}
     $pattern='Return value 3|Error [1-9]\d{3}|Product: Synear GEA --|Error \d+\.|Access is denied|insufficient privileges|disallowed|failed to|cannot (?:create|write|delete|open|access)|blocked by|not permitted|bad configuration|forbidden by|system error [1-9]|Note: 1: (?:130[0-9]|13[1-9][0-9]|14[0-9]{2}|2[35][0-9]{2})'
+    $fail=Select-String -LiteralPath $journal -Pattern 'Return value 3|Product: Synear GEA --|Error [1-9]\d{3}\.' -Context 12,1 -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($fail) {
+        foreach($row in @($fail.Context.PreContext)+@($fail.Line)) {
+            if ($row -match 'PROPERTY CHANGE|Command Line|PASSWORD|CustomActionData|Property\(') {continue}
+            if ($row -match 'Executing op:|Error|Product:|Note:|failed|Return value|access|rejected|denied|requires|warning') {
+                $clean=([string]$row -replace '([A-Za-z0-9+/]{48,})','*' -replace '([A-Z_]+=[^ ]+ )+','* ')
+                Send firstFailure @{line=$clean.Substring(0,[Math]::Min(400,$clean.Length))}
+            }
+        }
+    }
     $found=Select-String -LiteralPath $journal -Pattern $pattern -Context 4,1 -ErrorAction SilentlyContinue | Select-Object -First 12
     foreach ($hit in $found) {
         $before=@($hit.Context.PreContext | ForEach-Object {if($_ -match 'Executing op: ([a-zA-Z]+)|Action (?:start|ended) [\d:]+: (\w+)|Note: 1: (\d+)|Error (\d+)') {$Matches[0]}})
