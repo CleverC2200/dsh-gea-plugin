@@ -6,7 +6,7 @@ $restored = $output | ConvertFrom-Json
 if ($output -match 'http|private|secret|downloadUrl|candidateFeedUrl' -or $restored.stages.native.acceptance.pid -ne 742 -or !$restored.stages.native.hops[0].draft) { throw 'unsafe-or-incomplete-receipt' }
 $versions = '20261125.1','20261125.4','20261130.2','20261207.3','20261211.2','20261214.1' | ForEach-Object { "0.2.0-rc.2.$_" }
 $cases = @(Get-GeaSignedCases $versions)
-if (($cases.id -join ',') -ne 'A,B,C,D-20261125.1,D-20261125.4,D-20261130.2,D-20261207.3,D-20261211.2,E-I,F,G,H') { throw 'signed-case-missing' }
+if (($cases.id -join ',') -ne 'E-I,B,G,D-20261211.2,A,C,D-20261125.1,D-20261125.4,D-20261130.2,D-20261207.3,F,H') { throw 'signed-case-missing' }
 if (($cases | Where-Object id -eq 'E-I').baseline -ne $versions[-1]) { throw 'wrong-live-baseline' }
 foreach ($invalid in @(@($versions[1..5]),@($versions+$versions[0]),@($versions[0..4]))) {
     try { Get-GeaSignedCases $invalid }
@@ -16,6 +16,9 @@ foreach ($invalid in @(@($versions[1..5]),@($versions+$versions[0]),@($versions[
 $env:RUNNER_TEMP = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 $env:GITHUB_ACTIONS = 'false'
 try {
+    & (Join-Path $PSScriptRoot '360-probe.ps1') -Candidate -Qualification -Preflight -Group 'B'
+    $early = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-input/result.json') -Raw | ConvertFrom-Json
+    if ($early.scope -ne 'input-only' -or $early.status -ne 'failed' -or (Test-Path (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json'))) { throw 'preflight-not-isolated' }
     foreach ($case in $cases) {
         & (Join-Path $PSScriptRoot '360-probe.ps1') -Candidate -Qualification -Group $case.group -Baseline $case.baseline
         $receipt = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json

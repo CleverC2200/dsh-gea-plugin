@@ -63,13 +63,16 @@ function Get-GeaSignedCases([string[]]$Versions) {
     if (@($required | Where-Object { "0.2.0-rc.2.$_" -notin $Versions }).Count -or
         $Versions[-1] -ne '0.2.0-rc.2.20261214.1' -or ($Versions -cnotmatch '^0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}$') -or
         @($Versions | Sort-Object -Unique).Count -ne $Versions.Count) { throw 'invalid-signed-baselines' }
-    foreach ($name in 'A','B','C') { @{ id=$name; group=$name; baseline='' } }
+    @{ id='E-I'; group='E'; baseline=$Versions[-1] }
+    @{ id='B'; group='B'; baseline='' }
+    @{ id='G'; group='G'; baseline='0.2.0-rc.2.20261211.2' }
+    @{ id='D-20261211.2'; group='D'; baseline='0.2.0-rc.2.20261211.2' }
+    foreach ($name in 'A','C') { @{ id=$name; group=$name; baseline='' } }
     foreach ($version in $Versions[0..($Versions.Count - 2)]) {
+        if ($version -eq '0.2.0-rc.2.20261211.2') { continue }
         @{ id='D-' + $version.Substring('0.2.0-rc.2.'.Length); group='D'; baseline=$version }
     }
-    @{ id='E-I'; group='E'; baseline=$Versions[-1] }
     @{ id='F'; group='F'; baseline='' }
-    @{ id='G'; group='G'; baseline='0.2.0-rc.2.20261211.2' }
     @{ id='H'; group='H'; baseline='' }
 }
 

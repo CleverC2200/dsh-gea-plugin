@@ -1,13 +1,14 @@
 param(
     [Parameter(Mandatory)][ValidateSet('A', 'B', 'C', 'D', 'E', 'F', 'OldDll', 'Seed', 'GuardedSeed', 'G', 'H')][string]$Group,
     [switch]$Qualification,
+    [switch]$Preflight,
     [string]$Baseline,
     [switch]$Candidate
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '360-matrix.ps1')
-$evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
+$evidence = Join-Path $env:RUNNER_TEMP $(if ($Preflight) { 'gea-360-input' } else { 'gea-360-evidence' })
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
 $exe = 'D:\GEA\GEA Desktop.exe'
@@ -26,6 +27,7 @@ $report = [ordered]@{
     schemaVersion = 1
     group = $Group
     mode = $plan.mode
+    scope = if ($Preflight) { 'input-only' } else { 'execution' }
     scenario = $plan.scenario
     baseline = $Baseline
     status = 'incomplete'
@@ -418,6 +420,7 @@ function Invoke-GeaProbeDesktop([string]$Phase, [string]$Shortcut) {
 
 try {
     Save-GeaReport
+    if ($Preflight -and !$Qualification) { throw 'signed-qualification-required' }
     if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'github-hosted-windows-required' }
     if (!(Test-Path 'D:\') -or (Test-Path -LiteralPath $install)) { throw 'clean-fixed-install-path-required' }
     $os = Get-CimInstance Win32_OperatingSystem
@@ -456,6 +459,12 @@ try {
         . (Join-Path $PSScriptRoot '360-source.ps1')
         $updateRoot = Join-Path $env:RUNNER_TEMP 'gea-updates'
         New-GeaUpdatePackages
+        if ($Preflight) {
+            $report.execution = @{ status='not-started' }
+            $report.runner.freeBytes = @{ C=(Get-PSDrive C).Free; D=(Get-PSDrive D).Free }
+            $report.status = 'verified-inputs'
+            return
+        }
         Invoke-GeaSignedCase
         return
     }

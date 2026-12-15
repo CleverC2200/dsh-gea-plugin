@@ -799,6 +799,21 @@ test("only the direct candidate job signs and only the isolated probe receives t
   assert.equal(recovery.secrets, undefined);
 });
 
+test("qualification bounds Windows concurrency and saves input evidence before running the case", () => {
+  const probe = parse(readFileSync(".github/workflows/windows-360-probe.yml", "utf8")).jobs.probe;
+  assert.equal(probe.strategy["max-parallel"], 4);
+  assert.equal(probe.strategy["fail-fast"], false);
+  const check = probe.steps.findIndex((s) => s.id === "preflight");
+  const save = probe.steps.findIndex((s) => s.with?.name?.startsWith("gea-input-"));
+  const run = probe.steps.findIndex((s) => s.id === "desktop");
+  assert.ok(check >= 0 && save > check && run > save);
+  assert.match(probe.steps[check].run, /-Qualification -Preflight/);
+  assert.doesNotMatch(probe.steps[run].run, /-Preflight/);
+  assert.equal(probe.steps[save].if, "always() && steps.preflight.outcome != 'skipped'");
+  assert.equal(probe.steps[save].with["if-no-files-found"], "error");
+  assert.equal(probe.steps[run].if, undefined);
+});
+
 test("candidate workflows retain only the encrypted input and sanitized evidence", () => {
   const files = ["windows-360-probe", "verify-msi-recovery"];
   const jobs = files.flatMap((name) => {
@@ -825,6 +840,7 @@ test("candidate workflows retain only the encrypted input and sanitized evidence
     [
       "${{ runner.temp }}/gea-updates/packages.json",
       "${{ runner.temp }}/gea-updates.enc",
+      "${{ runner.temp }}/gea-360-input/result.json",
       "${{ runner.temp }}/gea-360-evidence/result.json",
       "resume.jsonl",
     ],
