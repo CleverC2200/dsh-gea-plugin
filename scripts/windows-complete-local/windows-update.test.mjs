@@ -102,3 +102,48 @@ test("rollback inventory identifies verified predecessors and scopes removals to
   assert.ok(!lines.some((line) => line.includes(catalog[0].version)));
   assert.throws(() => rollbackInventory(incoming, [{ version: "unknown", files: [] }]));
 });
+
+test("the recovery helper is a single .NET Framework compiler target", async (t) => {
+  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import("node:fs/promises");
+  const { join, basename } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { recoveryCompilation } = await import("./windows-update.mjs");
+  const folder = await mkdtemp(join(tmpdir(), "GEA recovery "));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await mkdir(join(folder, "resources"));
+  await writeFile(join(folder, "GEA Desktop.exe"), "sample");
+  await writeFile(join(folder, "resources/app.asar"), "archive");
+  const { args, helper, compiler } = await recoveryCompilation({
+    folder,
+    unpacked: folder,
+    version: initial,
+    incoming: ["F" + "1".repeat(64) + " resources\\app.asar"],
+    obsolete: [],
+  });
+  const firstSource = args.findIndex((arg) => arg.endsWith(".cs"));
+  assert.ok(firstSource > 0);
+  assert.equal(helper, join(folder, "GEA-Recovery.exe"));
+  assert.deepEqual(
+    args.filter((arg) => arg.startsWith("/out:")),
+    ["/out:" + helper],
+  );
+  assert.ok(
+    args.indexOf("/out:" + helper) < firstSource,
+    "csc would emit a separate executable for sources before /out",
+  );
+  assert.deepEqual(
+    args
+      .slice(firstSource)
+      .map((path) => basename(path))
+      .sort(),
+    ["InstallShortcuts.cs", "Payload.cs", "RollbackFiles.cs", "UpdateRecovery.cs"],
+  );
+  assert.ok(args.includes("/resource:" + join(folder, "rollback.txt") + ",Rollback.txt"));
+  if (process.platform === "win32") {
+    const { execFileSync } = await import("node:child_process");
+    execFileSync(compiler, args, { cwd: folder, stdio: "inherit" });
+    const image = await readFile(helper);
+    assert.equal(image.toString("ascii", 0, 2), "MZ");
+    assert.ok(image.includes(await readFile(join(folder, "rollback.txt"))));
+  }
+});

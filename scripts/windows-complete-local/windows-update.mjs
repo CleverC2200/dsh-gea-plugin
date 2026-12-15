@@ -98,17 +98,7 @@ export function rollbackInventory(incoming, obsolete) {
   return lines.join("\n");
 }
 
-export async function buildUpdateWrapper({
-  folder,
-  unpacked,
-  version,
-  exe,
-  file,
-  makensis,
-  sign,
-  incoming,
-  obsolete,
-}) {
+export async function recoveryCompilation({ folder, unpacked, version, incoming, obsolete }) {
   const inventory = join(folder, "rollback.txt");
   await writeFile(inventory, rollbackInventory(incoming, obsolete), {
     flag: "wx",
@@ -122,9 +112,14 @@ export async function buildUpdateWrapper({
     config,
     `namespace GeaUpdate { static class Payload { public const string Version="${version}", Exe="${executable.sha256}", Archive="${archive.sha256}"; } }`,
   );
-  execFileSync(
-    join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
-    [
+  return {
+    helper,
+    msiVersion,
+    compiler:
+      process.platform === "win32"
+        ? join(process.env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+        : undefined,
+    args: [
       "/nologo",
       "/target:winexe",
       "/platform:x64",
@@ -132,14 +127,34 @@ export async function buildUpdateWrapper({
       "/reference:System.Management.dll",
       "/reference:System.IO.Compression.dll",
       "/resource:" + inventory + ",Rollback.txt",
-      fileURLToPath(new URL("../../desktop/build/RollbackFiles.cs", import.meta.url)),
       "/out:" + helper,
+      fileURLToPath(new URL("../../desktop/build/RollbackFiles.cs", import.meta.url)),
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/InstallShortcuts.cs", import.meta.url)),
     ],
-    { stdio: "inherit" },
-  );
+  };
+}
+
+export async function buildUpdateWrapper({
+  folder,
+  unpacked,
+  version,
+  exe,
+  file,
+  makensis,
+  sign,
+  incoming,
+  obsolete,
+}) {
+  const { helper, msiVersion, compiler, args } = await recoveryCompilation({
+    folder,
+    unpacked,
+    version,
+    incoming,
+    obsolete,
+  });
+  execFileSync(compiler, args, { stdio: "inherit" });
   if (sign) await sign({ hash: "sha256", path: helper });
   const template = await readFile(
     new URL("../../desktop/build/msi-update.nsi", import.meta.url),

@@ -1,4 +1,8 @@
 $ErrorActionPreference = 'Stop'
+if ($IsWindows) {
+    node --test "$PSScriptRoot/windows-update.test.mjs"
+    if ($LASTEXITCODE) { throw 'Recovery helper compiler or update contract failed' }
+}
 Add-Type -Path (Join-Path $PSScriptRoot '../../desktop/build/RollbackFiles.cs') -CompilerOptions '/langversion:5'
 $homeDir = [IO.Directory]::CreateTempSubdirectory('gea-restore-').FullName
 function Refused([scriptblock]$attempt) {
