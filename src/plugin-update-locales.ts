@@ -60,6 +60,11 @@ export const en = {
   updateAll: "Update all",
   updatingAll: "Updating",
   restartNow: "Restart",
+  managedDependency: "dependency download",
+  managedVerification: "package verification",
+  managedInstallation: "installation",
+  managedPaused:
+    "An optional plugin failed to install 3 times. Last failure during {reason}. Automatic installation is paused. Choose Check for Updates to retry.",
   restartError: "Could not restart. Try again.",
   pluginRestarting: "Plugin updates are installed. Restarting the application.",
   viewStatus: "View update status",
@@ -189,6 +194,11 @@ export const zh: Record<keyof typeof en, string> = {
   updateAll: "更新全部",
   updatingAll: "更新中",
   restartNow: "一键重启",
+  managedDependency: "依赖下载",
+  managedVerification: "安装包校验",
+  managedInstallation: "安装准备",
+  managedPaused:
+    "可选插件连续 3 次安装失败，最近一次在{reason}时失败。已暂停自动安装，可通过“检查更新”重试。",
   restartError: "重启失败，请重试。",
   pluginRestarting: "插件更新已安装，正在重启应用。",
   viewStatus: "查看更新状态",

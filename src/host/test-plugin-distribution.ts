@@ -8,6 +8,7 @@ import {
   isManagedPluginName,
   validatePluginCombination,
 } from "../shared/plugin-release.mjs";
+import type { ManagedPause } from "../shared/plugin-update-wire.ts";
 import type { Business } from "./business.ts";
 import {
   createManagedPluginReleaseSource,
@@ -20,7 +21,11 @@ import { readPluginUpdateCore } from "./plugin-update-core.ts";
 import type { PluginUpdatePriority } from "./plugin-update-priority.ts";
 import { object, optionalFile } from "./plugin-update-profile.ts";
 import { prepareWindowsFileCommit } from "./plugin-update-windows.ts";
-import { stageTestBundles, type TestBundleArchive } from "./test-plugin-installation.ts";
+import {
+  managedInstallAttempts,
+  stageTestBundles,
+  type TestBundleArchive,
+} from "./test-plugin-installation.ts";
 import { createTestPluginRuntime } from "./test-plugin-runtime.ts";
 
 const refreshIntervalMs = 120_000;
@@ -36,7 +41,7 @@ export function mountManagedPluginDistribution(
   pluginUpdates: unknown,
   directory: string,
   priority: PluginUpdatePriority,
-): () => void {
+) {
   const lifetime = new AbortController();
   const manager = ctx.pluginManager;
   const runtime = createTestPluginRuntime(ctx);
@@ -123,10 +128,16 @@ export function mountManagedPluginDistribution(
             )
           : undefined,
     });
-    return { core, source };
+    return {
+      core,
+      source,
+      attempts: await managedInstallAttempts(directory, environment, ctx.logger),
+    };
   };
   const sourceLoading: Partial<Record<ManagedPluginEnvironment, ReturnType<typeof loadSource>>> =
     {};
+  let paused: ManagedPause | undefined;
+  let retryKey: string | undefined;
   let lastWarnedVersions: string | undefined;
   let restartCheck: ReturnType<typeof setTimeout> | undefined;
   async function reconcile() {
@@ -136,12 +147,12 @@ export function mountManagedPluginDistribution(
     if (environment === undefined) return;
     mountedIdentity = business.identitySignal();
     const signal = AbortSignal.any([lifetime.signal, mountedIdentity]);
-    const { core, source } = await (sourceLoading[environment] ??= loadSource(environment).catch(
-      (error) => {
-        delete sourceLoading[environment];
-        throw error;
-      },
-    ));
+    const { core, source, attempts } = await (sourceLoading[environment] ??= loadSource(
+      environment,
+    ).catch((error) => {
+      delete sourceLoading[environment];
+      throw error;
+    }));
     let releases: Awaited<ReturnType<typeof source.check>>;
     try {
       await business.assertManagedPluginIdentity(environment, signal);
@@ -214,11 +225,15 @@ export function mountManagedPluginDistribution(
     }
     runtime.retain(authorized);
     if (!archives.length) {
+      paused = undefined;
+      retryKey = undefined;
       lastWarnedVersions = undefined;
       return;
     }
-    const staging = await priority.managed(signal, (preparation) =>
-      stageTestBundles(
+    const staging = await priority.managed(signal, (preparation) => {
+      const retry = retryKey;
+      retryKey = undefined;
+      return stageTestBundles(
         ctx,
         directory,
         core,
@@ -227,8 +242,17 @@ export function mountManagedPluginDistribution(
           for (const { release } of archives) source.assertCurrentRelease(release);
         },
         preparation,
-      ),
-    );
+        attempts,
+        retry,
+      );
+    });
+    if (!staging || signal.aborted) return;
+    if (typeof staging === "object") {
+      paused = staging.paused;
+      if (staging.error) report(staging.error);
+      return;
+    }
+    if (staging !== "waiting") paused = undefined;
     if (staging === "incompatible") {
       const versions = archives
         .map(({ release }) => release.name + "@" + release.version)
@@ -264,18 +288,31 @@ export function mountManagedPluginDistribution(
       });
   };
   const unwatch = business.watchIdentity(() => {
-    if (mountedIdentity !== business.identitySignal() || eligibleEnvironment() === undefined)
+    if (mountedIdentity !== business.identitySignal() || eligibleEnvironment() === undefined) {
+      paused = undefined;
+      retryKey = undefined;
       runtime.retain(noBundles);
+    }
     schedule();
   });
   const timer = setInterval(schedule, refreshIntervalMs);
   timer.unref();
   schedule();
-  return () => {
-    unwatch();
-    clearInterval(timer);
-    clearTimeout(restartCheck);
-    lifetime.abort();
-    runtime.retain(noBundles);
+  return {
+    get paused() {
+      return mountedIdentity?.aborted ? undefined : paused;
+    },
+    retry(key: string) {
+      if (paused?.key !== key || mountedIdentity?.aborted || lifetime.signal.aborted) return;
+      retryKey = key;
+      schedule();
+    },
+    dispose() {
+      unwatch();
+      clearInterval(timer);
+      clearTimeout(restartCheck);
+      lifetime.abort();
+      runtime.retain(noBundles);
+    },
   };
 }
