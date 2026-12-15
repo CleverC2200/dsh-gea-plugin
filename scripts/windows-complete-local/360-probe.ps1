@@ -11,31 +11,29 @@ $evidence = Join-Path $env:RUNNER_TEMP 'gea-360-evidence'
 $downloads = Join-Path $env:RUNNER_TEMP 'gea-360-downloads'
 $install = 'D:\GEA'
 $exe = 'D:\GEA\GEA Desktop.exe'
-$guardRequired = $Group -in @('B', 'D', 'E', 'F', 'GuardedSeed')
-$sourceCheck = $Group -in @('Seed', 'GuardedSeed')
-$launchUi = !$sourceCheck -and $Group -ne 'OldDll'
-$firstLaunchAfterGuard = $Group -eq 'E'
-$upgrade = $Group -in @('C', 'D', 'F')
+$plan = Get-GeaProbePlan $Group -Qualification:$Qualification
+$guardRequired = $plan.guard -ne 'none'
+$sourceCheck = $plan.scenario -eq 'seed'
+$launchUi = $plan.launch
+$firstLaunchAfterGuard = $plan.guard -eq 'before-first-launch'
+$guardAfterOld = $plan.guard -eq 'after-old'
+$upgrade = $plan.upgrade
 $migrate = $Candidate -and $env:GEA_MSI_MIGRATE -eq 'true'
 $updateChain = $migrate -and $env:GEA_MSI_UPDATE -eq 'true'
 $signedUpdate = $updateChain -and $env:GEA_WINDOWS_SIGNED -eq '1'
-if ($Qualification) {
-    $guardRequired = $Group -ne 'A'
-    $firstLaunchAfterGuard = $Group -eq 'C'
-    $upgrade = $Group -in 'D','E','G'
-    $launchUi = $Group -ne 'H'
-}
-$guardAfterOld = if ($Qualification) { $upgrade } else { $Group -eq 'F' }
 $stage = 'runner'
 $report = [ordered]@{
     schemaVersion = 1
     group = $Group
+    mode = $plan.mode
+    scenario = $plan.scenario
     baseline = $Baseline
     status = 'incomplete'
     startedUtc = [DateTime]::UtcNow.ToString('o')
     runner = [ordered]@{}
     guard = [ordered]@{
         expected = $guardRequired
+        plannedInstall = $plan.guard
         defaultProtection = 'unknown'
         exceptions = 'unknown'
         updateState = 'unknown'
@@ -495,7 +493,7 @@ try {
         Invoke-GeaSignedCase
         return
     }
-    if ($Group -in @('B', 'D')) { Install-GeaProbeGuard }
+    if ($plan.guard -eq 'before-install') { Install-GeaProbeGuard }
     $publisher = '^CN=思念食品有限公司(?:,|$)'
     if ($migrate -and ($env:GEA_MSI_CHECK -ne 'true' -or $Group -notin 'C','F')) { throw 'migration-case-required' }
     if ($updateChain) {
@@ -512,7 +510,7 @@ try {
         $verifyNew = @{ Version = $build.version; ExeHash = $build.exeHash; AsarHash = $build.asarHash }
         Save-GeaReport
     }
-    if ((!$Candidate -and $Group -ne 'OldDll') -or $migrate) {
+    if ((!$Candidate -and $plan.scenario -ne 'compiler') -or $migrate) {
         $signed = @{ Version = '0.2.0-rc.2.20261207.3'; ExeHash = '3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540'; AsarHash = 'd56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4' }
         $signedInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe' 'gea-new' 'a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b' $publisher
         if ($migrate) {
@@ -536,18 +534,18 @@ try {
             $verifyNew = $signed
         }
     }
-    if (!$migrate -and ($upgrade -or $Group -eq 'OldDll')) {
+    if (!$migrate -and ($upgrade -or $plan.scenario -eq 'compiler')) {
         $verifyOld = @{ Version = '0.2.0-rc.2.20261130.2'; ExeHash = 'f558bddb55e7ad7cf68b1dfd8c6ece6815f24d0723ea62639917099ada031cfb'; AsarHash = '79e55a7c63c7f923983054ed90868d64797a6e7a429858257a9ef601f15bd819' }
         $oldInstaller = Receive-GeaProbeInstaller 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-0.2.0-rc.2.20261130.2-win-x64-signed.exe' 'gea-old' '5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819' $publisher
     }
     try { Start-GeaTrace | Out-Null } catch { $report.trace = @{ status = 'unavailable'; reason = 'trace-start-failed' } }
     Save-GeaReport
     if (!$launchUi -or $Candidate) { . (Join-Path $PSScriptRoot '360-source.ps1') }
-    if ($upgrade -or $Group -eq 'OldDll') {
+    if ($upgrade -or $plan.scenario -eq 'compiler') {
         Install-GeaProbePackage $oldInstaller 'install-old' "/S /D=$install" 240000
         Assert-GeaProbeInstalled 'verify-old' @verifyOld
         if ($migrate) { Get-GeaLegacyInstall }
-        if ($Group -eq 'OldDll') {
+        if ($plan.scenario -eq 'compiler') {
             Test-GeaCompilerOrigin
             if ($report.stages['compiler-origin'].status -ne 'passed') { throw 'compiler-origin-not-verified' }
             $report.status = 'partial'
@@ -560,7 +558,7 @@ try {
         Invoke-GeaProbeDesktop 'old' $shortcut
         New-GeaPreservationFixture
         if ($migrate) { Test-GeaHistory 'create' }
-        if ($Group -eq 'F') { Install-GeaProbeGuard }
+        if ($guardAfterOld) { Install-GeaProbeGuard }
     }
     if ($updateChain) {
         Invoke-GeaUpdateChain

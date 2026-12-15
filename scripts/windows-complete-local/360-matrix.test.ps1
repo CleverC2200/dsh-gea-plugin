@@ -19,6 +19,8 @@ try {
     foreach ($case in $cases) {
         & (Join-Path $PSScriptRoot '360-probe.ps1') -Candidate -Qualification -Group $case.group -Baseline $case.baseline
         $receipt = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
+        $timing = @{A='none';B='before-install';C='before-first-launch';D='after-old';E='after-old';F='before-install';G='after-old';H='after-path-migration'}
+        if ($receipt.mode -ne 'qualification' -or $receipt.guard.plannedInstall -ne $timing[$case.group]) { throw 'wrong-signed-guard-order' }
         if ($receipt.failure.stage -ne 'runner' -or $receipt.status -ne 'failed' -or $receipt.baseline -ne $case.baseline -or $receipt.group -ne $case.group) { throw 'wrong-signed-case' }
         if ($receipt.guard.expected -ne ($case.group -ne 'A') -or ($receipt.stages.old.status -eq 'blocked') -ne ($case.group -in 'D','E','G')) { throw 'wrong-security-or-upgrade-expectation' }
     }

@@ -20,6 +20,44 @@ function ConvertTo-GeaPublicReceipt($Report) {
     return $json
 }
 
+function Get-GeaProbePlan([string]$Group, [switch]$Qualification) {
+    if ($Qualification) {
+        $mode = 'qualification'
+        $plans = @{
+            A = 'fresh','none'
+            B = 'fresh','before-install'
+            C = 'fresh','before-first-launch'
+            D = 'overwrite','after-old'
+            E = 'native','after-old'
+            F = 'repair','before-install'
+            G = 'resume','after-old'
+            H = 'paths','after-path-migration'
+        }
+    } else {
+        $mode = 'control'
+        $plans = @{
+            A = 'fresh','none'
+            B = 'fresh','before-install'
+            C = 'overwrite','none'
+            D = 'overwrite','before-install'
+            E = 'fresh','before-first-launch'
+            F = 'overwrite','after-old'
+            OldDll = 'compiler','none'
+            Seed = 'seed','none'
+            GuardedSeed = 'seed','after-install'
+        }
+    }
+    if (!$plans.ContainsKey($Group)) { throw 'invalid-probe-mode' }
+    $scenario, $guard = $plans[$Group]
+    return @{
+        mode = $mode
+        scenario = $scenario
+        guard = $guard
+        upgrade = $scenario -in 'overwrite','native','resume'
+        launch = $scenario -notin 'compiler','seed','paths'
+    }
+}
+
 function Get-GeaSignedCases([string[]]$Versions) {
     $required = '20261125.1','20261125.4','20261130.2','20261207.3','20261211.2','20261214.1'
     if (@($required | Where-Object { "0.2.0-rc.2.$_" -notin $Versions }).Count -or
@@ -144,35 +182,35 @@ function Invoke-GeaSignedCase {
     $case = @(Get-GeaSignedCases $rows.version | Where-Object { $_.group -eq $Group -and $_.baseline -eq $Baseline })
     if ($case.Count -ne 1) { throw 'wrong-signed-case' }
     $item = $report.stages['build-updates'].candidates[0]
-    if ($Group -eq 'G') { $item = $report.stages['build-updates'].candidates[1] }
+    if ($plan.scenario -eq 'resume') { $item = $report.stages['build-updates'].candidates[1] }
     $inputReceipt = $item
     $installer = Join-Path $updateRoot "$($item.version)\artifacts\$($item.artifact)"
     $report.stages[$stage] = @{status='passed';id=$case[0].id;version=$item.version}
     $report.acceptance = @{status='partial';reasons=@('account-resumption-not-verified','windows-10-not-tested','employee-device-not-tested')}
     if ($guardRequired) { $report.acceptance.reasons += @('default-protection-not-verified','existing-exceptions-not-verified') }
     try { Start-GeaTrace | Out-Null } catch { $report.trace = @{ status='unavailable'; reason='trace-start-failed' } }
-    if ($Group -eq 'H') {
+    if ($plan.scenario -eq 'paths') {
         Test-GeaSignedPaths $item ($rows | Where-Object version -eq '0.2.0-rc.2.20261207.3')
     } else {
         if ($upgrade) {
             Install-GeaPredecessor ($rows | Where-Object version -eq $Baseline)
             $shortcut = Get-GeaProbeShortcut
-            Install-GeaProbeGuard
-        } elseif ($Group -in 'B','F') {
+        }
+        if ($plan.guard -in 'before-install','after-old') {
             Install-GeaProbeGuard
         }
-        if ($Group -eq 'E') {
+        if ($plan.scenario -eq 'native') {
             Invoke-GeaUpdateChain
             return
         }
         if ($firstLaunchAfterGuard) { Start-GeaFirstLaunchObservation }
-        if ($Group -eq 'F') {
+        if ($plan.scenario -eq 'repair') {
             . (Join-Path $PSScriptRoot '360-shortcut.ps1')
             Assert-GeaProbeGuard 'guard-before-shortcut-install'
             Set-GeaProbeStage 'shortcut-install'
             $report.stages[$stage] = Invoke-GeaShortcutInstall -Installer $installer -InstallDir $install -Version $item.version
             if ($report.stages[$stage].status -ne 'passed') { throw 'shortcut-install-not-verified' }
-        } elseif ($Group -eq 'G') {
+        } elseif ($plan.scenario -eq 'resume') {
             Test-GeaSignedResume $item
         } elseif ($upgrade) {
             Invoke-GeaUpdatePackage $item 'overwrite' '/S'
@@ -196,9 +234,9 @@ function Invoke-GeaSignedCase {
             $report.shortcutAfterGuardInstall = Get-GeaProbeShortcutRecord $shortcut
             if ($report.shortcutAfterGuardInstall.sha256 -ne $report.originalShortcut.sha256) { throw 'shortcut-changed-by-guard' }
         }
-        if ($Group -ne 'G') { Invoke-GeaProbeDesktop 'new' $shortcut }
+        if ($plan.scenario -ne 'resume') { Invoke-GeaProbeDesktop 'new' $shortcut }
         Invoke-GeaProbeDesktop 'reopen' $shortcut
-        if ($Group -eq 'F') {
+        if ($plan.scenario -eq 'repair') {
             Assert-GeaProbeGuard 'guard-before-repair'
             Set-GeaProbeStage 'shortcut-repair'
             $report.stages[$stage] = Invoke-GeaShortcutRepair -Installer $installer -InstallDir $install -Version $item.version

@@ -53,9 +53,11 @@ try {
     }
     $env:RUNNER_TEMP = $root
     $env:GITHUB_ACTIONS = 'false'
-    foreach ($group in @('D', 'E')) {
+    $timing = @{A='none';B='before-install';C='none';D='before-install';E='before-first-launch';F='after-old'}
+    foreach ($group in $timing.Keys) {
         & $probe -Group $group
         $result = Get-Content (Join-Path $root 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
+        if ($result.mode -ne 'control' -or $result.guard.plannedInstall -ne $timing[$group] -or ($result.stages.old.status -eq 'blocked') -ne ($group -in 'C','D','F')) { throw 'wrong-control-order' }
         if ($group -eq 'E' -and ($result.group -ne 'E' -or !$result.guard.expected -or $result.stages.old.status -ne 'not-applicable')) { throw 'Group E must be an independent guarded new-install trial' }
         if ($result.status -ne 'failed') { throw 'Unsupported runner must fail' }
         if ($result.failure.stage -ne 'runner') { throw 'The runner failure stage must survive' }
