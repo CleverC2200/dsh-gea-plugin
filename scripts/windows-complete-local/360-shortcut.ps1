@@ -1,0 +1,101 @@
+function Get-GeaShortcutFixture([string]$Installer, [string]$InstallDir, [string]$Version) {
+    if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or
+        $InstallDir -ne 'D:\GEA' -or $Version -notmatch '^0\.2\.0-rc\.2\.20\d{6}\.\d{1,3}$' -or
+        (Get-Item -LiteralPath $Installer).Name -ne "Synear-GEA-$Version-win-x64-signed.exe") { throw 'signed-runner-fixture-required' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Installer
+    if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'shortcut-fixture-signature-invalid' }
+    return @{
+        desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+        menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
+        journal = Join-Path $env:TEMP "Synear-GEA-$Version.log"
+        events = Join-Path $env:TEMP "Synear-GEA-$Version-recovery.log"
+        registry = 'HKCU:\Software\Synear GEA\Installer'
+        main = Join-Path $InstallDir 'GEA Desktop.exe'
+    }
+}
+
+function Assert-GeaShortcutTarget($Fixture, $Version) {
+    $entry = Get-ItemProperty -LiteralPath $Fixture.registry
+    if ($entry.Version -ne $Version -or $entry.InstallLocation.TrimEnd('\') -ne 'D:\GEA') { throw 'unexpected-repair-registration' }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($link in $Fixture.desktop,$Fixture.menu) {
+        if (![IO.File]::Exists($link) -or $shell.CreateShortcut($link).TargetPath -ne $Fixture.main) { throw 'missing-or-changed-shortcut-target' }
+    }
+}
+
+function Confirm-GeaShortcutNotice($Process) {
+    $deadline = [DateTime]::UtcNow.AddMinutes(10)
+    $owner = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Process.Id)
+    while (!$Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $owner)
+        foreach ($window in $windows) {
+            if ($window.Current.IsOffscreen) { continue }
+            $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+            $words = @($nodes | ForEach-Object { $_.Current.Name }) -join ' '
+            if ($words -notmatch '快捷方式.*重新运行同一安装包修复') { continue }
+            $button = Find-Gea360UiControl '^(确定|OK)$' $nodes
+            if (!$button -or !(Invoke-Gea360UiControl $button)) { throw 'repair-notice-unconfirmed' }
+            return
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    throw 'no-repair-notice'
+}
+
+function Invoke-GeaShortcutInstall([string]$Installer, [string]$InstallDir, [string]$Version) {
+    $fixture = Get-GeaShortcutFixture $Installer $InstallDir $Version
+    foreach ($path in $InstallDir,$fixture.registry,$fixture.desktop,$fixture.menu,$fixture.journal,$fixture.events) {
+        if (Test-Path -LiteralPath $path) { throw 'nonempty-shortcut-fixture' }
+    }
+    Initialize-Gea360Ui
+    $process = Start-Process -FilePath $Installer -ArgumentList "/D=$InstallDir" -PassThru
+    $deadline = [DateTime]::UtcNow.AddMinutes(3)
+    while (![IO.File]::Exists($fixture.journal)) {
+        if ($process.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'shortcut-install-before-msi' }
+        Start-Sleep -Milliseconds 100
+    }
+    $null = New-Item -ItemType Directory -Path $fixture.menu
+    Confirm-GeaShortcutNotice $process
+    if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 1603) { throw 'shortcut-failure-not-reported' }
+    $events = Get-Content -LiteralPath $fixture.events
+    if (@($events -match ' shortcut menu retry occupied$').Count -ne 2 -or !($events -match ' shortcut menu failed occupied$') -or
+        !($events -match '^shortcut-install-failed 1603 rerun-same-installer$') -or ($events -match '[\\/]|@')) { throw 'unsafe-or-incomplete-shortcut-events' }
+    $logs = Join-Path $env:LOCALAPPDATA 'synear-gea-desktop-updater\installer-logs'
+    $failure = @(Get-ChildItem -LiteralPath $logs -Filter "install-failure-$($process.Id)-*-shortcut.log" -File)
+    if ($failure.Count -ne 1 -or [IO.File]::ReadAllText($failure[0].FullName).TrimEnd() -ne "$Version|$($process.Id)|shortcut|-") { throw 'missing-or-unsafe-install-record' }
+    $original = (Get-FileHash -LiteralPath $fixture.desktop).Hash
+    [IO.Directory]::Delete($fixture.menu)
+    $repair = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru
+    if (!$repair.WaitForExit(600000) -or $repair.ExitCode -ne 0) { throw 'shortcut-install-retry-failed' }
+    Assert-GeaShortcutTarget $fixture $Version
+    if ((Get-FileHash -LiteralPath $fixture.desktop).Hash -ne $original) { throw 'shortcut-overwritten-on-retry' }
+    return @{status='passed'; failureCode=$process.ExitCode; reason='menu-occupied'; retries=2; notice=$true; redacted=$true; menuRestored=$true; desktopPreserved=$true}
+}
+
+function Invoke-GeaShortcutRepair([string]$Installer, [string]$InstallDir, [string]$Version) {
+    $fixture = Get-GeaShortcutFixture $Installer $InstallDir $Version
+    Assert-GeaShortcutTarget $fixture $Version
+    if (Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue) { throw 'app-running-before-repair' }
+    $menuBefore = (Get-FileHash -LiteralPath $fixture.menu).Hash
+    $asar = Join-Path $InstallDir 'resources\app.asar'
+    $before = (Get-FileHash -LiteralPath $asar).Hash
+    $snapshot = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'shortcut-repair-sample')
+    [IO.File]::Move($fixture.desktop, (Join-Path $snapshot.FullName 'original.lnk'))
+    [IO.File]::Move($asar, (Join-Path $snapshot.FullName 'original.asar'))
+    [IO.File]::WriteAllText($asar, 'repair-fixture')
+    $null = New-Item -ItemType Directory -Path $fixture.desktop
+    $seen = @(Get-Content -LiteralPath $fixture.events).Count
+    $repair = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru
+    $deadline = [DateTime]::UtcNow.AddMinutes(10)
+    while (!(Get-Content -LiteralPath $fixture.events | Select-Object -Skip $seen | Select-String ' shortcut desktop retry occupied$' -Quiet)) {
+        if ($repair.HasExited -or [DateTime]::UtcNow -ge $deadline) { throw 'shortcut-retry-unobserved' }
+        Start-Sleep -Milliseconds 100
+    }
+    [IO.Directory]::Delete($fixture.desktop)
+    if (!$repair.WaitForExit(60000) -or $repair.ExitCode -ne 0 -or
+        !(Get-Content -LiteralPath $fixture.events | Select-Object -Skip $seen | Select-String ' shortcut desktop recovered$' -Quiet)) { throw 'shortcut-repair-failed' }
+    Assert-GeaShortcutTarget $fixture $Version
+    if ((Get-FileHash -LiteralPath $asar).Hash -ne $before -or (Get-FileHash -LiteralPath $fixture.menu).Hash -ne $menuBefore) { throw 'payload-or-menu-changed' }
+    return @{status='passed'; version=$Version; desktopRestored=$true; transientFailureRecovered=$true; menuPreserved=$true; payloadRestored=$true}
+}
