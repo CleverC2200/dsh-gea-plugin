@@ -27,7 +27,7 @@ if sys.argv[1]=="base":
     for file in [root / x for x in ("common.ps1","observe.ps1","first.ps1")]:
         (answer / file.name).write_bytes(file.read_text().replace("\n", "\r\n").encode("utf-8-sig"))
     subprocess.run(["genisoimage","-quiet","-J","-r","-o","answer.iso","answer"],check=True)
-    subprocess.run(["qemu-img","create","-f","qcow2","system.qcow2","50G"],check=True)
+    subprocess.run(["qemu-img","create","-f","qcow2","system.qcow2","84G"],check=True)
 evidence = work.parent / "power.jsonl"
 
 def record(action, data):
@@ -52,21 +52,36 @@ def screen():
 def run(phase,scenario,image):
     disk = os.stat(image).st_ino
     serial=pathlib.Path(scenario+"-"+phase+".log")
-    args=["qemu-system-x86_64","-machine","pc,accel=kvm","-cpu","host","-smp","4","-m","7680","-display","none","-vga","std","-nic","none","-rtc","base=localtime","-monitor","unix:console,server=on,wait=off","-serial","file:"+str(serial),"-drive","file="+image+",if=ide,index=0,format=qcow2,cache=none","-boot","order=c"]
+    args=["qemu-system-x86_64","-machine","q35,accel=kvm,smm=on","-cpu","host","-smp","4","-m","7680","-display","none","-vga","std","-nic","none","-rtc","base=localtime","-monitor","unix:console,server=on,wait=off","-serial","file:"+str(serial),"-drive","file="+image+",if=ide,index=0,format=qcow2,cache=none","-boot","order=c"]
     if phase=="install":
         args[-1]="order=c,once=d"
+        shutil.copyfile("/usr/share/OVMF/OVMF_VARS_4M.ms.fd","base.fd")
+        pathlib.Path("base-tpm").mkdir()
         args+=["-drive","file=../windows.iso,media=cdrom,index=2,readonly=on,format=raw","-drive","file=answer.iso,media=cdrom,index=3,readonly=on,format=raw"]
     if phase=="arm":
         args+=["-drive","file="+scenario+".iso,media=cdrom,index=2,readonly=on,format=raw"]
+    if phase=="arm":
+        shutil.copyfile("base.fd",scenario+".fd")
+        shutil.copytree("base-tpm",scenario+"-tpm")
+    tpm=pathlib.Path("tpm.sock")
+    tpm.unlink(missing_ok=True)
+    args+=["-global","driver=cfi.pflash01,property=secure,value=on","-drive","if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd","-drive","if=pflash,format=raw,unit=1,file="+scenario+".fd","-chardev","socket,id=chrtpm,path=tpm.sock","-tpmdev","emulator,id=tpm0,chardev=chrtpm","-device","tpm-tis,tpmdev=tpm0"]
     if pathlib.Path('console').exists(): pathlib.Path('console').unlink()
     subprocess.run(["sudo","setfacl","-m","u:"+getpass.getuser()+":rw","/dev/kvm"],check=True)
+    emulator=subprocess.Popen(["swtpm","socket","--tpm2","--tpmstate","dir="+scenario+"-tpm","--ctrl","type=unixio,path=tpm.sock","--terminate"])
+    for _ in range(100):
+        if tpm.exists(): break
+        if emulator.poll() is not None: raise RuntimeError("TPM startup")
+        time.sleep(.05)
     proc=subprocess.Popen(args)
     record("power-on",dict(phase=phase,scenario=scenario,disk=disk,pid=proc.pid))
     start=time.monotonic()
+    press=2
     checkpoint=90
     processed=0
     boot=None
     ready=False
+    result=None
     try:
         while proc.poll() is None:
             if serial.exists():
@@ -86,16 +101,30 @@ def run(phase,scenario,image):
                         assert event["data"]["phase"]==scenario and event["data"]["ownerAlive"] and boot
                         return boot
                     if event["action"]=="result" and phase=="cold":
+                        result=event["data"]
+                    if event["action"]=="relogin" and phase=="relogin":
                         return boot,event["data"]
                     if event["action"]=="fail": raise RuntimeError(event)
             elapsed=time.monotonic()-start
+            if phase=="install" and press<32 and elapsed>press:
+                press+=1
+                with socket.socket(socket.AF_UNIX) as monitor:
+                    monitor.settimeout(3)
+                    monitor.connect("console")
+                    monitor.recv(8192)
+                    monitor.sendall(b"sendkey spc\n")
+                    time.sleep(.08)
             if elapsed>checkpoint:
                 checkpoint+=100
                 screen()
-            if phase=="arm" and elapsed>280 and boot is None: raise TimeoutError('startup')
+            if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
+            if phase=="arm" and elapsed>320 and boot is None: raise TimeoutError('startup')
             if phase=="cold" and elapsed>1100: raise TimeoutError('startup')
             if elapsed>1500: raise TimeoutError(phase)
             time.sleep(.1)
+        if phase=="cold" and result and proc.returncode==0:
+            record("clean-shutdown",dict(scenario=scenario))
+            return boot,result
         if phase=="install" and ready and proc.returncode==0:
             record("baseline-shutdown",dict(clean=True,disk=disk))
             return
@@ -104,6 +133,9 @@ def run(phase,scenario,image):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        if emulator.poll() is None:
+            emulator.terminate()
+            emulator.wait(timeout=10)
 if sys.argv[1]=="base":
     run("install","base","system.qcow2")
     sys.exit(0)
@@ -127,7 +159,12 @@ for scenario in [sys.argv[1]]:
         live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
         integrity=app["checked"]>14000 and not app["mismatches"] and not app["unreadable"]
         record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
-        if not (reboot and live and integrity): failed.append(scenario)
+        if not (reboot and live and integrity):
+            failed.append(scenario)
+        else:
+            newboot,check=run("relogin",scenario,overlay)
+            assert newboot["time"]!=boot["time"] and newboot["volume"]==boot["volume"] and newboot["user"]==boot["user"]
+            assert check["unchanged"] and not check["clients"] and not check["pending"] and not check["entry"] and check["version"]==app["version"]
     except Exception as error:
         record("case-error",dict(phase=scenario,error=str(error)[:210]))
         failed.append(scenario)

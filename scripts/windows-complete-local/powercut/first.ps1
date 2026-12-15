@@ -2,15 +2,11 @@
 try {
     Boot
     SendPolicy
-    if ($null -ne (Get-ItemProperty $policy -ErrorAction SilentlyContinue).DisableMSI) {throw 'unexpected-managed-guest'}
-    if (!(Test-Path $policy)) { $null=New-Item -Path $policy -Force }
-    $null=New-ItemProperty -Path $policy -Name DisableMSI -PropertyType DWord -Value 0
-    SendPolicy
     $tools=New-Item -Type Directory 'C:\GeaTest'
     Copy-Item "$PSScriptRoot\observe.ps1","$PSScriptRoot\common.ps1","$PSScriptRoot\replay.exe","$PSScriptRoot\manifest.txt" -Destination $tools
     Set-Content C:\GeaTest\initial.txt (BootId)
     $startup=[Environment]::GetFolderPath('Startup')
-    Set-Content (Join-Path $startup 'ObserveGEA.cmd') '@powershell.exe -NoProfile -NonInteractive -File C:\GeaTest\observe.ps1' -Encoding Ascii
+    Set-Content (Join-Path $startup 'ObserveGEA.cmd') '@powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\GeaTest\observe.ps1' -Encoding Ascii
     $null=New-Item -ItemType Directory 'C:\GEA'
     & icacls.exe 'C:\GEA' /grant 'GeaTest:(OI)(CI)M' | Out-Null
     if ($LASTEXITCODE) {throw 'test-folder'}

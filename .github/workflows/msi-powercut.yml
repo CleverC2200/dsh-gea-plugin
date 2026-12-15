@@ -28,14 +28,14 @@ jobs:
           ls -l /dev/kvm
           sudo setfacl -m "u:$(whoami):rw" /dev/kvm
           python3 -c 'import os,fcntl; print("KVM API", fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0))'
-          curl -fsSI --retry 2 --max-time 20 'https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso' | grep -Ei '^(HTTP|Content-Length|Last-Modified)'
-      - name: Prepare Microsoft Windows Server 2022 evaluation
+          curl -fsSI --retry 2 --max-time 20 'https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso' | grep -Ei '^(HTTP|Content-Length|Last-Modified)'
+      - name: Prepare Microsoft Windows 11 Enterprise LTSC evaluation
         run: |
           sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils genisoimage tesseract-ocr tesseract-ocr-eng
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng
           cd "$RUNNER_TEMP"
-          curl --fail --silent --show-error --retry-all-errors --retry 3 --max-time 480 -o windows.iso 'https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso'
-          echo '3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325  windows.iso' | sha256sum -c -
+          curl --fail --silent --show-error --retry-all-errors --retry 3 --max-time 480 -o windows.iso 'https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso'
+          echo '67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68  windows.iso' | sha256sum -c -
       - name: Retrieve test inputs
         env:
           GH_TOKEN: ${{ github.token }}

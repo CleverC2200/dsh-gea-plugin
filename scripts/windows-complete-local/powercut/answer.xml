@@ -10,19 +10,20 @@
         <Disk wcm:action="add">
           <DiskID>0</DiskID><WillWipeDisk>true</WillWipeDisk>
           <CreatePartitions>
-            <CreatePartition wcm:action="add"><Order>1</Order><Type>Primary</Type><Size>550</Size></CreatePartition>
-            <CreatePartition wcm:action="add"><Order>2</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>260</Size></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
+            <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
           </CreatePartitions>
           <ModifyPartitions>
-            <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Active>true</Active><Format>NTFS</Format><Label>System</Label></ModifyPartition>
-            <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID><Letter>C</Letter><Format>NTFS</Format><Label>Windows</Label></ModifyPartition>
+            <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Format>FAT32</Format><Label>System</Label></ModifyPartition>
+            <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>3</PartitionID><Letter>C</Letter><Format>NTFS</Format><Label>Windows</Label></ModifyPartition>
           </ModifyPartitions>
         </Disk>
         <WillShowUI>OnError</WillShowUI>
       </DiskConfiguration>
       <ImageInstall><OSImage>
-        <InstallFrom><MetaData wcm:action="add"><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData></InstallFrom>
-        <InstallTo><DiskID>0</DiskID><PartitionID>2</PartitionID></InstallTo><WillShowUI>OnError</WillShowUI>
+        <InstallFrom><MetaData wcm:action="add"><Key>/IMAGE/INDEX</Key><Value>1</Value></MetaData></InstallFrom>
+        <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo><WillShowUI>OnError</WillShowUI>
       </OSImage></ImageInstall>
       <UserData><AcceptEula>true</AcceptEula><FullName>GEA Test</FullName><Organization>Evaluation</Organization></UserData>
     </component>
@@ -44,7 +45,7 @@
       <AutoLogon><Enabled>true</Enabled><Username>GeaTest</Username><LogonCount>5</LogonCount><Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password></AutoLogon>
       <OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>3</ProtectYourPC></OOBE>
       <FirstLogonCommands>
-        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>GEA isolated test</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\first.ps1 powershell.exe -NoProfile -NonInteractive -File %i:\first.ps1</CommandLine></SynchronousCommand>
+        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>GEA isolated test</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\first.ps1 powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File %i:\first.ps1</CommandLine></SynchronousCommand>
       </FirstLogonCommands>
     </component>
   </settings>

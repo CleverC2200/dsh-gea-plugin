@@ -10,6 +10,14 @@ try {
         return
     }
     Send observer @{mediaAbsent=$true}
+    $receipt='C:\GeaTest\verified.txt'
+    if (Test-Path $receipt) {
+        Start-Sleep -Seconds 60
+        $unchanged=(Get-Content $receipt) -eq (Get-FileHash $events).Hash
+        $clients=@(Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" | Where-Object ExecutablePath -eq $exe)
+        Send relogin @{unchanged=$unchanged;clients=$clients.Count;pending=(Test-Path $plan);entry=[bool](Command);version=(Status)}
+        return
+    }
     $limit=(Get-Date).AddMinutes(14)
     $tick=0
     $last=''
@@ -50,5 +58,8 @@ try {
     $state.unreadable=$unreadable
     $state.mainHash=(Get-FileHash -LiteralPath $exe -ErrorAction SilentlyContinue).Hash
     $state.archiveHash=(Get-FileHash -LiteralPath 'C:\GEA\resources\app.asar' -ErrorAction SilentlyContinue).Hash
+    Set-Content $receipt (Get-FileHash $events).Hash
     Send result $state
+    $wire.Close()
+    shutdown.exe /s /t 10 /d p:0:0
 } catch {Fail $_;throw}
