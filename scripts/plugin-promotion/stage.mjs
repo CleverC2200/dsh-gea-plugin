@@ -1,18 +1,13 @@
 import { join } from "node:path";
 import { mkdir, writeFile, readdir, readFile } from "node:fs/promises";
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { channelUrl, download, inspectChannel } from "./channel.mjs";
+import { readChannel, inspectChannel } from "./channel.mjs";
 
 const base = import.meta.dirname,
   input = process.env.INPUT,
   res = process.env.RES;
-const { LANE, ENVELOPE, BINDING } = process.env;
-const rehearsal = process.env.GITHUB_EVENT_NAME === "pull_request";
-if (!rehearsal) assert.match(BINDING, /^[a-f0-9]{64}$/);
-assert.ok(["stable", "test"].includes(LANE));
-const channel = rehearsal ? await download(channelUrl(LANE)) : Buffer.from(ENVELOPE, "base64");
-if (LANE === "test") assert.deepEqual(await download(channelUrl(LANE)), channel);
+const { LANE, ENVELOPE } = process.env;
+const channel = await readChannel(LANE, ENVELOPE);
 await mkdir(input, { recursive: true });
 await writeFile(join(input, "channel.json"), channel);
 const packages = await inspectChannel(channel, LANE, (file, bytes) =>
