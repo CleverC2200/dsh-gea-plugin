@@ -5,6 +5,8 @@ function Refused([scriptblock]$attempt) {
     try { & $attempt } catch { return }
     throw 'Unsafe operation succeeded'
 }
+$redirect = $null
+$failed = $false
 try {
     $dir = Join-Path $homeDir 'GEA'
     $exe = Join-Path $dir 'GEA Desktop.exe'
@@ -56,7 +58,23 @@ try {
     [IO.File]::Delete($exe)
     [IO.Directory]::Move((Split-Path $asar), (Join-Path $homeDir 'external'))
     $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-    $null = New-Item -ItemType $linkType -Path (Split-Path $asar) -Target (Join-Path $homeDir 'external')
+    $redirect = New-Item -ItemType $linkType -Path (Split-Path $asar) -Target (Join-Path $homeDir 'external')
     Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) }
     Refused { [GeaUpdate.RollbackFiles]::Save($dir, (Join-Path $homeDir 'unsafe.zip'), $scope, [long]::MaxValue) }
-} finally { [IO.Directory]::Delete($homeDir, $true) }
+} catch {
+    $failed = $true
+    throw
+} finally {
+    try {
+        if ($redirect) {
+            [IO.Directory]::Delete($redirect.FullName)
+            if ([IO.Directory]::Exists($redirect.FullName) -or [IO.File]::ReadAllText((Join-Path $homeDir 'external/app.asar')) -ne 'original') {
+                throw 'Redirect cleanup must detach the link and preserve its target'
+            }
+        }
+        [IO.Directory]::Delete($homeDir, $true)
+    } catch {
+        if (!$failed) { throw }
+        Write-Warning 'Rollback fixture cleanup also failed'
+    }
+}
