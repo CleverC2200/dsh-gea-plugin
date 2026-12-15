@@ -132,6 +132,7 @@ function New-GeaPreservationFixture([string]$Version) {
         $report.preservation.scope = 'synthetic-approval-draft-file'
     }
     [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
+    $script:geaPreservationHash = (Get-FileHash -LiteralPath $script:geaPreservationPath).Hash
     $report.preservation.created = $true
     Save-GeaReport
 }

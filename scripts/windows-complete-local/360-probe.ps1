@@ -96,7 +96,12 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
     $beforePids = if ($isGeaInstaller) { @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object Id) } else { @() }
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+        try { $process = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -ErrorAction Stop }
+        catch {
+            $report.stages[$Name].elapsedMs = $timer.ElapsedMilliseconds
+            $report.stages[$Name].launchFailure = Get-GeaLaunchFailure $_.Exception $File
+            throw 'installer-launch-failed'
+        }
         $report.stages[$Name].installerPid = $process.Id
         if ($observe) {
             try {
@@ -120,16 +125,13 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
         Save-GeaReport
     } finally {
         if ($Name -eq 'overwrite' -and $report.stages[$Name].status -ne 'passed') {
-            $rollback = @{ status = 'unknown' }
-            $report.stages[$Name].retained = $rollback
-            try {
-                $old = $report.stages['verify-old']
-                $rollback.exe = (Get-FileHash -LiteralPath $exe).Hash -eq $old.exeSha256
-                $rollback.asar = (Get-FileHash -LiteralPath (Join-Path $install 'resources\app.asar')).Hash -eq $old.appAsarSha256
-                $rollback.shortcut = (Get-FileHash -LiteralPath $shortcut).Hash -eq $report.originalShortcut.sha256
-                $rollback.fixture = $report.preservation.created -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
-                $rollback.status = 'observed'
-            } catch { $rollback.status = 'partial' }
+            $old = $report.stages['verify-old']
+            $report.stages[$Name].retained = Get-GeaRetainedFiles @{
+                exe=@{file=$exe;hash=$old.exeSha256}
+                asar=@{file=(Join-Path $install 'resources/app.asar');hash=$old.appAsarSha256}
+                shortcut=@{file=$shortcut;hash=$report.originalShortcut.sha256}
+                fixture=@{file=$script:geaPreservationPath;hash=$script:geaPreservationHash}
+            }
         }
         if ($watch) {
             try { Stop-GeaInstallWatch $watch $sample } catch { $sample.status = 'partial' }
@@ -643,6 +645,8 @@ try {
     $report.status = 'failed'
     $failureCode = if ($_.Exception.Message -match '^[a-z][a-z0-9-]{1,79}$') { $_.Exception.Message } else { 'probe-stage-failed' }
     $report.failure = @{ stage = $stage; reason = $failureCode; line = $_.InvocationInfo.ScriptLineNumber; errorType = $_.Exception.GetType().Name }
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -is [ComponentModel.Win32Exception]) { $report.failure.nativeCode = $cause.NativeErrorCode }
     Write-Host "Failure code: $failureCode; source line: $($report.failure.line)"
     if ($report.stages.Contains($stage) -and $report.stages[$stage].status -eq 'started') { $report.stages[$stage].status = 'failed' }
     foreach ($dependent in @('old', 'new', 'reopen')) {
