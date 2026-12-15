@@ -57,12 +57,12 @@ class MemoryHTTPFixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.upstream = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
-        threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
+        threading.Thread(target=self.upstream.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
         base = 'http://127.0.0.1:' + str(self.upstream.server_port)
         self.metadata = Metadata(str(Path(self.tmp.name) / 'memory.sqlite'))
         self.gateway = Gateway(self.metadata, {'production': base, 'test': base.replace('127.0.0.1', 'localhost')}, base, 'backend-secret')
         self.server = make_server(('127.0.0.1', 0), self.gateway)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
