@@ -32,9 +32,9 @@ function Get-GeaRetainedFiles($Files) {
 }
 
 function Get-GeaLaunchFailure($Exception, [string]$File) {
-    $errorInfo = @{type=$Exception.GetType().Name; hresult=$Exception.HResult; file='unknown'}
+    $errorInfo = @{type=$Exception.GetType().Name; hresult=$Exception.HResult; nativeCode=$null; file='unknown'}
     $cause = $Exception.GetBaseException()
-    if ($cause -is [ComponentModel.Win32Exception]) { $errorInfo.nativeCode = $cause.NativeErrorCode }
+    if ($cause -is [ComponentModel.Win32Exception]) { $errorInfo.nativeCode = $cause.NativeErrorCode; $errorInfo.nativeHresult = $cause.HResult }
     if ($File) {
         try {
             $errorInfo.file = if (Test-Path -LiteralPath $File -PathType Leaf -ErrorAction Stop) { 'present' } else { 'missing' }
@@ -42,6 +42,24 @@ function Get-GeaLaunchFailure($Exception, [string]$File) {
         } catch { $errorInfo.readable = $false }
     }
     return $errorInfo
+}
+
+function Start-GeaResumeInstaller([string]$Setup, $Record, [scriptblock]$Launch = { [Diagnostics.Process]::Start($args[0]) }) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Setup, '--updated /S --force-run')
+    $start.UseShellExecute = $true
+    $start.WorkingDirectory = $PWD.Path
+    $Record.parentPid = $PID
+    $Record.returned = $false
+    $Record.startedUtc = [DateTime]::UtcNow.ToString('o')
+    try { $process = & $Launch $start }
+    catch {
+        $Record.failure = Get-GeaLaunchFailure $_.Exception $Setup
+        throw
+    }
+    if (!$process) { throw 'resume-no-process-returned' }
+    $Record.returned = $true
+    $Record.pid = $process.Id
+    return $process
 }
 
 function Start-GeaTrace {
@@ -62,8 +80,9 @@ function Start-GeaTrace {
         $installers = @($report.stages['build-updates'].candidates.artifact | Where-Object { $_ -cmatch '^Synear-GEA-0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}-win-x64-signed\.exe$' })
         $traceNames = @('GEA Desktop.exe','dsh-7za.exe','GEA-Recovery.exe','msiexec.exe') + $installers
         $filter = ($traceNames | ForEach-Object { "ProcessName = '$_'" }) -join ' OR '
-        $script:geaTraceJob = Start-Job -ArgumentList $exe, $filter, ${function:Get-GeaProcessRole}.ToString() -ScriptBlock {
-            param($Executable, $Filter, $RoleReader)
+        $script:geaTraceJob = Start-Job -ArgumentList $exe, $filter, ${function:Get-GeaProcessRole}.ToString(), ($installers -join '|') -ScriptBlock {
+            param($Executable, $Filter, $RoleReader, $Candidates)
+            $names = $Candidates -split '\|'
             Set-Item Function:Get-GeaProcessRole ([scriptblock]::Create($RoleReader))
             $ErrorActionPreference = 'Stop'
             $subscriptions = @()
@@ -104,8 +123,10 @@ function Start-GeaTrace {
                         } elseif ($known.ContainsKey($processId)) { $role = $known[$processId] }
                         $exitCode = $null
                         if ($event.SourceIdentifier -eq 'gea-trace-exit') { $exitCode = [uint32]$item.ExitStatus }
+                        $index = [array]::IndexOf($names, [string]$item.ProcessName)
                         [pscustomobject]@{
                             kind = 'process'
+                            candidate = if ($index -ge 0) { $index + 1 }
                             timeUtc = [DateTime]::FromFileTimeUtc([long]$item.TIME_CREATED).ToString('o')
                             action = if ($event.SourceIdentifier -eq 'gea-trace-create') { 'create' } else { 'exit' }
                             role = $role
@@ -160,7 +181,7 @@ function Stop-GeaTrace {
     try {
         if ($script:geaTraceJob) {
             $observations = @(Receive-Job -Job $script:geaTraceJob -Keep -ErrorAction SilentlyContinue)
-            $report.trace.processes.events = @($observations | Where-Object kind -eq 'process' | Select-Object timeUtc, action, role, pid, parentPid, exitCode)
+            $report.trace.processes.events = @($observations | Where-Object kind -eq 'process' | Select-Object timeUtc, action, role, pid, parentPid, exitCode, candidate)
             if (@($observations | Where-Object kind -eq 'ready').Count) {
                 $report.trace.processes.status = 'observed'
                 $report.trace.processes.coverage = if (@($observations | Where-Object kind -eq 'limit').Count) { 'limited' } else { 'until-stop' }

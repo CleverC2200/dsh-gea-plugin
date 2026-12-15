@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 export function verifyStageData(captured, data, fromVersion, toVersion) {
@@ -98,4 +100,57 @@ export function latestVersionShown(state, version) {
     (state?.message === "已是最新版本" && state.detail === "当前版本：" + version) ||
     (state?.message === "You’re up to date!" && state.detail === "Current version: " + version)
   );
+}
+
+export async function observeNativeInstaller(results, phase, version, environment, action) {
+  const base = join(environment.TEMP, "Synear-GEA-" + version);
+  const log = base + ".log";
+  const recovery = base + "-recovery.log";
+  const read = (file) =>
+    readFile(file, "utf8").catch((error) => (error.code === "ENOENT" ? "" : null));
+  const previous = await read(log);
+  const history = await read(recovery);
+  try {
+    return await action();
+  } finally {
+    try {
+      const current = await read(log);
+      const events = await read(recovery);
+      const changed = previous != null && current && current !== previous;
+      const appended =
+        history != null && events && events.startsWith(history) && events.length > history.length;
+      const record = execFileSync(
+        "pwsh",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          String.raw`$ErrorActionPreference='Stop'
+. $env:GEA_OBSERVATION_TOOL
+$install='D:\GEA'
+Get-GeaMsiObservation $env:GEA_MSI_LOG $env:GEA_RECOVERY_LOG ([int]$env:GEA_RECOVERY_SKIP) -SkipMsiLines ([int]$env:GEA_MSI_SKIP) | ConvertTo-Json -Depth 8 -Compress`,
+        ],
+        {
+          env: {
+            ...environment,
+            GEA_OBSERVATION_TOOL: join(import.meta.dirname, "360-update.ps1"),
+            GEA_MSI_LOG: changed ? log : "",
+            GEA_MSI_SKIP:
+              changed && previous && current.startsWith(previous)
+                ? String(previous.split(/\r?\n/).length - Number(previous.endsWith("\n")))
+                : "0",
+            GEA_RECOVERY_LOG: appended ? recovery : "",
+            GEA_RECOVERY_SKIP: String(history?.match(/\n/g)?.length ?? 0),
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+          timeout: 30000,
+          windowsHide: true,
+        },
+      );
+      results[phase] = { version, ...JSON.parse(record) };
+    } catch {
+      results[phase] = { version, status: "unknown", reason: "diagnostics-unavailable" };
+    }
+  }
 }

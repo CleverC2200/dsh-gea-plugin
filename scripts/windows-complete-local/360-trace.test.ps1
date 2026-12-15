@@ -113,6 +113,21 @@ try {
     $failure = [InvalidOperationException]::new('private-path-secret',[ComponentModel.Win32Exception]::new(5))
     $observation = Get-GeaLaunchFailure $failure $link
     if ($observation.nativeCode -ne 5 -or $observation.sha256 -ne $hash -or $observation.file -ne 'present') { throw 'incomplete-launch-failure' }
+    $tracking = @{attempts=0}
+    $launch = {
+        param($start)
+        $tracking.attempts++
+        if (!$start.UseShellExecute -or $start.Arguments -cne '--updated /S --force-run' -or $start.FileName -ne $link -or $start.UserName -or $start.WorkingDirectory -ne $PWD.Path) { throw 'resume-launch-changed' }
+        throw $failure
+    }
+    $resume = @{}
+    try { Start-GeaResumeInstaller $link $resume $launch; throw 'original-exception-lost' }
+    catch { if ($_.Exception.GetBaseException().NativeErrorCode -ne 5) { throw } }
+    if ($tracking.attempts -ne 1 -or $resume.returned -ne $false -or $resume.failure.nativeCode -ne 5 -or $resume.failure.sha256 -ne $hash -or $resume.parentPid -ne $PID -or $resume.pid) { throw 'invalid-start-result' }
+    if (($resume | ConvertTo-Json -Depth 6) -match 'private|secret|synthetic|gea-retention|missing.exe') { throw 'unsafe-resume-start' }
+    $resume = @{}
+    $process = Start-GeaResumeInstaller $link $resume { @{Id=7572} }
+    if ($process.Id -ne 7572 -or !$resume.returned -or $resume.pid -ne 7572 -or $resume.failure) { throw 'returned-process-not-tracked' }
     if (((@($result,$observation) | ConvertTo-Json -Depth 6)) -match 'private|secret|synthetic|gea-retention|missing.exe') { throw 'retention-private-data' }
 } finally {
     Remove-Item -LiteralPath $dir -Recurse -Force

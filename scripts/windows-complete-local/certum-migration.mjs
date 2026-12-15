@@ -38,6 +38,7 @@ import {
   downloadRepair,
   latestVersionShown,
   nativeEvidence,
+  observeNativeInstaller,
   verifyStageData,
 } from "./360-native.mjs";
 
@@ -736,7 +737,20 @@ try {
     );
   }
   assert.equal(readVersion(), from);
-  const first = await upgrade(
+  const apply = (phase, target, operation, ...args) =>
+    msi
+      ? observeNativeInstaller(
+          (result.installations ??= {}),
+          phase,
+          target.plan.version,
+          environment,
+          () => operation(...args),
+        )
+      : operation(...args);
+  const first = await apply(
+    "first",
+    bridge,
+    upgrade,
     from,
     msi ? certumWindowsUpdateUrl : companyWindowsUpdateUrl,
     url + "legacy/",
@@ -762,9 +776,12 @@ try {
   );
   if (msi) {
     const repairBaseline = await verifyReopened(first, url + "legacy/", true);
-    await repair(bridge, url + "legacy/", repairBaseline);
+    await apply("repair", bridge, repair, bridge, url + "legacy/", repairBaseline);
   }
-  const second = await upgrade(
+  const second = await apply(
+    "second",
+    certum,
+    upgrade,
     first.to,
     certumWindowsUpdateUrl,
     url + "certum/",

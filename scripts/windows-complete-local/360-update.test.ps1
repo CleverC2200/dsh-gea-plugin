@@ -43,6 +43,35 @@ try {
     if (($failure.recovery -join ',') -ne 'legacy-backup-verified,legacy-restore-failed,legacy-backup-failed') { throw 'missing-recovery-steps' }
     if (($failure.backupStages -join ',') -ne 'write,verify') { throw 'missing-or-stale-backup-stages' }
     if (($failure | ConvertTo-Json) -match 'private|token|secret|Exception|retain-backup|legacy-restore-verified|D:') { throw 'unsafe-or-stale-evidence' }
+    if ($failure.restoreFailure -ne 'invalid-data') { throw 'restore-cause-missing' }
+    & {
+        $install = 'D:\GEA'
+        $Baseline = '0.2.0-rc.2.20261125.2'
+        $dir = node -p "require('node:fs').realpathSync(process.argv[1])" $dir
+        $id = [guid]::NewGuid().ToString('N')
+        $zip = Join-Path $dir "Synear-GEA-rollback-$id.zip"
+        Set-Content $zip 'private archives are not extracted'
+        $digest = (Get-FileHash $zip).Hash
+        $marker = "$($candidate.version)|$install||$Baseline|$id|$digest|$digest|$digest"
+        $report = @{stages=@{'build-updates'=@{candidates=@(@{version=$candidate.version;exeHash=$digest;asarHash=$digest})}}}
+        function Get-ItemProperty { @{Active=$marker} }
+        $observed = Get-GeaRollbackObservation $candidate.version $dir
+        if (!$observed.active -or !$observed.bound -or !$observed.present -or !$observed.digestMatches) { throw 'archive-not-confirmed' }
+        if (($observed | ConvertTo-Json) -match "$id|$digest|private|GEA|recoverable") { throw 'unsafe-archive-record' }
+        $report.stages['build-updates'].candidates[0].exeHash='b'*64
+        if ((Get-GeaRollbackObservation $candidate.version $dir).bound) { throw 'foreign-archive-marker' }
+        $report.stages['build-updates'].candidates[0].exeHash=$digest
+        Set-Content $zip changed
+        if ((Get-GeaRollbackObservation $candidate.version $dir).digestMatches -ne $false) { throw 'corrupt-archive-not-reported' }
+        Remove-Item $zip
+        if ((Get-GeaRollbackObservation $candidate.version $dir).present -ne $false) { throw 'absent-archive-not-reported' }
+        $marker = $marker.Replace($id,'..\private')
+        $untrusted = Get-GeaRollbackObservation $candidate.version $dir
+        if ($untrusted.bound -or $null -ne $untrusted.present) { throw 'invalid-marker-used' }
+        $marker = $null
+        $absent = Get-GeaRollbackObservation $candidate.version $dir
+        if ($absent.active -ne $false -or $null -ne $absent.present) { throw 'guessed-archive' }
+    }
     $path = Join-Path $dir "Synear-GEA-$($candidate.version).log"
     $hash = 'a' * 64
     $manifest = Join-Path $dir 'inventory.txt'
@@ -82,4 +111,49 @@ try {
     if (!$report.stages['reject-downgrade'].versionBlocked) { throw 'downgrade not detected' }
 } finally {
     Remove-Item -LiteralPath $dir -Recurse -Force
+}
+
+& {
+    $temp = [IO.Directory]::CreateTempSubdirectory('gea-native-').FullName
+    try {
+        $module = Join-Path $PSScriptRoot '360-native.mjs'
+        $script = @'
+import {join} from "node:path";
+import {writeFile,appendFile} from "node:fs/promises";
+import {pathToFileURL} from 'node:url';
+const {observeNativeInstaller} = await import(pathToFileURL(process.argv[1]));
+const temp = process.argv[2];
+const version = "0.2.0-rc.2.20261215.927";
+const log = join(temp,"Synear-GEA-"+version+".log");
+const recovery = join(temp,"Synear-GEA-"+version+"-recovery.log");
+const results = {};
+const run = (phase, action) => observeNativeInstaller(results,phase,version,{...process.env,TEMP:temp,TMP:temp},action);
+await writeFile(log,"MainEngineThread is returning 1311\n");
+await writeFile(recovery,"2026-12-15T11:52:00.000Z legacy-restore-failed\n");
+await run("first",async()=>{
+  await writeFile(log,"Note: 1: 1310 2: 5 3: D:\\GEA\\GEA Desktop.exe\nMainEngineThread is returning 1603\n");
+  await appendFile(recovery,"2026-12-15T11:54:00.000Z legacy-restore-verified\n2026-12-15T11:54:01.000Z previous-window\n");
+});
+const failure = Error("native failure");
+let thrown=false;
+try { await run("repair",async()=>{throw failure}) }
+catch (error) { if (error!==failure) throw error; thrown=true; }
+if (!thrown) throw Error('original-failure-lost');
+await run("second",async()=>{
+  await appendFile(log,"MainEngineThread is returning 0\n");
+  await appendFile(recovery,"2026-12-15T11:55:00.000Z update-window\n");
+});
+console.log(JSON.stringify(results));
+'@
+        $value = node --input-type=module -e $script $module $temp
+        if ($LASTEXITCODE) { throw 'native-observation-failed' }
+        $data = $value | ConvertFrom-Json
+        if (($data.first.returnCodes -join ',') -ne '1603' -or $data.first.writeErrors[0].systemError -ne 5 -or
+            ($data.first.recovery -join ',') -ne 'legacy-restore-verified,previous-window') { throw 'first-hop-unbound' }
+        if ($data.repair.status -ne 'unknown' -or $data.repair.recovery.Count -or $data.repair.returnCodes.Count) { throw 'stale-repair-log' }
+        if (($data.second.returnCodes -join ',') -ne '0' -or ($data.second.recovery -join ',') -ne 'update-window') { throw 'second-hop-unbound' }
+        if ($value -match 'native failure|gea-native-|restore-failed|D:|1311') { throw 'unsafe-native-observation' }
+    } finally {
+        [IO.Directory]::Delete($temp,$true)
+    }
 }

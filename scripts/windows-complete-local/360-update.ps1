@@ -22,6 +22,36 @@ function New-GeaUpdatePackages {
     Save-GeaReport
 }
 
+function Get-GeaRollbackObservation([string]$Version, [string]$Folder = [Environment]::GetFolderPath('LocalApplicationData')) {
+    $state = @{active=$null;bound=$false;present=$null;digestMatches=$null;observedUtc=[datetime]::UtcNow.ToString('o')}
+    try {
+        $value = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\InstallerRollback' -ErrorAction Stop).Active
+        $state.active = $null -ne $value
+        if ($value -isnot [string]) { return $state }
+        $parts = $value.Split('|')
+        $candidates = $report.stages['build-updates'].candidates
+        $target = @($candidates | Where-Object version -eq $Version)
+        if ($parts.Count -ne 8 -or $target.Count -ne 1 -or $parts[0] -ne $Version -or $parts[1] -ne $install -or
+            $parts[4] -notmatch '^[a-f0-9]{32}\z' -or $parts[5] -notmatch '^[a-f0-9]{64}\z' -or
+            $parts[6] -ne $target[0].exeHash -or $parts[7] -ne $target[0].asarHash -or
+            !(($parts[2] -eq '' -and $Baseline -and $parts[3] -eq $Baseline) -or
+              ($parts[3] -eq '' -and $parts[2] -eq $candidates[0].version))) { return $state }
+        $state.bound = $true
+        $file = Join-Path $Folder "Synear-GEA-rollback-$($parts[4]).zip"
+        for ($part = $Folder; $part; $part = [IO.Path]::GetDirectoryName($part)) {
+            if ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint) { return $state }
+        }
+        $item = Get-Item -LiteralPath $file -Force -ErrorAction Stop
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $state }
+        $state.present = $true
+        $state.digestMatches = (Get-FileHash -LiteralPath $file -ErrorAction Stop).Hash -eq $parts[5]
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        if ($state.bound -and $null -eq $state.present) { $state.present = $false }
+        elseif ($null -eq $state.active) { $state.active = $false }
+    } catch { $state.checkFailed = $true }
+    return $state
+}
+
 function Get-GeaMsiFileIndex([string]$Manifest) {
     $index = @{}
     try {
@@ -35,23 +65,39 @@ function Get-GeaMsiFileIndex([string]$Manifest) {
     return $index
 }
 
-function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Manifest = 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt') {
+function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Manifest = 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt', [int]$SkipMsiLines = 0) {
     $state = @{ status='unknown'; errors=@(); writeErrors=@(); systemErrors=@(); returnCodes=@(); failedActions=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@() }
-    if (Test-Path -LiteralPath $RecoveryLog -PathType Leaf) {
+    if ($RecoveryLog -and (Test-Path -LiteralPath $RecoveryLog -PathType Leaf)) {
         $events = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines)
         $state.backupStages = @($events | ForEach-Object {
             if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-backup-stage (scope|snapshot|scan|capacity|write|finalize|flush|verify|digest|register)$') { $Matches[1] }
         } | Select-Object -Last 12)
+        foreach ($event in $events) {
+            if ($event -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ legacy-restore-failed ([A-Za-z0-9_]+Exception) retain-backup$') {
+                $state.restoreFailure = switch ($Matches[1]) {
+                    'InvalidDataException' { 'invalid-data' }
+                    'UnauthorizedAccessException' { 'access-denied' }
+                    'IOException' { 'io' }
+                    'FileNotFoundException' { 'missing-file' }
+                    'DirectoryNotFoundException' { 'missing-directory' }
+                    'PathTooLongException' { 'path-length' }
+                    default { 'other' }
+                }
+                break
+            }
+        }
         $state.recovery = @($events | ForEach-Object {
             if ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ (legacy-(?:backup|restore)-(?:verified|failed))(?: [A-Za-z0-9_]+Exception(?: retain-backup)?)?$') { $Matches[1] }
-        } | Select-Object -Last 12)
+            elseif ($_ -cmatch '^\d{4}-\d\d-\d\dT[0-9:.Z+\-]+ (legacy-backup-(?:committed|retained)|launch-(?:update|previous)|(?:previous|update)-window|window-or-host-not-ready|armed|resume|install-exit \d{1,6}|finished \d{1,6})$') { $Matches[1] }
+        } | Select-Object -Last 24)
     }
-    if (!(Test-Path -LiteralPath $Log -PathType Leaf)) { return $state }
+    if (!$Log -or !(Test-Path -LiteralPath $Log -PathType Leaf)) { return $state }
     $operation = $affected = $inventory = $null
     $rollback = $false
     $number = 0
     foreach ($line in [IO.File]::ReadLines($Log)) {
         $number++
+        if ($number -le $SkipMsiLines) { continue }
         if ($line -match '\b(?:Rollback\s*=\s*1\b|Rollback:|Rolling back action:|Rollback started\b)') {
             $rollback = $true
             $operation = $affected = $null
@@ -78,7 +124,8 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Man
                 if ($line -match '\bError\s+1310\b.*?(?:destination file|writing to file):?\s+(.*?)\.?\s+System error\b') { $target = $Matches[1] }
             }
             if ($null -ne $system -and $system -notin $state.systemErrors -and $state.systemErrors.Count -lt 12) { $state.systemErrors += $system }
-            if ($code -eq 1310 -and $state.writeErrors.Count -lt 16) {
+            if ($code -eq 1310) {
+                if ($state.writeErrors.Count -ge 16) { $state.writeErrorsTruncated = $true; continue }
                 $entry = @{line=$number;rollback=$rollback;systemError=$system;target='unknown';manifestLine=$null;precedingOperation=$operation;precedingTarget=$affected}
                 $target = $target.Trim().Trim('"').Replace('/','\')
                 $prefix = ([string]$install).TrimEnd('\') + '\'
@@ -207,6 +254,8 @@ function Invoke-GeaNativeChain {
     Set-GeaProbeStage 'native'
     $output = Join-Path $updateRoot 'native'
     $record = $report.stages.native
+    try { $record.previousDigest = Get-GeaPreviousDigest }
+    catch { $record.previousDigest = $null }
     $env:GEA_TEST_ORIGINAL_LINK = $shortcut
     $env:GEA_TEST_ORIGINAL_LINK_HASH = $report.originalShortcut.sha256
     try {
@@ -214,12 +263,18 @@ function Invoke-GeaNativeChain {
         if ($LASTEXITCODE -ne 0) { throw 'native-update-failed' }
     } finally {
         Remove-Item Env:GEA_TEST_ORIGINAL_LINK,Env:GEA_TEST_ORIGINAL_LINK_HASH -ErrorAction SilentlyContinue
+        if ($LASTEXITCODE -ne 0) {
+            try { $record.retained = Get-GeaPreviousFiles }
+            catch { $record.retained = @{status='unknown'} }
+        }
         $path = Join-Path $output 'certum-migration-result.json'
         if (Test-Path -LiteralPath $path) {
-            $native = Get-Content $path -Raw | ConvertFrom-Json
+            try { $native = Get-Content $path -Raw | ConvertFrom-Json }
+            catch { $native = $null; $record.resultUnreadable = $true }
             $record.hops = @($native.hops | ForEach-Object {
                 @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; configuration=$_.data.configuration.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256 }
             })
+            $record.installations = $native.installations
             $record.repair = $native.sameVersionRepair
             $record.acceptance = $native.acceptance
             $record.recovery = $native.recovery

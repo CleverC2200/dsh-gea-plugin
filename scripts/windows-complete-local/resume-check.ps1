@@ -1,4 +1,4 @@
-param([ValidateSet('prepare','exercise')][string]$Step, $SignedCandidate)
+param([ValidateSet('prepare','exercise')][string]$Step, $SignedCandidate, [hashtable]$Interruption)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or $env:GITHUB_REF_NAME -ne 'codex/gea-360-signed-1215' -or
     $env:GITHUB_REPOSITORY -ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_ACTOR -ne 'CleverC2200' -or
@@ -131,6 +131,7 @@ function WaitChild($owner,$name) {
     throw "No $name under $($owner.Id)"
 }
 function StartUpdate {
+    if ($SignedCandidate) { return Start-GeaResumeInstaller $setup $Interruption }
     Start-Process $setup -ArgumentList '--updated /S --force-run' -PassThru
 }
 function WaitArmed {
@@ -312,10 +313,13 @@ try {
             Record recovery-identity @{sha256=$digest;signer=$identity.SignerCertificate.Thumbprint;timestamped=$true}
         }
         Until 'busy installer' { Select-String -Path $events -Pattern ' install-exit 1618$' -Quiet } 45
+        if ($SignedCandidate) { $Interruption.requested=$true }
         $p.Kill()
         $p.WaitForExit()
+        if ($SignedCandidate) { $Interruption.outerStopped=$true }
         $helper.Kill()
         $helper.WaitForExit()
+        if ($SignedCandidate) { $Interruption.triggered=$true }
         Record 'outer-stopped' @{helper=$helper.Id;armed=[bool](Command)}
     } finally {
         $gate.ReleaseMutex()

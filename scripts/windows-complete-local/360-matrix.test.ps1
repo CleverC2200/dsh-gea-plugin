@@ -192,7 +192,7 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
                 default { throw 'unexpected-action' }
             }
         }
-        function Save-GeaReport { if ($report.status -ne 'failed' -or $report.failure.stage -ne 'overwrite') { throw 'lost-first-failure' } }
+        function Save-GeaReport { if ($report.status -ne 'failed' -or $report.failure.stage -notin 'native','overwrite') { throw 'lost-first-failure' } }
         foreach ($case in 'ok','registration','pending','active','signature','shortcut','msi','guard','window','hidden','host','unrelated','asar','missing') {
             $ui = @{started=$false}
             if ($case -eq 'asar') { Set-Content "$install/resources/app.asar" changed }
@@ -202,6 +202,23 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
             $expected = if ($case -eq 'ok') {'usable'} elseif ($case -eq 'missing') {'unverified'} else {'files-only'}
             if ($result.status -ne $expected -or $ui.started -ne ($case -in 'ok','window','hidden','host','unrelated')) { throw "unexpected-old-launch-$case-$($result.reason)" }
             if ($report.status -ne 'failed' -or $report.failure.reason -ne 'installer-nonzero-exit' -or $report.stages.overwrite.exitCode -ne 1603) { throw 'first-failure-replaced' }
+        }
+        Set-Content "$install/resources/app.asar" previous
+        $report.failure = @{stage='native';reason='native-update-failed'}
+        $report.stages['build-updates'].candidates[0].version='0.2.0-rc.2.20261215.927'
+        foreach ($case in 'ok','unbound','pending','repair','earlier','failed-restore','changed') {
+            $ui = @{started=$false}
+            $first = @{version='0.2.0-rc.2.20261215.927';returnCodes=@('1603');recovery=@('legacy-restore-verified')}
+            $native = @{status='failed';installations=@{first=$first};previousDigest=$report.stages.overwrite.previousDigest;retained=@{exe=$true;asar=$true;shortcut=$true;fixture=$true}}
+            $report.stages.native=$native
+            if ($case -eq 'unbound') { $first.version='other' }
+            if ($case -eq 'repair') { $native.installations.repair=@{status='unknown'} }
+            if ($case -eq 'earlier') { $first.returnCodes=@('1603','0') }
+            if ($case -eq 'failed-restore') { $first.recovery=@('legacy-restore-failed') }
+            if ($case -eq 'changed') { $native.previousDigest='changed' }
+            Test-GeaPreviousDesktop
+            if (($native.previousDesktop.status -eq 'usable') -ne ($case -eq 'ok') -or $ui.started -ne ($case -eq 'ok')) { throw "wrong-native-validation-$case" }
+            if ($report.status -ne 'failed' -or $report.failure.reason -ne 'native-update-failed') { throw 'native-failure-overwritten' }
         }
     } finally { [IO.Directory]::Delete($install,$true) }
 }

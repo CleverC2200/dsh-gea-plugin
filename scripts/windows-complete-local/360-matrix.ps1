@@ -230,8 +230,10 @@ function Test-GeaSignedResume($Item) {
     $report.stages[$stage].status = 'passed'
     Assert-GeaProbeGuard 'guard-before-interruption'
     Set-GeaProbeStage 'interrupted-update'
+    $interruption = @{candidate=2;requested=$false;triggered=$false}
+    $report.stages[$stage].interruption = $interruption
     try {
-        & $tool exercise -SignedCandidate $Item
+        & $tool exercise -SignedCandidate $Item -Interruption $interruption
         $report.stages[$stage].status = 'passed'
     } finally {
         $log = Join-Path $env:GITHUB_WORKSPACE 'resume.jsonl'
@@ -340,13 +342,18 @@ function Get-GeaPreviousDigest {
 }
 
 function Test-GeaPreviousDesktop {
-    $attempt = $report.stages.overwrite
+    $attempt = $report.stages[$report.failure.stage]
     $state = @{status='unverified';reason='files';registration=$false;identity=$false;workspace=$false;desktopHost=$false}
     $attempt.previousDesktop = $state
     if (!$attempt.retained.exe -or !$attempt.retained.asar) { return }
     $state.status = 'files-only'
     $state.reason = 'transaction'
-    if ($attempt.exitCode -ne 1603 -and $report.failure.reason -ne 'installer-launch-failed') { return }
+    if ($report.failure.stage -eq 'native') {
+        $first = $attempt.installations.first
+        if (!$first -or $first.version -ne $report.stages['build-updates'].candidates[0].version -or
+            $attempt.installations.second -or $attempt.installations.repair -or $first.returnCodes[-1] -ne '1603' -or
+            'legacy-restore-verified' -notin $first.recovery -or 'legacy-restore-failed' -in $first.recovery) { return }
+    } elseif ($attempt.exitCode -ne 1603 -and $report.failure.reason -ne 'installer-launch-failed') { return }
     $rollback = 'HKCU:\Software\Synear GEA\InstallerRollback'
     if ((Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\Installer') -or
         (Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate') -or

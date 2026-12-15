@@ -89,6 +89,16 @@ function Receive-GeaProbeInstaller([string]$Url, [string]$Name, [string]$Hash, [
     return $file
 }
 
+function Get-GeaPreviousFiles {
+    $old = $report.stages['verify-old']
+    return Get-GeaRetainedFiles @{
+        exe=@{file=$exe;hash=$old.exeSha256}
+        asar=@{file=(Join-Path $install 'resources/app.asar');hash=$old.appAsarSha256}
+        shortcut=@{file=$shortcut;hash=$report.originalShortcut.sha256}
+        fixture=@{file=$script:geaPreservationPath;hash=$script:geaPreservationHash}
+    }
+}
+
 function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Arguments, [int]$TimeoutMs, [int[]]$AllowedExitCodes = @(0)) {
     Set-GeaProbeStage $Name
     if ($Qualification -and $Group -eq 'D' -and $Name -eq 'overwrite') {
@@ -138,13 +148,7 @@ function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Argument
         Save-GeaReport
     } finally {
         if ($Name -eq 'overwrite' -and $report.stages[$Name].status -ne 'passed') {
-            $old = $report.stages['verify-old']
-            $report.stages[$Name].retained = Get-GeaRetainedFiles @{
-                exe=@{file=$exe;hash=$old.exeSha256}
-                asar=@{file=(Join-Path $install 'resources/app.asar');hash=$old.appAsarSha256}
-                shortcut=@{file=$shortcut;hash=$report.originalShortcut.sha256}
-                fixture=@{file=$script:geaPreservationPath;hash=$script:geaPreservationHash}
-            }
+            $report.stages[$Name].retained = Get-GeaPreviousFiles
         }
         if ($watch) {
             try { Stop-GeaInstallWatch $watch $sample } catch { $sample.status = 'partial' }
@@ -704,10 +708,21 @@ try {
         if ($report.stages[$dependent].status -eq 'not-run') { $report.stages[$dependent] = @{ status = 'blocked'; blockedBy = $stage } }
     }
 } finally {
-    if ($Qualification -and $Group -eq 'D' -and $report.failure.stage -eq 'overwrite') {
+    if ($Qualification -and $report.failure -and $report.stages['build-updates'].status -eq 'passed') {
+        $candidates = $report.stages['build-updates'].candidates
+        $version = if ($Group -eq 'G' -or $report.stages.native.installations.second) { $candidates[1].version } else { $candidates[0].version }
+        Save-GeaReport
+        try { $report.failure.rollback = Get-GeaRollbackObservation $version }
+        catch { $report.failure.rollback = @{active=$null;bound=$false;present=$null;digestMatches=$null} }
+    }
+    if ($Qualification -and $report.failure.stage -in 'overwrite','native' -and $Group -in 'D','E') {
+        $attempt = $report.stages[$report.failure.stage]
         Save-GeaReport
         try { Test-GeaPreviousDesktop }
-        catch { $report.stages.overwrite.previousDesktop.checkFailed = $true }
+        catch {
+            if (!$attempt.previousDesktop) { $attempt.previousDesktop = @{status='unverified'} }
+            $attempt.previousDesktop.checkFailed = $true
+        }
     }
     try { Stop-GeaFirstLaunchObservation } catch {
         if ($firstLaunchAfterGuard) { $report.firstLaunch.cleanup = 'unknown' }
