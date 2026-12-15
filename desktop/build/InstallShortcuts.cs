@@ -36,11 +36,12 @@ namespace GeaUpdate {
                     if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return "occupied";
                     return new FileInfo(path).Length == 0 ? "empty-link" : null;
                 } catch (FileNotFoundException) { }
+                if (new FileInfo(source).Length == 0) return "empty-link";
                 string staging = Path.Combine(folder, "Synear GEA-" + Guid.NewGuid().ToString("N") + ".lnk");
                 File.Copy(source, staging, false);
                 try { File.Move(staging, path); }
                 catch { File.Delete(staging); throw; }
-                return null;
+                return new FileInfo(path).Length == 0 ? "empty-link" : null;
             } catch (UnauthorizedAccessException) { return "access-denied"; }
             catch (DirectoryNotFoundException) { return "folder-unavailable"; }
             catch (IOException) { return "write-error"; }

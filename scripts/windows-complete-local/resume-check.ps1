@@ -223,9 +223,17 @@ function TestCommitted {
     if (!$inner.WaitForExit(420000) -or $engine.HasExited -eq $false) {throw 'MSI did not settle'}
     if ((Get-FileHash $asar).Hash -ne $expected -or (State).launch -ne 0) {throw 'Expected committed payload without restart'}
     $commit=(Get-Item $journal).LastWriteTimeUtc
+    $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
+    $desk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+    $original = (Get-FileHash -LiteralPath $desk).Hash
+    $shell = New-Object -ComObject WScript.Shell
+    if ($shell.CreateShortcut($menu).TargetPath -ne $main) { throw 'Unexpected committed menu' }
+    [IO.File]::Move($menu, (Join-Path $env:RUNNER_TEMP 'committed-menu.lnk'))
     Record committed-no-start (State)
     ResumeAfterLogon
     AssertApp 'resumed-after-commit'
+    if ($shell.CreateShortcut($menu).TargetPath -ne $main -or (Get-FileHash -LiteralPath $desk).Hash -ne $original) { throw 'Resume shortcut mismatch' }
+    Record resume-shortcuts @{desktopPreserved=$true;menuRestored=$true}
     if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
     CloseSample
 }

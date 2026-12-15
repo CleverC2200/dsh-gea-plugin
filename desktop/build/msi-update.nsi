@@ -123,12 +123,6 @@ Function CheckPath
   ${EndIf}
 FunctionEnd
 
-Function ExtractRecovery
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File /oname=GEA-Recovery.exe "@RECOVERY@"
-FunctionEnd
-
 Function ShortcutFailure
   ClearErrors
   FileOpen $0 "$TEMP\Synear-GEA-@DISPLAY@-recovery.log" a
@@ -155,6 +149,28 @@ Function ShortcutFailure
   ${EndIf}
   SetErrorLevel 1603
   Quit
+FunctionEnd
+
+Function ExtractRecovery
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=GEA-Recovery.exe "@RECOVERY@"
+  StrCpy $OUTDIR "$INSTDIR"
+  StrCpy $2 0
+  ${Do}
+    ClearErrors
+    CreateShortcut "$PLUGINSDIR\Synear GEA.lnk" "$INSTDIR\GEA Desktop.exe"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $2 $2 + 1
+    ${If} $2 >= 3
+      StrCpy $1 "create"
+      Call ShortcutFailure
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+  SetOutPath "$PLUGINSDIR"
 FunctionEnd
 
 Section
@@ -252,30 +268,14 @@ Section
     SetErrorLevel $1
     Quit
   ${EndIf}
-  ${If} $options != ""
-    Call ExtractRecovery
-    SetOutPath "$INSTDIR"
-    StrCpy $2 0
-    ${Do}
-      ClearErrors
-      CreateShortcut "$PLUGINSDIR\Synear GEA.lnk" "$INSTDIR\GEA Desktop.exe"
-      ${IfNot} ${Errors}
-        ${ExitDo}
-      ${EndIf}
-      IntOp $2 $2 + 1
-      ${If} $2 >= 3
-        StrCpy $1 "create"
-        Call ShortcutFailure
-      ${EndIf}
-      Sleep 500
-    ${Loop}
-    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." shortcuts' $1
-    ${If} ${Errors}
-      StrCpy $1 "helper"
-      Call ShortcutFailure
-    ${ElseIf} $1 != 0
-      Call ShortcutFailure
-    ${EndIf}
+  Call ExtractRecovery
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." shortcuts' $1
+  ${If} ${Errors}
+    StrCpy $1 "helper"
+    Call ShortcutFailure
+  ${ElseIf} $1 != 0
+    Call ShortcutFailure
   ${EndIf}
   SetOutPath "$INSTDIR"
   ${GetParameters} $2

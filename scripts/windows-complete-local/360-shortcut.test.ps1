@@ -29,6 +29,12 @@ try {
     }
     if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $release)) { throw 'Transient creation failure did not recover' }
     if ([IO.File]::ReadAllText($menuLink) -ne 'original-target' -or $events -notcontains 'shortcut menu recovered') { throw 'Missing retry evidence' }
+    [IO.File]::Delete($menuLink)
+    [IO.File]::WriteAllText($source, '')
+    if ([GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record) -or [IO.File]::Exists($menuLink)) { throw 'Empty shortcut published on upgrade' }
+    [IO.File]::WriteAllText($source, 'updated-target')
+    if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record)) { throw 'Missing menu not restored on resume' }
+    if ([IO.File]::ReadAllText($deskLink) -ne 'original-target' -or [IO.File]::ReadAllText($menuLink) -ne 'updated-target') { throw 'Upgrade changed original desktop or restored wrong menu' }
 } finally {
     [IO.Directory]::Delete($root, $true)
 }

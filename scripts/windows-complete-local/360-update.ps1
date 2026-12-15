@@ -152,20 +152,34 @@ function Test-GeaEarlierInstall($LegacyInstaller) {
     $install = 'D:\Earlier GEA'
     $exe = Join-Path $install 'GEA Desktop.exe'
     if (Test-Path -LiteralPath $install) { throw 'unexpected-existing-install' }
-    $item = $report.stages['build-updates'].candidates[0]
-    $inputReceipt = $item
-    $folder = Join-Path $updateRoot $item.version
-    $file = Join-Path $folder "artifacts\$($item.artifact)"
     Install-GeaProbePackage $LegacyInstaller 'install-earlier' "/S /D=$install" 300000
     $shortcut = Get-GeaProbeShortcut
     $original = Get-GeaProbeShortcutRecord $shortcut
     if ((Get-GeaProbeInstalledVersion) -ne '0.2.0-rc.2.20261207.3') { throw 'wrong-earlier-version' }
-    Install-GeaProbePackage $file 'migrate-earlier' '/S' 720000
-    Set-GeaProbeStage 'verify-earlier'
-    $products = @(Get-GeaMsiProducts)
-    if ($products.Count -ne 1 -or $products[0] -ne 5 -or (Get-GeaRegistration)) { throw 'earlier-registration-mismatch' }
-    if ((Get-GeaProbeShortcutRecord $shortcut).sha256 -ne $original.sha256 -or (Get-GeaProbeInstalledVersion) -ne $item.version -or (Get-FileHash -LiteralPath $exe).Hash -ne $item.exeHash) { throw 'earlier-install-changed' }
-    $report.stages[$stage] = @{status='passed'; directory=$install; shortcutPreserved=$true; version=$item.version}
+    $items = $report.stages['build-updates'].candidates
+    if (!$Qualification) { $items = @($items[0]) }
+    $action = 'migrate-earlier'
+    foreach ($item in $items) {
+        $inputReceipt = $item
+        $folder = Join-Path $updateRoot $item.version
+        $file = Join-Path $folder "artifacts\$($item.artifact)"
+        if ($Qualification) {
+            $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
+            if (Test-Path -LiteralPath $menu) {
+                $null = Get-GeaProbeShortcutRecord $menu
+                [IO.File]::Move($menu, (Join-Path $env:RUNNER_TEMP "$action.lnk"))
+            }
+        }
+        Install-GeaProbePackage $file $action '/S' 720000
+        Set-GeaProbeStage $(if ($action -eq 'migrate-earlier') { 'verify-earlier' } else { 'verify-upgrade-earlier' })
+        $products = @(Get-GeaMsiProducts)
+        if ($products.Count -ne 1 -or $products[0] -ne 5 -or (Get-GeaRegistration)) { throw 'earlier-registration-mismatch' }
+        if ((Get-GeaProbeShortcutRecord $shortcut).sha256 -ne $original.sha256 -or (Get-GeaProbeInstalledVersion) -ne $item.version -or (Get-FileHash -LiteralPath $exe).Hash -ne $item.exeHash) { throw 'earlier-install-changed' }
+        if ($Qualification -and (Get-GeaProbeShortcutRecord $menu).target -ne $exe) { throw 'missing-upgrade-menu' }
+        $report.stages[$stage] = @{status='passed'; directory=$install; shortcutPreserved=$true; version=$item.version}
+        if ($Qualification) { $report.stages[$stage].menuRestored = $true }
+        $action = 'upgrade-earlier'
+    }
     $package = Join-Path $folder "Synear-GEA-$($item.version).msi"
     Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') 'remove-earlier' "/x `"$package`" /qn /norestart" 300000
     if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut) -or @(Get-GeaMsiProducts).Count) { throw 'earlier-removal-failed' }

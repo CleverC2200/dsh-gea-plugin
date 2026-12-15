@@ -134,6 +134,13 @@ namespace GeaUpdate {
             return 1618;
         }
 
+        static bool EnsureShortcuts() {
+            string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Synear GEA.lnk");
+            return InstallShortcuts.Ensure(source,
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record);
+        }
+
         static int Run(string installer, string dir, bool resume) {
             if (!Local(installer) || !Local(dir) || !Registered(dir)) return 1605;
             string command = "\"" + installer + "\" /S --gea-resume";
@@ -173,6 +180,7 @@ namespace GeaUpdate {
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
                 if (!updated && !previous) return code == 0 ? 1603 : code;
+                if (updated && !EnsureShortcuts()) return 1603;
                 if (!Launch(dir, updated)) {
                     Record("window-or-host-not-ready");
                     return 1603;
@@ -196,10 +204,7 @@ namespace GeaUpdate {
                         Record("shortcut payload-mismatch");
                         return 1605;
                     }
-                    string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Synear GEA.lnk");
-                    return InstallShortcuts.Ensure(source,
-                        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                        Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record) ? 0 : 1603;
+                    return EnsureShortcuts() ? 0 : 1603;
                 }
                 if (args[2] != "begin" && args[2] != "resume") return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
