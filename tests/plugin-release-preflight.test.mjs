@@ -229,6 +229,25 @@ test("suite channel replaces all references only after validating the bound arch
   );
   assert.equal(channel.companionReleases.length, 2);
   assert.deepEqual(channel.optionalReleases, previous.optionalReleases);
+  const future = { ...references[0], name: "@future/widget" };
+  const existing = { ...references[1], name: "@future/other" };
+  const memory = { ...references[2], name: previous.optionalReleases[0].name };
+  const expanded = await createPluginSuiteChannel(
+    {
+      ...input,
+      previous: { ...previous, managedReleases: [existing] },
+      additionalReferences: [future, memory],
+    },
+    github,
+  );
+  assert.deepEqual(expanded.managedReleases, [existing, future]);
+  assert.deepEqual(expanded.optionalReleases, [memory]);
+  assert.deepEqual(expanded.companionReleases, channel.companionReleases);
+  for (const additionalReferences of [[future, future], [references[0]]])
+    await assert.rejects(
+      createPluginSuiteChannel({ ...input, additionalReferences }, github),
+      /CHANNEL_ADDITIONAL_REFERENCE_INVALID/,
+    );
   const memoryChannel = mergePluginChannelRelease({
     previous: channel,
     release: previous.optionalReleases[0],

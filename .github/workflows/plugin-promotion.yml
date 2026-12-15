@@ -1,0 +1,122 @@
+name: Plugin promotion acceptance
+run-name: ${{ github.event_name == 'pull_request' && 'Rehearse live plugin channels (read only)' || format('Promotion {0} {1}', inputs.lane, inputs.binding) }}
+on:
+  pull_request:
+    paths:
+      - .github/workflows/plugin-promotion.yml
+      - scripts/plugin-promotion/**
+      - tests/plugin-promotion.test.mjs
+      - src/shared/plugin-release.mjs
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: Frozen stable candidate or published test channel
+        type: choice
+        options: [stable, test]
+        required: true
+      envelope:
+        description: Exact channel bytes in base64
+        type: string
+        required: true
+      binding:
+        description: SHA-256 of the promotion inputs
+        type: string
+        required: true
+      source:
+        description: Merged GEA plugin source commit
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.14.1
+      - run: |
+          npm install --prefix .runtime/tools --ignore-scripts --no-audit --no-fund semver@7.7.4 yaml@2.9.0
+          ln -s .runtime/tools/node_modules node_modules
+          node --test tests/plugin-promotion.test.mjs
+  native:
+    needs: contract
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+        lane: ${{ github.event_name == 'pull_request' && fromJSON('["stable","test"]') || fromJSON(format('["{0}"]', inputs.lane)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      SOURCE_HEAD: ${{ inputs.source || github.event.pull_request.head.sha }}
+      BINDING: ${{ inputs.binding }}
+      LANE: ${{ matrix.lane }}
+      ENVELOPE: ${{ inputs.envelope }}
+      GEA_DESKTOP_VERSION: 0.2.0-rc.2.20261214.1
+      GEA_COMPANY_CLIENT: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source || github.event.pull_request.head.sha }}
+          path: candidate-source
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.14.1
+      - name: Prepare isolated dependencies
+        shell: bash
+        run: |
+          set -eu
+          test "$(git -C candidate-source rev-parse HEAD)" = "$SOURCE_HEAD"
+          npm install --prefix .runtime/tools --no-save --no-audit --no-fund --ignore-scripts esbuild@0.25.9 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2
+          node -e 'require("node:fs").symlinkSync(require("node:path").resolve(".runtime/tools/node_modules"),"node_modules","junction")'
+      - name: Read back the signed Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dest="$env:RUNNER_TEMP\native"
+          New-Item -Type Directory -Path $dest | Out-Null
+          curl.exe -fsSL --retry 3 "https://github.com/CleverC2200/dsh-gea-plugin/releases/download/desktop-v0.2.0-rc.2.20261214.1/Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe" -o "$dest\setup.exe"
+          if((Get-FileHash "$dest\setup.exe").Hash -ne '28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d'){throw 'unexpected installer'}
+          if((Get-AuthenticodeSignature "$dest\setup.exe").Status -ne 'Valid'){throw 'signature'}
+          7z x "$dest\setup.exe" "-o$dest\outer" -y | Out-Null
+          $app=(Get-ChildItem "$dest\outer" -Recurse -Filter app-64.7z).FullName
+          7z x $app "-o$dest\app" -y | Out-Null
+          if($LASTEXITCODE){throw 'extraction'}
+          "EX=$dest\app\GEA Desktop.exe" >> $env:GITHUB_ENV
+          "RES=$dest\app\resources" >> $env:GITHUB_ENV
+          "DSH_HOME=$env:APPDATA\Synear GEA\DSH" >> $env:GITHUB_ENV
+          "$env:ProgramFiles\Git\usr\bin" >> $env:GITHUB_PATH
+      - name: Read back the signed macOS desktop
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          curl -fsSL --retry 3 "https://github.com/CleverC2200/dsh-gea-plugin/releases/download/desktop-v0.2.0-rc.2.20261214.1/Synear-GEA-0.2.0-rc.2.20261214.1-mac-arm64-signed.zip" -o "$RUNNER_TEMP/app.zip"
+          echo "90d1e8fd34c75161e1db1e95aadfa6c08c547a728d18dcf406766c4b85811c17  $RUNNER_TEMP/app.zip"|shasum -a 256 -c
+          ditto -xk "$RUNNER_TEMP/app.zip" "$RUNNER_TEMP/native"
+          app="$RUNNER_TEMP/native/Synear GEA.app"
+          codesign --verify --strict "$app"
+          echo "EX=$app/Contents/MacOS/Synear GEA" >> "$GITHUB_ENV"
+          echo "RES=$app/Contents/Resources" >> "$GITHUB_ENV"
+          echo "DSH_HOME=$HOME/Library/Application Support/Synear GEA/DSH" >> "$GITHUB_ENV"
+      - name: Install the combined graph and verify the next native launch
+        env:
+          G: ${{ github.workspace }}/candidate-source
+          EVIDENCE: ${{ github.workspace }}/proof
+          INPUT: ${{ runner.temp }}/frozen
+        run: |
+          node scripts/plugin-promotion/stage.mjs || exit 1
+          node scripts/plugin-promotion/live.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.lane }}-${{ github.run_attempt }}-${{ matrix.os }}
+          path: proof/proof.json
+          if-no-files-found: error

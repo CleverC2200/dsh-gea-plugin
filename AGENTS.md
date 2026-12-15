@@ -11,3 +11,5 @@ GEA Host 是业务身份、凭据、Consumer 授权和受控执行的 owner。�
 三包打包与 Loader 接收读[普通交付](docs/package-delivery.md)，桌面发版读[桌面交付](scripts/desktop-release.md)。源码、离线检查、实际装载、业务与发布结果分别留证；Core 兼容清单和 CI 策略从对应配置读取，旧报告不作为当前状态。
 
 仅修改本任务工作区。GitLab source、正式 OSS/npm/频道、正式客户端、用户 Session/草稿及原始失败证据保持保护；远端或业务写入按本次有效授权执行。未解决的业务合同见[文档入口](docs/index.md)，不因历史文件清理而关闭。
+
+插件正式发布遵循[候选验收与频道放行](docs/plugin-promotion.md)，主线和双端回执缺失时停止。
