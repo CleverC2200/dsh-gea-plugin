@@ -868,6 +868,10 @@ def recall_answer_groups(query, rows):
             return [group for part in parts for group in recall_query_groups(
                 part if re.search(r'我|本人', part) else '我的' + part, rows)]
     listed = recall_split(query, r'、|[，,](?:以及|还有)', rows)
+    shared_predicate = (len(listed) >= 3 and re.search(r'(?:各|分别|均|都).*(?:' + RECALL_QUESTION + ')', listed[-1])
+                        and not any(re.search(r'的.|' + RECALL_QUESTION, part.removeprefix('我的')) for part in listed[:-1]))
+    if shared_predicate:
+        return recall_query_groups(query, rows)
     if len(listed) >= 3 and not re.search(r'[：:]', query):
         return [group for part in listed for group in recall_query_groups(part, rows)]
     parts = recall_split(query, r'以及|和|与|、', rows)
