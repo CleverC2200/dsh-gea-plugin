@@ -153,7 +153,9 @@ class SelectionV4HTTPTests(test_recall.RecallHTTPFixture):
         }
         for query, expected in [(first, facts[0]['content']), (second, facts[1]['content'])]:
             with self.subTest(query=query):
+                self.confirm_fact(expected)
                 self.assertEqual([item['content'] for item in self.recall(query)['memories']], [expected])
+                self.assertEqual(test_recall.RecallUpstream.queries[-1]['query'], query)
 
     def test_short_named_topic_in_a_descriptive_title_keeps_its_body_evidence(self):
         facts = [

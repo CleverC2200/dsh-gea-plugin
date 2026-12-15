@@ -1,9 +1,62 @@
 import json
 
+import personal_memory
 import test_recall
 
 
 class ReviewGateHTTPTests(test_recall.RecallHTTPFixture):
+    def test_hindsight_reviews_only_the_unresolved_part_and_fails_closed(self):
+        self.save([
+            {'key': 'route', 'category': 'habit', 'title': '渡口采声路线',
+             'content': '每周二清晨五点四十我到柳渡码头录第一班船的汽笛。'},
+            {'key': 'archive', 'category': 'background', 'title': '旧磁带修复分工',
+             'content': '旧磁带修复中我负责标注掉音位置。'},
+        ])
+        query = '清晨我出门那趟录的是什么声音，旧磁带里我标的是哪种问题？'
+        requests = []
+        upstream = self.gateway.upstream
+
+        def respond(url, headers, **kwargs):
+            if url.startswith('http://127.0.0.1:'):
+                return upstream(url, headers, **kwargs)
+            requests.append((url, headers, kwargs))
+            return {'answers': answers}
+
+        self.gateway.upstream = respond
+        events = []
+        self.gateway.recall_diagnostics = events.append
+        self.gateway.recall_reviewer = personal_memory.hindsight_reviewer(None)
+        self.assertEqual([item['title'] for item in self.recall(query)['memories']], ['旧磁带修复分工'])
+        self.assertEqual([event['reason'] for event in events if event['branch'] == 'coverage'], ['review_disabled'])
+        self.assertFalse(requests)
+        self.gateway.recall_reviewer = personal_memory.hindsight_reviewer('review-only')
+        for answers, reason in [
+            ({'g0c0': {'type': 'choice', 'choice': 'USE'}}, 'review_accepted'),
+            ({'g0c0': {'type': 'choice', 'choice': 'SKIP'}}, 'review_rejected'),
+            ({'g0c0': {'type': 'choice', 'choice': 'unknown'}}, 'review_unavailable'),
+            ({'g0c0': {'type': 'choice', 'choice': 'USE'}, 'extra': {}}, 'review_unavailable'),
+            ({}, 'review_unavailable'),
+        ]:
+            with self.subTest(answers=answers):
+                complete = reason == 'review_accepted'
+                requests.clear()
+                events.clear()
+                result = self.recall(query)
+                (url, headers, request), = requests
+                self.assertEqual(url, 'https://inference.hindsight.ai/v1/systemone')
+                self.assertEqual(headers['Authorization'], 'Bearer review-only')
+                self.assertLessEqual(request['timeout'], self.gateway.timeout)
+                body = request['body']
+                self.assertEqual(body['model'], 'hs-decide-1-flash')
+                self.assertEqual(set(body['questions']), {'g0c0'})
+                self.assertEqual(json.loads(body['state']), {'g0c0': {
+                    'query': '清晨我出门那趟录的是什么声音', 'title': '渡口采声路线',
+                    'content': '每周二清晨五点四十我到柳渡码头录第一班船的汽笛。'}})
+                self.assertEqual([item['title'] for item in result['memories']],
+                                 ['渡口采声路线', '旧磁带修复分工'] if complete else ['旧磁带修复分工'])
+                self.assertEqual(result['partial'], not complete)
+                self.assertEqual([event['reason'] for event in events if event['branch'] == 'review'], [reason])
+
     def test_repeated_subquestions_share_retrieval_only_within_the_current_request(self):
         self.save([{'key': 'handover-order', 'category': 'habit', 'title': '交班顺序',
                     'content': '我交班顺序先核对库位。'}])

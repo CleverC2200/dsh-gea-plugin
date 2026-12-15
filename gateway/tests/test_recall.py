@@ -57,6 +57,12 @@ class RecallHTTPFixture(GenerationHTTPFixture):
             self.assertEqual(response.status, 200)
             return json.load(response)['result']
 
+    def confirm_fact(self, content):
+        def review(payload, **kwargs):
+            return {'selected': [item['id'] for group in payload['groups'] for item in group['candidates']
+                                 if item['content'] == content]}
+        self.gateway.recall_reviewer = review
+
 
 
 class RecallBudgetHTTPTests(RecallHTTPFixture):
@@ -157,7 +163,7 @@ class RecallHTTPTests(RecallHTTPFixture):
         self.assertEqual({item['content'] for item in self.recall('星港例会和江湾例会各报什么？')['memories']},
                          {'星港例会我汇报包材到货。', '江湾例会我汇报调拨进度。'})
 
-    def test_strong_relative_semantic_match_preserves_paraphrase_without_word_overlap(self):
+    def test_paraphrase_without_word_overlap_requires_review_even_with_a_strong_lead(self):
         self.save([
             {'key': 'reply-style', 'category': 'preference', 'title': '表达偏好', 'content': '我偏好短句回复。'},
             {'key': 'department', 'category': 'background', 'title': '所属部门', 'content': '我在物流部任职。'},
@@ -166,6 +172,8 @@ class RecallHTTPTests(RecallHTTPFixture):
         identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
         RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score, 'final': final}}
                                for identifier, score, final in zip(identifiers, [0.86, 0.16, 0.11], [1, 0.8, 0.7])]
+        self.assertEqual(self.recall('文字该精炼还是冗长？')['memories'], [])
+        self.confirm_fact('我偏好短句回复。')
         self.assertEqual([item['content'] for item in self.recall('文字该精炼还是冗长？')['memories']], ['我偏好短句回复。'])
 
     def test_weak_semantic_leader_does_not_personalize_a_general_question(self):
@@ -199,6 +207,7 @@ class RecallHTTPTests(RecallHTTPFixture):
             {'key': 'review-duty', 'category': 'background', 'title': '例会职责', 'content': '我负责汇报调拨进度。'},
         ])
         identifiers = [write['items'][0]['document_id'] for write in GenerationUpstream.writes]
+        self.confirm_fact('我偏好短句回复。')
         for scores in [[None, 0.71, 0.23, 0.18], [None, 0.69, 0.48, None]]:
             RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': score}}
                                    for identifier, score in zip(identifiers, scores)]
@@ -232,6 +241,8 @@ class RecallHTTPTests(RecallHTTPFixture):
         RecallUpstream.hits = [{'document_id': identifier}]
         self.assertEqual(self.recall('我平时优先关注什么？')['memories'], [])
         RecallUpstream.hits = [{'document_id': identifier, 'scores': {'semantic': 0.68}}]
+        self.assertEqual(self.recall('我平时优先关注什么？')['memories'], [])
+        self.confirm_fact('我开始工作先核对异常单号。')
         self.assertEqual([item['content'] for item in self.recall('我平时优先关注什么？')['memories']],
                          ['我开始工作先核对异常单号。'])
 

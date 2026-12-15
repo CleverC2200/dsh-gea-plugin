@@ -2,7 +2,7 @@ import test_recall
 
 
 class SelectionV3HTTPTests(test_recall.RecallHTTPFixture):
-    def test_personal_paraphrase_can_use_a_clear_lead_despite_a_larger_tail_gap(self):
+    def test_personal_paraphrase_can_be_confirmed_independently_of_the_score_gap(self):
         self.save([
             {'key': 'shift-preparation', 'category': 'habit', 'title': '交接准备',
              'content': '我在值班前准备交接资料。'},
@@ -18,6 +18,8 @@ class SelectionV3HTTPTests(test_recall.RecallHTTPFixture):
             {'document_id': identifier, 'scores': {'semantic': score}}
             for identifier, score in zip(identifiers, [0.64, 0.51, 0.49, 0.12])
         ]
+        self.assertEqual(self.recall('按惯例，我到岗要备什么资料？')['memories'], [])
+        self.confirm_fact('我在值班前准备交接资料。')
         self.assertEqual([item['content'] for item in self.recall('按惯例，我到岗要备什么资料？')['memories']],
                          ['我在值班前准备交接资料。'])
 

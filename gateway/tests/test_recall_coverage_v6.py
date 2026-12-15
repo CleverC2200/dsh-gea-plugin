@@ -65,6 +65,28 @@ class RecallEvidenceSelectionHTTPTests(test_recall.RecallHTTPFixture):
         self.assertEqual([candidate['content'] for call in self.reviews for group in call['groups']
                           for candidate in group['candidates']], [facts[0]['content']])
 
+    def test_personal_evidence_can_reach_review_beyond_both_search_heads(self):
+        facts = [
+            {'key': 'night', 'category': 'habit', 'title': '夜市采声路线',
+             'content': '我每周六晚上到槐巷夜市录摊主的叫卖声。'},
+            {'key': 'ferry', 'category': 'habit', 'title': '渡口采声路线',
+             'content': '每周二清晨五点四十我到柳渡码头录第一班船的汽笛。'},
+            {'key': 'profile', 'category': 'background', 'title': '采声员登记卡',
+             'content': '我叫叶漪，在栖风电台的城市声景组做外景录音师，驻点是苇桥工作间。'},
+            {'key': 'car', 'category': 'preference', 'title': '车载版混音要求',
+             'content': '我喜欢车载版混音把人声放在正中。'},
+        ]
+        hits = self.prepare_review(facts)
+        query = '我的工位号是多少，平时驻点在哪儿，车载版的人声我偏好放什么位置？'
+        test_recall.RecallUpstream.hits = {query: hits, '我的平时驻点在哪儿': [hits[1], hits[0], hits[2]]}
+        result = self.recall(query)
+        self.assertEqual([item['title'] for item in result['memories']], ['车载版混音要求'])
+        self.assertTrue(result['partial'])
+        self.assertEqual(len(self.reviews), 1)
+        group, = self.reviews[0]['groups']
+        self.assertEqual(group['query'], '我的平时驻点在哪儿')
+        self.assertEqual(group['candidates'][0]['content'], facts[2]['content'])
+
     def test_a_shared_attribute_does_not_identify_the_requested_project(self):
         facts = [
             {'key': 'project', 'category': 'background', 'title': '旧磁带修复分工',
