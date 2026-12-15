@@ -1097,6 +1097,7 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
   for (const mode of [
     "company",
     "failure",
+    "timeout",
     "user",
     "unverified",
     "windows",
@@ -1124,9 +1125,16 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
       join(moduleRoot, "dsh-app-boot/index.mjs"),
       "export const PROFILE_TEMPLATES={web:{bundles:[]}};export function initProfile(){}",
     );
+    const result = {
+      exitCode: mode === "failure" ? 3 : 0,
+      ...(mode === "timeout" ? { timedOut: true } : {}),
+      output: "private diagnostic",
+      truncated: false,
+      logPath: join(f.profile, "pnpm.log"),
+    };
     await writeFile(
       join(moduleRoot, "dsh-plugin-manager/index.mjs"),
-      `import {readFile,writeFile} from 'node:fs/promises';import {join} from 'node:path';export async function runProfilePnpm(context,args,options){await writeFile(join(context.dir,'call.json'),JSON.stringify({args,options,lock:await readFile(join(context.dir,'pnpm-lock.yaml'),'utf8')}));return {exitCode:${mode === "failure" ? 1 : 0},logPath:join(context.dir,'pnpm.log')}}`,
+      `import {readFile,writeFile} from 'node:fs/promises';import {join} from 'node:path';export async function runProfilePnpm(context,args,options){await writeFile(join(context.dir,'call.json'),JSON.stringify({args,options,lock:await readFile(join(context.dir,'pnpm-lock.yaml'),'utf8')}));return ${JSON.stringify(result)}}`,
     );
     const require = createRequire(join(f.root, "dsh/package.json"));
     const YAML = require("yaml");
@@ -1178,8 +1186,18 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
       offline: true,
       activateNewBundles: false,
     });
-    if (mode === "failure") await assert.rejects(operation, /GEA_COMPANY_INSTALL_FAILED/);
-    else await operation;
+    if (mode === "failure" || mode === "timeout") {
+      await assert.rejects(operation, {
+        message: "GEA_COMPANY_INSTALL_FAILED: " + join(f.profile, "pnpm.log"),
+        cause: {
+          profilePnpmExitCode: mode === "failure" ? 3 : 0,
+          timedOut: mode === "timeout",
+          node: process.versions.node,
+          electron: process.versions.electron ?? null,
+          uv: process.versions.uv,
+        },
+      });
+    } else await operation;
     const called = JSON.parse(await readFile(join(f.profile, "call.json"), "utf8"));
     assert(called.args.includes("--config.update-notifier=false"));
     const hoistedSeed = mode === "windows" || mode === "windows-hoisted";
@@ -1200,7 +1218,7 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
       assert(called.args.includes("--config.frozen-lockfile=true"));
       assert(called.args.includes("--trust-lockfile"));
     }
-    if (mode === "failure")
+    if (mode === "failure" || mode === "timeout")
       assert.equal(await readFile(join(f.profile, "pnpm-lock.yaml"), "utf8"), original);
   }
 });
