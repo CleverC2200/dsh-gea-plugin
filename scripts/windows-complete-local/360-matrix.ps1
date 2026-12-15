@@ -205,13 +205,14 @@ function Test-GeaSignedPaths($Item, $Legacy) {
     Test-GeaEarlierInstall $installer
     Install-GeaProbeGuard
     $inputReceipt = $Item
+    Set-GeaProbeStage 'prepare-paths'
+    $report.stages['reject-redirect'] = @{ status='not-applicable'; scope='isolated-preflight-only' }
     $occupied = 'D:\GEA Occupied'
     $empty = 'D:\GEA Empty'
     $null = New-Item -ItemType Directory -Path $occupied,$empty
     Set-Content "$occupied\example" 'fixture'
-    $null = New-Item -Type Junction -Path 'D:\GEA Link' -Target $empty
+    $report.stages[$stage].status = 'passed'
     Invoke-GeaUpdatePackage $Item 'reject-occupied' "/S /D=$occupied" 1605
-    Invoke-GeaUpdatePackage $Item 'reject-redirect' '/S /D=D:\GEA Link\New' 1605
     if ((Get-Content "$occupied\example") -ne 'fixture' -or @(Get-ChildItem $empty -Force).Count -or @(Get-GeaMsiProducts).Count) { throw 'unexpected-path-write' }
     $null = New-Item -Type Directory -Path "$env:APPDATA\Synear GEA\DSH\profiles\desktop" -Force
     New-GeaPreservationFixture

@@ -3,6 +3,12 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory -Path $dir
 try {
+    $root = New-Item -Type Directory -Path (Join-Path $dir 'root')
+    $target = New-Item -Type Directory -Path (Join-Path $dir 'target')
+    if ((Get-GeaInstalledRedirectCount $root.FullName) -ne 0) { throw 'plain-directory-rejected' }
+    $link = Join-Path $root.FullName 'redirect'
+    $null = New-Item -Type SymbolicLink -Path $link -Target $target.FullName
+    if ((Get-GeaInstalledRedirectCount $root.FullName) -ne 1 -or (Get-GeaInstalledRedirectCount $link) -ne 1) { throw 'redirect-accepted' }
     $env:TEMP = $dir
     $updateRoot = $dir
     $report = @{stages=@{}}

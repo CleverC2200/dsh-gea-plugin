@@ -185,6 +185,12 @@ function Test-GeaEarlierInstall($LegacyInstaller) {
     if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $shortcut) -or @(Get-GeaMsiProducts).Count) { throw 'earlier-removal-failed' }
 }
 
+function Get-GeaInstalledRedirectCount([string]$Directory) {
+    $root = Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
+    if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 1 }
+    return @(Get-ChildItem -LiteralPath $Directory -Force -Recurse -Attributes ReparsePoint -ErrorAction Stop).Count
+}
+
 function Test-GeaEmptyInstall($Item, [string]$Variant = 'empty') {
     $install = switch ($Variant) {
         'empty' { 'D:\GEA Clean' }
@@ -198,7 +204,9 @@ function Test-GeaEmptyInstall($Item, [string]$Variant = 'empty') {
     Set-GeaProbeStage "verify-$Variant"
     $link = Get-GeaProbeShortcutRecord (Get-GeaProbeShortcut)
     if ($link.target -ne $exe -or (Get-GeaProbeInstalledVersion) -ne $Item.version -or (Get-FileHash -LiteralPath $exe).Hash -ne $Item.exeHash -or (Get-FileHash -LiteralPath (Join-Path $install 'resources\app.asar')).Hash -ne $Item.asarHash) { throw 'empty-install-mismatch' }
-    $report.stages[$stage] = @{status='passed'; directory=$(if ($Variant -eq 'default') { '<default>' } else { $install }); shortcutCreated=$true; version=$Item.version}
+    $redirects = Get-GeaInstalledRedirectCount $install
+    if ($redirects -ne 0) { throw 'unexpected-install-redirect' }
+    $report.stages[$stage] = @{status='passed'; redirects=$redirects; directory=$(if ($Variant -eq 'default') { '<default>' } else { $install }); shortcutCreated=$true; version=$Item.version}
     $package = Join-Path $updateRoot "$($Item.version)\Synear-GEA-$($Item.version).msi"
     Install-GeaProbePackage (Join-Path $env:SystemRoot 'System32\msiexec.exe') "remove-$Variant" "/x `"$package`" /qn /norestart" 300000
     if ((Test-Path -LiteralPath $exe) -or @(Get-GeaMsiProducts).Count) { throw 'empty-removal-failed' }
