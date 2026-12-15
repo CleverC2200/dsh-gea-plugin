@@ -134,6 +134,7 @@ async function fixture(t) {
 test("GEA registers execution evidence and session attachments without altering the official Skill and persona assembly", async (t) => {
   const current = await fixture(t);
   assert.deepEqual([...current.registered.keys()].sort(), [
+    "gea_aged_openbkn",
     "gea_capabilities",
     "gea_evidence_read",
     "gea_runtime_diagnose",
@@ -148,10 +149,15 @@ test("GEA registers execution evidence and session attachments without altering 
     tools: [
       { name: "skill", description: "Official full-body loader" },
       { name: "read_uploaded_file" },
+      { name: "gea_aged_openbkn" },
     ],
   };
   const result = await current.assemble(original);
   assert.deepEqual(result.sections, original.sections);
+  assert.equal(
+    result.tools.some((tool) => tool.name === "gea_aged_openbkn"),
+    false,
+  );
   assert.equal(
     result.tools.some((tool) => tool.name === "read_uploaded_file"),
     false,
