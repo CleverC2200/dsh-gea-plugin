@@ -268,9 +268,12 @@ function TestFailedMigration {
             !(Select-String -LiteralPath $journal -Pattern 'Action ended .+ InstallExecute\. Return value 1' -Quiet)) {throw "Unproven transaction $mode"}
         if ($mode -eq 'update') { AssertHost }
         elseif ((State).launch -or @($steps -match ' legacy-restore-verified$').Count -ne 2) {throw 'Missing interrupted restore or unexpected relaunch'}
+        $rollbackKey=Get-Item -LiteralPath $marker -ErrorAction Stop
+        try { $markerPresent=$rollbackKey.GetValueNames() -contains 'Active' }
+        finally { $rollbackKey.Close() }
         if ((Get-FileHash -LiteralPath $desk).Hash -ne $original -or (Get-FileHash -LiteralPath $main).Hash -ne $before -or
             (Get-FileHash -LiteralPath $asar).Hash -ne $baseline -or (Test-Path $pending) -or (Command) -or
-            (Get-ItemPropertyValue $marker Active -ErrorAction SilentlyContinue)) {throw "Previous version not restored $mode"}
+            $markerPresent) {throw "Previous version not restored $mode"}
         node "$PSScriptRoot/resume-check.mjs" previous
         if ($LASTEXITCODE) {throw 'Previous payload differed'}
         Record "transaction-rollback-$mode" @{msi=1603;installationExecuted=$true;inventoryMatches=$true;shortcutMatches=$true;client=(State)}

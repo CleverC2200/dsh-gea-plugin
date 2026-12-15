@@ -25,6 +25,11 @@ try {
     $scope.Add('GEA Desktop.exe', '')
     $scope.Add([IO.Path]::Combine('resources','app.asar'), (Get-FileHash $draft).Hash.ToLowerInvariant())
     $scope.Add('missing', '')
+    foreach ($unsafe in '../draft.txt', 'resources/../draft.txt', 'ending.', 'trailing ', 'alternate:stream', 'resources//draft.txt') {
+        $bad = [Collections.Generic.Dictionary[string,string]]::new()
+        $bad.Add($unsafe, '')
+        Refused { [GeaUpdate.RollbackFiles]::Save($dir, (Join-Path $homeDir "unsafe-$([guid]::NewGuid()).zip"), $bad, [long]::MaxValue) }
+    }
     Refused { [GeaUpdate.RollbackFiles]::Save($dir, $homeDir, $scope, [long]::MaxValue) }
     if ([IO.File]::ReadAllText($exe) -ne 'old') { throw 'Backup failure damaged current version' }
     Refused { [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, 1) }

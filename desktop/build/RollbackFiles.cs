@@ -24,17 +24,29 @@ namespace GeaUpdate {
             catch (DirectoryNotFoundException) { return false; }
         }
 
+        static string LocalPath(string path) {
+            if (Path.DirectorySeparatorChar != '\\' || path.Length < 248) return path;
+            if (path[1] != ':' || path[2] != '\\') throw new InvalidDataException();
+            return @"\\?\" + path;
+        }
+
         static string Resolve(string root, string relative, bool create) {
-            if (Path.IsPathRooted(relative) || relative.IndexOf(':') >= 0 || !Exists(root, true)) throw new InvalidDataException();
-            string path = Path.Combine(root, relative);
-            if (Path.GetFullPath(path) != path) throw new InvalidDataException();
-            string parent = Path.GetDirectoryName(path);
-            for (var item = parent; item != root; item = Path.GetDirectoryName(item)) {
-                if (item == null) throw new InvalidDataException();
-                Exists(item, true);
+            if (String.IsNullOrEmpty(relative) || Path.IsPathRooted(relative) || relative.IndexOf(':') >= 0 ||
+                Path.GetFullPath(root) != root || !Exists(root, true)) throw new InvalidDataException();
+            string[] parts = relative.Split(Path.DirectorySeparatorChar);
+            foreach (var part in parts)
+                if (part.Length == 0 || part.EndsWith(".", StringComparison.Ordinal) || part.EndsWith(" ", StringComparison.Ordinal) ||
+                    part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new InvalidDataException();
+            string parent = root;
+            for (int i = 0; i < parts.Length - 1; i++) {
+                parent += Path.DirectorySeparatorChar + parts[i];
+                string folder = LocalPath(parent);
+                if (!Exists(folder, true) && create) {
+                    Directory.CreateDirectory(folder);
+                    if (!Exists(folder, true)) throw new InvalidDataException();
+                }
             }
-            if (create) Directory.CreateDirectory(parent);
-            return path;
+            return LocalPath(parent + Path.DirectorySeparatorChar + parts[parts.Length - 1]);
         }
 
         public static string Save(string root, string archive, IDictionary<string, string> files, long available) {
@@ -136,7 +148,8 @@ namespace GeaUpdate {
                             if (current == previous) continue;
                             if (current != incoming) throw new InvalidDataException();
                         }
-                        string staging = Path.Combine(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
+                        string name = Guid.NewGuid().ToString("N") + ".tmp";
+                        string staging = Resolve(root, relative.Substring(0, relative.LastIndexOf(Path.DirectorySeparatorChar) + 1) + name, false);
                         using (var stream = entry.Open())
                         using (var output = new FileStream(staging, FileMode.CreateNew)) stream.CopyTo(output);
                         if (replace) File.Replace(staging, path, null);

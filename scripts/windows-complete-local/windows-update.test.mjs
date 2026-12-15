@@ -104,8 +104,8 @@ test("rollback inventory identifies verified predecessors and scopes removals to
 });
 
 test("the recovery helper is a single .NET Framework compiler target", async (t) => {
-  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import("node:fs/promises");
-  const { join, basename } = await import("node:path");
+  const { mkdtemp, mkdir, writeFile, readFile, rm, chmod } = await import("node:fs/promises");
+  const { join, basename, dirname } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { recoveryCompilation } = await import("./windows-update.mjs");
   const folder = await mkdtemp(join(tmpdir(), "GEA recovery "));
@@ -168,6 +168,16 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
       options,
     );
     await writeFile(fixture + ".config", runtime);
+    const nested = join("a".repeat(90), "b".repeat(90), "c".repeat(90), "app.asar");
+    const payload = join(folder, "fixture", "resources", nested);
+    const missing = join(folder, "fixture", "restore", nested);
+    assert.ok(payload.length > 260 && missing.length > 260);
+    for (const path of [payload, missing]) await mkdir(dirname(path), { recursive: true });
+    await writeFile(payload, "sample");
+    await writeFile(missing, "prior");
+    await chmod(payload, 0o444);
     execFileSync(fixture, [], options);
+    assert.equal(await readFile(payload, "utf8"), "sample");
+    assert.equal(await readFile(missing, "utf8"), "prior");
   }
 });
