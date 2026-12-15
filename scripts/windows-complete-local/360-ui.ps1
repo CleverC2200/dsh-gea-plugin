@@ -29,24 +29,9 @@ public static class Gea360UiNative {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
-    [StructLayout(LayoutKind.Sequential)] private struct GuiThreadInfo {
-        public uint size, flags;
-        public IntPtr active, focus, capture, menuOwner, moveSize, caret;
-        public int left, top, right, bottom;
-    }
-    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
     public static bool IsForegroundProcess(int expectedId) {
         uint processId;
         GetWindowThreadProcessId(GetForegroundWindow(), out processId);
-        return processId == expectedId;
-    }
-    public static bool IsOwnedMenuActive(int expectedId) {
-        uint processId;
-        uint threadId = GetWindowThreadProcessId(GetForegroundWindow(), out processId);
-        if (processId != expectedId) return false;
-        var info = new GuiThreadInfo { size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
-        if (!GetGUIThreadInfo(threadId, ref info) || (info.flags & 4) == 0 || info.menuOwner == IntPtr.Zero) return false;
-        GetWindowThreadProcessId(info.menuOwner, out processId);
         return processId == expectedId;
     }
 }
@@ -80,14 +65,13 @@ function Find-Gea360UiControl([string]$Name, $Nodes = $null) {
     if ($null -eq $Nodes) { $Nodes = @(Get-Gea360UiNodes) }
     $Nodes | Where-Object {
         $_.Current.Name -match $Name -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
-        $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Button,
-            [System.Windows.Automation.ControlType]::MenuItem)
+        $_.Current.ControlType.ProgrammaticName -in 'ControlType.Button','ControlType.MenuItem'
     } | Select-Object -First 1
 }
 
-function Invoke-Gea360UiControl($Node, [switch]$RightClick) {
+function Invoke-Gea360UiControl($Node, [switch]$RightClick, [switch]$Click) {
     if (!$Node) { return $false }
-    if (!$RightClick) {
+    if (!$RightClick -and !$Click) {
         $pattern = $null
         if ($Node.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
             $pattern.Invoke()
@@ -96,7 +80,13 @@ function Invoke-Gea360UiControl($Node, [switch]$RightClick) {
     }
     $rect = $Node.Current.BoundingRectangle
     if ($rect.IsEmpty -or $rect.Width -lt 1 -or $rect.Height -lt 1) { return $false }
-    $null = [Gea360UiNative]::SetCursorPos([int]($rect.Left + $rect.Width / 2), [int]($rect.Top + $rect.Height / 2))
+    $point = [System.Windows.Point]::new($rect.Left + $rect.Width / 2, $rect.Top + $rect.Height / 2)
+    $hit = [System.Windows.Automation.AutomationElement]::FromPoint($point)
+    while ($hit -and ![System.Windows.Automation.Automation]::Compare($Node, $hit)) {
+        if ($hit.Current.ProcessId -ne $Node.Current.ProcessId) { return $false }
+        $hit = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
+    if (!$hit -or ![Gea360UiNative]::SetCursorPos([int]$point.X, [int]$point.Y)) { return $false }
     $down = if ($RightClick) { 0x0008 } else { 0x0002 }
     $up = if ($RightClick) { 0x0010 } else { 0x0004 }
     [Gea360UiNative]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
@@ -170,7 +160,7 @@ function Get-Gea360UiSnapshot {
             apiKey = [bool](Find-Gea360UiControl '^(添加 API Key|Add API Key)$' $nodes)
             later = [bool](Find-Gea360UiControl '^(稍后配置|Set up later)$' $nodes)
             confirm = [bool](Find-Gea360UiControl '^(确认|Confirm)$' $nodes)
-            quit = [bool](Find-Gea360UiControl '^(退出|Quit)(\s+(Synear GEA|GEA Desktop|DeepSeek Harness))?$' $nodes)
+            quit = [bool](Find-Gea360UiControl '^(退出|Exit|Quit)(\s+(Synear GEA|GEA Desktop|DeepSeek Harness))?$' $nodes)
         }
     }
 }
@@ -182,7 +172,8 @@ function Find-Gea360UiTray {
     foreach ($explorer in $explorers) {
         $condition = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$explorer.Id)
-        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        for ($attempt = 0; $attempt -lt 4; $attempt++) {
+            if ($attempt) { Start-Sleep -Milliseconds 300 }
             $nodes = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
                 [System.Windows.Automation.TreeScope]::Descendants, $condition)
             $regions = @($nodes | Where-Object {
@@ -195,22 +186,56 @@ function Find-Gea360UiTray {
             })
             $icon = Find-Gea360UiControl '^(Synear GEA|GEA Desktop|DeepSeek Harness)(\s|$)' $trayNodes
             if ($icon) { return $icon }
-            if ($attempt) { break }
-            $overflow = Find-Gea360UiControl '^(显示隐藏的图标|显示隐藏图标|Show hidden icons)$' $trayNodes
+            if ($attempt) { continue }
+            $overflow = Find-Gea360UiControl '^(显示隐藏的图标|显示隐藏图标|Show hidden icons)$' $nodes
             if (!(Invoke-Gea360UiControl $overflow)) { break }
-            Start-Sleep -Milliseconds 500
         }
     }
     return $null
 }
 
-function Confirm-Gea360UiQuit {
-    Start-Sleep -Milliseconds 500
-    $nodes = @(Get-Gea360UiNodes)
-    if (@($nodes | Where-Object { $_.Current.Name -match '正在运行的任务将会中断|应用关闭期间|Running tasks will be interrupted|Scheduled tasks will not run' }).Count) {
-        return Invoke-Gea360UiControl (Find-Gea360UiControl '^(退出|Exit|Quit)$' $nodes)
+function Set-Gea360UiForeground($Window) {
+    if ([Gea360UiNative]::IsForegroundProcess($Window.Id)) { return $true }
+    $null = [Gea360UiNative]::SetForegroundWindow($Window.MainWindowHandle)
+    for ($poll = 0; $poll -lt 6; $poll++) {
+        Start-Sleep -Milliseconds 150
+        if ([Gea360UiNative]::IsForegroundProcess($Window.Id)) { return $true }
     }
-    return $true
+    return $false
+}
+
+function Invoke-Gea360QuitItem([int]$OwnerId, $Result) {
+    $label = if ($Result.method -eq 'tray-menu') { '^(退出|Exit|Quit)\s+(Synear GEA|GEA Desktop|DeepSeek Harness)$' } else { '^(退出|Exit|Quit)$' }
+    for ($poll = 0; $poll -lt 8; $poll++) {
+        Start-Sleep -Milliseconds 250
+        $items = @(Get-Gea360UiNodes | Where-Object {
+            $_.Current.ProcessId -eq $OwnerId -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.MenuItem'
+        })
+        $quit = Find-Gea360UiControl $label $items
+        if ($quit) { break }
+    }
+    if (!$quit) { return $Result }
+    $Result.reason = 'exit-item-not-invokable'
+    if (!(Invoke-Gea360UiControl $quit)) { return $Result }
+    $Result.reason = $null
+    $Result.requested = $true
+    for ($poll = 0; $poll -lt 20; $poll++) {
+        Start-Sleep -Milliseconds 250
+        if ($OwnerId -notin @(Get-Gea360UiProcesses).Id) { break }
+        $nodes = @(Get-Gea360UiNodes | Where-Object { $_.Current.ProcessId -eq $OwnerId })
+        if (!($nodes | Where-Object { $_.Current.Name -match '正在运行的任务将会中断|应用关闭期间|Running tasks will be interrupted|Scheduled tasks will not run' })) { continue }
+        $buttons = @($nodes | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' })
+        $confirm = Find-Gea360UiControl '^(退出|Exit|Quit)$' $buttons
+        $Result.reason = 'quit-confirmation-failed'
+        $Result.requested = $false
+        if (!$confirm) { continue }
+        if (Invoke-Gea360UiControl $confirm) {
+            $Result.requested = $true
+            $Result.reason = $null
+        }
+        break
+    }
+    return $Result
 }
 
 function Invoke-Gea360UiAction([string]$Action, $Value) {
@@ -241,7 +266,9 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
             if (!(Invoke-Gea360UiControl (Find-Gea360UiControl '^(应用|Application)$'))) { return $false }
             Start-Sleep -Milliseconds 500
             $opened = [bool](Find-Gea360UiControl '^(关于|About|退出|Exit|Quit)(\s+(Synear GEA|GEA Desktop|DeepSeek Harness))?$')
-            if ($opened) { (New-Object -ComObject WScript.Shell).SendKeys('{ESC}') }
+            if ($opened -and [Gea360UiNative]::IsForegroundProcess($window.Current.ProcessId)) {
+                (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
+            }
             return @{ passed = $opened; method = 'application-menu' }
         }
         close {
@@ -260,96 +287,86 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
             return Invoke-Gea360UiControl (Find-Gea360UiControl '^(确认|Confirm)$' $nodes)
         }
         tray-exit {
+            $failure = @{requested=$false;method='tray-menu';reason='tray-icon-unavailable'}
             $icon = Find-Gea360UiTray
-            if (!(Invoke-Gea360UiControl $icon -RightClick)) { return $false }
-            Start-Sleep -Milliseconds 500
-            $quit = Find-Gea360UiControl '^(退出|Exit|Quit)\s+(Synear GEA|GEA Desktop|DeepSeek Harness)$'
-            if (!(Invoke-Gea360UiControl $quit)) { return $false }
-            return Confirm-Gea360UiQuit
+            if (!(Invoke-Gea360UiControl $icon -RightClick)) { return $failure }
+            $failure.reason = 'tray-quit-unavailable'
+            return Invoke-Gea360QuitItem $Value.pid $failure
         }
         application-exit {
             $failed = @{ requested = $false; method = 'application-menu-control'; reason = 'window-missing' }
             $ownerId = $Value.pid
-            $nodes = @(Get-Gea360UiNodes | Where-Object { $_.Current.ProcessId -eq $ownerId })
-            $window = $nodes | Where-Object {
-                $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
-            } | Select-Object -First 1
+            $window = Get-Gea360UiProcesses | Where-Object { $_.Id -eq $ownerId -and $_.MainWindowHandle -ne 0 }
             if (!$window) { return $failed }
-            if (![Gea360UiNative]::IsForegroundProcess($ownerId)) {
-                $null = [Gea360UiNative]::SetForegroundWindow([IntPtr]$window.Current.NativeWindowHandle)
-                Start-Sleep -Milliseconds 250
-                if (![Gea360UiNative]::IsForegroundProcess($ownerId)) {
-                    $failed.reason = 'exit-control-missing-foreground-not-gea'
-                    return $failed
-                }
+            if (!(Set-Gea360UiForeground $window)) {
+                $failed.reason = 'exit-control-missing-foreground-not-gea'
+                return $failed
             }
             $nodes = @(Get-Gea360UiNodes | Where-Object { $_.Current.ProcessId -eq $ownerId })
             $application = Find-Gea360UiControl '^(应用|Application)$' $nodes
             if (!$application) { $failed.reason = 'application-control-missing'; return $failed }
             $expand = $null
-            if ($Value.attempt -ne 2 -and $application.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+            if ($Value.attempt -eq 3 -and $application.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+                $failed.method = 'application-menu-expand'
                 $expand.Expand()
-            } elseif (!(Invoke-Gea360UiControl $application)) {
-                $failed.reason = 'application-control-not-invokable'
-                return $failed
-            }
-            for ($poll = 0; $poll -lt 5; $poll++) {
-                Start-Sleep -Milliseconds 300
-                $nodes = @(Get-Gea360UiNodes | Where-Object { $_.Current.ProcessId -eq $ownerId })
-                $quit = Find-Gea360UiControl '^(退出|Exit|Quit)(\s+(Synear GEA|GEA Desktop|DeepSeek Harness))?$' $nodes
-                if ($quit) { break }
-            }
-            $method = 'application-menu-control'
-            if (!(Invoke-Gea360UiControl $quit)) {
-                if (![Gea360UiNative]::IsForegroundProcess($ownerId)) {
-                    $failed.reason = 'exit-control-missing-foreground-not-gea'
+            } else {
+                $click = $Value.attempt -eq 2
+                if ($click) { $failed.method = 'application-menu-click' }
+                if (!(Invoke-Gea360UiControl $application -Click:$click)) {
+                    $failed.reason = 'application-control-not-invokable'
                     return $failed
                 }
-                $expanded = $expand -and $expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded
-                $ownedMenu = @(Get-Gea360UiNodes | Where-Object {
-                    $_.Current.ProcessId -eq $ownerId -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Menu
-                }).Count -gt 0
-                if (!$expanded -and !$ownedMenu -and ![Gea360UiNative]::IsOwnedMenuActive($ownerId)) {
-                    $failed.reason = 'exit-control-missing-menu-not-open'
-                    return $failed
-                }
-                (New-Object -ComObject WScript.Shell).SendKeys('{END}{ENTER}')
-                $method = 'application-menu-keyboard'
             }
-            $requested = [bool](Confirm-Gea360UiQuit)
-            return @{ requested = $requested; method = $method; reason = $(if (!$requested) { 'quit-confirmation-failed' }) }
+            $failed.reason = 'exit-control-missing-menu-not-open'
+            return Invoke-Gea360QuitItem $ownerId $failed
         }
         default { throw 'Unsupported GEA UI action' }
     }
 }
 
 function Request-Gea360NormalExit([scriptblock]$Driver, [int]$OwnerId) {
-    return (& $Driver tray-exit) -or (Request-Gea360ApplicationExit $Driver $OwnerId).requested
-}
-
-function Request-Gea360ApplicationExit([scriptblock]$Driver, [int]$OwnerId) {
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        if ($attempt -gt 1) {
-            & $Driver wait | Out-Null
+    $outcome = @{pid=$OwnerId;requested=$false;attempts=0;method='application-menu-control';trials=@();reason='window-owner-changed'}
+    try {
+        for ($attempt = 1; $attempt -le 4; $attempt++) {
+            if ($attempt -gt 1) { & $Driver wait | Out-Null }
             $active = & $Driver snapshot
-            if ($active.state -ne 'workspace' -or $active.pid -ne $OwnerId) { break }
+            if (!$OwnerId -or $active.pid -ne $OwnerId -or $active.state -ne 'workspace') {
+                $outcome.reason = if (!$OwnerId -or $active.pid -ne $OwnerId) { 'window-owner-changed' } else { 'workspace-not-ready' }
+                break
+            }
+            $action = if ($attempt -eq 4) { 'tray-exit' } else { 'application-exit' }
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $outcome.attempts = $attempt
+            $exit = & $Driver $action @{pid=$OwnerId;attempt=$attempt}
+            $outcome.trials += @{
+                method=$exit.method; reason=$exit.reason; requested=$exit.requested
+                elapsedMs=$timer.ElapsedMilliseconds; application=[bool]$active.controls.application
+            }
+            if ($exit.requested -or $attempt -lt 4 -or $exit.reason -eq 'quit-confirmation-failed') {
+                $outcome.requested = [bool]$exit.requested
+                $outcome.method = $exit.method
+                $outcome.reason = $exit.reason
+            }
+            if ($exit.requested -or $exit.reason -notin 'exit-control-missing-menu-not-open','exit-control-missing-foreground-not-gea','application-control-missing','application-control-not-invokable') { break }
         }
-        $exit = & $Driver application-exit @{pid=$OwnerId;attempt=$attempt}
-        $exit.attempts = $attempt
-        if ($exit.requested -or $exit.reason -notin 'exit-control-missing-menu-not-open','exit-control-missing-foreground-not-gea','application-control-missing') { break }
+    } catch {
+        $outcome.reason = 'exit-ui-error'
+        $outcome.errorLine = $_.InvocationInfo.ScriptLineNumber
     }
-    return $exit
+    return $outcome
 }
 
 function Wait-Gea360Ui([scriptblock]$Driver, [string[]]$States, [int]$Attempts) {
+    $previousOwner = $null
     for ($i = 0; $i -lt $Attempts; $i++) {
         $snapshot = & $Driver snapshot
         if ($snapshot.state -in $States) {
-            if ($snapshot.state -ne 'workspace' -or $previousState -eq 'workspace') { return $snapshot }
+            if ($snapshot.state -ne 'workspace' -or ($snapshot.pid -and $snapshot.pid -eq $previousOwner)) { return $snapshot }
         }
-        $previousState = $snapshot.state
+        $previousOwner = if ($snapshot.state -eq 'workspace') { $snapshot.pid }
         & $Driver wait | Out-Null
     }
+    if ($snapshot.state -eq 'workspace') { $snapshot.state = 'unstable-window' }
     return $snapshot
 }
 
@@ -432,31 +449,24 @@ function Invoke-GeaDesktop {
             Save-GeaReport
         }
         if ($Phase -ne 'reopen' -or $ExitAfterReopen) {
-            $exitRequested = [bool](& $Driver tray-exit)
-            $method = 'tray-menu'
-            $exitReason = $null
-            $attempts = 1
-            $result.trayExit = @{ status = 'not-available'; requested = $exitRequested; exited = $false }
-            if (!$exitRequested) {
-                $applicationExit = Request-Gea360ApplicationExit $Driver $snapshot.pid
-                $attempts = $applicationExit.attempts
-                $exitRequested = [bool]$applicationExit.requested
-                $method = $applicationExit.method
-                $exitReason = $applicationExit.reason
-            }
-            $stopped = if ($exitRequested) { Wait-Gea360Ui $Driver @('absent') 30 } else { & $Driver snapshot }
+            $exit = Request-Gea360NormalExit $Driver $snapshot.pid
+            $result.normalExit = $exit
+            $exit.status = 'failed'
+            Save-GeaReport
+            $stopped = if ($exit.requested) { Wait-Gea360Ui $Driver @('absent') 30 } else { & $Driver snapshot }
             $result.observation = $stopped
-            $result.exited = !$stopped.running
-            $result.normalExit = @{ status = 'failed'; method = $method; requested = $exitRequested; exited = $result.exited; reason = $exitReason; attempts = $attempts }
-            if ($method -eq 'tray-menu') {
-                $result.trayExit.exited = $result.exited
-                $result.trayExit.status = if ($exitRequested -and $result.exited) { 'passed' } else { 'failed' }
+            $exit.exited = $result.exited = !$stopped.running
+            if ($exit.requested -and !$exit.exited) { $exit.reason = 'client-still-running' }
+            if ($exit.trials.Count -and $exit.trials[-1].method -eq 'tray-menu') {
+                $tray = $exit.trials[-1]
+                $result.trayExit = @{status='not-available';requested=$tray.requested;reason=$tray.reason;exited=$exit.exited}
+                if ($tray.requested) { $result.trayExit.status = if ($exit.exited) { 'passed' } else { 'failed' } }
             }
-            if (!$exitRequested -or !$result.exited) {
+            if (!$exit.requested -or !$exit.exited) {
                 $result.status = 'exit-failed'
                 return
             }
-            $result.normalExit.status = 'passed'
+            $exit.status = 'passed'
         }
         $result.status = if ($result.menu.status -eq 'passed') { 'passed' } else { 'interaction-not-verified' }
     } catch {

@@ -36,7 +36,7 @@ $driver = {
         shortcut { $fake.starts++; $fake.running = $true; $fake.state = 'workspace' }
         menu { $true }
         close { $fake.state = 'background'; $true }
-        'tray-exit' { $fake.running = $false; $fake.state = 'absent'; $true }
+        'application-exit' { $fake.running = $false; $fake.state = 'absent'; @{requested=$true;method='application-menu-control'} }
         default { throw "Unexpected UI action $Action" }
     }
 }
@@ -60,7 +60,7 @@ $delayedNotice = {
         menu { $true }
         close { $dialog.state = 'closing'; $true }
         'confirm-background' { $dialog.confirmations++; $dialog.state = 'background'; $true }
-        'tray-exit' { $dialog.state = 'absent'; $true }
+        'application-exit' { $dialog.state = 'absent'; @{requested=$true;method='application-menu-control'} }
         default { throw "Unexpected UI action $Action" }
     }
 }
@@ -79,7 +79,7 @@ $driver = {
         snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
         wait {}
         menu { $true }
-        'tray-exit' { $true }
+        'application-exit' { @{requested=$true;method='application-menu-control'} }
         default { throw "Unexpected UI action $Action" }
     }
 }
@@ -139,7 +139,7 @@ $driver = {
         menu { $true }
         close { $fake.state = 'background'; $true }
         shortcut { $fake.recalled = $true; $fake.state = 'workspace' }
-        'tray-exit' { $fake.state = 'absent'; $fake.running = $false; $true }
+        'application-exit' { $fake.state = 'absent'; $fake.running = $false; @{requested=$true;method='application-menu-control'} }
         default { throw "Unexpected UI action $Action" }
     }
 }
@@ -155,17 +155,17 @@ $driver = {
         snapshot { @{ state = $fake.state; running = $fake.running; pid = $fake.pid } }
         wait {}
         menu { $true }
-        'tray-exit' { $false }
-        'application-exit' { $fake.state = 'absent'; $fake.running = $false; @{ requested = $true; method = 'application-menu-keyboard' } }
+        'tray-exit' { @{requested=$false;method='tray-menu';reason='tray-icon-unavailable'} }
+        'application-exit' { $fake.state = 'absent'; $fake.running = $false; @{ requested = $true; method = 'application-menu-control' } }
         default { throw "Unexpected UI action $Action" }
     }
 }
 Invoke-GeaDesktop -Phase old -Shortcut 'D:\Desktop\GEA.lnk' -Driver $driver
 Assert-UiResult $report.stages.old.status 'passed'
-Assert-UiResult $report.stages.old.trayExit.status 'not-available'
-Assert-UiResult $report.stages.old.normalExit.method 'application-menu-keyboard'
+Assert-UiResult $report.stages.old.trayExit.status 'not-executed'
+Assert-UiResult $report.stages.old.normalExit.method 'application-menu-control'
 Assert-UiResult $report.stages.old.normalExit.exited $true
-'PASS unavailable tray exits through the application menu with its actual path recorded'
+'PASS visible workspace exits through the application menu with its actual path recorded'
 
 $markers = @(Get-Gea360UiRecoveryMarkers @('GEA_BOOTSTRAP_FAILED private-token C:\Users\private', 'EACCES ERR_PNPM_NO_OFFLINE_TARBALL ERR_PNPM_PRIVATE_TOKEN'))
 Assert-UiResult ($markers -join ',') 'GEA_BOOTSTRAP_FAILED,EACCES,ERR_PNPM_NO_OFFLINE_TARBALL,ERR_PNPM_ERROR'
@@ -189,7 +189,7 @@ $driver = {
         snapshot { @{ state = 'workspace'; running = $true; pid = 101 } }
         wait {}
         menu { $true }
-        'tray-exit' { $false }
+        'tray-exit' { @{requested=$false;method='tray-menu';reason='tray-icon-unavailable'} }
         'application-exit' { @{ requested = $false; method = 'application-menu-control'; reason = 'exit-control-missing-menu-not-open' } }
         default { throw "Unexpected UI action $Action" }
     }
@@ -211,7 +211,7 @@ $installer = {
         wait {}
         shortcut { $pending.shortcuts++ }
         menu { $true }
-        'tray-exit' { $pending.closed=$true; $true }
+        'application-exit' { $pending.closed=$true; @{requested=$true;method='application-menu-control'} }
         default { throw "Unexpected UI action $Action" }
     }
 }
@@ -234,7 +234,7 @@ foreach ($scenario in 'retry','other-window','never-open') {
             menu { $true }
             close { $sample.state='background'; $true }
             shortcut { $sample.state='workspace' }
-            'tray-exit' { $false }
+            'tray-exit' { @{requested=$false;method='tray-menu';reason='tray-icon-unavailable'} }
             'application-exit' {
                 $sample.attempts++
                 if ($sample.attempts -gt 1 -and $scenario -eq 'retry') {
@@ -258,12 +258,105 @@ foreach ($scenario in 'retry','other-window','never-open') {
     }
 }
 
-$restored = {
-    param($Action, $Value)
-    switch ($Action) {
-        'tray-exit' { $false }
-        'application-exit' { @{ requested = ($Value.pid -eq 7256 -and $Value.attempt -eq 1) } }
-        default { throw "Unexpected restored UI action $Action" }
+foreach ($scenario in 'application','fallback','lost-owner','confirmation','exception') {
+    $actions = [Collections.Generic.List[string]]::new()
+    $restored = {
+        param($Action, $Value)
+        switch ($Action) {
+            snapshot { @{ state='workspace'; pid=$(if ($scenario -eq 'lost-owner' -and $actions.Count) {999} else {7256}) } }
+            wait {}
+            'application-exit' {
+                $actions.Add("app-$($Value.pid)-$($Value.attempt)")
+                if ($scenario -eq 'exception') { throw 'secret content' }
+                if ($scenario -eq 'application') { return @{requested=$true;method='application-menu-control'} }
+                $reason = if ($scenario -eq 'confirmation') { 'quit-confirmation-failed' } else { 'application-control-missing' }
+                return @{requested=$false;method='application-menu-control';reason=$reason}
+            }
+            'tray-exit' {
+                $actions.Add("tray-$($Value.pid)")
+                return @{requested=$true;method='tray-menu'}
+            }
+            default { throw "Unexpected restored UI action $Action" }
+        }
+    }
+    $outcome = Request-Gea360NormalExit $restored 7256
+    Assert-UiResult $outcome.requested ($scenario -in 'application','fallback')
+    if ($scenario -eq 'fallback') {
+        Assert-UiResult ($actions -join ',') 'app-7256-1,app-7256-2,app-7256-3,tray-7256'
+        Assert-UiResult $outcome.trials[0].reason 'application-control-missing'
+        Assert-UiResult $outcome.method 'tray-menu'
+    } else {
+        Assert-UiResult ($actions -join ',') 'app-7256-1'
+        if ($scenario -eq 'lost-owner') { Assert-UiResult $outcome.reason 'window-owner-changed' }
+        if ($scenario -eq 'confirmation') { Assert-UiResult $outcome.reason 'quit-confirmation-failed' }
+        if ($scenario -eq 'exception' -and (($outcome | ConvertTo-Json -Depth 5) -match 'secret' -or !$outcome.reason)) { throw 'unsafe-exit-diagnostic' }
     }
 }
-Assert-UiResult (Request-Gea360NormalExit $restored 7256) $true
+
+& {
+    function Initialize-Gea360Ui {}
+    function Start-Sleep {}
+    function Find-Gea360UiTray { @{Current=@{Name='tray'}} }
+    function Get-Gea360UiProcesses { if (!$trial.closed) { @{Id=7256} } }
+    function Get-Gea360UiNodes {
+        $trial.polls++
+        $type = @{ProgrammaticName='ControlType.MenuItem'}
+        @{Current=@{ProcessId=999;Name='Quit Synear GEA';ControlType=$type;IsEnabled=$true}}
+        if ($trial.polls -ge 3 -and !$trial.clicked -and $allow) {
+            @{Current=@{ProcessId=7256;Name='Quit Synear GEA';ControlType=$type;IsEnabled=$true}}
+        }
+        if ($trial.clicked -and $trial.polls -gt 6) {
+            @{Current=@{ProcessId=7256;Name='Running tasks will be interrupted.'}}
+            @{Current=@{ProcessId=7256;Name='Quit';ControlType=@{ProgrammaticName='ControlType.Button'};IsEnabled=$true}}
+        }
+    }
+    function Invoke-Gea360UiControl($Node, [switch]$RightClick) {
+        if ($RightClick) { return $true }
+        if ($Node.Current.ProcessId -ne 7256) { throw 'unowned-item' }
+        if ($Node.Current.Name -eq 'Quit Synear GEA') { $trial.clicked=$true }
+        if ($Node.Current.Name -eq 'Quit') { $trial.closed=$true }
+        $true
+    }
+    foreach ($allow in $false,$true) {
+        $trial = @{polls=0;clicked=$false;closed=$false}
+        $response = Invoke-Gea360UiAction tray-exit @{pid=7256}
+        Assert-UiResult $response.requested $allow
+        Assert-UiResult $trial.closed $allow
+    }
+}
+
+& {
+    $case = @{clicks=0;menu=$false;closed=$false}
+    function Initialize-Gea360Ui {}
+    function Start-Sleep {}
+    function Get-Gea360UiSnapshot { @{state='workspace';pid=7256} }
+    function Get-Gea360UiProcesses { if (!$case.closed) { @{Id=7256;MainWindowHandle=72} } }
+    function Set-Gea360UiForeground($Window) { $Window.Id -eq 7256 }
+    function Get-Gea360UiNodes {
+        $type = @{ProgrammaticName='ControlType.MenuItem'}
+        @{Current=@{ProcessId=7256;Name='Application';ControlType=$type;IsEnabled=$true}}
+        if ($case.menu) { @{Current=@{ProcessId=7256;Name='Exit';ControlType=$type;IsEnabled=$true}} }
+    }
+    function Invoke-Gea360UiControl($Node, [switch]$Click) {
+        if ($Node.Current.Name -eq 'Application') { $case.clicks++; $case.menu=[bool]$Click }
+        if ($Node.Current.Name -eq 'Exit') { $case.closed=$true }
+        $true
+    }
+    $actual = Request-Gea360NormalExit ${function:Invoke-Gea360UiAction} 7256
+    Assert-UiResult $actual.method 'application-menu-click'
+    Assert-UiResult $actual.requested $true
+    Assert-UiResult $case.clicks 2
+    Assert-UiResult $case.closed $true
+}
+
+$changing = @{index=0}
+$windowDriver = {
+    param($Action)
+    if ($Action -eq 'snapshot') {
+        $changing.index++
+        return @{state='workspace';running=$true;pid=$(if ($changing.index -eq 1) {999} else {7256})}
+    }
+}
+$stable = Wait-Gea360Ui $windowDriver @('workspace') 5
+Assert-UiResult $changing.index 3
+Assert-UiResult $stable.pid 7256
