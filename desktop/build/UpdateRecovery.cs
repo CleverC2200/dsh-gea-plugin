@@ -2,7 +2,9 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Management;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -45,6 +47,20 @@ namespace GeaUpdate {
         static bool Registered(string dir) {
             var location = Read(Install, "InstallLocation") ?? Read(Legacy, "InstallLocation");
             return location != null && String.Equals(location.TrimEnd('\\'), dir, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool CanReplace(string exe, string archive) {
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return true;
+                foreach (string path in new string[] { exe, archive }) {
+                    if (!File.Exists(path)) continue;
+                    try {
+                        var owner = File.GetAccessControl(path, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                        if (!owner.Equals(identity.User)) return false;
+                    } catch (UnauthorizedAccessException) { return false; }
+                }
+                return true;
+            }
         }
 
         static bool InterruptedMigration(string dir) {
@@ -179,7 +195,12 @@ namespace GeaUpdate {
                 if (!updated) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
-                    code = Apply(installer, dir, resume);
+                    if (!CanReplace(exe, archive)) {
+                        Record("owner-mismatch");
+                        code = 5;
+                    } else {
+                        code = Apply(installer, dir, resume);
+                    }
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
