@@ -111,10 +111,13 @@ function Invoke-GeaNativeChain {
     Set-GeaProbeStage 'native'
     $output = Join-Path $updateRoot 'native'
     $record = $report.stages.native
+    $env:GEA_TEST_ORIGINAL_LINK = $shortcut
+    $env:GEA_TEST_ORIGINAL_LINK_HASH = $report.originalShortcut.sha256
     try {
         node (Join-Path $PSScriptRoot 'certum-migration.mjs') (Join-Path $updateRoot $first.version) (Join-Path $updateRoot $last.version) $output
         if ($LASTEXITCODE -ne 0) { throw 'native-update-failed' }
     } finally {
+        Remove-Item Env:GEA_TEST_ORIGINAL_LINK,Env:GEA_TEST_ORIGINAL_LINK_HASH -ErrorAction SilentlyContinue
         $path = Join-Path $output 'certum-migration-result.json'
         if (Test-Path -LiteralPath $path) {
             $native = Get-Content $path -Raw | ConvertFrom-Json
@@ -129,6 +132,7 @@ function Invoke-GeaNativeChain {
         Save-GeaReport
     }
     if ($native.status -ne 'passed' -or $record.hops.Count -ne 2 -or !$record.repair) { throw 'native-chain-incomplete' }
+    if (!$record.acceptance.platforms.'win-x64'.ui.originalShortcutPid) { throw 'first-version-shortcut-not-verified' }
     foreach ($index in 0,1) {
         $hop = $record.hops[$index]
         $package = $report.stages['build-updates'].candidates[$index]

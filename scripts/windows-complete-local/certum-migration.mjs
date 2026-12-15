@@ -589,6 +589,25 @@ async function verifyInstalled({ build }) {
 async function verifyReopened(hop, stagedUrl, captureRepair = false) {
   const config = await bindFeed(certumWindowsUpdateUrl, stagedUrl);
   try {
+    if (captureRepair) {
+      const pid = Number(
+        execFileSync(
+          "pwsh.exe",
+          [
+            "-NoProfile",
+            "-File",
+            join(gea, "scripts/windows-complete-local/360-exit.ps1"),
+            "-OpenShortcut",
+          ],
+          { env: environment, timeout: 120000, windowsHide: true, encoding: "utf8" },
+        ).trim(),
+      );
+      assert.ok(
+        Number.isInteger(pid) && pid > 0 && pid !== hop.successorPid,
+        "ORIGINAL_SHORTCUT_NOT_REOPENED",
+      );
+      hop.ui.originalShortcutPid = pid;
+    }
     const requestStart = requests.length;
     const workspace = await openWorkspace();
     await readDraft(workspace, hop);

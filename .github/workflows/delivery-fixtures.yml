@@ -48,6 +48,10 @@ on:
         default: true
         required: false
         type: boolean
+      windows_msi_next_version:
+        description: "Optional higher Windows version for a controlled two-hop test of this exact signed build"
+        required: false
+        type: string
       windows_update_acceptance:
         description: "Verify signed updater downloads and overwrite the fixed 20261102.2 unsigned baseline in the isolated Windows runner"
         default: false
@@ -515,8 +519,10 @@ jobs:
       actions: write
     runs-on: windows-2025
     environment: ${{ inputs.windows_store_signing && 'windows-certum' || 'windows-legacy' }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
+      GEA_MSI_UPDATE: ${{ inputs.windows_msi_next_version != '' }}
+      GEA_NEXT_VERSION: ${{ inputs.windows_msi_next_version }}
       DSH_DESKTOP_TARGET_PLATFORM: win32
       DSH_DESKTOP_TARGET_ARCH: x64
       DSH_DESKTOP_APP_ID: com.cleverc2200.gea.desktop
@@ -587,6 +593,13 @@ jobs:
           $fixed = Get-Content -Raw $inputPath | ConvertFrom-Json
           "DSH_DESKTOP_BUILD_VERSION=$($fixed.desktopVersion)" | Out-File -Append -FilePath $env:GITHUB_ENV
           "GEA_DESKTOP_INPUT=$inputPath" | Out-File -Append -FilePath $env:GITHUB_ENV
+      - name: Require an isolated signed MSI qualification on main
+        if: inputs.windows_msi_next_version != ''
+        shell: pwsh
+        env:
+          VALID_INPUT: ${{ github.ref == 'refs/heads/main' && inputs.windows_signed && inputs.windows_store_signing && !inputs.prepare_windows_cache && !inputs.windows_update_acceptance && inputs.native_acceptance_bundle_url == '' && !inputs.windows_certum_bridge }}
+        run: |
+          if ($env:VALID_INPUT -ne 'true') { throw 'isolated-signed-install-required' }
       - name: Open the approved SimplySign signing session
         if: inputs.windows_signed && !inputs.prepare_windows_cache && inputs.windows_store_signing
         uses: ./gea/.github/actions/windows-certum
@@ -677,6 +690,16 @@ jobs:
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
           DSH_DELIVERY_PREFLIGHT: ${{ runner.temp }}/windows-cache-preflight.json
         run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
+      - name: Check native upgrades against this delivery before retaining its original bytes
+        if: inputs.windows_msi_next_version != ''
+        shell: pwsh
+        env:
+          GEA_MSI_MIGRATE: "true"
+          GEA_MSI_CHECK: "true"
+          GEA_LAUNCH_WITHOUT_PROCMON: "true"
+          GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
+          GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
+        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Group F
       - name: Verify signed downloads and unsigned-to-signed overwrite
         if: inputs.windows_update_acceptance && inputs.windows_signed && !inputs.prepare_windows_cache
         run: node gea/scripts/windows-complete-local/signed-upgrade.mjs core gea
@@ -739,6 +762,7 @@ jobs:
             ${{ runner.temp }}/windows-cache-preflight.json
             core/.dsh-build/delivery-core-cache.json
             core/.dsh-build/delivery-windows-runtime-cache.json
+            ${{ runner.temp }}/gea-360-evidence/result.json
             core/apps/desktop/.desktop-build/targets/win-x64/gea-preparation/*.json
             core/apps/desktop/.desktop-build/targets/win-x64/gea-preparation/*.log
             core/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts/*.exe

@@ -338,6 +338,11 @@ for (const version of versions) {
 }
 if (qualification) {
   verifyCandidatePair(sequence);
+  await rename(artifactDirectory, join(target, "next-candidate-artifacts"));
+  await rename(join(target, "first-candidate-artifacts"), artifactDirectory);
+  const original = JSON.parse(await readFile(join(output, "result.json"), "utf8"));
+  if (signed) await prepareDesktopRelease(artifactDirectory, geaSha, join(output, "result.json"));
+  if (original.sha256 !== sequence[0].sha256) throw Error("DELIVERY_ARTIFACT_MISMATCH");
   await writeFile(
     join(destination, "packages.json"),
     JSON.stringify({

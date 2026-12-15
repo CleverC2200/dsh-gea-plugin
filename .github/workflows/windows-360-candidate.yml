@@ -42,7 +42,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
-      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.902"
+      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.904"
       GEA_MSI_UPDATE: ${{ contains(github.event.head_commit.message, '[update-chain]') }}
       GEA_MSI_MIGRATE: ${{ contains(github.event.head_commit.message, '[migrate]') }}
       GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}

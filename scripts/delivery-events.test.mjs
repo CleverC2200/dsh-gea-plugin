@@ -146,6 +146,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_certificate_test",
     "windows_certum_bridge",
     "windows_complete_input",
+    "windows_msi_next_version",
     "windows_online_update",
     "windows_overwrite_artifact_run",
     "windows_signed",
@@ -188,6 +189,20 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     assert.equal(input.type, "string");
     assert.equal(input.required, false);
   }
+});
+
+test("MSI qualification in the delivery job uses its own signed packages and keeps the original installer and proof", () => {
+  const job = workflow.jobs["windows-complete-package"];
+  const steps = job.steps;
+  const build = steps.findIndex((step) => step.run?.includes("windows-complete-local/build.mjs"));
+  const check = steps.findIndex((step) => step.run?.includes("360-probe.ps1"));
+  const keep = steps.findIndex(
+    (step) => step.name === "Keep installer and original build evidence",
+  );
+  assert.ok(build >= 0 && check > build && keep > check);
+  assert.match(job.env.GEA_MSI_UPDATE, /inputs.windows_msi_next_version/);
+  assert.match(steps[keep].with.path, /artifacts\/\*\.exe/);
+  assert.match(steps[keep].with.path, /gea-360-evidence\/result.json/);
 });
 
 test("macOS complete delivery uses the main-only signed reusable workflow", () => {
