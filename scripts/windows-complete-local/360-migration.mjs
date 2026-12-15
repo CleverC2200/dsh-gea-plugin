@@ -4,6 +4,8 @@ import { createReadStream } from "node:fs";
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 
+import catalog from "./windows-predecessors.json" with { type: "json" };
+
 const id = "6a6743eb-e8a2-51c1-bd58-37428caebe5c";
 const install = "Software\\" + id;
 const uninstall = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + id;
@@ -46,12 +48,24 @@ export async function migrationFiles(sources, scratch, incoming) {
   if (!Array.isArray(sources)) return archiveFiles(sources, scratch, incoming, true);
   if (!sources.length || new Set(sources.map((source) => source.version)).size !== sources.length)
     throw Error("INVALID_LEGACY_SOURCES");
+  const next = new Set(incoming.map((name) => name.toLowerCase()));
   const result = [];
   for (const source of sources) {
     installerVersion(source.version);
-    if ((await sha256(source.path)) !== source.sha256.toLowerCase())
-      throw Error("UNEXPECTED_LEGACY_INSTALLER");
-    const files = await archiveFiles(source.path, scratch, incoming, false);
+    const pinned = catalog.find((row) => row.version === source.version);
+    if (!pinned || pinned.sha256 !== source.sha256) throw Error("UNEXPECTED_LEGACY_INSTALLER");
+    let paths = source.paths;
+    if (source.path) {
+      if ((await sha256(source.path)) !== pinned.sha256) throw Error("UNEXPECTED_LEGACY_INSTALLER");
+      paths = await archiveFiles(source.path, scratch, [], false);
+    }
+    if (
+      !Array.isArray(paths) ||
+      paths.some((path) => typeof path !== "string" || /[\r\n]/.test(path)) ||
+      createHash("sha256").update(paths.toSorted().join("\n")).digest("hex") !== pinned.layoutHash
+    )
+      throw Error("UNEXPECTED_LEGACY_LAYOUT");
+    const files = paths.filter((path) => !next.has(path.toLowerCase()));
     result.push({ version: source.version, files });
   }
   return result;
@@ -59,13 +73,14 @@ export async function migrationFiles(sources, scratch, incoming) {
 
 async function archiveFiles(path, scratch, incoming, experimental) {
   const archive = join(scratch, "app-64.7z");
-  execFileSync("7z.exe", ["e", path, "-r", "app-64.7z", "-o" + scratch]);
+  const sevenZip = process.platform === "win32" ? "7z.exe" : "7zz";
+  execFileSync(sevenZip, ["e", path, "-r", "app-64.7z", "-o" + scratch]);
   if (
     experimental &&
     (await sha256(archive)) !== "ac167a6196ffb21a3c893a9283fb7e1ce0003b7556f0d88d9b1b4be80e69d6dd"
   )
     throw Error("UNEXPECTED_LEGACY_ARCHIVE");
-  const listing = execFileSync("7z.exe", ["l", "-slt", "-ba", "-sccUTF-8", archive], {
+  const listing = execFileSync(sevenZip, ["l", "-slt", "-ba", "-sccUTF-8", archive], {
     encoding: "utf8",
     maxBuffer: 10 * 1024 * 1024,
   });
@@ -81,11 +96,11 @@ async function archiveFiles(path, scratch, incoming, experimental) {
 }
 
 export function installerVersion(version) {
-  const match = /^0\.2\.0-rc\.2\.20(\d\d)(\d\d)(\d\d)\.(\d{1,3})$/.exec(version);
+  const match = /^0\.2\.0-rc\.2\.20(\d\d)(\d\d)(\d\d)\.([1-9]\d{0,2})$/.exec(version);
   if (!match) throw Error("INVALID_MSI_VERSION");
   const [, year, month, day, serial] = match.map(Number);
   const date = new Date(Date.UTC(2000 + year, month - 1, day));
-  if (date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day || serial < 1)
+  if (date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day)
     throw Error("INVALID_MSI_VERSION");
   return [year, month, day * 1000 + serial].join(".");
 }
@@ -140,15 +155,23 @@ export async function prepareMigration(project, obsolete, version) {
     );
   };
   const match = (source) => 'GEA_OLD_VERSION = "' + source.version + '"';
+  const nsis = "NOT WIX_UPGRADE_DETECTED AND NOT WIX_DOWNGRADE_DETECTED";
+  const msi = version
+    ? 'WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR GEA_FRESH = "1"'
+    : "WIX_UPGRADE_DETECTED";
+  const allowed = new Set(catalog.map((row) => row.version));
   const cleanup = sources.map((source, number) => {
     installerVersion(source.version);
     const [, date, serial] = source.version.split(".").slice(-3);
     const guid = "48961468-E51C-405B-AD1D-" + date + serial.padStart(4, "0");
-    if (version && source.version.localeCompare(version, "en", { numeric: true }) >= 0)
+    if (
+      !allowed.delete(source.version) ||
+      (version && source.version.localeCompare(version, "en", { numeric: true }) >= 0)
+    )
       throw Error("INVALID_LEGACY_VERSION");
     return `
     <Component Id="LegacyCleanup${number}" Guid="${guid}" Transitive="yes">
-      <Condition>NOT Installed AND ${match(source)}</Condition>
+      <Condition>NOT Installed AND ${nsis} AND ${match(source)}</Condition>
       <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="Migrated-${source.version}" Type="integer" Value="1" KeyPath="yes"/>
       <RemoveRegistryKey Id="LegacyInstall${number}" Root="HKCU" Key="${install}" Action="removeOnInstall"/>
       <RemoveRegistryKey Id="LegacyUninstall${number}" Root="HKCU" Key="${uninstall}" Action="removeOnInstall"/>
@@ -165,7 +188,7 @@ export async function prepareMigration(project, obsolete, version) {
     <Property Id="GEA_OLD_VERSION" Secure="yes">
       <RegistrySearch Id="FindGeaVersion" Root="HKCU" Key="${uninstall}" Name="DisplayVersion" Type="raw" Win64="yes"/>
     </Property>
-    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND APPLICATIONFOLDER AND (${sources.map(match).join(" OR ")} OR WIX_UPGRADE_DETECTED ${version ? 'OR WIX_DOWNGRADE_DETECTED OR (GEA_FRESH = "1" AND NOT GEA_OLD_VERSION)' : ""}))</Condition>
+    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND APPLICATIONFOLDER AND ((${nsis} AND (${sources.map(match).join(" OR ")})) OR (NOT GEA_OLD_VERSION AND (${msi}))))</Condition>
     <Property Id="REINSTALLMODE" Value="amus"/>
     ${
       version

@@ -15,7 +15,7 @@ namespace GeaDiagnostics {
             return match.Success ? match.Groups[1].Value : "unrecognized";
         }
         internal static object InstallFailure(string file) {
-            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
+            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register|shortcut)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
             uint pid, code = 0;
             if (!match.Success || !UInt32.TryParse(match.Groups[2].Value, out pid) ||
                 (match.Groups[4].Value != "-" && !UInt32.TryParse(match.Groups[4].Value, out code))) throw new InvalidDataException();

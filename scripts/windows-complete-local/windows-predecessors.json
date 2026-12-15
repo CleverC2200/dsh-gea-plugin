@@ -1,22 +1,112 @@
 [
   {
+    "version": "0.2.0-rc.2.20261125.1",
+    "source": "65aac0dd1aa62b5e1ceb737a9d94a9525bad012b",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/65aac0dd1aa62b5e1ceb737a9d94a9525bad012b/desktop/Synear-GEA-0.2.0-rc.2.20261125.1-win-x64-signed.exe",
+    "signer": "bridge",
+    "sha256": "93b9ef17ed5f393a99d03ce828139160847fd8851964ed51d133e90e9c19a73e",
+    "exeHash": "16874e7c4086c02e945ce31e2a7e4ae07e49d30e772617602433d2e7949780fb",
+    "asarHash": "39085e8ad02f48932c0a9aabdd7d19d6b216589fdcaaa02084466e9c8fe86643",
+    "layoutHash": "34014e0f3e7e8a25b6cfbd17aef711e880e99641ec747ec6504144de11803f46"
+  },
+  {
+    "version": "0.2.0-rc.2.20261125.2",
+    "source": "65aac0dd1aa62b5e1ceb737a9d94a9525bad012b",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/65aac0dd1aa62b5e1ceb737a9d94a9525bad012b/desktop/Synear-GEA-0.2.0-rc.2.20261125.2-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "86b38b9ad46f7347a3a543670f40457e900dfffcb2e4e1f6ac80b55414a99782",
+    "exeHash": "b33d6155d00db7942a9a8aa07996d025bdf92c6dccae4ab6c4bba2315006ff7d",
+    "asarHash": "04264178fde6d8e84f94f33499890442ec5512a4ccba91f2791b262eabd2559e",
+    "layoutHash": "34014e0f3e7e8a25b6cfbd17aef711e880e99641ec747ec6504144de11803f46"
+  },
+  {
+    "version": "0.2.0-rc.2.20261125.4",
+    "source": "7a6517ff67a2dc062c1ae96d09a9ada82b248d69",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/7a6517ff67a2dc062c1ae96d09a9ada82b248d69/desktop/Synear-GEA-0.2.0-rc.2.20261125.4-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "648237412b9b674efa5c5edb826174da6475a3facd11fe93c2930f2e463b863b",
+    "exeHash": "f2ac0a325f7fb8c75352733c2c470297f4dd44fa3ee4c598d9ab224acde80185",
+    "asarHash": "934f3d425e84c694557f01a28e99b37371ed5a33b9aa6a35425364b55a274d48",
+    "layoutHash": "3613b450cd011c79d79184dddcae80a49b5b8bd4e0ebf1a373f6a99624b164df"
+  },
+  {
+    "version": "0.2.0-rc.2.20261126.2",
+    "source": "a79dfb2b9c95304f015d258c675323a14c6867fa",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/a79dfb2b9c95304f015d258c675323a14c6867fa/desktop/Synear-GEA-0.2.0-rc.2.20261126.2-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "5e1686da66d5732181e3ab0c6c0e36ea5c0e525744a343bf36dc0c48ff7e2a04",
+    "exeHash": "8abfc640989ec8e9def5f5c2dac44c960e0eac37f937c8cfa3b0051897f9de3a",
+    "asarHash": "38b312e4d1244769f975d9cc1eee6e344485f4768fdffe425cd868dab1ab5ade",
+    "layoutHash": "6aa339e4ba8c9c397d198c4ca46a0091b8171fe43a6787e1cb29aa9d7533af1a"
+  },
+  {
+    "version": "0.2.0-rc.2.20261127.1",
+    "source": "eea036ddb21a9cdfb8804dbb0b0d56c2cce7c9a5",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/eea036ddb21a9cdfb8804dbb0b0d56c2cce7c9a5/desktop/Synear-GEA-0.2.0-rc.2.20261127.1-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "db9ad95eec6f5298c35f8b16d8624562eafa236cae66aae6e9b4182c830fa8dd",
+    "exeHash": "d197534ce382e9383a90f78b32a184d145162634d130978a04a51d3828de188d",
+    "asarHash": "a39ae640ac1ba41830d09ab2df9eda33b4fa37693f00a11a71d55a14358a6f2f",
+    "layoutHash": "b71b0dde8b9ff454b9825fcba7c3b0b992e99fc4c3b6785e57b3418427cf8990"
+  },
+  {
     "version": "0.2.0-rc.2.20261130.2",
     "source": "4e362d85b47641f3390490a2adec20895f132173",
-    "sha256": "5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819"
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/4e362d85b47641f3390490a2adec20895f132173/desktop/Synear-GEA-0.2.0-rc.2.20261130.2-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "5ecb8750f4d49517829439080edc20181407f7ea34759797dc13b1ac38ed1819",
+    "exeHash": "f558bddb55e7ad7cf68b1dfd8c6ece6815f24d0723ea62639917099ada031cfb",
+    "asarHash": "79e55a7c63c7f923983054ed90868d64797a6e7a429858257a9ef601f15bd819",
+    "layoutHash": "db971407a2acb5c3a0b4f5c610ec3fc0f88ba9c1c44426e84f6c057939480dac"
+  },
+  {
+    "version": "0.2.0-rc.2.20261202.1",
+    "source": "1b64181cc10ef072c0e774c91f960b7f94e4857a",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/1b64181cc10ef072c0e774c91f960b7f94e4857a/desktop/Synear-GEA-0.2.0-rc.2.20261202.1-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "110abc6fc2737c4f95840b8d2a7d7676cd08d78070e624197153ce0c06f29f0f",
+    "exeHash": "37c5e4cbc4b47db81c1af165b080a2aa5748539807bafb3884894b667e93294c",
+    "asarHash": "60fd0c57a70340ab4800bc55b07270c33f1ebb41698f11deab8db2099814dbe0",
+    "layoutHash": "26edd0331db895c4f8135c10df85a9cb6b23028ded6e0dcd05002dbb99d59103"
+  },
+  {
+    "version": "0.2.0-rc.2.20261207.2",
+    "source": "2c11f81fcd7949abfdc36975e60ff97bf128f089",
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/2c11f81fcd7949abfdc36975e60ff97bf128f089/desktop/Synear-GEA-0.2.0-rc.2.20261207.2-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "fe03d5a44c59bec293beb430912028ea189d55d0582b90ac08a69c7d1b252672",
+    "exeHash": "2bd10c2b2f45b1b81794d649a875e3f38d04b53bfce2bcda5902d186a679d284",
+    "asarHash": "e84c71703495e03e4644dd74900767f4474f15762d75e129a4fedd67f6f8411f",
+    "layoutHash": "879f5ac41991313c4254bde1dd2b65735eb021e84fd4dadbf9acc1c9d78e7411"
   },
   {
     "version": "0.2.0-rc.2.20261207.3",
     "source": "255eaa9294db7c6375c56660f95cc900cf94c2f9",
-    "sha256": "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b"
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b",
+    "exeHash": "3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540",
+    "asarHash": "d56ee0d4ab78a4d86afd3750cb7ddd9556ead14535dfd05c680112160f8ad1e4",
+    "layoutHash": "879f5ac41991313c4254bde1dd2b65735eb021e84fd4dadbf9acc1c9d78e7411"
   },
   {
     "version": "0.2.0-rc.2.20261211.2",
     "source": "1dd85d67b7039ed85c5b1df53bdf8fa86dea6ca2",
-    "sha256": "4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283"
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/1dd85d67b7039ed85c5b1df53bdf8fa86dea6ca2/desktop/Synear-GEA-0.2.0-rc.2.20261211.2-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283",
+    "exeHash": "2e32a22f6a027e1f861166e95e54d8fc202cbaa1ecfe9625d4fef823221f539c",
+    "asarHash": "f7d12312c63b335002fdabbde49cc2bf99ace37c26ad52273a5b4cd336483b78",
+    "layoutHash": "8e30ac9676f1f006e88f88d4ca8dea19970c864383c2e97481a2af671e60ccb5"
   },
   {
     "version": "0.2.0-rc.2.20261214.1",
     "source": "7ba3781d9c8fd4da4297d36393b6e9c445566f34",
-    "sha256": "28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d"
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/7ba3781d9c8fd4da4297d36393b6e9c445566f34/desktop/Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe",
+    "signer": "certum",
+    "sha256": "28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d",
+    "exeHash": "761fe7b063cdf4ee76e7f8a5ccb069b3790dbac3302ce17f9b46ee3c9004fd50",
+    "asarHash": "16aa16e45b810f8e4eac584cf0ff04d941d31277e87743259f2d4fd6f3e11e7f",
+    "layoutHash": "3512481c5731fe93ef2cd4414cbef0e9ec6008ce51038b9235672b88924403f2"
   }
 ]

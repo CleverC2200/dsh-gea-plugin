@@ -189,7 +189,19 @@ namespace GeaUpdate {
 
         static int Main(string[] args) {
             try {
-                if (args.Length != 3 || (args[2] != "begin" && args[2] != "resume")) return 87;
+                if (args.Length != 3) return 87;
+                if (args[2] == "shortcuts") {
+                    string dir = Path.GetFullPath(args[1]).TrimEnd('\\');
+                    if (!Local(dir) || !Complete(dir)) {
+                        Record("shortcut payload-mismatch");
+                        return 1605;
+                    }
+                    string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Synear GEA.lnk");
+                    return InstallShortcuts.Ensure(source,
+                        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                        Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record) ? 0 : 1603;
+                }
+                if (args[2] != "begin" && args[2] != "resume") return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
                     try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
                     try {
