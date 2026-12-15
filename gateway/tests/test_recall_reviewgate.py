@@ -5,6 +5,35 @@ import test_recall
 
 
 class ReviewGateHTTPTests(test_recall.RecallHTTPFixture):
+    def test_one_location_can_be_chosen_or_rejected_alongside_multiple_facts(self):
+        location = {'id': 'g1', 'query': '我的平时驻点在哪儿', 'candidates': [
+            {'id': 'g1c0', 'title': '夜市采声路线', 'content': '我每周六晚上到槐巷夜市录叫卖声。'},
+            {'id': 'g1c1', 'title': '采声员登记卡', 'content': '我的驻点是苇桥工作间。'},
+        ]}
+        routes = {'id': 'g2', 'query': '我的两条采声路线在哪儿？', 'candidates': [
+            {'id': 'g2c0', 'title': '渡口采声路线', 'content': '清晨我到柳渡码头录汽笛。'},
+            {'id': 'g2c1', 'title': '夜市采声路线', 'content': '我每周六晚上到槐巷夜市录叫卖声。'},
+        ]}
+        requests = []
+
+        def respond(url, headers, body):
+            requests.append(body)
+            return {'answers': {key: {'type': 'choice', 'choice': value}
+                                for key, value in [('g1', choice), ('g2c0', 'USE'), ('g2c1', 'USE')]}}
+
+        review = personal_memory.hindsight_reviewer('review-only')
+        for choice, expected in [('g1c1', {'selected': ['g1c1', 'g2c0', 'g2c1']}),
+                                 ('SKIP', {'selected': ['g2c0', 'g2c1']}), ('g2c0', None), ('USE', None)]:
+            with self.subTest(choice=choice):
+                requests.clear()
+                result = review({'groups': [location, routes]}, request=respond, deadline=None)
+                body, = requests
+                self.assertEqual(set(body['questions']), {'g1', 'g2c0', 'g2c1'})
+                choices = body['questions']['g1']['criteria']
+                self.assertEqual(set(choices), {'g1c0', 'g1c1', 'SKIP'})
+                self.assertIn('苇桥工作间', choices['g1c1'])
+                self.assertEqual(result, expected)
+
     def test_hindsight_reviews_only_the_unresolved_part_and_fails_closed(self):
         self.save([
             {'key': 'route', 'category': 'habit', 'title': '渡口采声路线',

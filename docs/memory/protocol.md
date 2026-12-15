@@ -34,7 +34,7 @@ Host 另发 `X-GEA-Memory-Recall-Status: 1`。仅同时协商协议 2 和此能�
 
 语义分差和单条候选的分类不足以确认事实。网关保留有直接依据的结果，只对仍缺证据的普通子问按需复核。服务端单独配置 `MEMORY_RECALL_REVIEW_API_KEY` 后启用 [Hindsight 决策模型](https://docs.hindsight.ai/inference/decision/) `hs-decide-1-flash`。该设置允许将待核子问、候选标题和正文发送到 `https://inference.hindsight.ai/v1/systemone`，可能产生推理费用。默认关闭，不沿用存储或提取密钥。移除该变量并重启网关可关闭复核。
 
-复核每轮最多一次、合计最多六个候选。模型只按临时编号对候选作出选择，不提供新事实。缺失、额外编号或格式错误使整次复核失效。复核不可用时仍交付已确认事实并标记部分命中，没有可交付事实时报告服务不可用。复核未启用、明确拒绝和复核失败在诊断中分别记为 `review_disabled`、`review_rejected` 和 `review_unavailable`，不写入正文。
+复核每轮最多一次、合计最多六个候选。某个子问明确只问一个值且有多个候选时，决策模型在该组内选一条或全部拒绝。多对象、开放式或无法确认只需一个值的子问仍逐条判断。同一请求可包含两种子问，跨组选择无效。模型只按临时编号对候选作出选择，不提供新事实。缺失、额外编号或格式错误使整次复核失效。复核不可用时仍交付已确认事实并标记部分命中，没有可交付事实时报告服务不可用。复核未启用、明确拒绝和复核失败在诊断中分别记为 `review_disabled`、`review_rejected` 和 `review_unavailable`，不写入正文。
 
 Host-only `geaMemory.reportActivity(identity, event)` 同步接收本机状态，不发送网关请求。`identity` 使用本轮开始时捕获的 `geaMemory.identitySignal()` 原对象，`event.id` 使用本轮随机 UUID，仅用于内存合并。先报告 recall，再以相同 ID 更新 generation。recall 为 `{status,injectedCount,candidateCount?}`，status 限 matched、empty、skipped、unavailable、partial；injectedCount 为实际提供给模型的 0 至 5 条，candidateCount 若可确定则不小于 injectedCount。generation 限 disabled、skipped、processing、created、updated、unchanged、no_candidate、partial、applied_cleanup、completed、failed、unknown、invalidated。多操作聚合出现失败时由插件报告失败或部分完成，不把部分成功报告为整体成功。
 
