@@ -9,17 +9,17 @@ import {
   testPluginChannel,
 } from "../../src/shared/plugin-release.mjs";
 
-export const digest = (data) => createHash("sha256").update(data).digest("hex");
+const digest = (data) => createHash("sha256").update(data).digest("hex");
 const base = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/";
-export const channelUrl = (lane) => base + "channels/plugin-detail-" + lane + ".json";
-export const refs = (channel) => [
+const channelUrl = (lane) => base + "channels/plugin-detail-" + lane + ".json";
+const refs = (channel) => [
   ...channel.releases,
   ...(channel.companionReleases ?? []),
   ...(channel.optionalReleases ?? []),
   ...(channel.managedReleases ?? []),
 ];
 
-export function decode(bytes, lane) {
+function decode(bytes, lane) {
   const { payloadBase64 } = JSON.parse(bytes);
   const payload = parsePluginChannel(JSON.parse(Buffer.from(payloadBase64, "base64")));
   assert.equal(payload.channel, lane === "stable" ? "stable" : testPluginChannel);
@@ -30,7 +30,7 @@ export function decode(bytes, lane) {
   return payload;
 }
 
-export async function download(url) {
+async function download(url) {
   const response = await fetch(url, {
     redirect: "error",
     cache: "no-store",
@@ -38,6 +38,11 @@ export async function download(url) {
   });
   assert.equal(response.status, 200, url);
   return Buffer.from(await response.arrayBuffer());
+}
+
+export async function readChannel(lane, envelope, read = download) {
+  assert.ok(["stable", "test"].includes(lane), "UNKNOWN_CHANNEL");
+  return envelope ? Buffer.from(envelope, "base64") : read(channelUrl(lane));
 }
 
 export async function inspectChannel(bytes, lane, save = async () => {}, read = download) {

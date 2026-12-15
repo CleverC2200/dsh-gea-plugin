@@ -12,4 +12,4 @@ GEA Host 是业务身份、凭据、Consumer 授权和受控执行的 owner。�
 
 仅修改本任务工作区。GitLab source、正式 OSS/npm/频道、正式客户端、用户 Session/草稿及原始失败证据保持保护；远端或业务写入按本次有效授权执行。未解决的业务合同见[文档入口](docs/index.md)，不因历史文件清理而关闭。
 
-插件正式发布遵循[候选验收与频道放行](docs/plugin-promotion.md)，主线和双端回执缺失时停止。
+插件发布参考[发布顺序与手动验收](docs/plugin-promotion.md)，优先在上线前验证候选。

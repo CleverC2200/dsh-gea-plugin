@@ -96,7 +96,6 @@ try {
     ...plan,
     os: process.platform,
     head: process.env.SOURCE_HEAD,
-    binding: process.env.BINDING,
     lane: process.env.LANE,
     attempt: process.env.GITHUB_RUN_ATTEMPT,
     run: process.env.GITHUB_RUN_ID,
