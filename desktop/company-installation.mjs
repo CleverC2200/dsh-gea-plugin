@@ -475,18 +475,20 @@ export class CompanyInstallation {
           flag: "wx",
           mode: 0o600,
         });
+    const windows = process.platform === "win32";
+    if (entry?.isSymbolicLink()) {
+      if (actual && !inside(await realpath(join(this.profile, "gea/installations")), actual))
+        throw Error("GEA_INSTALLATION_LINK_UNOWNED");
+    } else if (entry && !entry.isDirectory()) throw Error("GEA_INSTALLATION_PATH_INVALID");
     let replaced;
-    let replacedOwned = false;
-    if (process.platform === "win32") {
-      if (entry?.isSymbolicLink()) {
-        if (actual && !inside(await realpath(join(this.profile, "gea/installations")), actual))
-          throw Error("GEA_INSTALLATION_LINK_UNOWNED");
-      } else if (entry && !entry.isDirectory()) throw Error("GEA_INSTALLATION_PATH_INVALID");
+    let replacedOwned = entry?.isSymbolicLink();
+    let switchModules = actual !== (await realpath(target));
+    if (windows) {
       const baseline =
         selected.id === "baseline" ? await json(join(directory, "baseline.json")) : null;
       const identity = await companyModuleIdentity(modules);
       replacedOwned =
-        entry?.isSymbolicLink() ||
+        replacedOwned ||
         (mounted?.schema === 1 &&
           mounted.coreHead === this.coreHead &&
           identity !== null &&
@@ -500,47 +502,7 @@ export class CompanyInstallation {
           graphValues(await json(join(directory, "package.json"))),
         ) &&
         isDeepStrictEqual(previousLock, await optional(join(directory, "pnpm-lock.yaml")));
-      if (!inherited) {
-        const next = join(this.profile, ".node_modules-" + randomUUID());
-        try {
-          await copyGraphEntry(target, next);
-          if (entry) {
-            replaced = join(recovery, "node_modules");
-            await rename(modules, replaced);
-          }
-          try {
-            await rename(next, modules);
-          } catch (error) {
-            if (replaced) await rename(replaced, modules);
-            throw error;
-          }
-          try {
-            await relocateVirtualStore(this.profile, {
-              sourceDirectory: directory,
-            });
-          } catch (error) {
-            await rename(modules, next);
-            if (replaced) await rename(replaced, modules);
-            throw error;
-          }
-        } finally {
-          await rm(next, { recursive: true, force: true });
-        }
-      }
-    } else if (actual !== (await realpath(target))) {
-      const next = join(this.profile, ".node_modules-" + randomUUID());
-      await symlink(target, next, process.platform === "win32" ? "junction" : "dir");
-      if (entry) {
-        if (entry.isSymbolicLink()) {
-          if (actual && !inside(await realpath(join(this.profile, "gea/installations")), actual))
-            throw Error("GEA_INSTALLATION_LINK_UNOWNED");
-          await rm(modules);
-        } else {
-          if (!entry.isDirectory()) throw Error("GEA_INSTALLATION_PATH_INVALID");
-          await rename(modules, join(this.directory, "legacy-node_modules-" + mountId));
-        }
-      }
-      await rename(next, modules);
+      switchModules = !inherited;
     }
     const manifest = current ? JSON.parse(current.toString("utf8").replace(/^\uFEFF/, "")) : {};
     const graph = await json(join(directory, "package.json"));
@@ -550,27 +512,64 @@ export class CompanyInstallation {
       else delete merged[key];
     }
     if (!current) merged.dsh = graph.dsh;
-    await writePluginStoreJson(join(this.profile, "package.json"), merged);
     const lock = await optional(join(directory, "pnpm-lock.yaml"));
-    if (lock) {
-      const temporary = join(this.profile, ".pnpm-lock-" + randomUUID());
-      await writeFile(temporary, lock, { mode: 0o600, flag: "wx" });
-      await rename(temporary, join(this.profile, "pnpm-lock.yaml"));
+    const undo = [];
+    const restoreFiles = [];
+    const replaceFile = async (name, original, replace) => {
+      const path = join(this.profile, name);
+      const restore = join(recovery, "restore-" + name);
+      if (original) {
+        await writeFile(restore, original, { mode: 0o600, flag: "wx" });
+        restoreFiles.push(restore);
+      }
+      await replace(path);
+      undo.push(async () => {
+        await rename(path, join(recovery, "failed-" + name));
+        if (original) await rename(restore, path);
+      });
+    };
+    try {
+      if (switchModules) {
+        const next = join(recovery, "candidate-node_modules");
+        if (windows) await copyGraphEntry(target, next);
+        else await symlink(target, next, "dir");
+        if (entry) {
+          replaced =
+            windows || replacedOwned
+              ? join(recovery, "node_modules")
+              : join(this.directory, "legacy-node_modules-" + mountId);
+          await rename(modules, replaced);
+          undo.push(() => rename(replaced, modules));
+        }
+        await rename(next, modules);
+        undo.push(() => rename(modules, next));
+        if (windows) await relocateVirtualStore(this.profile, { sourceDirectory: directory });
+      }
+      await replaceFile("package.json", current, (path) => writePluginStoreJson(path, merged));
+      if (lock) {
+        const temporary = join(recovery, "next-pnpm-lock.yaml");
+        await writeFile(temporary, lock, { mode: 0o600, flag: "wx" });
+        await replaceFile("pnpm-lock.yaml", previousLock, (path) => rename(temporary, path));
+      }
+      await mkdir(join(this.profile, "gea"), { recursive: true, mode: 0o700 });
+      await writePluginStoreJson(join(this.profile, "gea/installation.json"), {
+        schema: 1,
+        coreHead: this.coreHead,
+        graphId: selected.id,
+        ...(windows
+          ? {
+              modules: {
+                profile: await companyModuleIdentity(modules),
+                snapshot: await companyModuleIdentity(target),
+              },
+            }
+          : {}),
+      });
+    } catch (error) {
+      for (const restore of undo.reverse()) await restore();
+      throw error;
     }
-    await mkdir(join(this.profile, "gea"), { recursive: true, mode: 0o700 });
-    await writePluginStoreJson(join(this.profile, "gea/installation.json"), {
-      schema: 1,
-      coreHead: this.coreHead,
-      graphId: selected.id,
-      ...(process.platform === "win32"
-        ? {
-            modules: {
-              profile: await companyModuleIdentity(modules),
-              snapshot: await companyModuleIdentity(target),
-            },
-          }
-        : {}),
-    });
+    for (const file of restoreFiles) await rm(file);
     if (replaced && replacedOwned) await rm(replaced, { recursive: true, force: true });
   }
   async confirmRuntime(proofs) {

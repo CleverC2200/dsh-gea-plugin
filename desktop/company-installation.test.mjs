@@ -421,6 +421,92 @@ test("Windows restores the original directory when metadata relocation is denied
   await f.preserved();
 });
 
+for (const file of ["package.json", "pnpm-lock.yaml", "gea/installation.json"])
+  test(`Windows restores the verified mount after a denied ${file} replacement`, async (t) => {
+    windows(t);
+    const f = await fixture(t);
+    await f.installation.prepare("write-denied", f.update);
+    const modules = join(f.profile, "node_modules");
+    const snapshot = async () => ({
+      inode: (await fs.stat(modules, { bigint: true })).ino,
+      version: JSON.parse(await readFile(join(modules, companyPackageNames[0], "package.json")))
+        .version,
+      manifest: await readFile(join(f.profile, "package.json"), "utf8"),
+      lock: await readFile(join(f.profile, "pnpm-lock.yaml"), "utf8"),
+      marker: await readFile(join(f.profile, "gea/installation.json"), "utf8"),
+    });
+    const before = await snapshot();
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      if (to === join(f.profile, file))
+        throw Object.assign(Error("replacement denied"), { code: "EPERM" });
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(f.installation.beginBoot(), /replacement denied/);
+    } finally {
+      fs.rename = rename;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await snapshot(), before);
+    const restarted = new CompanyInstallation(f.profile, core);
+    assert.equal((await restarted.beginBoot()).id, "baseline");
+    assert.equal(await restarted.confirmRuntime(await f.proofs()), true);
+    assert.deepEqual(await snapshot(), before);
+    await f.preserved();
+  });
+
+test("Windows restores the mount without fresh writes when the disk fills before registration", async (t) => {
+  windows(t);
+  const f = await fixture(t);
+  await f.installation.prepare("disk-full", f.update);
+  const lock = join(f.profile, "pnpm-lock.yaml");
+  await rm(lock);
+  const modules = join(f.profile, "node_modules");
+  const marker = join(f.profile, "gea/installation.json");
+  const before = await readFile(marker);
+  const entries = new Set(await readdir(f.installation.directory));
+  const { rename, writeFile: write } = fs;
+  let full = false;
+  fs.rename = async (from, to) => {
+    if (to === marker) {
+      await write(join(modules, "untracked.txt"), "unrecognized content");
+      full = true;
+      throw Object.assign(Error("disk full"), { code: "ENOSPC" });
+    }
+    return rename(from, to);
+  };
+  fs.writeFile = async (...args) => {
+    if (full) throw Object.assign(Error("disk still full"), { code: "ENOSPC" });
+    return write(...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(f.installation.beginBoot(), /disk full/);
+  } finally {
+    fs.rename = rename;
+    fs.writeFile = write;
+    syncBuiltinESMExports();
+  }
+  assert.equal((await fs.stat(modules, { bigint: true })).ino, f.initialModules.ino);
+  await assert.rejects(fs.lstat(lock), { code: "ENOENT" });
+  assert.deepEqual(await readFile(marker), before);
+  const recovery = (await readdir(f.installation.directory)).find(
+    (name) => name.startsWith("mount-before-") && !entries.has(name),
+  );
+  assert.ok(recovery);
+  const backup = join(f.installation.directory, recovery);
+  assert.deepEqual(await readFile(join(backup, "installation.json")), before);
+  assert.equal(
+    await readFile(join(backup, "candidate-node_modules/untracked.txt"), "utf8"),
+    "unrecognized content",
+  );
+  assert.equal((await f.installation.beginBoot()).id, "baseline");
+  assert.equal(await f.installation.confirmRuntime(await f.proofs()), true);
+  await f.preserved();
+});
+
 test("company preparation leaves the running graph untouched and activation keeps the original user profile", async (t) => {
   const f = await fixture(t);
   await f.installation.prepare("new-version", f.update);
