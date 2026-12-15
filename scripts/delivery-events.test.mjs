@@ -165,7 +165,6 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_certum_bridge",
     "windows_complete_input",
     "windows_diagnostics",
-    "windows_msi_next_version",
     "windows_online_update",
     "windows_overwrite_artifact_run",
     "windows_signed",
@@ -212,18 +211,21 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
   }
 });
 
-test("MSI qualification in the delivery job uses its own signed packages and keeps the original installer and proof", () => {
+test("ordinary Windows delivery keeps one build and never runs 360 on the signing machine", () => {
   const job = workflow.jobs["windows-complete-package"];
-  const steps = job.steps;
-  const build = steps.findIndex((step) => step.run?.includes("windows-complete-local/build.mjs"));
-  const check = steps.findIndex((step) => step.run?.includes("360-probe.ps1"));
-  const keep = steps.findIndex(
-    (step) => step.name === "Keep installer and original build evidence",
+  assert.doesNotMatch(JSON.stringify(job), /360-probe|GEA_GUARD|GEA_MSI_UPDATE|GEA_NEXT_VERSION/);
+  const build = job.steps.findIndex((step) =>
+    step.run?.includes("windows-complete-local/build.mjs"),
   );
-  assert.ok(build >= 0 && check > build && keep > check);
-  assert.match(job.env.GEA_MSI_UPDATE, /inputs.windows_msi_next_version/);
-  assert.match(steps[keep].with.path, /artifacts\/\*\.exe/);
-  assert.match(steps[keep].with.path, /gea-360-evidence\/result.json/);
+  const uploads = job.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(uploads.length, 2);
+  assert.equal(
+    uploads[1].with.path,
+    "core/apps/desktop/.desktop-build/targets/win-x64/**/cache-report.json",
+  );
+  assert.ok(build >= 0 && job.steps.indexOf(uploads[0]) > build);
+  assert.match(uploads[0].with.path, /artifacts\/\*\.exe/);
+  assert.doesNotMatch(uploads[0].with.path, /gea-360|gea-updates|next-local/);
 });
 
 test("macOS complete delivery uses the main-only signed reusable workflow", () => {
