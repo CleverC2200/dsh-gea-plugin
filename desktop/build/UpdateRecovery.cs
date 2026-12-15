@@ -52,10 +52,22 @@ namespace GeaUpdate {
                 Hash(Path.Combine(dir, @"resources\app.asar")) == Payload.Archive;
         }
 
+        static bool HasDesktopHost(int pid) {
+            string query = "SELECT CommandLine FROM Win32_Process WHERE ParentProcessId=" + pid;
+            using (var search = new ManagementObjectSearcher(query)) {
+                search.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
+                    string command = Convert.ToString(row["CommandLine"]).Replace('\\', '/');
+                    if (command.IndexOf("dsh-desktop-host/lib/index.js", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                }
+            }
+            return false;
+        }
+
         static bool Visible(string exe) {
             foreach (var p in Process.GetProcessesByName("GEA Desktop")) using (p) {
                 try {
-                    if (p.MainWindowHandle != IntPtr.Zero && String.Equals(p.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (p.MainWindowHandle != IntPtr.Zero && String.Equals(p.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase) && HasDesktopHost(p.Id)) return true;
                 } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
             }
             return false;
@@ -68,7 +80,7 @@ namespace GeaUpdate {
             using (var process = Process.Start(new ProcessStartInfo(exe, updated ? "--updated" : "") {
                 UseShellExecute = false, WorkingDirectory = dir
             })) {
-                for (int i = 0; i < 180; i++) {
+                for (int i = 0; i < 300; i++) {
                     if (Visible(exe)) {
                         Thread.Sleep(1200);
                         if (Visible(exe)) return true;
@@ -161,7 +173,10 @@ namespace GeaUpdate {
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
                 if (!updated && !previous) return code == 0 ? 1603 : code;
-                if (!Launch(dir, updated)) return 1603;
+                if (!Launch(dir, updated)) {
+                    Record("window-or-host-not-ready");
+                    return 1603;
+                }
                 if (updated) code = 0;
                 Record(updated ? "update-window" : "previous-window");
             }

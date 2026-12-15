@@ -10,14 +10,16 @@ if (
   process.env.GITHUB_REF_NAME !== "codex/gea-msi-resume-1215"
 )
   throw Error("Isolated Windows only");
-const desktop = resolve("runtime"),
+const desktop = resolve(process.env.CASE === "full" ? "core/apps/desktop" : "runtime"),
   folder = resolve("candidate"),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
 if (process.argv[2] === "verify") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
 } else {
-  const version = JSON.parse(await readFile(join(desktop, "package.json"))).version;
+  const version =
+    process.env.DSH_DESKTOP_BUILD_VERSION ??
+    JSON.parse(await readFile(join(desktop, "package.json"))).version;
   const legacy = JSON.parse(await readFile(new URL("./windows-predecessors.json", import.meta.url)))
     .slice(-2)
     .map((row, i) => ({ ...row, path: process.argv[2 + i] }));

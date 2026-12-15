@@ -18,7 +18,7 @@ function Package($version) {
     $name="Synear-GEA-$version-win-x64-signed.exe"
     $path=Join-Path $env:RUNNER_TEMP $name
     if (!(Test-Path -LiteralPath $path)) {
-        curl.exe --fail --silent --show-error --max-time 240 --retry 2 -o $path "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/$($row.source)/desktop/$name"
+        curl.exe --fail --silent --show-error --max-time 240 --retry 3 --retry-all-errors -o $path "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/$($row.source)/desktop/$name"
         if ($LASTEXITCODE) {throw 'Download failed'}
     }
     if ((Get-FileHash $path).Hash -ne $row.sha256) {throw 'Package identity mismatch'}
@@ -36,7 +36,7 @@ function InstallBase($path) {
     if (!$p.WaitForExit(300000) -or $p.ExitCode -ne 0 -or !(Test-Path $asar)) { throw 'Baseline failed' }
     Record baseline (State)
 }
-$version='0.2.0-rc.2.20261215.913'
+$version=if ($env:CASE -eq 'full') { $env:DSH_DESKTOP_BUILD_VERSION } else { '0.2.0-rc.2.20261215.913' }
 $journal=Join-Path $env:TEMP "Synear-GEA-$version.log"
 $events=Join-Path $env:TEMP "Synear-GEA-$version-recovery.log"
 $setup=Join-Path $PWD 'candidate\replay.exe'
@@ -48,6 +48,12 @@ using System;
 using System.Windows.Forms;
 class Desktop {
     [STAThread] static void Main(string[] args) {
+        if (args.Length > 0 && args[0] == "dsh-desktop-host/lib/index.js") {
+            System.Diagnostics.Process.GetProcessById(Int32.Parse(args[1])).WaitForExit();
+            return;
+        }
+        var current=System.Diagnostics.Process.GetCurrentProcess();
+        System.Diagnostics.Process.Start(Application.ExecutablePath, "dsh-desktop-host/lib/index.js " + current.Id);
         Application.Run(new Form { Text = String.Join(" ", args) + " Ready" });
     }
 }
@@ -63,10 +69,11 @@ if ($Step -eq 'prepare') {
     if ($env:CASE -ne 'full') {
         SmallPayload
     } else {
-        7z e $new -r app-64.7z -oassets -y | Out-Null
-        if ($LASTEXITCODE) {throw 'Read payload failed'}
-        7z x assets/app-64.7z -opayload -y | Out-Null
-        if ($LASTEXITCODE) {throw 'Extract payload failed'}
+        $target=Join-Path $PWD 'core/apps/desktop/.desktop-build/targets/win-x64'
+        $receipt=Get-Content -Raw "$target/gea-local/result.json" | ConvertFrom-Json
+        if (!$receipt.unsigned -or $receipt.geaSha -ne $env:GITHUB_SHA -or $receipt.packaged.version -ne $version) {throw 'Candidate identity mismatch'}
+        [IO.Directory]::Move("$target\unsigned-artifacts\win-unpacked","$PWD\payload")
+        Record candidate @{source=$receipt.geaSha;version=$version}
     }
     Record build-start (Get-PSDrive D).Free
     node "$PSScriptRoot/resume-check.mjs" $old $new
@@ -246,6 +253,11 @@ try {
     ResumeAfterLogon
     AssertApp 'resumed-before-msi'
 } finally {
+    $clients=@(Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" | Where-Object ExecutablePath -eq $main)
+    foreach($client in $clients) {
+        $window=Get-Process -Id $client.ProcessId -ErrorAction SilentlyContinue
+        Record process @{id=$client.ProcessId;parent=$client.ParentProcessId;host=($client.CommandLine -match 'dsh-desktop-host');visible=($null -ne $window -and $window.MainWindowHandle -ne 0);dialog=($window.MainWindowTitle -match '失败|错误|Error|Failed')}
+    }
     if (Test-Path $events) { Get-Content $events | ForEach-Object {Record recovery $_} }
     if (Test-Path $journal) {Select-String -Path $journal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object {Record msi $_.Matches[0].Groups[1].Value}}
 }
