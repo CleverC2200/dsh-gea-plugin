@@ -131,6 +131,23 @@ function eligible(
   );
 }
 
+test("collector dispatch runs only the standalone Windows diagnostic job", () => {
+  const inputs = Object.fromEntries(
+    Object.entries(workflow.on.workflow_dispatch.inputs).map(([key, input]) => [
+      key,
+      input.default ?? "",
+    ]),
+  );
+  const github = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
+  const selected = (job) => Function("github", "inputs", `return (${job.if})`)(github, inputs);
+  assert.equal(selected(workflow.jobs["windows-diagnostics"]), false);
+  inputs.windows_diagnostics = true;
+  assert.deepEqual(
+    Object.keys(workflow.jobs).filter((key) => selected(workflow.jobs[key])),
+    ["windows-diagnostics"],
+  );
+});
+
 test("delivery retains PR and manual contexts without empty main push runs", () => {
   assert.deepEqual(Object.keys(workflow.on).sort(), ["pull_request", "workflow_dispatch"]);
   assert.equal(workflow.on.pull_request, null);
@@ -146,6 +163,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_certificate_test",
     "windows_certum_bridge",
     "windows_complete_input",
+    "windows_diagnostics",
     "windows_msi_next_version",
     "windows_online_update",
     "windows_overwrite_artifact_run",
@@ -159,6 +177,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
       [
         "windows_signed",
         "windows_certificate_test",
+        "windows_diagnostics",
         "windows_certum_bridge",
         "windows_update_acceptance",
         "windows_online_update",
@@ -331,7 +350,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
+    "(github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
   );
   assert.deepEqual(
     steps
@@ -474,7 +493,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);

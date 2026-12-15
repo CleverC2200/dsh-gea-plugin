@@ -21,7 +21,7 @@ namespace GeaDiagnostics {
         internal static string UserDataArgument(string command) {
             var match = Regex.Match(command ?? "", "(?:^|\\s)--user-data-dir(?:=|\\s+)(?:\"(?<path>[^\"]+)\"|(?<path>[^\\s]+))", RegexOptions.IgnoreCase);
             string path = match.Groups["path"].Value;
-            return Path.IsPathRooted(path) && !path.StartsWith(@"\\", StringComparison.Ordinal) ? path : null;
+            return Regex.IsMatch(path, @"^[a-zA-Z]:[\\/]") ? path : null;
         }
         internal static List<ClientLaunch> Read() {
             var launches = new List<ClientLaunch>();

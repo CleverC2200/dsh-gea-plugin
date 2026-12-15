@@ -1756,6 +1756,9 @@
       ],
       "@cleverc2200/dsh-agent-workbench/configured-facts": [
         "../dsh-agent-workbench/business/shared/configured-facts.d.mts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/configured-query": [
+        "../dsh-agent-workbench/business/shared/configured-query-client.d.mts"
       ]
     }
   },
