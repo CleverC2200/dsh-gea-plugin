@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile, rename, copyFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile, rename, copyFile, link, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -162,6 +162,15 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
   };
 }
 
+async function retainFile(source, target) {
+  try {
+    await link(source, target);
+  } catch (error) {
+    if (error.code !== "EXDEV") throw error;
+    await copyFile(source, target);
+  }
+}
+
 export async function retainCandidate(destination, receipt, output, receiptPath, folder) {
   const version = receipt.packaged.version;
   assert.equal(receipt.windowsInstaller.version, version);
@@ -170,11 +179,19 @@ export async function retainCandidate(destination, receipt, output, receiptPath,
   await mkdir(join(dir, "artifacts"), { recursive: true });
   await mkdir(join(dir, "gea-local"));
   for (const name of [receipt.artifact, receipt.artifact + ".blockmap", "nightly.yml"]) {
-    await copyFile(join(output, name), join(dir, "artifacts", name));
+    await retainFile(join(output, name), join(dir, "artifacts", name));
   }
   const msi = "Synear-GEA-" + version + ".msi";
-  await copyFile(join(folder, msi), join(dir, msi));
+  await retainFile(join(folder, msi), join(dir, msi));
   await copyFile(receiptPath, join(dir, "gea-local/result.json"));
+  if (process.env.RUNNER_ENVIRONMENT === "github-hosted" && process.env.GEA_MSI_UPDATE === "true") {
+    await rm(join(output, "win-unpacked"), { recursive: true, force: true });
+    const intermediate = receipt.unsigned
+      ? receipt.artifact.replace("-unsigned.exe", "-complete-local-unsigned.exe")
+      : receipt.artifact;
+    for (const name of [intermediate, intermediate + ".blockmap", "nightly.yml"])
+      await rm(join(folder, "builder-" + name), { force: true });
+  }
   return {
     ...receipt.windowsInstaller,
     source: receipt.geaSha,

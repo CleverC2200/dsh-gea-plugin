@@ -42,7 +42,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
-      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.904"
+      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.906"
       GEA_MSI_UPDATE: ${{ contains(github.event.head_commit.message, '[update-chain]') }}
       GEA_MSI_MIGRATE: ${{ contains(github.event.head_commit.message, '[migrate]') }}
       GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}
@@ -170,6 +170,22 @@ jobs:
       - name: Package the same unmodified application using Windows Installer
         if: env.GEA_MSI_CHECK == 'true' && env.GEA_MSI_MIGRATE != 'true'
         run: node gea/scripts/windows-complete-local/360-msi.mjs package
+      - name: Collect the two signed build identities before setup
+        if: env.GEA_MSI_UPDATE == 'true'
+        shell: pwsh
+        run: |
+          $record = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'gea-updates/packages.json') | ConvertFrom-Json
+          if ($record.candidates.Count -ne 2 -or $record.source -ne $env:GITHUB_SHA) { throw 'invalid-candidate-evidence' }
+          Get-PSDrive -Name C,D | Select-Object Name,Free
+          $record.candidates | Select-Object version,sha256,msi | Format-List
+      - name: Save only hashes and stage names before installation
+        if: env.GEA_MSI_UPDATE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-build-identities-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-updates/packages.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Check the selected Windows case
         id: desktop
         shell: pwsh
