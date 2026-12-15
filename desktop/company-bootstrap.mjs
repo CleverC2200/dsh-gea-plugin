@@ -685,7 +685,15 @@ export async function installCompanyPackages({
           },
         );
         if (result.exitCode !== 0 || result.timedOut)
-          throw Error("GEA_COMPANY_INSTALL_FAILED: " + result.logPath);
+          throw Error("GEA_COMPANY_INSTALL_FAILED: " + result.logPath, {
+            cause: {
+              profilePnpmExitCode: Number.isSafeInteger(result.exitCode) ? result.exitCode : null,
+              timedOut: result.timedOut === true,
+              node: process.versions.node,
+              electron: process.versions.electron ?? null,
+              uv: process.versions.uv,
+            },
+          });
       } catch (error) {
         if (seededLock) {
           if (previousLock === undefined) await rm(lockPath, { force: true });
