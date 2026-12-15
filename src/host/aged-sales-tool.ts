@@ -4,10 +4,32 @@ import { copyFile, mkdir, readFile, realpath, rename, rm, writeFile } from "node
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { Context } from "@deepseek-ai/cordis";
-import { ToolCallId } from "@deepseek-ai/dsh-llm";
+import { fileURLToPath } from "node:url";
+import type { Business } from "./business.ts";
+import { AGED_INVENTORY_AGENT_CODE } from "./aged-openbkn-contract.ts";
+import { openGatewayMcp } from "./gateway-mcp-client.ts";
+import { assertBusinessResourceAvailable } from "./business-identity.ts";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 
-const prefix = "mcp__user-mcp__bkn-aged-inventory__";
+const reportMethods = ["bkn_start_interaction", "run_cypher", "bkn_finish_interaction"] as const;
+async function reportGateway(ctx: Context, business: Business, signal: AbortSignal) {
+  await assertBusinessResourceAvailable(ctx, AGED_INVENTORY_AGENT_CODE, signal);
+  const transport = await business.openMcpConnection(
+    { consumerType: "AGENT", consumerCode: AGED_INVENTORY_AGENT_CODE },
+    signal,
+  );
+  const client = await openGatewayMcp(transport, signal, reportMethods);
+  const missing = reportMethods.filter(
+    (name) => !client.tools().some((tool) => tool.name === name),
+  );
+  if (missing.length)
+    throw Error(
+      "GEA_AGED_REPORT_TOOLS_MISSING: 正式或测试环境当前授权缺少 " +
+        missing.join("、") +
+        "，请核对 OpenBKN 发布、治理和授权。",
+    );
+  return client;
+}
 const branches = ["inventory", "sales", "product", "base", "warehouse"] as const;
 const nameFor = (branch: string) =>
   branch === "inventory" ? "gea_aged_prepare_report" : "gea_aged_" + branch + "_evidence";
@@ -28,15 +50,29 @@ async function confined(root: string, path: string | undefined) {
   return actual;
 }
 
-export function registerAgedSalesTool(ctx: Context) {
-  const python = process.env.GEA_AGED_SALES_PYTHON;
-  const skills = process.env.GEA_AGED_SKILLS_DIR;
-  const cache = process.env.GEA_AGED_SALES_CACHE;
-  if (!python || !skills || !cache || ![python, skills, cache].every(isAbsolute)) return;
+function reportFiles(business: Business) {
+  const skills = fileURLToPath(
+    new URL(
+      "./business-resources/aged-inventory/skills/",
+      import.meta.resolve("dsh-agent-manage/package.json"),
+    ),
+  );
+  const cache = join(business.config.runtimeDir, "aged-report");
   const worker = join(skills, "aged-inventory-sales", "scripts", "bulk_sales.py");
   const r05 = join(skills, "aged-inventory-analysis", "scripts", "r05_query.py");
   const renderer = join(skills, "aged-inventory-report", "scripts", "generate-report.mjs");
 
+  return { worker, r05, renderer, cache };
+}
+
+export function registerAgedSalesTool(ctx: Context, business: Business) {
+  const configured = process.env.GEA_AGED_SALES_PYTHON;
+  const python =
+    configured && isAbsolute(configured)
+      ? configured
+      : process.platform === "win32"
+        ? "python.exe"
+        : "python3";
   for (const branch of branches)
     ctx.effect(() =>
       ctx.tools.register(
@@ -45,7 +81,7 @@ export function registerAgedSalesTool(ctx: Context) {
           description:
             branch === "inventory"
               ? "用快照日期创建本轮库存、独立对账并返回四分支参数。"
-              : `按本轮已对账库存进行 ${branch} 分支批量取证，沿用已注册的 BKN MCP，返回回执路径及耗时。`,
+              : `按本轮已对账库存进行 ${branch} 分支批量取证，使用 GEA 网关授权的 OpenBKN，返回回执路径及耗时。`,
           parameters: {
             snapshot: {
               type: "string",
@@ -81,10 +117,12 @@ export function registerAgedSalesTool(ctx: Context) {
             if (
               !agent ||
               !cwd ||
-              !ctx.tools.get(prefix + "run_cypher", agent) ||
-              !ctx.tools.get(prefix + "bkn_start_interaction", agent)
+              ctx.sessionProjections.stateOf(agent.session, "agentPreset") !==
+                AGED_INVENTORY_AGENT_CODE
             )
-              throw Error("当前会话未授权使用大日期 BKN MCP");
+              throw Error("GEA_AGED_INVENTORY_PRESET_REQUIRED");
+            const gateway = await reportGateway(ctx, business, exec.signal);
+            const { worker, r05, cache } = reportFiles(business);
             const workspace = await realpath(cwd);
             const prepare = branch === "inventory";
             const snapshot = args.snapshot ?? "";
@@ -102,29 +140,35 @@ export function registerAgedSalesTool(ctx: Context) {
               ? await readFile(await confined(workspace, args.options))
               : undefined;
             const started = Date.now();
-            let sequence = 0;
             const dispatch = async (
-              tool: "bkn_start_interaction" | "run_cypher",
-              params: unknown,
+              tool: (typeof reportMethods)[number],
+              params: Record<string, unknown>,
             ) => {
-              const result = await ctx.tools.execute({
-                agent,
-                name: prefix + tool,
-                arguments: params,
-                signal: exec.signal,
-                callId: ToolCallId(exec.callId + ":" + branch + ":" + ++sequence),
-                parent: exec.token,
-                rootCallId: exec.rootCallId,
-              });
-              for (const message of result.additionalContexts ?? []) exec.deferContext(message);
-              if (result.isError)
+              exec.signal.throwIfAborted();
+              if (
+                ctx.sessionProjections.stateOf(agent.session, "agentPreset") !==
+                AGED_INVENTORY_AGENT_CODE
+              )
+                throw Error("GEA_OPENBKN_SESSION_CHANGED");
+              const value = JSON.parse(await gateway.call(tool, params, exec.signal));
+              exec.signal.throwIfAborted();
+              const payload = mcpJson(value);
+              if (value.isError || payload?.success === false || payload?.error) {
+                const failure = payload?.error ?? payload;
                 throw Error(
-                  result.content
-                    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-                    .join(" ") || "BKN MCP 返回错误",
+                  [failure?.code ?? "GEA_AGED_MCP_ERROR", failure?.message, failure?.auditId]
+                    .filter(Boolean)
+                    .join(" "),
                 );
-              return result.value;
+              }
+              return value;
             };
+            const finish = async (id: string, ok: boolean) =>
+              dispatch("bkn_finish_interaction", {
+                interaction_id: id,
+                outcome: ok ? "completed" : "failed",
+                ...(ok ? { answer: "本轮大日期取证完成" } : { reason: "本轮大日期取证未完成" }),
+              });
             const start = async () => {
               const value = mcpJson(
                 await dispatch("bkn_start_interaction", {
@@ -163,7 +207,12 @@ export function registerAgedSalesTool(ctx: Context) {
               )
               .update(optionBytes ?? "")
               .digest("hex");
-            if (active.has(cacheKey)) throw Error("同一分支取证任务正在运行");
+            if (active.has(cacheKey)) {
+              await finish(initial.context.interaction_id, false).catch(() => {});
+              throw Error("同一分支取证任务正在运行");
+            }
+            let context = initial.context;
+            let completed = false;
             active.add(cacheKey);
             let calls = 0;
             let queryMs = 0;
@@ -206,7 +255,15 @@ export function registerAgedSalesTool(ctx: Context) {
                 signal: exec.signal,
               });
               const exited = new Promise<number>((resolve, reject) => {
-                child.once("error", reject);
+                child.once("error", (error: NodeJS.ErrnoException) =>
+                  reject(
+                    error.code === "ENOENT"
+                      ? Error(
+                          "未找到大日期报告所需的 Python 3，请检查安装或 GEA_AGED_SALES_PYTHON 路径。",
+                        )
+                      : error,
+                  ),
+                );
                 child.once("close", (code) => resolve(code ?? -1));
               });
               void exited.catch(() => {});
@@ -215,7 +272,7 @@ export function registerAgedSalesTool(ctx: Context) {
               child.stderr.setEncoding("utf8").on("data", (value) => {
                 detail = (detail + value).slice(-1000);
               });
-              let context = initial.context;
+
               const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
               try {
                 for await (const line of lines) {
@@ -236,8 +293,6 @@ export function registerAgedSalesTool(ctx: Context) {
                         ...request,
                         bkn_context: context,
                       });
-                      const body = mcpJson(value);
-                      if (body.error) throw Error(JSON.stringify(body.error));
                       return value;
                     } finally {
                       queryMs += Date.now() - then;
@@ -254,6 +309,7 @@ export function registerAgedSalesTool(ctx: Context) {
                         )
                       )
                         throw error;
+                      await finish(context.interaction_id, false).catch(() => {});
                       const resumed = await start();
                       if (JSON.stringify(resumed.identity) !== JSON.stringify(initial.identity))
                         throw Error("BKN 授权身份已变更");
@@ -261,6 +317,14 @@ export function registerAgedSalesTool(ctx: Context) {
                       reply = { result: await query() };
                     }
                   } catch (error) {
+                    if (
+                      /DENIED|FORBIDDEN|UNAUTHORIZED|NOT_ALLOWED|SESSION_CHANGED|UNAVAILABLE/i.test(
+                        String(error),
+                      )
+                    ) {
+                      child.kill();
+                      throw error;
+                    }
                     reply = {
                       error: String(error).includes("timeout") ? "BKN 查询超时" : "BKN 查询失败",
                     };
@@ -289,6 +353,7 @@ export function registerAgedSalesTool(ctx: Context) {
               } finally {
                 await rm(pending, { force: true });
               }
+              completed = failures.length === 0;
               if (prepare) {
                 const bytes = await readFile(target);
                 const inputHash = createHash("sha256").update(bytes).digest("hex");
@@ -317,6 +382,7 @@ export function registerAgedSalesTool(ctx: Context) {
               });
             } finally {
               active.delete(cacheKey);
+              await finish(context.interaction_id, completed).catch(() => {});
             }
           },
         }),
@@ -337,8 +403,14 @@ export function registerAgedSalesTool(ctx: Context) {
         },
         async execute(args, exec) {
           const agent = exec.agent;
-          if (!agent?.session.header.cwd || !ctx.tools.get(prefix + "run_cypher", agent))
+          if (
+            !agent?.session.header.cwd ||
+            ctx.sessionProjections.stateOf(agent.session, "agentPreset") !==
+              AGED_INVENTORY_AGENT_CODE
+          )
             throw Error("需要本轮授权会话");
+          await reportGateway(ctx, business, exec.signal);
+          const { r05, renderer } = reportFiles(business);
           const workspace = await realpath(agent.session.header.cwd);
           const inventory = await confined(workspace, args.inventory);
           const bytes = await readFile(inventory);

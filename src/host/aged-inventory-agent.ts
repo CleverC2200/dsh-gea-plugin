@@ -6,7 +6,9 @@ import type {} from "dsh-agent-manage/business-resources";
 import type { CapabilityContract } from "../capability/contract.ts";
 import { installPromptProfile } from "./prompt-policy.ts";
 
-export const AGED_INVENTORY_AGENT_CODE = "aged-inventory";
+import { AGED_INVENTORY_AGENT_CODE } from "./aged-openbkn-contract.ts";
+
+export { AGED_INVENTORY_AGENT_CODE } from "./aged-openbkn-contract.ts";
 
 const manifest = z.object({
   schemaVersion: z.literal(1),
