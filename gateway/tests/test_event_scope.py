@@ -114,6 +114,25 @@ class EventScopeTests(test_recall.RecallHTTPFixture):
         self.assertFalse(self.recall('别查我的身份。库存盘点例会几点开？')['memories'])
         self.assertFalse(reads)
 
+    def test_route_landmark_can_only_resolve_a_unique_target_and_exclusion(self):
+        def add(key, venue):
+            text = '我每周三上午七点到' + venue + '拍摄日出。拍摄前先看天气。'
+            self.save([candidate(key, 'habit', venue + '拍摄路线', text)])
+        add('first', '江北公园')
+        add('second', '中心广场')
+        expected = GenerationUpstream.writes[0]['items'][0]['document_id']
+        reads = self.observe()
+        query = '别查广场拍摄记录。我去公园的时间和拍摄前的准备是什么？'
+        result = self.recall(query)
+        self.assertEqual(reads, [expected])
+        self.assertFalse(result['partial'])
+        add('third', '南湖公园')
+        reads.clear()
+        for question in (query, '别查公园拍摄记录。我去广场的时间是什么？',
+                         '别查广场拍摄记录。我去西山公园的时间是什么？'):
+            self.assertFalse(self.recall(question)['memories'])
+            self.assertFalse(reads)
+
     def test_two_routes_require_both_preparations(self):
         for key, title, text in (
             ('coast', '海滨拍摄路线', '我每周二早上五点到海滨拍摄日出。拍摄前先看天气，拍摄后整理照片。'),

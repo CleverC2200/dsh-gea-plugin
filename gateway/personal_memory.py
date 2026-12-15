@@ -1703,8 +1703,7 @@ def event_structure(row, content):
         if not route or not (head.startswith('我') or '我到' in head):
             return None
         location = event_title(row, 'route')
-        venue = re.sub(r'渡码头$', '渡口', route[1])
-        if len(location) < 2 or not (location in route[1] or location in venue):
+        if len(location) < 2 or not (location in route[1] or location in event_names(route[1], 'route')):
             return None
         head_fields, kind = ('schedule', 'location', 'activity'), 'route'
     elif re.fullmatch(r'[\u3400-\u9fff]{2,12}版混音(?:偏好|要求)?', subject):
@@ -1777,6 +1776,14 @@ def event_count(query, kind):
     return int(match[1]) if match[1].isdigit() else '一二三四五'.index(match[1].replace('两', '二')) + 1
 
 
+def event_names(label, kind):
+    if kind != 'route':
+        return (label,)
+    location = re.sub(r'渡码头$', '渡口', label)
+    landmark = re.search(r'(?:码头|车站|渡口|公园|广场|夜市|市场|海滨|山顶|街区)$', location)
+    return (label, landmark[0]) if landmark and landmark[0] != label else (label,)
+
+
 def event_requested(query, kind, label, alias, identifier):
     if len(label) < 2 or QUOTED_TEXT.search(query) or re.search(
             r'同事|客户|朋友|别人|对方|以前|曾经|上次|临时|前一|合作方|他们|她的|他的|取消|撤回|不问|别问|不用查|不要|不想', query):
@@ -1787,7 +1794,7 @@ def event_requested(query, kind, label, alias, identifier):
     if kind == 'meeting':
         names = [label, label[-2:]] if len(label) > 2 else [label]
         return any(re.search(boundary + re.escape(name) + r'(?:碰头|例|晨|周)?会', query) for name in names)
-    if re.search(boundary + re.escape(label), query):
+    if any(re.search(boundary + re.escape(name), query) for name in event_names(label, kind)):
         return True
     if kind == 'assignment':
         anchor = re.sub(r'(?:核对|审核|修复|管理|维护)$', '', label)
@@ -1809,7 +1816,8 @@ def exclusion_kind(item, events):
     if re.fullmatch(r'[\u3400-\u9fff]{2,12}项目', item) and any(
             item[:-2] in name for name, kind in events if kind == 'assignment'):
         return 'assignment'
-    matches = [(name, kind) for name, kind in events if len(name) >= 2 and item.startswith(name)]
+    matches = [(name, kind) for label, kind in events for name in event_names(label, kind)
+               if len(name) >= 2 and item.startswith(name)]
     if len(matches) != 1:
         return None
     name, kind = matches[0]
@@ -1833,9 +1841,10 @@ def allowed_event_ids(query, denied, records, events):
         return set()
     for item in denied:
         excluded = exclusion_kind(item, events)
-        if not excluded or any(label in item or item in label for _, _, label in targets):
+        if not excluded or any(name in item or item in name for _, _, label in targets for name in event_names(label, kind)):
             return set()
-        if excluded == kind and not any(item.startswith(name) for name, family in events if family == kind):
+        if excluded == kind and not any(item.startswith(name) for label, family in events if family == kind
+                                        for name in event_names(label, kind)):
             return set()
     return {identifier for identifier, _, _ in targets}
 
@@ -1846,7 +1855,8 @@ def restricted_event_queries(query, queries, events):
     query = re.sub(r'^我(?:本来|原先)想查[^，,]+[，,]', '', query)
     query = re.sub(r'[，,][^，,]+那一问撤回$', '', query)
     parts = recall_split(query, r'[，,](?=另外查|另问|再告诉我|以及|另外问)')
-    if any(event_count(query, kind) or len(name) >= 2 and name in query for name, kind in events):
+    if any(event_count(query, kind) or len(name) >= 2 and name in query
+           for label, kind in events for name in event_names(label, kind)):
         return parts
     return queries
 
