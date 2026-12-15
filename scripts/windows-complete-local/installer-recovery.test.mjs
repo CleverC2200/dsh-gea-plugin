@@ -20,6 +20,7 @@ import {
 test("adapts the public extraction hook to one native extraction with complete-file validation", async () => {
   const source = [
     "    Function InstallerCheckAppRunning",
+    '      MessageBox MB_OK|MB_ICONINFORMATION "$(INSTALLER_RUNNING)" /SD IDOK',
     "    FunctionEnd",
     "  StrCpy $InstallerPath $INSTDIR",
     '!include "${__FILEDIR__}\\installer-directories.nsh"',
@@ -34,6 +35,7 @@ test("adapts the public extraction hook to one native extraction with complete-f
     /!insertmacro GEA_EXTRACT_APPLICATION "\$\{Archive\}"/u,
   );
   assert.doesNotMatch(installer, /old external extraction/u);
+  assert.match(installer, /!insertmacro GEA_FAILURE running/u);
   const extraction = await readFile(
     new URL("../../desktop/build/installer-extract.nsh", import.meta.url),
     "utf8",
@@ -97,11 +99,14 @@ test("starts recovery before extraction and refuses directory changes until reco
     "  !endif",
     "!macroend",
     "!macro dshStageApplication",
+    "  CreateDirectory $dshNewDirectory",
     '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"',
     "  !insertmacro installApplicationFiles",
     "!macroend",
+    "    Rename $dshOldDirectory $dshFinalDirectory",
     "Function dshPromoteDirectories",
     "    Rename $dshFinalDirectory $dshOldDirectory",
+    "  Rename $dshNewDirectory $dshFinalDirectory",
     "FunctionEnd",
     "!macro dshFinishDirectories",
     '    RMDir /r "\\\\?\\$dshOldDirectory"',
@@ -111,11 +116,22 @@ test("starts recovery before extraction and refuses directory changes until reco
   assert.doesNotMatch(installer, /dsh-7za\.exe|nsExec::ExecToStack/u);
   assert.match(
     installer,
-    /Call GeaStartDirectoryRecovery\n  \$\{If\} \$\{Errors\}\n    Call dshRollbackDirectories\n    SetErrorLevel 2\n    Quit\n  \$\{EndIf\}[\s\S]*!insertmacro installApplicationFiles/u,
+    /Call GeaStartDirectoryRecovery\n  \$\{If\} \$\{Errors\}\n    Call dshRollbackDirectories\n    Call GeaAbortInstall\n  \$\{EndIf\}[\s\S]*!insertmacro installApplicationFiles/u,
   );
   assert.match(
     installer,
-    /Call GeaWaitDirectoryRecovery\n    \$\{If\} \$\{Errors\}\n      Call dshRollbackDirectories\n      SetErrors\n      Return\n    \$\{EndIf\}\n    Rename \$dshFinalDirectory \$dshOldDirectory/u,
+    /Call GeaWaitDirectoryRecovery\n    \$\{If\} \$\{Errors\}\n      Call dshRollbackDirectories\n      SetErrors\n      Return\n    \$\{EndIf\}\n    !insertmacro GEA_MOVE_DIRECTORY backup[\s\S]*GEA_MOVE_DIRECTORY activate/u,
+  );
+  assert.match(installer, /GEA_MOVE_DIRECTORY restore/u);
+  const failure = await readFile(
+    new URL("../../desktop/build/installer-failure.nsh", import.meta.url),
+    "utf8",
+  );
+  assert.match(installer, /Function GeaPromoteDirectories/u);
+  assert.match(failure, /Call GeaPromoteDirectories[\s\S]*Call GeaAbortInstall/u);
+  assert.throws(
+    () => recoverableDirectoryInstaller(source.replace("Rename", "Copy")),
+    /ADAPTER_DRIFT/u,
   );
   const hooks = await readFile(
     new URL("../../desktop/build/installer-recovery.nsh", import.meta.url),

@@ -27,10 +27,18 @@ internal static class LogRegression {
             var update = Directory.CreateDirectory(Path.Combine(plan.Profiles[0], "gea", "bootstrap"));
             File.WriteAllText(Path.Combine(update.FullName, "receipt.json"), "{\"phase\":\"updated\",\"body\":\"private-canary\"}");
             File.WriteAllText(Path.Combine(logs.FullName, "extract-failure-20261215-115955.log"), "Result: Windows error 32 while running 7-Zip\r\nDestination: private-canary\r\n");
+            string failure = Path.Combine(logs.FullName, "install-failure-45-1-backup.log");
+            File.WriteAllText(failure, "0.2.0-rc.2.20261215.1|45|backup|5\r\n");
+            File.SetLastWriteTimeUtc(failure, DateTime.UtcNow.AddDays(-2));
+            File.WriteAllText(Path.Combine(logs.FullName, "install-failure-45-2-recovery-timeout.log"), "0.2.0|45|recovery-timeout|-");
+            File.WriteAllText(Path.Combine(logs.FullName, "install-failure-45-3-restore.log"), "0.2.0|45|restore|4294967296\r\nprivate-canary");
             string output = Path.Combine(run, "updates");
             new Probe(plan, "updates", output).Run();
             string data = String.Join("\n", Directory.GetFiles(output).Select(File.ReadAllText));
-            return data.Contains("Windows error 32") && data.Contains("updated") && data.Contains("production") && !data.Contains("private-canary")
+            string records = File.ReadAllText(Path.Combine(output, "install-failures.txt"));
+            return records.Contains("\"win32Error\":5") && records.Contains("backup") && records.Contains("recovery-timeout") &&
+                records.Contains("\"win32Error\":null") && !records.Contains("restore") && data.Contains("InvalidDataException") &&
+                data.Contains("Windows error 32") && data.Contains("updated") && data.Contains("production") && !data.Contains("private-canary")
                 && InstallerEvidence.FailureResult("Result: 7-Zip exit code 2 (fatal error)") == "7-Zip exit code 2"
                 && InstallerEvidence.FailureResult("Result: 7-Zip terminated with status 0xC0000005") == "7-Zip terminated with status 0xC0000005";
         });

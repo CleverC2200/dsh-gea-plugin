@@ -1,3 +1,4 @@
+!include "${__FILEDIR__}\installer-failure.nsh"
 !define GEA_INSTALLER_RECOVERY_SCRIPT "${__FILEDIR__}\installer-recovery.ps1"
 !define GEA_DIRECTORY_ROLLBACK_VALUE "GeaPendingDirectoryRollback"
 
@@ -21,9 +22,8 @@
         Pop $1
         ${If} $0 != 0
           DetailPrint "恢复上次安装目录失败（$0），备份目录已保留。"
-          MessageBox MB_OK|MB_ICONEXCLAMATION "无法恢复上次安装目录。请解除目录占用后重新运行此安装程序。原数据和备份目录已保留。" /SD IDOK
-          SetErrorLevel 2
-          Quit
+          !insertmacro GEA_FAILURE recover "无法恢复上次安装目录，备份已保留。请解除目录占用后重试。" "-"
+          Call GeaAbortInstall
         ${ElseIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
           DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}"
         ${EndIf}
@@ -36,6 +36,8 @@
 !macroend
 
 !macro GEA_INSTALLER_RECOVERY_FUNCTIONS
+!insertmacro GEA_INSTALL_FAILURE_FUNCTIONS
+
 Function GeaStartDirectoryRecovery
   Push $0
   Push $1
@@ -59,6 +61,7 @@ Function GeaStartDirectoryRecovery
   ClearErrors
   ${If} $1 == 0
     DetailPrint "GEA_DIRECTORY_RECOVERY_START_FAILED"
+    !insertmacro GEA_FAILURE recovery-start "无法启动安装恢复程序。请检查 PowerShell 是否允许运行。" "-"
     SetErrors
   ${EndIf}
   Pop $1
@@ -80,8 +83,13 @@ Function GeaWaitDirectoryRecovery
     ${If} ${FileExists} "$PLUGINSDIR\gea-directory-recovery-ready"
       ClearErrors
       WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}" "$dshOldDirectory"
+      ${If} ${Errors}
+        !insertmacro GEA_FAILURE recovery-register "无法写入回滚标记。请检查当前用户的注册表写入权限。" "-"
+        SetErrors
+      ${EndIf}
     ${Else}
       DetailPrint "GEA_DIRECTORY_RECOVERY_NOT_READY"
+      !insertmacro GEA_FAILURE recovery-timeout "等待安装恢复程序超过 30 秒，未切换目录。请检查 PowerShell 运行记录。" "-"
       SetErrors
     ${EndIf}
   ${EndIf}

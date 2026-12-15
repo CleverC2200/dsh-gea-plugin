@@ -68,7 +68,13 @@ namespace GeaDiagnostics {
             Privacy.Save(Path.Combine(plan.Run, group + "-result.json"), new { group = group, state = status, found = sequence, unavailable = coverage.Count(item => Privacy.Json.Serialize(item).Contains("\"unavailable\"")), bytes = bytes });
             return status == "collected" ? 0 : 1;
         }
-        static string ErrorCode(Exception error) { return error is UnauthorizedAccessException ? "ACCESS_DENIED" : error is IOException ? "SOURCE_UNAVAILABLE" : error.GetType().Name; }
+        static string ErrorCode(Exception error) {
+            var management = error as ManagementException;
+            if (management != null) return "WMI_" + management.ErrorCode + "_0x" + ((int)management.ErrorCode).ToString("X8");
+            var windows = error as System.ComponentModel.Win32Exception;
+            if (windows != null) return "WIN32_" + windows.NativeErrorCode;
+            return error is UnauthorizedAccessException ? "ACCESS_DENIED" : error is IOException ? "SOURCE_UNAVAILABLE" : error.GetType().Name;
+        }
         bool Text(string label, string content) {
             content = Privacy.Clean(content);
             int size = Encoding.UTF8.GetByteCount(content);
@@ -158,6 +164,12 @@ namespace GeaDiagnostics {
                 try {
                     string logs = Path.Combine(plan.UpdaterCache, "installer-logs");
                     if (InstallerEvidence.Physical(logs)) {
+                        var installFailures = new List<object>();
+                        foreach (string file in Files(logs, 0, 8, path => Regex.IsMatch(Path.GetFileName(path), @"^install-failure-[0-9]+--?[0-9]+-[a-z-]+\.log$"), false)) {
+                            try { installFailures.Add(InstallerEvidence.InstallFailure(file)); }
+                            catch (Exception error) { coverage.Add(new { source = "install-failures", state = "unavailable", code = ErrorCode(error) }); }
+                        }
+                        if (installFailures.Count > 0) Json("install-failures", installFailures);
                         var failures = Files(logs, 0, 8, file => Regex.IsMatch(Path.GetFileName(file), @"^extract-failure-\d{8}-\d{6}\.log$"), false)
                             .Select(file => new { modifiedUtc = File.GetLastWriteTimeUtc(file).ToString("o"), result = InstallerEvidence.FailureResult(Privacy.ReadBounded(file, 1048576)) }).ToArray();
                         if (failures.Length > 0) Json("extract-failures", failures);

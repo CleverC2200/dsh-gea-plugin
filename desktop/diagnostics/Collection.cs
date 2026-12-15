@@ -120,6 +120,7 @@ namespace GeaDiagnostics {
             Directory.CreateDirectory(Path.Combine(plan.Run, "sources", "GEA.new-" + Guid.NewGuid().ToString("B")));
             string failures = Directory.CreateDirectory(Path.Combine(plan.UpdaterCache, "installer-logs")).FullName;
             File.WriteAllText(Path.Combine(failures, "extract-failure-20261215-100000.log"), "Result: 7-Zip exit code 2 (fatal error)\r\nArchive: sensitive-fixture-path");
+            File.WriteAllText(Path.Combine(failures, "install-failure-42-100-activate.log"), "0.2.0-rc.2.20261215.1|42|activate|32\r\n");
             string pending = Directory.CreateDirectory(Path.Combine(plan.UpdaterCache, "pending")).FullName;
             File.WriteAllText(Path.Combine(pending, "Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe"), "sensitive-fixture-payload");
             Directory.CreateDirectory(plan.InstallerLogs); File.WriteAllText(Path.Combine(plan.InstallerLogs, "stages-42.log"), "2026-11-13T10:00:00 [GEA-INSTALL-DIAG] pid=42 tickMs=1250 errors=1 copy-failed attempt=2\n");
