@@ -17,6 +17,8 @@ import type { CapabilityRegistry } from "../capability/registry.ts";
 import { isMainSurface } from "./workbench-surface.ts";
 import { allowedTools, profileFor, promptMeasurement, TOOL_DESCRIPTIONS } from "./prompt-policy.ts";
 import { evidenceTools } from "./aged-sales-tool.ts";
+import { registerAgedOpenBkn } from "./aged-openbkn.ts";
+import { AGED_INVENTORY_AGENT_CODE, AGED_OPENBKN_TOOL } from "./aged-openbkn-contract.ts";
 import { cubeAllowed, resolveCubeAccess } from "./cube-access.ts";
 import { PromptExecutionState } from "./prompt-execution-state.ts";
 import { modulePagePrompt } from "./module-page-scope.ts";
@@ -101,10 +103,8 @@ export function mountBusinessPrompts(
     return names;
   };
   const agedSalesAllowed = (agent: Agent) =>
-    Boolean(
-      ctx.tools.get("mcp__user-mcp__bkn-aged-inventory__run_cypher", agent) &&
-      ctx.tools.get("mcp__user-mcp__bkn-aged-inventory__bkn_start_interaction", agent),
-    );
+    presetOf(agent) === AGED_INVENTORY_AGENT_CODE &&
+    profileOf(agent)?.consumerCode === AGED_INVENTORY_AGENT_CODE;
   const refreshMask = (agent: Agent) => {
     const state = stateOf(agent);
     const names = profileOf(agent) ? namesFor(agent, state) : new Set<string>();
@@ -144,6 +144,7 @@ export function mountBusinessPrompts(
     for (const agent of ctx.agents.list()) refreshMask(agent);
   };
   const offs: Array<() => void> = [
+    registerAgedOpenBkn(ctx, business),
     business.watchIdentity(() => {
       clean();
       refreshAll();
@@ -307,7 +308,8 @@ export function mountBusinessPrompts(
           exec.signal.throwIfAborted();
           let mcpAccess: { sourceRef: string; consumerCode: string } | { error: string } | null =
             null;
-          if (agent) {
+          const aged = preset === AGED_INVENTORY_AGENT_CODE;
+          if (agent && !aged) {
             try {
               const access = resolveCubeAccess(ctx, business, agent.id);
               mcpAccess = {
@@ -361,6 +363,8 @@ export function mountBusinessPrompts(
           else if (profile && (!resource?.installed || !resource.enabled || resource.error))
             recovery =
               "请在资源目录核对当前业务资源的安装、启用及错误状态，恢复后重新选用；不要更换 Consumer 绕过拒权。";
+          else if (aged)
+            recovery = `使用 ${AGED_OPENBKN_TOOL} 获取当前 Agent 获准的正式 OpenBKN 工具。连接或授权失败时说明网关原始错误，在授权修复后重试。`;
           else if (independentQueryAvailable)
             recovery =
               "当前会话已接入 GEA 工具来源，独立查询无需打开或绑定页面。仅页面读取或动作需要绑定相应业务页面；实际数据权限仍由服务端按当前 Consumer 校验。";
@@ -549,9 +553,19 @@ export function mountBusinessPrompts(
             ]
           : baseSections;
       const answerPolicy = moduleAnswerPolicy(presetOf(agent) ?? undefined);
-      const sections = answerPolicy
+      const answerSections = answerPolicy
         ? [...metricSections, { name: "module-answer-evidence", text: answerPolicy }]
         : metricSections;
+      const sections =
+        presetOf(agent) === AGED_INVENTORY_AGENT_CODE
+          ? [
+              ...answerSections,
+              {
+                name: "gea-aged-openbkn",
+                text: `需要实时大日期库存数据时，使用 ${AGED_OPENBKN_TOOL} 获取当前 GEA 账号和 Agent 获准的 OpenBKN 工具清单。用返回的实际工具定义执行大日期库存筛选 Skill。本会话使用 GEA 网关，忽略技能中的本地 MCP 连接步骤。问答使用获准的对象查询。完整报告直接调用 gea_aged_prepare_report，固定工具内部独立检查 run_cypher 并管理交互，不依据问答工具列表判断报告是否可用。准备成功后按 Skill 并行取证，四个分支核验通过后调用 gea_aged_finish_report。每条链路按实际可用工具和回执交付，保留权限错误和证据缺口。`,
+              },
+            ]
+          : answerSections;
       const measurement = promptMeasurement(
         sections.map((section) => section.text).join("\n\n"),
         tools,

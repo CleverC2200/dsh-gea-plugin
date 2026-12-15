@@ -19,7 +19,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 const METHODS = ["inspect_cube_model", "query_business_data", ...KNOWLEDGE_METHODS] as const;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 export type GatewayMcpTool = {
-  name: (typeof METHODS)[number];
+  name: string;
   description: string;
   inputSchema: Record<string, unknown>;
 };
@@ -83,6 +83,7 @@ function toolError(
 export async function openGatewayMcp(
   transport: GatewayMcpTransport,
   signal: AbortSignal,
+  dedicatedMethods?: readonly string[],
 ): Promise<GatewayMcpClient> {
   let version: string | undefined;
   const rpc = async (method: string, params: Record<string, unknown>, callSignal: AbortSignal) => {
@@ -201,13 +202,17 @@ export async function openGatewayMcp(
     if (!Array.isArray(listed.tools)) throw Error("GEA_MCP_TOOLS_INVALID");
     for (const raw of listed.tools) {
       const tool = record(raw);
-      const name = METHODS.find((name) => name === tool?.name);
+      const name = (dedicatedMethods ?? METHODS).find((name) => name === tool?.name);
       if (!name) continue;
       const schema = record(tool?.inputSchema);
       if (!schema || schema.type !== "object" || tools.some((t) => t.name === name))
         throw Error("GEA_MCP_TOOLS_INVALID");
       const annotations = record(tool?.annotations);
-      if (annotations?.destructiveHint === true || annotations?.readOnlyHint === false)
+      if (
+        annotations?.destructiveHint === true ||
+        (annotations?.readOnlyHint === false &&
+          !["bkn_start_interaction", "bkn_finish_interaction"].includes(name))
+      )
         throw Error("GEA_MCP_READONLY_REQUIRED");
       tools.push({
         name,
@@ -237,6 +242,14 @@ export async function openGatewayMcp(
         throw Error("GEA_MCP_PLATFORM_ARGUMENT_REJECTED: 平台身份和路由不属于业务 arguments。");
       if (!tools.some((tool) => tool.name === name))
         throw Error(`GEA_MCP_TOOL_UNAVAILABLE: 当前业务会话未返回 ${name}`);
+      if (dedicatedMethods) {
+        const { result, stringify } = await rpc(
+          "tools/call",
+          { name, arguments: args },
+          callSignal,
+        );
+        return stringify(result);
+      }
       const knowledge = KNOWLEDGE_METHODS.find((method) => method === name);
       if (knowledge) knowledgeArguments(knowledge, args);
       if (name === "query_business_data") validateCubeQueryMembers(args);

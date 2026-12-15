@@ -1,4 +1,5 @@
 import { currentShortageResource } from "./current-shortage-contract.ts";
+import { AGED_INVENTORY_AGENT_CODE, AGED_OPENBKN_TOOL } from "./aged-openbkn-contract.ts";
 import policy from "../../presets/execution-policy.json" with { type: "json" };
 
 export const PROMPT_VERSION = policy.version;
@@ -56,6 +57,7 @@ export const CORE_TOOLS = [
 ];
 export function allowedTools(profile: PromptProfile, pageTool?: string): Set<string> {
   const names = new Set(CORE_TOOLS);
+  if (profile.consumerCode === AGED_INVENTORY_AGENT_CODE) names.add(AGED_OPENBKN_TOOL);
   if (currentShortageResource(profile.consumerCode)) names.add("gea_current_shortage");
   if (profile.consumerCode === "base-safety-stock") names.add("gea_base_inventory");
   if (profile.consumerCode === "branch-inventory") names.add("gea_branch_inventory");

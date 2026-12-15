@@ -70,6 +70,7 @@ import { resolve } from "node:path";
 import { resolveInventoryRoles, type InventoryRoleProfile } from "./inventory-role.ts";
 import { prepareGatewayLaunch } from "./html-gateway.ts";
 import { prepareGatewayMcp } from "./gateway-mcp.ts";
+import { AGED_INVENTORY_AGENT_CODE, OPENBKN_SOURCES } from "./aged-openbkn-contract.ts";
 import { readHtmlQuery } from "../html-query.ts";
 import { createSqlReadLimit } from "../shared/sql-read-limit.js";
 import { createSalesReadonly, SalesReadonlyError } from "../shared/sales-readonly.js";
@@ -3011,6 +3012,8 @@ export class Business {
     this.assertExecutionAllowed(consumer.consumerCode);
     const auth = this.authenticated();
     const identity = this.epoch.signal;
+    const aged =
+      consumer.consumerType === "AGENT" && consumer.consumerCode === AGED_INVENTORY_AGENT_CODE;
     return prepareGatewayMcp(
       this.base,
       auth,
@@ -3019,7 +3022,9 @@ export class Business {
       this.config.mcpRequestTimeoutMs ?? 300000,
       this.apiLog.fetch,
       {
-        cubeMcpCode: this.config.cubeMcpCodes?.[this.environment],
+        ...(aged
+          ? { dedicatedMcpCode: OPENBKN_SOURCES[this.environment] }
+          : { cubeMcpCode: this.config.cubeMcpCodes?.[this.environment] }),
         setupSignal: signal,
         maxResponseBytes: this.config.mcpMaxResponseBytes,
       },
