@@ -61,6 +61,8 @@ export function mountPluginUpdates(
   deployment: { requestTimeoutMs: number; runtimeDir: string },
   options: Pick<PluginUpdateControllerOptions, "priority" | "installRegistries"> & {
     testRestart?: () => Promise<string | null>;
+    managedPause?: () => UpdateClientStatus["managedPause"];
+    retryManaged?: (key: string) => void;
   } = {},
 ): () => Promise<void> {
   const lifetime = new AbortController(),
@@ -247,6 +249,7 @@ export function mountPluginUpdates(
                 restartReady:
                   testPluginRestart || (controllerReady && controller?.restartReady() === true),
                 ...(testPluginRestart ? { testPluginRestart } : {}),
+                managedPause: options.managedPause?.(),
                 operationId: state?.operation?.id ?? null,
                 revision: Math.max(state?.revision ?? 0, revision),
                 companyUpdate: controllerReady
@@ -272,10 +275,17 @@ export function mountPluginUpdates(
               if (Object.keys(payload).length) throw Error("UPDATE_REQUEST_INVALID");
               await controller.cancelDesktop();
             } else if (action === "check") {
-              if (Object.keys(payload).length) throw Error("UPDATE_REQUEST_INVALID");
+              const retry = payload.retryManaged;
+              if (
+                Object.keys(payload).some((key) => key !== "retryManaged") ||
+                (retry !== undefined &&
+                  (typeof retry !== "string" || !/^[a-f0-9]{64}$/.test(retry)))
+              )
+                throw Error("UPDATE_REQUEST_INVALID");
               await controller.check(
                 AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(timeout)]),
               );
+              if (retry) options.retryManaged?.(retry);
             } else if (action === "update-all") {
               if (
                 Object.keys(payload).length !== 1 ||

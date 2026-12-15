@@ -3,7 +3,11 @@ import { join, resolve } from "node:path";
 import { relocateVirtualStore } from "./copy-graph.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { recoverPluginStoreLock, withPluginStoreLock } from "./plugin-store-lock.mjs";
-import { collectPluginStorage, pruneUnreferencedArchives } from "./plugin-storage.mjs";
+import {
+  collectPluginStorage,
+  pruneUnreferencedArchives,
+  releaseFailedManagedPayload,
+} from "./plugin-storage.mjs";
 import {
   readCoreLayout,
   readCachedCore,
@@ -231,7 +235,7 @@ export class PluginStore {
         else await commit();
         return receipt;
       } catch (error) {
-        await writePluginStoreJson(join(stage, "preparation-failure.json"), {
+        const failure = {
           id,
           state: "failed",
           code: /^[A-Z][A-Z0-9_]+$/.test(error.message)
@@ -243,7 +247,13 @@ export class PluginStore {
                 writer: preparation,
               }
             : {}),
-        }).catch(() => undefined);
+        };
+        await writePluginStoreJson(join(stage, "preparation-failure.json"), failure)
+          .then(async () => {
+            if (testPlugin && failure.code !== "TEST_PLUGIN_PACKAGE_WRITERS_UNCONFIRMED")
+              await releaseFailedManagedPayload(this, stageName, { id, token: preparation.token });
+          })
+          .catch(() => undefined);
         throw error;
       }
     });

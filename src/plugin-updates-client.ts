@@ -55,6 +55,7 @@ export type PluginDetailUpdateSnapshot = {
   restart: "idle" | "restarting" | "requested" | "failed" | "unsupported";
   restartReady?: boolean;
   testPluginRestart?: boolean;
+  managedPause?: UpdateClientStatus["managedPause"];
   notice: {
     kind:
       | "progress"
@@ -301,6 +302,7 @@ export function createPluginDetailUpdates(
         companyUpdate: next.companyUpdate,
         restartReady: next.restartReady,
         testPluginRestart: next.testPluginRestart,
+        managedPause: next.managedPause,
         transportError: null,
       });
       return true;
@@ -511,7 +513,8 @@ export function createPluginDetailUpdates(
     const run = async () => {
       try {
         if (!status) await refresh(owner, signal());
-        await request("check", {}, signal());
+        const retry = snapshot.managedPause?.key;
+        await request("check", retry ? { retryManaged: retry } : {}, signal());
         await refresh(owner, signal());
         return true;
       } catch {

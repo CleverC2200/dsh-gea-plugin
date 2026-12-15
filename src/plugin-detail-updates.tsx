@@ -416,6 +416,7 @@ function UpdateCard({
   const { desktopTarget, pending, pluginAvailable, busy } = view;
   const checking = checkingNow || view.checking;
   const versions = [
+    ...(plugins.managedPause ? ["paused:" + plugins.managedPause.key] : []),
     ...(desktopTarget ? [`desktop:${desktopTarget}`] : []),
     ...plugins.items.flatMap((row) => {
       const version = row.candidateVersion ?? row.installedVersion;
@@ -518,6 +519,19 @@ function UpdateCard({
           <section aria-label={t("pluginsTitle")}>
             <strong>{t("pluginsTitle")}</strong>
             <span role="status">{pluginStatus}</span>
+            {plugins.managedPause && (
+              <span role="alert">
+                {t("managedPaused", {
+                  reason: t(
+                    plugins.managedPause.reason === "dependency"
+                      ? "managedDependency"
+                      : plugins.managedPause.reason === "verification"
+                        ? "managedVerification"
+                        : "managedInstallation",
+                  ),
+                })}
+              </span>
+            )}
           </section>
           <UpdateButton
             view={view}

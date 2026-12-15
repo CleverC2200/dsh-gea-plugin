@@ -49,7 +49,7 @@ const modulePath = join(work, "controller.mjs");
 const subjectPath = join(work, "subjects.ts");
 await writeFile(
   subjectPath,
-  `export {planPluginInstallRegistries,retryPluginInstallFromRegistry} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-install-registry.ts", import.meta.url)))};export {stageTestBundles} from ${JSON.stringify(fileURLToPath(new URL("../src/host/test-plugin-installation.ts", import.meta.url)))};export {mountDesktopUpdateOperations} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-desktop.ts", import.meta.url)))};export * from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-controller.ts", import.meta.url)))};export {parseUpdateClientStatus} from ${JSON.stringify(fileURLToPath(new URL("../src/shared/plugin-update-wire.ts", import.meta.url)))};export {retainsProfileUpdates, readPluginProfile, pluginProfileStoreDirectory} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-profile.ts", import.meta.url)))};`,
+  `export {planPluginInstallRegistries,retryPluginInstallFromRegistry} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-install-registry.ts", import.meta.url)))};export {stageTestBundles,managedInstallAttempts} from ${JSON.stringify(fileURLToPath(new URL("../src/host/test-plugin-installation.ts", import.meta.url)))};export {mountDesktopUpdateOperations} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-desktop.ts", import.meta.url)))};export * from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-controller.ts", import.meta.url)))};export {parseUpdateClientStatus} from ${JSON.stringify(fileURLToPath(new URL("../src/shared/plugin-update-wire.ts", import.meta.url)))};export {retainsProfileUpdates, readPluginProfile, pluginProfileStoreDirectory} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-profile.ts", import.meta.url)))};`,
 );
 
 await build({
@@ -83,6 +83,7 @@ await build({
 const {
   createPluginUpdateController,
   stageTestBundles,
+  managedInstallAttempts,
   planPluginInstallRegistries,
   retryPluginInstallFromRegistry,
   mountDesktopUpdateOperations,
@@ -114,6 +115,9 @@ async function managedInstallFixture(t, mode, releasePeers) {
     if (args[0] === "view") {
       if (mode === "cached") { console.error("FETCH_ERROR"); process.exit(1); }
       console.log("{}");
+    } else if (mode === "outage" && !require("node:fs").existsSync(${JSON.stringify(ready)})) {
+      console.error("FETCH_ERROR reading a required dependency");
+      process.exit(1);
     } else if (mode === "stalled") {
       setInterval(() => {}, 1000);
     } else if (mode === "wait-for-profile-change") {
@@ -143,10 +147,14 @@ async function managedInstallFixture(t, mode, releasePeers) {
         fallbackRegistries: ["https://registry.npmmirror.com/"],
       }),
     },
-    logger: { info() {} },
+    logger: { info() {}, warn() {} },
   };
+  const loadAttempts = (environment = "production") =>
+    managedInstallAttempts(directory, environment, ctx.logger);
+  const attempts = await loadAttempts();
   return {
     ...fixture,
+    loadAttempts,
     resume: () => writeFile(ready, ""),
     async calls() {
       return (await readFile(log, "utf8").catch(() => ""))
@@ -155,17 +163,89 @@ async function managedInstallFixture(t, mode, releasePeers) {
         .filter(Boolean)
         .map(JSON.parse);
     },
-    stage: (signal, candidate = archive) =>
+    stage: (signal, candidate = archive, tracker = attempts, retryKey) =>
       stageTestBundles(
         ctx,
         directory,
         fixture.options.core,
-        [{ release: candidate.manifest, archivePath: candidate.path }],
+        [
+          {
+            release: {
+              ...candidate.manifest,
+              artifact: { sha256: createHash("sha256").update(candidate.bytes).digest("hex") },
+            },
+            archivePath: candidate.path,
+          },
+        ],
         () => {},
         signal,
+        tracker,
+        retryKey,
       ),
   };
 }
+
+test(
+  "managed failures count whole polls, survive restart and allow one explicit retry",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = await managedInstallFixture(t, "outage");
+    const signal = AbortSignal.timeout(30000);
+    const before = await readFile(join(f.dir, "package.json"), "utf8");
+    for (let i = 0; i < 2; i++) await assert.rejects(f.stage(signal), /TEST_PLUGIN_STAGE_FAILED/);
+    await assert.rejects(f.stage(AbortSignal.abort()), { name: "AbortError" });
+    const stopped = await f.stage(signal);
+    assert.match(stopped.paused.key, /^[a-f0-9]{64}$/);
+    assert.equal(stopped.paused.reason, "dependency");
+    assert.equal(stopped.error.message, "TEST_PLUGIN_STAGE_FAILED");
+    const attempts = await f.loadAttempts();
+    const calls = await f.calls();
+    const adds = calls.filter(({ args }) => args[0] === "add");
+    assert.equal(calls.filter(({ args }) => args[0] === "view").length, 3);
+    assert.ok(adds.length > 3);
+    assert.equal(new Set(adds.map(({ cwd }) => cwd)).size, adds.length);
+    for (const { cwd } of adds) {
+      assert.equal((await readdir(cwd)).includes("node_modules"), false);
+      assert.equal(
+        JSON.parse(await readFile(join(cwd, "preparation-failure.json"))).code,
+        "TEST_PLUGIN_STAGE_FAILED",
+      );
+    }
+    assert.deepEqual(await f.stage(signal, undefined, attempts), { paused: stopped.paused });
+    assert.deepEqual(await f.calls(), calls);
+    assert.equal((await f.loadAttempts("test")).paused(stopped.paused.key), undefined);
+    assert.equal(await f.installation.pendingTestPluginActivation(), null);
+    assert.equal(await readFile(join(f.dir, "package.json"), "utf8"), before);
+    const retry = await f.stage(signal, undefined, attempts, stopped.paused.key);
+    assert.deepEqual(retry.paused, stopped.paused);
+    const afterRetry = await f.calls();
+    assert.deepEqual(await f.stage(signal, undefined, attempts), { paused: stopped.paused });
+    assert.deepEqual(await f.calls(), afterRetry);
+    await f.resume();
+    assert.equal(await f.stage(signal, undefined, attempts, stopped.paused.key), "staged");
+    assert.ok(await f.installation.pendingTestPluginActivation());
+    assert.equal((await f.loadAttempts()).paused(stopped.paused.key), undefined);
+  },
+);
+
+test(
+  "a new managed version resumes automatically without reusing a paused attempt",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = await managedInstallFixture(t, "outage");
+    const signal = AbortSignal.timeout(30000);
+    for (let i = 0; i < 2; i++) await assert.rejects(f.stage(signal), /TEST_PLUGIN_STAGE_FAILED/);
+    const { paused } = await f.stage(signal);
+    await f.resume();
+    assert.deepEqual(await f.stage(signal, undefined, await f.loadAttempts(), "f".repeat(64)), {
+      paused,
+    });
+    const { makeArchive } = await import("./fixtures/plugin-updates/installed-runtime.mjs");
+    const next = await makeArchive(f.root, "@fixture/managed", "1.0.1");
+    assert.equal(await f.stage(signal, next), "staged");
+    assert.ok(await f.installation.pendingTestPluginActivation());
+  },
+);
 
 test("an installed peer blocks repeated managed updates before copying the graph", async (t) => {
   const f = await managedInstallFixture(t, "cached", {
@@ -282,6 +362,12 @@ test(
     assert.equal(await f.installation.pendingTestPluginActivation(), null);
     const { root } = f.installation.store;
     assert.deepEqual(await readdir(join(root, "versions")), []);
+    assert.equal(
+      (await readdir(join(f.dir, "gea/test-plugin-distribution"))).includes(
+        "install-failures-production.json",
+      ),
+      false,
+    );
     const stage = (await readdir(root)).find((name) => name.startsWith("staging-"));
     const receipt = JSON.parse(
       await readFile(join(root, stage, "preparation-failure.json"), "utf8"),

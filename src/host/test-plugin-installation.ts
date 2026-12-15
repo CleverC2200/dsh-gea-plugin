@@ -16,6 +16,8 @@ import {
   type PluginRelease,
 } from "../shared/plugin-release.mjs";
 import {
+  canonical,
+  sha256,
   pluginProfileStoreDirectory,
   optionalFile,
   object,
@@ -27,6 +29,8 @@ import {
   observeProfilePackageProcesses,
   profilePackageRunStopped,
 } from "./plugin-update-processes.ts";
+import { parseManagedPause, type ManagedPause } from "../shared/plugin-update-wire.ts";
+import type { ManagedPluginEnvironment } from "./plugin-release-source.ts";
 import { prepareWindowsPackageRun } from "./plugin-update-windows.ts";
 import {
   planPluginInstallRegistries,
@@ -52,6 +56,54 @@ export async function pendingTestPluginRestart(
   return (await installation?.pendingTestPluginActivation()) === id ? id : null;
 }
 
+const failureLimit = 3;
+
+export async function managedInstallAttempts(
+  directory: string,
+  environment: ManagedPluginEnvironment,
+  logger: Pick<Context["logger"], "warn">,
+) {
+  const path = join(directory, "install-failures-" + environment + ".json");
+  let failures: (ManagedPause & { count: number }) | null = null;
+  try {
+    const bytes = await optionalFile(path);
+    const saved: unknown = bytes ? JSON.parse(bytes.toString("utf8")) : null;
+    if (saved !== null) {
+      const { count } = object(saved);
+      if (
+        typeof count !== "number" ||
+        !Number.isInteger(count) ||
+        count < 1 ||
+        count > failureLimit
+      )
+        throw Error("MANAGED_INSTALL_FAILURES_INVALID");
+      failures = { ...parseManagedPause(saved), count };
+    }
+  } catch {
+    logger.warn("Could not restore managed plugin failure count");
+  }
+  async function record(next: typeof failures) {
+    failures = next;
+    await writeFileAtomic(path, JSON.stringify(next), { mode: 0o600 }).catch(() =>
+      logger.warn("Could not save managed plugin failure count"),
+    );
+  }
+  return {
+    paused(key: string) {
+      if (failures?.key === key && failures.count === failureLimit)
+        return { key, reason: failures.reason };
+    },
+    async fail(key: string, reason: ManagedPause["reason"]) {
+      const count = failures?.key === key ? Math.min(failures.count + 1, failureLimit) : 1;
+      await record({ key, reason, count });
+      if (count === failureLimit) return { key, reason };
+    },
+    async clear() {
+      if (failures) await record(null);
+    },
+  };
+}
+
 export async function stageTestBundles(
   ctx: Context,
   directory: string,
@@ -59,7 +111,9 @@ export async function stageTestBundles(
   archives: readonly TestBundleArchive[],
   assertCurrent: () => void,
   signal: AbortSignal,
-): Promise<"staged" | "waiting" | "incompatible"> {
+  attempts: Awaited<ReturnType<typeof managedInstallAttempts>>,
+  retryKey?: string,
+): Promise<"staged" | "waiting" | "incompatible" | { paused: ManagedPause; error?: unknown }> {
   signal.throwIfAborted();
   const profile = ctx.profileContext;
   if (await pendingTestPluginRestart(profile.dir, directory)) return "staged";
@@ -102,6 +156,17 @@ export async function stageTestBundles(
   if (typeof baseline === "string") return baseline;
 
   if (hasConflict(baseline.profile)) return "incompatible";
+  const key = sha256(
+    canonical({
+      profile: baseline.profile.sha256,
+      core: core.head,
+      targets: releases
+        .map((r) => [r.name, r.version, r.artifact.sha256])
+        .sort(([a], [b]) => a.localeCompare(b)),
+    }),
+  );
+  const pause = attempts.paused(key);
+  if (pause && retryKey !== key) return { paused: pause };
   const registryAttempts = await planPluginInstallRegistries(
     profile,
     await ctx.pluginManager.registries(),
@@ -240,10 +305,38 @@ export async function stageTestBundles(
             }),
         },
       );
+      await attempts.clear();
       ctx.logger.info("Restart required to finish installing test plugins");
       return "staged";
     } catch (error) {
-      if (!retryRegistry || index + 1 === registryAttempts.length) throw error;
+      if (
+        signal.aborted ||
+        (error instanceof Error &&
+          (error.name === "AbortError" ||
+            [
+              "PLUGIN_UPDATE_BUSY",
+              "GEA_REFRESH_PROFILE_BUSY",
+              "GEA_REFRESH_UPDATE_PENDING",
+              "PROFILE_WRITER_UNCONFIRMED",
+              "TEST_PLUGIN_INSTALLATION_CHANGED",
+              "TEST_PLUGIN_COMBINATION_INCOMPATIBLE",
+              "GEA_INSTALLATION_BASE_CHANGED",
+              "SOURCE_APPROVAL_EXPIRED",
+              "SOURCE_RELEASE_NOT_VERIFIED",
+            ].includes(error.message)))
+      )
+        throw error;
+      if (retryRegistry && index + 1 < registryAttempts.length) continue;
+      const paused = await attempts.fail(
+        key,
+        retryRegistry
+          ? "dependency"
+          : error instanceof Error && error.message === "TEST_PLUGIN_GRAPH_CHANGED"
+            ? "verification"
+            : "installation",
+      );
+      if (paused) return { paused, error };
+      throw error;
     }
   }
   return "waiting";
