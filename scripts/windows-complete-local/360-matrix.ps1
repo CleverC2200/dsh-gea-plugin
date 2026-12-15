@@ -42,6 +42,18 @@ function Assert-GeaPredecessorSignature($Row, $Signature, [switch]$BeforeInstall
     if (!$expected -or !$valid -or !$Signature.TimeStamperCertificate -or $Signature.SignerCertificate.Thumbprint -ne $expected) { throw 'invalid-predecessor-signature' }
 }
 
+function Initialize-GeaBridgeTrust($Row) {
+    if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        !$Qualification -or !$signedUpdate -or $Group -ne 'D' -or $Baseline -ne '0.2.0-rc.2.20261125.1' -or
+        $env:GEA_SIGNED_GROUP -ne $Group -or $env:GEA_SIGNED_BASELINE -ne $Baseline -or
+        $Row.version -ne $Baseline -or $Row.signer -ne 'bridge' -or
+        $Row.sha256 -ne '93b9ef17ed5f393a99d03ce828139160847fd8851964ed51d133e90e9c19a73e') { throw 'isolated-bridge-required' }
+    $build = Join-Path $PSScriptRoot '../../desktop/build'
+    $certificate = Join-Path $build 'codesign.cer'
+    if ((Get-FileHash -LiteralPath $certificate).Hash -ne '5c92aed94a898073e90c7472e5ff4749b0308b2359e7d49acaae525cd1885fd7') { throw 'bridge-certificate-mismatch' }
+    & (Join-Path $build 'install-certificate.ps1') -CertificatePath $certificate -StoreLocation LocalMachine
+}
+
 function Install-GeaPredecessor($Row) {
     Set-GeaProbeStage 'download-old'
     $file = Join-Path $downloads 'baseline.exe'
@@ -53,6 +65,13 @@ function Install-GeaPredecessor($Row) {
     $report.stages[$stage].signer = $signature.SignerCertificate.Thumbprint
     if ($report.stages[$stage].sha256 -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
     Assert-GeaPredecessorSignature $Row $signature -BeforeInstall
+    if ($signature.Status -eq 'NotTrusted') {
+        Initialize-GeaBridgeTrust $Row
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        $report.stages[$stage].signatureAfterTrust = [string]$signature.Status
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $Row.sha256) { throw 'baseline-hash-mismatch' }
+        Assert-GeaPredecessorSignature $Row $signature
+    }
     $report.stages[$stage].status = 'passed'
     Install-GeaProbePackage $file 'install-old' "/S /D=$install" 300000
     Assert-GeaProbeInstalled 'verify-old' $Row.version $Row.exeHash $Row.asarHash -Predecessor $Row

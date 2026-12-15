@@ -50,3 +50,28 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
     catch { if ($_.Exception.Message -eq 'signed-input-mismatch') { continue }; throw }
     throw 'candidate-identity-not-verified'
 }
+& {
+    $row = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-predecessors.json') -Raw | ConvertFrom-Json)[0]
+    $downloads = $PSScriptRoot
+    $stage = 'download-old'
+    $report = @{stages=@{'download-old'=@{}}}
+    function Set-GeaProbeStage {}
+    function Invoke-WebRequest {}
+    function Get-FileHash { @{Hash=$row.sha256} }
+    $check = @{prepared=$false; after='NotTrusted'}
+    function Get-AuthenticodeSignature {
+        $result = $signature.Clone()
+        if ($check.prepared) { $result.Status = $check.after }
+        $result
+    }
+    function Install-GeaProbePackage { throw 'install-started' }
+    try { Install-GeaPredecessor $row; throw 'bridge-requires-isolation' }
+    catch { if ($_.Exception.Message -ne 'isolated-bridge-required') { throw } }
+    function Initialize-GeaBridgeTrust { $check.prepared = $true }
+    try { Install-GeaPredecessor $row; throw 'bridge-requires-valid-status' }
+    catch { if ($_.Exception.Message -ne 'invalid-predecessor-signature' -or !$check.prepared) { throw } }
+    $check.prepared = $false
+    $check.after = 'Valid'
+    try { Install-GeaPredecessor $row; throw 'missing-install' }
+    catch { if ($_.Exception.Message -ne 'install-started' -or $report.stages[$stage].signatureAfterTrust -ne 'Valid') { throw } }
+}
