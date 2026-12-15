@@ -147,10 +147,10 @@ function ResumeAfterLogon {
     Until 'Windows consumed login entry' { !(Command) } 90
     Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
 }
-function AssertHost {
+function AssertHost([int]$ExpectedPid) {
     Until 'desktop host' {
         $desktop=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
-        if ($desktop.Count -ne 1) {return $false}
+        if ($desktop.Count -ne 1 -or ($ExpectedPid -and $desktop[0].Id -ne $ExpectedPid)) {return $false}
         $children=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($desktop[0].Id)"
         return @($children | Where-Object CommandLine -Match 'dsh-desktop-host[\\/]lib[\\/]index.js').Count -eq 1
     } 120
@@ -283,13 +283,17 @@ function TestFailedMigration {
     $exe=$main
     $ready=Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 150
     if ($ready.state -ne 'workspace') { throw 'Old workspace unavailable after rollback' }
-    if (!(Request-Gea360NormalExit ${function:Invoke-Gea360UiAction} $ready.pid)) { throw 'Could not exit restored client' }
+    AssertHost $ready.pid
+    $exit=Request-Gea360NormalExit ${function:Invoke-Gea360UiAction} $ready.pid
+    Record rollback-exit $exit
+    if (!$exit.requested) { throw 'Could not exit restored client' }
     Until 'restored exit' { (State).launch -eq 0 } 60
+    Record rollback-stopped @{pid=$ready.pid;exited=$true}
     if ((Get-FileHash -LiteralPath $desk).Hash -ne $original) {throw 'Original shortcut changed'}
     Invoke-Gea360UiAction shortcut $desk
-    AssertHost
     $reopen=Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 150
-    if ($reopen.state -ne 'workspace') { throw 'Old shortcut did not open workspace' }
+    if ($reopen.state -ne 'workspace' -or $reopen.pid -eq $ready.pid) { throw 'Old shortcut did not open workspace' }
+    AssertHost $reopen.pid
     Record rollback-reopened @{source='original-shortcut';host=$true;workspace=$true;pid=$reopen.pid}
 }
 try {
