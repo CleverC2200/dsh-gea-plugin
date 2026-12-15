@@ -69,6 +69,10 @@
     "scripts/windows-complete-local/signing.test.mjs",
     "scripts/mac-complete-local/signing.test.mjs",
     "scripts/desktop-release.test.mjs",
+    "scripts/windows-complete-local/360-msi.test.mjs",
+    "scripts/windows-complete-local/360-native.test.mjs",
+    "scripts/windows-complete-local/windows-update.test.mjs",
+    "scripts/windows-complete-local/installer-recovery.test.mjs",
     "scripts/windows-complete-local/r9/runtime.test.mjs",
     "scripts/windows-complete-local/r9/evidence.test.mjs"
   ],
@@ -163,6 +167,18 @@
       "dependencies": false
     },
     "scripts/check-workbench.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/360-msi.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/360-native.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/windows-update.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/installer-recovery.test.mjs": {
       "dependencies": false
     },
     "scripts/windows-complete-local/r9/runtime.test.mjs": {
@@ -934,6 +950,16 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json)|desktop/build/(?:installer-extract\\.nsh|msi-update\\.nsi))$",
+      "tests": [
+        "scripts/windows-complete-local/360-msi.test.mjs",
+        "scripts/windows-complete-local/360-native.test.mjs",
+        "scripts/windows-complete-local/windows-update.test.mjs",
+        "scripts/windows-complete-local/installer-recovery.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^scripts/windows-complete-local/r9(?:\\.mjs|/[^/]+)$",
       "tests": [
         "scripts/windows-complete-local/r9/runtime.test.mjs",
@@ -966,7 +992,7 @@
     "scripts/windows-complete-local/input.test.mjs": ["semver"],
     "scripts/delivery-events.test.mjs": ["yaml"],
     "scripts/run-quality-ci.test.mjs": ["yaml"],
-    "scripts/desktop-gea-upgrade.test.mjs": ["yaml"],
+    "scripts/desktop-gea-upgrade.test.mjs": ["yaml", "pnpm"],
     "scripts/windows-complete-local/r9/evidence.test.mjs": ["tar"]
   }
 }

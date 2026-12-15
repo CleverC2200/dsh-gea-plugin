@@ -112,6 +112,11 @@ async function fixture(t, { prepare } = {}) {
   };
 }
 
+async function damageSelectedGraph(installation) {
+  const { path } = await installation.store.selected();
+  await rm(join(path, "node_modules", companyPackageNames[0], "host.mjs"));
+}
+
 function windows(t) {
   const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
   Object.defineProperty(process, "platform", {
@@ -1006,7 +1011,7 @@ test("a baseline mounted across Core upgrades completes the new Core marker", as
   const f = await fixture(t);
   const next = new CompanyInstallation(f.profile, "b".repeat(40));
   await next.initialize();
-  await rm(join(f.profile, "node_modules"));
+  await rm(join(f.profile, "node_modules"), { recursive: true });
   await fs.symlink(
     join(next.store.baseline, "node_modules"),
     join(f.profile, "node_modules"),
@@ -1683,7 +1688,7 @@ for (const previousUsable of [true, false])
       const receipt = JSON.parse(await readFile(path));
       await writeFile(path, JSON.stringify({ ...receipt, dataSchema: 999 }));
     }
-    await rm(join(f.profile, "node_modules", companyPackageNames[0], "host.mjs"));
+    await damageSelectedGraph(f.installation);
     const before = await readFile(join(f.installation.store.root, "selection.json"), "utf8");
     const boot = await prepareCompanyBoot({
       home: f.home,
@@ -1724,7 +1729,7 @@ test("recovery does not resurrect a rejected trial after the fallback was confir
   await f.installation.rollback("GEA_TRIAL_PAGE_FAILED");
   await f.installation.beginBoot();
   await f.installation.confirmRuntime(await f.proofs());
-  await rm(join(f.profile, "node_modules", companyPackageNames[0], "host.mjs"));
+  await damageSelectedGraph(f.installation);
   await assert.rejects(
     prepareCompanyBoot({
       home: f.home,
@@ -1896,7 +1901,7 @@ test("recovering a damaged active version closes its receipt without replacing a
   await writeFile(join(directory, "receipt.json"), JSON.stringify(receipt));
   const latest = JSON.stringify({ id: latestId });
   await writeFile(join(f.profile, "gea/plugin-updates/latest.json"), latest);
-  await rm(join(f.profile, "node_modules", companyPackageNames[0], "host.mjs"));
+  await damageSelectedGraph(f.installation);
   const boot = await prepareCompanyBoot({
     home: f.home,
     root: "unused",
