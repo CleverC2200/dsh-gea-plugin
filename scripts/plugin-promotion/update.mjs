@@ -4,6 +4,8 @@ import { join, delimiter } from "node:path";
 import { readFile, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
+import { channelReferences } from "./channel.mjs";
+import { installationTargets } from "./evidence.mjs";
 import { pathToFileURL } from "node:url";
 import {
   createPluginUpdateController,
@@ -11,6 +13,7 @@ import {
   createPluginUpdatePriority,
   prepareWindowsFileCommit,
   mountManagedPluginDistribution,
+  pendingTestPluginRestart,
   readPluginUpdateCore,
   openCompanyInstallation,
 } from "./subject.mjs";
@@ -54,8 +57,15 @@ const manifests = async () =>
   );
 const ctx = {
   profileContext: profile,
-  pluginManager: { listBundles: manifests },
-  logger: { warn: (s, e) => console.log(s, e?.message ?? e) },
+  pluginManager: {
+    listBundles: manifests,
+    registries: async () => ({
+      registry: null,
+      resolved: "https://registry.npmjs.org/",
+      fallbackRegistries: [],
+    }),
+  },
+  logger: { info: console.log, warn: (s, e) => console.log(s, e?.message ?? e) },
   fiber: { entry: { parent: { tree: { ctx: { baseUrl: pathToFileURL(anchor) } } } } },
   get: (name) =>
     name === "pluginPackages"
@@ -101,12 +111,7 @@ if (environment === "test") {
   );
 }
 const snapshots = new Map([[config.channelUrl, envelope]]);
-for (const ref of [
-  ...payload.releases,
-  ...(payload.companionReleases ?? []),
-  ...(payload.optionalReleases ?? []),
-  ...(payload.managedReleases ?? []),
-]) {
+for (const ref of channelReferences(payload)) {
   const bytes = await readFile(join(input, ref.sha256 + ".release.json"));
   const release = JSON.parse(bytes);
   snapshots.set(ref.url, bytes);
@@ -135,12 +140,13 @@ const business = {
   watchIdentity: () => () => {},
   assertManagedPluginIdentity: async (env) => assert.equal(env, environment),
 };
+const managedDirectory = join(dir, "gea/test-plugin-distribution");
 const distribution = mountManagedPluginDistribution(
   ctx,
   business,
   { [environment]: config },
   { core: proof },
-  join(dir, "gea/test-plugin-distribution"),
+  managedDirectory,
   priority,
 );
 const controller = createPluginUpdateController({
@@ -151,27 +157,33 @@ const controller = createPluginUpdateController({
   priority,
   fileCommit,
   managedPlan: distribution.plan,
+  identitySignal: business.identitySignal,
+  testRestart: () => pendingTestPluginRestart(dir, managedDirectory),
   readRuntimeProofs: proofs,
 });
 try {
   await controller.initialize();
   const attempt = await controller.prepareAll();
   console.log("accepted", attempt);
+  assert.ok(attempt.id, "No upgrade is available from this desktop baseline");
+  const managedOnly =
+    attempt.ready === true &&
+    (await pendingTestPluginRestart(dir, managedDirectory)) === attempt.id;
   const deadline = Date.now() + 200000;
-  while (!controller.restartReady() && Date.now() < deadline) {
+  while (!managedOnly && !controller.restartReady() && Date.now() < deadline) {
     const op = controller.snapshot().operation;
     if (["failed", "unknown", "restored"].includes(op?.stage)) throw Error(op.diagnostic);
     await new Promise((r) => setTimeout(r, 250));
   }
   const op = controller.snapshot().operation;
-  assert.equal(op.stage, "pending-restart");
-  assert.equal(op.id, attempt.id);
+
   assert.equal((await installation.store.status()).pending, attempt.id);
   assert.deepEqual(await manifests(), before);
-  const targets = Object.fromEntries([
-    ...op.targets.map((t) => [t.packageName, t.targetVersion]),
-    ...(op.managedTargets ?? []).map((t) => [t.name, t.version]),
-  ]);
+  const targets = installationTargets(
+    attempt.id,
+    op,
+    managedOnly ? await json(join(managedDirectory, "pending-restart.json")) : null,
+  );
   console.log("pending", targets);
   const packages = await json(join(input, "packages.json"));
   for (const { name, version } of packages)
@@ -180,6 +192,7 @@ try {
     join(home, "acceptance.json"),
     JSON.stringify({
       before,
+      managedOnly,
       packages,
       core: core.head,
       targets,

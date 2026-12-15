@@ -181,7 +181,7 @@ async function managedInstallFixture(t, mode, releasePeers) {
         () => {},
         signal,
         tracker,
-        retryKey,
+        { retryKey },
       ),
   };
 }
@@ -2823,3 +2823,76 @@ for (const damaged of ["activation.json", "version.json"])
     assert.equal(controller.snapshot().items[2].state, "available");
     assert.equal(await f.installation.pendingTestPluginActivation(), null);
   });
+
+test("a required managed peer must exist in the final combination", () => {
+  const core = { sdk: {} };
+  const consumer = { name: "@future/a", version: "1.0.0", peerDependencies: { "@future/b": "^1" } };
+  assert.equal(managedConflict(core, [], [consumer]), true);
+  assert.equal(
+    managedConflict(core, [], [consumer, { name: "@future/b", version: "1.2.0" }]),
+    false,
+  );
+  assert.equal(
+    managedConflict(
+      core,
+      [],
+      [{ ...consumer, peerDependenciesMeta: { "@future/b": { optional: true } } }],
+    ),
+    false,
+  );
+});
+
+test("identity change during suite refresh cannot submit a partial update", async (t) => {
+  const { controllerFixture } = await import("./fixtures/plugin-updates/profile.mjs");
+  const f = await controllerFixture(t);
+  const identity = new AbortController();
+  const source = f.options.source;
+  const controller = createPluginUpdateController({
+    ...f.options,
+    identitySignal: () => identity.signal,
+    source: {
+      ...source,
+      async check(signal) {
+        const releases = await source.check(signal);
+        identity.abort(Error("IDENTITY_CHANGED"));
+        return releases;
+      },
+    },
+    managedPlan: async () => undefined,
+  });
+  t.after(() => controller.dispose());
+  await controller.initialize();
+  await assert.rejects(controller.prepareAll(), /IDENTITY_CHANGED/);
+  assert.equal(controller.snapshot().operation, null);
+});
+
+test("restart reconciles a replacement interrupted on either side of the activation commit", async (t) => {
+  const { controllerFixture, waitForStage } = await import("./fixtures/plugin-updates/profile.mjs");
+  const f = await controllerFixture(t);
+  const first = createPluginUpdateController(f.options);
+  await first.prepareAll();
+  const operation = await waitForStage(first, ["pending-restart"]);
+  await first.dispose();
+  const latest = join(f.options.runtimeDirectory, "latest.json");
+  const other = "11111111-1111-4111-8111-111111111111";
+  for (const committed of [false, true]) {
+    const id = committed ? other : operation.id;
+    const replacementId = committed ? operation.id : other;
+    await writeFile(latest, JSON.stringify({ schema: 1, id, replacementId }));
+    if (committed)
+      await writeFile(
+        join(operation.directory, "receipt.json"),
+        JSON.stringify({ ...operation, stage: "verifying", processIdentity: "prior-host" }),
+      );
+    const next = createPluginUpdateController(f.options);
+    await next.initialize();
+    assert.equal(next.snapshot().operation?.id, operation.id);
+    assert.equal(next.restartReady(), true);
+    assert.deepEqual(JSON.parse(await readFile(latest, "utf8")), { schema: 1, id: operation.id });
+    assert.equal(
+      JSON.parse(await readFile(join(operation.directory, "receipt.json"), "utf8")).stage,
+      "pending-restart",
+    );
+    await next.dispose();
+  }
+});

@@ -76,6 +76,7 @@ export type PluginUpdateControllerOptions = {
   fileCommit?: PluginUpdateFileCommit;
   runtimeDirectory: string;
   source: Source;
+  identitySignal?: () => AbortSignal;
   managedPlan?: (
     signal: AbortSignal,
     suite: PluginRelease[],
@@ -472,19 +473,30 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     };
     publish();
   }
-  async function readLatest() {
+  async function readLatest(recoverReplacement = false) {
     const bytes = await optionalFile(latest);
     if (!bytes) return null;
     const pointer = object(JSON.parse(bytes.toString("utf8")));
     if (typeof pointer.id !== "string" || !/^[-a-f0-9]{36}$/.test(pointer.id))
       return fail("UPDATE_JOURNAL_INVALID");
-    const raw: unknown = JSON.parse(
-      await readFile(join(operations, pointer.id, "receipt.json"), "utf8"),
-    );
+    let id = pointer.id;
+    const replacement = recoverReplacement ? pointer.replacementId : undefined;
+    if (replacement !== undefined) {
+      if (
+        typeof replacement !== "string" ||
+        !/^[-a-f0-9]{36}$/.test(replacement) ||
+        replacement === id
+      )
+        return fail("UPDATE_JOURNAL_INVALID");
+      const installation = await openCompanyInstallation(options.profile.dir);
+      if (!installation) return fail("UPDATE_DESKTOP_INSTALLATION_REQUIRED");
+      if ((await installation.activationState(replacement)) !== "unavailable") id = replacement;
+    }
+    const raw: unknown = JSON.parse(await readFile(join(operations, id, "receipt.json"), "utf8"));
     const operation = parseOperation(raw);
     if (
-      operation.id !== pointer.id ||
-      operation.directory !== join(operations, pointer.id) ||
+      operation.id !== id ||
+      operation.directory !== join(operations, id) ||
       !operationTargets(operation).every((target) => within(cache, target.archivePath))
     )
       return fail("UPDATE_JOURNAL_INVALID");
@@ -493,6 +505,15 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       !(await optionalFile(join(operation.directory, "receipt.legacy.json")))
     )
       await durableJson(join(operation.directory, "receipt.legacy.json"), raw, options.fileCommit);
+    if (replacement !== undefined) {
+      if (replacement === id && operation.installationId !== id)
+        return fail("UPDATE_JOURNAL_INVALID");
+      if (replacement === id && operation.stage === "verifying") {
+        operation.stage = "pending-restart";
+        await durableJson(join(operation.directory, "receipt.json"), operation, options.fileCommit);
+      }
+      await durableJson(latest, { schema: 1, id }, options.fileCommit);
+    }
     return operation;
   }
   function reflectOperation(operation: PluginUpdateOperation) {
@@ -697,7 +718,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
         async () => {
           const initialProofs = await options.readRuntimeProofs(pluginUpdateProcessIdentity);
           reflectProfile(await readPluginProfile(options.profile.dir), initialProofs);
-          state = { ...state, operation: await readLatest() };
+          state = { ...state, operation: await readLatest(true) };
           if (state.operation) {
             for (const target of operationTargets(state.operation))
               row(target.packageName, {
@@ -933,7 +954,10 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   async function prepareAll(
     requests: readonly { packageName: UpdatablePackageName; planId: string }[] = [],
   ) {
+    const identity = options.identitySignal?.();
+    const signal = identity ? AbortSignal.any([identity, lifetime.signal]) : lifetime.signal;
     if (!initialized) await initialize();
+    signal.throwIfAborted();
     if (
       preparingAll ||
       closed ||
@@ -949,20 +973,17 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     preparingAll = true;
     const previous = restartReady() ? state.operation : null;
     const run = async () => {
-      await checkState(lifetime.signal, Boolean(previous));
+      await checkState(signal, Boolean(previous));
+      signal.throwIfAborted();
       if (
         !suiteReleases.length ||
         state.items.some((row) => row.state !== "current" && row.state !== "available")
       )
         fail("UPDATE_SUITE_UNAVAILABLE");
       const suite = suiteReleases;
-      const managed = await options.managedPlan?.(
-        lifetime.signal,
-        suite,
-        options.source.snapshot?.(),
-      );
+      const managed = await options.managedPlan?.(signal, suite, options.source.snapshot?.());
       const pending = (await options.testRestart?.()) ?? null;
-      lifetime.signal.throwIfAborted();
+      signal.throwIfAborted();
       for (const release of suite) options.source.assertCurrentRelease(release);
       managed?.assertCurrent();
       if (!plans.size) {
@@ -1010,7 +1031,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       }
       const operation = await submitBatch(
         selected.map(({ release, id }) => ({ packageName: release.name, planId: id })),
-        { previous, pending, managed },
+        { previous, pending, managed, signal },
       );
       return {
         id: operation.id,
@@ -1031,6 +1052,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   async function submitBatch(
     requests: readonly { packageName: UpdatablePackageName; planId: string }[],
     unified?: {
+      signal: AbortSignal;
       previous: PluginUpdateOperation | null;
       pending: string | null;
       managed?: ManagedPlan;
@@ -1068,6 +1090,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       accept = yes;
       reject = no;
     });
+    const signal = unified?.signal ?? lifetime.signal;
     const operationTask = async () => {
       try {
         const downloads: { release: PluginRelease; archivePath: string }[] = [];
@@ -1075,11 +1098,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
           row(selectedPlan.release.name, { state: "downloading", diagnostic: null });
           downloads.push({
             release: selectedPlan.release,
-            archivePath: await options.source.download(
-              selectedPlan.release,
-              cache,
-              lifetime.signal,
-            ),
+            archivePath: await options.source.download(selectedPlan.release, cache, signal),
           });
         }
         const managed = unified?.managed;
@@ -1087,14 +1106,14 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
         const allDownloads = [...downloads, ...archives];
         const archive = downloads[0]?.archivePath;
         if (!archive) fail("UPDATE_REQUEST_INVALID");
-        const plannedRegistries = await options.installRegistries?.plan(lifetime.signal);
+        const plannedRegistries = await options.installRegistries?.plan(signal);
         const registryAttempts = plannedRegistries?.length ? plannedRegistries : [[]];
         for (const selectedPlan of selected)
           row(selectedPlan.release.name, { state: "waiting-lock" });
         await withFileLock(
           join(options.profile.dir, "package.json"),
           async () => {
-            lifetime.signal.throwIfAborted();
+            signal.throwIfAborted();
             const diskOperation = await readLatest();
             if (
               (unified?.previous
@@ -1155,7 +1174,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
             if (!installation) fail("UPDATE_DESKTOP_INSTALLATION_REQUIRED");
             if ((await installation.hasTestPluginActivation()) && !unified?.pending)
               fail("UPDATE_OPERATION_BLOCKED");
-            lifetime.signal.throwIfAborted();
+            signal.throwIfAborted();
             for (const release of selectedSuite) options.source.assertCurrentRelease(release);
             const operation: PluginUpdateOperation = {
               schema: 2,
@@ -1261,7 +1280,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                       {
                         ...(windowsRun?.packageManager ?? options.profile.packageManager),
                         execution: "service",
-                        signal: lifetime.signal,
+                        signal,
                         outputBytes: 16_000,
                         activateNewBundles: false,
                         idleTimeoutMs: options.idleTimeoutMs ?? 90_000,
@@ -1293,7 +1312,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                   }
                   if (
                     retry !== undefined &&
-                    !lifetime.signal.aborted &&
+                    !signal.aborted &&
                     outcome &&
                     (outcome.exitCode !== 0 || outcome.timedOut) &&
                     options.installRegistries?.canRetry(outcome.output, outcome.timedOut)
@@ -1327,9 +1346,9 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                       !outcome ||
                       outcome.exitCode !== 0 ||
                       outcome.timedOut ||
-                      lifetime.signal.aborted
+                      signal.aborted
                     )
-                      throw Error(packageFailure(outcome, lifetime.signal.aborted));
+                      throw Error(packageFailure(outcome, signal.aborted));
                     else if (
                       !retainsProfileUpdates(baseline, after, allDownloads) ||
                       downloads.some(
@@ -1354,10 +1373,17 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                     }
                   }
                 },
-                lifetime.signal,
+                signal,
                 {
                   replacePending: unified?.previous?.id ?? unified?.pending ?? null,
                   commitActivation: async (commit) => {
+                    if (unified?.previous)
+                      await durableJson(
+                        latest,
+                        { schema: 1, id: unified.previous.id, replacementId: id },
+                        options.fileCommit,
+                      );
+                    signal.throwIfAborted();
                     managed?.assertCurrent();
                     for (const release of selectedSuite)
                       options.source.assertCurrentRelease(release);
@@ -1366,7 +1392,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                 },
               );
             for (const [index, registryArgs] of registryAttempts.entries()) {
-              lifetime.signal.throwIfAborted();
+              signal.throwIfAborted();
               for (const release of selectedSuite) options.source.assertCurrentRelease(release);
               try {
                 await prepareFromRegistry(
@@ -1395,7 +1421,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
             state: "failed",
             diagnostic: code(
               error,
-              lifetime.signal.aborted ? "HOST_CANCELLED" : "UPDATE_PREPARATION_FAILED",
+              signal.aborted ? "HOST_CANCELLED" : "UPDATE_PREPARATION_FAILED",
             ),
             planId: null,
           });
