@@ -20,6 +20,18 @@ corepack pnpm release:desktop --publish --source-sha FULL_GEA_SHA \
 
 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 沿用本次获授权发行环境，不写入仓库或自动增加 GitHub secrets。写入仅限 `client-release/raw/<source>/desktop/` 及对应平台的 `client-release/electron/`。公开读取权限只设置在所发对象上，不改桶策略。旧载荷保留供差分更新使用。
 
+## Windows 安装方式与专项验收
+
+[Windows 构建](windows-complete-local/build.mjs)按签名方式选择安装器。普通 Certum 构建使用原生 EXE 封装 MSI，外层 EXE 保留原更新器的入口和参数。旧 PFX 构建沿用 NSIS。Certum 构建逐项核对 EXE、应用主程序、MSI、恢复程序的签名身份和时间戳。可迁移旧版及其摘要见[版本清单](windows-complete-local/windows-predecessors.json)，各版文件差异见[迁移清单](windows-complete-local/360-layout-changes.json)。覆盖时保留原安装目录和已有快捷方式，补建缺失入口。若安装已提交但快捷方式创建失败，先核[安装诊断](../desktop/diagnostics/README.md)，再用同版安装包重试。
+
+普通 PR 在 [Company update](../.github/workflows/company-update.yml) 的 Windows startup 作业逐个运行离线 PowerShell 用例。候选源码检查覆盖迁移、恢复、签名输入传输和工作流分派。两者都不会触发 360 签名专项。在 `main` 手动交付时，使用 Certum 签名并单独指定更高的 `windows_msi_next_version` 可验证连续两版。该选项留空时按原单版构建。
+
+本次 360 专项从 [Delivery fixtures](../.github/workflows/delivery-fixtures.yml) 手动选择 `codex/gea-360-signed-1215`，设置 `windows_candidate_acceptance=true`。仅限登记仓库及授权发起人，重新运行也核对操作者。签名作业使用既有 `windows-certum` 环境，签名安装包以与提交和运行编号绑定的密文传给隔离验收机器。按提交使用独立的 `GEA_QA_TRANSFER_<完整提交>` 密钥，勿在日志、回执或文档记录密钥值。专项读取已发布基线，在受控源验证两次更新，保持正式更新源、发布权限和客户端防护设置不变。
+
+- [签名场景](windows-complete-local/360-matrix.ps1)覆盖无防护对照、先装 360 或先装客户端、逐个历史版本覆盖、从 20261214.1 原生连续更新与数据核验、同版修复、安装中断及路径边界。
+- [恢复验收](../.github/workflows/verify-msi-recovery.yml)单独执行安装路径预检和中断、已提交免重装、回退、登录恢复四组小包验证。
+- 逐项核对签名包摘要、系统镜像、时间、原快捷方式的首开与重开、窗口、Host、功能、配置、草稿和会话历史。部分完成、阻断及未核实的防护策略和例外单独记录。Windows Server 隔离结果、Windows 10、真实账号与发布验收分别留证。安装成功或脚本通过都不能证明员工电脑稳定启动。
+
 ## Hindsight 安装输入
 
 公司三包仍是独立的更新组合；完整桌面另外必须携带 `@cleverc2200/dsh-personal-memory`。将该插件已发布的不可变归档加入 `input.seed.packages`，使用自己的 `name`、`version`、`url`、`sha256`，并以 `sourceSha` 固定其已合入源码。URL 与其他包一样使用 `plugin-release/packages/<sha256>/<name-version>.tgz`，不接受分支、可变链接或查询参数。

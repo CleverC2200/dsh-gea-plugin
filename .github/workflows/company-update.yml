@@ -142,6 +142,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24.22.0"
+      - name: Verify offline Windows installer and startup fixtures
+        if: matrix.os == 'windows-2025'
+        shell: pwsh
+        run: |
+          foreach ($name in 'install-watch', 'matrix', 'probe', 'procmon', 'shortcut', 'trace', 'ui', 'update') {
+            pwsh -NoProfile -NonInteractive -File "./scripts/windows-complete-local/360-$name.test.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "Windows fixture failed: $name" }
+          }
       - name: Prepare fixed startup test dependencies
         run: |
           npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 pnpm@11.7.0

@@ -71,6 +71,7 @@
     "scripts/desktop-release.test.mjs",
     "scripts/windows-complete-local/360-msi.test.mjs",
     "scripts/windows-complete-local/360-native.test.mjs",
+    "scripts/windows-complete-local/360-transfer.test.mjs",
     "scripts/windows-complete-local/windows-update.test.mjs",
     "scripts/windows-complete-local/installer-recovery.test.mjs",
     "scripts/windows-complete-local/r9/runtime.test.mjs",
@@ -173,6 +174,9 @@
       "dependencies": false
     },
     "scripts/windows-complete-local/360-native.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/360-transfer.test.mjs": {
       "dependencies": false
     },
     "scripts/windows-complete-local/windows-update.test.mjs": {
@@ -950,13 +954,23 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json)|desktop/build/(?:installer-extract\\.nsh|msi-update\\.nsi))$",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|UpdateRecovery)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/360-msi.test.mjs",
         "scripts/windows-complete-local/360-native.test.mjs",
         "scripts/windows-complete-local/windows-update.test.mjs",
         "scripts/windows-complete-local/installer-recovery.test.mjs"
       ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^(?:scripts/windows-complete-local/360-transfer(?:\\.test)?\\.mjs|\\.github/workflows/windows-360-(?:candidate|probe)\\.yml)$",
+      "tests": ["scripts/windows-complete-local/360-transfer.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-(?:matrix|probe|candidate|transfer)(?:\\.test)?\\.(?:mjs|ps1|json)|resume-check\\.(?:ps1|mjs))|desktop/diagnostics/(?:InstallerEvidence|tests/LogRegression)\\.cs|\\.github/workflows/(?:windows-360-(?:candidate|probe)|verify-msi-recovery)\\.yml)$",
+      "tests": ["scripts/delivery-events.test.mjs"]
     },
     {
       "repo": "dsh-gea-plugin",

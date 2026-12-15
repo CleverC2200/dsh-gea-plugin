@@ -17,6 +17,41 @@ const businessCore = [
   "tests/optional-companion-manifest.test.mjs",
 ].sort();
 
+test("Windows installer and manual acceptance changes select the corresponding offline checks", (t) => {
+  const fixture = resourceImpactFixture(t);
+  const windows = "scripts/windows-complete-local/";
+  const delivery = "scripts/delivery-events.test.mjs";
+  const transfer = windows + "360-transfer.test.mjs";
+  const recovery = windows + "installer-recovery.test.mjs";
+  const update = windows + "windows-update.test.mjs";
+  const checks = new Map([
+    ["desktop/build/InstallShortcuts.cs", update],
+    ["desktop/build/UpdateRecovery.cs", recovery],
+    ["desktop/build/msi-update.nsi", update],
+    ["desktop/diagnostics/InstallerEvidence.cs", delivery],
+    ["desktop/diagnostics/tests/LogRegression.cs", delivery],
+    [windows + "resume-check.mjs", update],
+    [windows + "resume-check.ps1", recovery],
+    [windows + "360-matrix.test.ps1", delivery],
+    [windows + "360-shortcut.test.ps1", update],
+    [windows + "360-layout-changes.json", windows + "360-msi.test.mjs"],
+    [windows + "360-transfer.mjs", transfer],
+    [".github/workflows/verify-msi-recovery.yml", recovery],
+    [".github/workflows/windows-360-probe.yml", delivery],
+    [".github/workflows/windows-360-candidate.yml", transfer],
+  ]);
+  for (const file of checks.keys()) fixture.change(fixture.own, file);
+  for (const sourceOnly of [true, false]) {
+    const plan = fixture.plan({ sourceOnly });
+    for (const [file, check] of checks) {
+      assert.ok(plan.reasons[fixture.own.repo + "/" + file].includes(check), file);
+      assert.equal(plan.files.filter((selected) => selected === check).length, 1, check);
+    }
+    assert.equal(plan.browser, false);
+    assert.equal(plan.runtime, false);
+  }
+});
+
 test("R9 maintained helpers select offline behavior tests without a runtime SDK", async (t) => {
   const tests = [
     "scripts/windows-complete-local/r9/runtime.test.mjs",
