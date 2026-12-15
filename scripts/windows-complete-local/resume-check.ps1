@@ -124,10 +124,13 @@ function WaitArmed {
 function ResumeAfterLogon {
     $cmd=Command
     if ($cmd -ne ('"'+$setup+'" /S --gea-resume')) {throw 'unexpected logon command'}
-    Record logon-command @{action='simulate-once';sourcePresent=(Test-Path $setup)}
-    $entry=Start-Process -FilePath $setup -ArgumentList $cmd.Substring($setup.Length+3) -PassThru
-    if (!$entry.WaitForExit(720000) -or $entry.ExitCode -ne 0) {throw "Recovery failed $($entry.ExitCode)"}
-    if ((Command) -eq $cmd) {Remove-ItemProperty -LiteralPath $login -Name $key}
+    Record logon-command @{action='windows-startup';sourcePresent=(Test-Path $setup)}
+    $dispatcher=Start-Process -FilePath "$env:SystemRoot\System32\runonce.exe" -ArgumentList '/AlternateShellStartup' -PassThru
+    Until 'Windows dispatched recovery' { (Test-Path $events) -and (Select-String -Path $events -Pattern ' resume$' -Quiet) } 120
+    Until 'recovery result' { Select-String -Path $events -Pattern ' finished [0-9]+$| error ' -Quiet } 730
+    if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'Recovery failed'}
+    Until 'Windows consumed login entry' { !(Command) } 90
+    Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
 }
 function AssertApp($phase) {
     Until 'visible GEA' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}).Count -eq 1 } 120
@@ -200,17 +203,21 @@ function TestCommitted {
 try {
     if ($env:CASE -eq 'committed') { TestCommitted; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
-    $p=StartUpdate
-    $helper=WaitChild $p 'GEA-Recovery.exe'
-    WaitArmed
-    $p.Kill()
-    $p.WaitForExit()
-    $inner=WaitChild $helper 'replay.exe'
-    Record 'outer-stopped' @{helper=$helper.Id;inner=$inner.Id;armed=[bool](Command)}
-    $helper.Kill()
-    $inner.Kill()
-    $helper.WaitForExit()
-    $inner.WaitForExit()
+    $gate=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker')
+    try {
+        $p=StartUpdate
+        $helper=WaitChild $p 'GEA-Recovery.exe'
+        WaitArmed
+        Until 'busy installer' { Select-String -Path $events -Pattern ' install-exit 1618$' -Quiet } 45
+        $p.Kill()
+        $p.WaitForExit()
+        $helper.Kill()
+        $helper.WaitForExit()
+        Record 'outer-stopped' @{helper=$helper.Id;armed=[bool](Command)}
+    } finally {
+        $gate.ReleaseMutex()
+        $gate.Dispose()
+    }
     if ((Test-Path $journal) -or (Get-FileHash $asar).Hash -ne $baseline) { throw 'missed pre-engine interval' }
     Record 'all-stopped' (State)
     ResumeAfterLogon
