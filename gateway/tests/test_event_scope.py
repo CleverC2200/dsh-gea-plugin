@@ -247,3 +247,69 @@ class EventScopeTests(test_recall.RecallHTTPFixture):
         result = self.recall('别查我的部门。我的岗位是什么？')
         self.assertEqual([m['content'] for m in result['memories']], ['我担任运营经理。'])
         self.assertEqual(len(reads), 1)
+
+
+class OrdinaryEventTests(test_recall.RecallHTTPFixture):
+    def meeting(self, key, title):
+        text = '我每周四下午两点参加' + title + '，在会上同步出库清单。会前核对单据。'
+        self.save([candidate(key, 'habit', title, text)])
+
+    def test_role_and_counted_events_are_preserved_together(self):
+        self.save([candidate('role', 'background', '岗位', '我担任采购经理。')])
+        self.meeting('dispatch', '配送例会')
+        self.meeting('purchase', '采购例会')
+        reply = self.recall('请核对我的岗位和两场例会的时间与各自汇报内容。')
+        self.assertEqual({m['title'] for m in reply['memories']}, {'岗位', '配送例会', '采购例会'})
+
+    def test_two_named_editions_keep_separate_sound_facts(self):
+        for key, edition, sound in [('live', '现场', '不加配乐'), ('show', '展示', '结尾用钢琴')]:
+            title = edition + '版混音'
+            self.save([candidate(key, 'preference', title, '我喜欢' + title + '突出人声，' + sound + '。')])
+        reply = self.recall('我想核对现场版配乐和展示版收尾各用什么？')
+        self.assertEqual({m['title'] for m in reply['memories']}, {'现场版混音', '展示版混音'})
+
+    def test_ambiguous_and_foreign_queries_cannot_gain_extra_candidates(self):
+        from personal_memory import linked_question_evidence, bank_id
+        self.meeting('north', '北区盘点例会')
+        self.meeting('south', '南区盘点例会')
+        scope = self.request('state')[1]['result']['scope']
+        bank = bank_id(scope, 0)
+        with self.metadata.transaction() as db:
+            rows = db.execute('SELECT * FROM documents').fetchall()
+        group = [(row, dict(content=GenerationUpstream.memories[bank, row['backend_id']]['original_text']), {}) for row in rows]
+        for query in ['我的盘点会几点开？', '我的同事两场例会分别几点开？', '我上周两场例会几点开？', '我的三场例会各自几点开？']:
+            self.assertEqual(linked_question_evidence(query, bank, rows, [group]), [])
+        query = '我两场例会各自几点开？'
+        self.assertEqual(len(linked_question_evidence(query, bank, rows, [group])), 2)
+        self.assertEqual(linked_question_evidence(query, bank, rows, [group[:1]]), [])
+        group[1][1]['content'] += '补录。'
+        self.assertEqual(linked_question_evidence(query, bank, rows, [group]), [])
+
+    def test_title_shortening_and_terminal_punctuation_preserve_full_context(self):
+        text = '写仓库盘点说明时，我偏好中文，先列风险再写步骤；比较方案时用表格，不用表情符号。'
+        first, second = text.rstrip('。').split('；')
+        GenerationUpstream.candidates = [
+            dict(candidate('layout', 'preference', '盘点说明顺序', '写仓库盘点说明时，我先列风险。'), evidence=first),
+            dict(candidate('format', 'preference', '比较格式', '比较方案时用表格。'), evidence=second),
+        ]
+        self.assertEqual(self.capture(text=text)[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        self.assertEqual(GenerationUpstream.writes[0]['items'][0]['content'], text)
+
+    def test_scoped_desires_do_not_override_rejection_or_temporariness(self):
+        GenerationUpstream.candidates = []
+        for index, text in enumerate(['这次做现场版混音时，我想突出人声，保留两秒背景声。', '做现场版混音时，我想突出人声，保留两秒背景声。']):
+            self.assertEqual(self.capture(text=text, operationId='new-wish-' + str(index))[1]['result']['status'], 'completed')
+        self.assertFalse(GenerationUpstream.writes)
+        self.assertEqual(len(GenerationUpstream.model_inputs), 1)
+
+    def test_equivalent_preference_wording_requires_exact_evidence_and_all_constraints(self):
+        text = '写产品简报时，我喜欢短句，保留两个示例，不用图片。'
+        normalized = '写产品简报时，我偏好短句，并保留两个示例，不用图片。'
+        item = dict(candidate('brief', 'preference', '产品简报写作风格', normalized), evidence=text)
+        grounded = source_candidates(dict(candidates=[item]), text, text, text, [])
+        self.assertEqual(grounded[0]['content'], text)
+        for change in (dict(content=normalized.replace('两个', '三个')),
+                       dict(content=normalized.replace('不用', '用')),
+                       dict(evidence=text[:-1])):
+            self.assertIsNone(source_candidates(dict(candidates=[dict(item, **change)]), text, text, text, []))

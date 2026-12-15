@@ -1615,7 +1615,7 @@ def separate_candidates(candidates, existing):
     return [fact for group in groups for fact in group]
 
 
-EVENT_EXTRACTION = """If this entire input describes a single recurring meeting, recording route, mix version, writing context or personal assignment, keep its linked details as one fact. In that case only, copy the entire input verbatim for both content and evidence, preserving every sentence and punctuation mark. Title it with the exact meeting name, location and route type, version and mix, writing target, or project and responsibility. Preserve limits and negative duties. Otherwise use the normal single-statement rules."""
+EVENT_EXTRACTION = """If this entire input describes a single recurring meeting, recording route, mix version, writing context or personal assignment, keep its linked details as one fact. In that case only, copy the entire input verbatim for both content and evidence, preserving every sentence and punctuation mark. Title it with the exact meeting name, location and route type, version and mix, writing target, or project and responsibility. Preserve limits and negative duties. For an enduring context, a first-person description of how the user wants that kind of work done is a scoped preference even when expressed as a desire. A request for a single deliverable, an example, or a temporary change remains excluded. When linked details share a context, this one-candidate rule takes priority over splitting attributes. In Chinese, distinguish a standing format rule ('做某类作品时，我想…' with explicit constraints on multiple attributes) from a one-time command ('帮我做…' or '这次…'). The former is an explicit, context-bound preference. Return one preference candidate quoting the complete original and keep its named target in the title. Do not infer persistence from an unscoped wish. Otherwise use the normal single-statement rules."""
 
 
 def linked_event_source(text, safe_text):
@@ -1759,6 +1759,11 @@ def source_event_title(category, source, titles):
     return None
 
 
+def preference_wording(text):
+    text = re.sub(r'我(?:喜欢|偏好)', '我偏好', text, count=1)
+    return re.sub(r'([，,；;])并(?=保留|附上|列出|使用|采用)', r'\1', text)
+
+
 def source_candidates(response, text, original, event_source, existing):
     source = event_source or (text if text == original.strip() and employment_facts(text.removesuffix('。')) else None)
     if not source:
@@ -1789,14 +1794,23 @@ def source_candidates(response, text, original, event_source, existing):
             return facts
         return None
     if len(candidates) == 1:
+        if first['evidence'] != source:
+            return None
         if first['content'] != source:
+            if category != 'preference' or preference_wording(first['content']) != preference_wording(source):
+                return None
+        elif event_structure(first, source) and not first['title'].startswith(('给', '写')):
             return None
-        if event_structure(first, source) and not first['title'].startswith(('给', '写')):
-            return None
-    statements = set(original_statements(source)) - {''}
-    if evidence != {source} and evidence != statements:
+    statements = [s.rstrip('。；;') for s in original_statements(source) if s]
+    if evidence != {source} and (len(set(statements)) != len(statements)
+                                 or {s.rstrip('。；;') for s in evidence} != set(statements)):
         return None
-    title = source_event_title(category, source, [item['title'] for item in candidates])
+    anchors = [item['title'] for item in candidates]
+    if category == 'preference' and len(candidates) > 1:
+        opening = re.split(r'[，,]', source, 1)[0]
+        if opening.endswith('时') and any(item['content'].startswith(opening) for item in candidates):
+            anchors.append(opening)
+    title = source_event_title(category, source, anchors)
     if not title:
         return None
     canonical = fact_key(category, title)
@@ -1943,6 +1957,93 @@ EVENT_QUESTIONS = {
     'writing': {'document': r'稿件|文稿', 'language': r'语言|语气', 'structure': r'步骤|顺序|排序|段落|结构', 'style': r'表格|示例|对照|比较|术语'},
     'assignment': {'code': r'代号|项目名', 'duty': r'负责|任务|核对|核验|职责', 'boundary': r'边界|是否由我|不负责', 'owner': r'交给谁|谁负责|由谁'},
 }
+
+
+def linked_question_count(query, kind):
+    count = event_count(query, kind)
+    if kind == 'route' and not count and re.search(r'外录|采声|录音|拍摄|外景', query):
+        match = re.search(r'([两二三四五])(?:趟|回|处)(?:固定)?(?:外景|地名|路线|采声)', query)
+        if match:
+            return '一二三四五'.index(match[1].replace('两', '二')) + 1
+    return count
+
+
+def linked_question_match(query, kind, label, content):
+    if len(label) < 2:
+        return False
+    if kind == 'meeting':
+        return any(re.search(r'(?:^|[，,、：]|我的|问|核对)' + re.escape(name) + r'(?:碰头|例|周|晨)?会', query)
+                   for name in (label, label[-2:])) and bool(re.search(r'报|同步|时间|几点|哪天|准备|会前|会后', query))
+    if kind == 'route':
+        if not re.search(r'开录|录制|收工|采声|录什么|录的|时间|几点|到哪|拍摄', query):
+            return False
+        if any(re.search(r'(?:^|[，,、]|去|到|我的)' + re.escape(name), query) for name in event_names(label, kind)):
+            return True
+        return any(period in content for period in re.findall(
+            r'(?:周[一二三四五六日天]|清晨|早上|上午|下午|晚上|夜间)(?=[^，。？]{0,14}(?:录|去|出门|采声|拍摄))', query))
+    if kind == 'edition':
+        named = re.search(r'(?:^|[，,、：]|的|问|说|用|查|核实|和|我|给|要)' + re.escape(label), query)
+        return bool(named and re.search(r'原声|几秒|位置|脚步|人声|音乐|配乐|走向|收尾|结尾|乐器|混音', query))
+    if kind == 'assignment':
+        return label in query or bool(re.search(r'我负责的项目(?:[，,、。？]|$)', query))
+    return label in query and bool(re.search(r'顺序|排版|开头|结构|语言|偏好|示例|步骤|术语|表格|对照', query))
+
+
+def linked_question_evidence(query, bank, rows, candidates):
+    if (not re.search(r'我|本人|各|分别|两|哪|什么|几点|多久|如何', query)
+        or re.search(r'同事|客户|朋友|家人|老板|同学|别人|对方|合作方|领导|她|他|以前|之前|曾经|上次|上周|临时|不再|假设|假如|翻译|举例|排除|撤回|不问|不想|不用说|别说|示范|设计|虚构', query)
+        or QUOTED_TEXT.search(query) or SENSITIVE_TEXT.search(query)):
+        return []
+    available = {row['backend_id']: (row, item, hit) for group in candidates for row, item, hit in group
+                 if not hit.get('_review_partial') and recall_fact_applicable(query, item['content'])}
+    if not available:
+        return []
+    events = {}
+    profiles = {}
+    for row in rows:
+        proof = current_topic_proof(bank, row)
+        if isinstance(proof, EventScope):
+            events.setdefault(proof.kind, []).append((row['backend_id'], event_title(row, proof.kind), proof))
+        elif proof == 'profile':
+            profiles.setdefault(row['title'], []).append(row['backend_id'])
+    linked = []
+    for kind, records in events.items():
+        count = linked_question_count(query, kind)
+        if count and not re.search(r'各|分别|时间|几点|何时|多久|时长|汇报|同步|录什么|几秒|地名|准备|收工', query):
+            continue
+        if count and (count != len(records) or len({name for _, name, _ in records}) != count):
+            continue
+        matching = []
+        for identifier, label, proof in records:
+            candidate = available.get(identifier)
+            if not candidate:
+                continue
+            content = candidate[1]['content']
+            if proof.digest != fingerprint([bank, identifier, content]):
+                continue
+            if count or linked_question_match(query, kind, label, content):
+                matching.append(candidate)
+        if len(matching) == (count or 1):
+            linked.extend(matching)
+        elif kind == 'edition' and not count and len(matching) > 1:
+            named = [label for _, label, _ in records if label in query]
+            if len(set(named)) == len(named) == len(matching):
+                linked.extend(matching)
+    if linked:
+        current = query.split('\n当前追问：')[-1]
+        requested = recall_profile_fields(current)
+        if recall_profile_request(current) == 'team':
+            requested.add('team')
+        if 'role' in requested and re.search(r'在(?:单位|公司|台|院|馆|厂|校)里?的(?:正式|工作)?(?:职位|岗位|职务)', current):
+            roles = profiles.get('岗位', [])
+            employers = profiles.get('工作单位', [])
+            if len(roles) == len(employers) == 1 and roles[0] in available and employers[0] in available:
+                if available[roles[0]][1]['source'] == available[employers[0]][1]['source']:
+                    requested.add('employer')
+        for title, identifiers in profiles.items():
+            if len(identifiers) == 1 and identifiers[0] in available and recall_profile_fields(title) & requested:
+                linked.append(available[identifiers[0]])
+    return linked
 
 
 def supported_event_part(query, proof, content):
@@ -2980,7 +3081,11 @@ class Gateway:
                             event = recall_diagnostic(candidate[2], None, False, 'coverage', 'scope_mismatch', self.recall_ranking_source)
                             emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=index))
                 selected_groups[index] = eligible
-        selected = recall_delivery_order(selected_groups)
+        if not denied and not self.recall_reviewer and time.monotonic() < deadline:
+            linked = linked_question_evidence(request_query, bank_id(scope, state['bankGeneration']), rows, candidate_groups)
+        else:
+            linked = []
+        selected = recall_delivery_order(selected_groups + [linked])
         for row, item, hit in selected:
             if size + len(item['content']) <= 6000 and len(memories) < 5:
                 memories.append(item)
