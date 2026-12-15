@@ -112,9 +112,18 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Man
     foreach ($line in [IO.File]::ReadLines($Log)) {
         $number++
         if ($number -le $SkipMsiLines) { continue }
-        if ($line -match '\b(?:Rollback\s*=\s*1\b|Rollback:|Rolling back action:|Rollback started\b)') {
-            $rollback = $true
-            $operation = $affected = $null
+        if (!$rollback -and $line -match 'Rollback|Rolling back') {
+            $marker = switch -Regex ($line) {
+                '^(?:MSI \([sc]\).*?: )?Rolling back action:' { 'rolling-back-action'; break }
+                '^(?:MSI \([sc]\).*?: )?Rollback started\b' { 'rollback-started'; break }
+                '^Rollback:\s' { 'rollback-action'; break }
+                'Executing op: Header\([^)]*\bRollback=1(?:,|\))' { if ($state.writeErrors.Count -or $state.failedActions.Count) { 'rollback-header' }; break }
+            }
+            if ($marker) {
+                $state.rollbackStart = @{line=$number;type=$marker}
+                $rollback = $true
+                $operation = $affected = $null
+            }
         }
         if ($line -match 'MainEngineThread is returning (\d{1,6})\b') { $state.returnCodes += $Matches[1] }
         if ($line -match 'Action ended [0-9:]+: (InstallExecute|INSTALL|InstallFinalize|InstallFiles|RemoveFiles|RemoveExistingProducts|InstallValidate)\. Return value 3' -and

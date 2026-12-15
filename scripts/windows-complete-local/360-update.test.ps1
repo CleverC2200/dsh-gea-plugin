@@ -115,6 +115,19 @@ try {
     if (!$errors[3].rollback -or $errors[3].systemError -ne 112 -or $errors[3].target -ne 'main-exe' -or $errors[3].precedingOperation -ne 'FileRemove') { throw 'rollback-error-missing' }
     if ($errors[4].manifestLine -or $errors[5].manifestLine -or $errors[5].target -ne 'unknown') { throw 'invalid-manifest-match' }
     if (($diagnosis | ConvertTo-Json -Depth 8) -match 'private|token|Users|D:|C:|unlisted|\.exe|\.dll|\.asar') { throw 'unsafe-msi-diagnosis' }
+    Set-Content $path @(
+        'Property(S): Rollback = 1',
+        'MSI (s) (10:18): Executing op: Header(Signature=abc,Version=500,Format=1,Rollback=1)',
+        'MSI (s) (10:18): Executing op: FileCopy(SourceName=private.dll)',
+        'MSI (s) (10:18): Note: 1: 1310 2: 0 3: D:\GEA\resources\private file.dll',
+        'MSI (s) (10:18): Rolling back action: private',
+        'Rollback: private',
+        'MSI (s) (10:18): Note: 1: 1310 2: 5 3: D:\GEA\resources\private file.dll'
+    )
+    $stages = Get-GeaMsiObservation $path $recovery 99 $manifest
+    if ($stages.writeErrors[0].rollback -or !$stages.writeErrors[1].rollback -or
+        $stages.rollbackStart.line -ne 5 -or $stages.rollbackStart.type -ne 'rolling-back-action') { throw 'rollback-misclassified' }
+    if (($stages | ConvertTo-Json -Depth 8) -match 'private') { throw 'unsafe-rollback-marker' }
     foreach ($fresh in @('', 'MainEngineThread is returning 1603', 'Property(S): GEA_MSI_DOWNGRADE_BLOCKED = 1')) {
         Set-Content -LiteralPath $path -Value 'Product: Synear GEA -- GEA_MSI_DOWNGRADE_BLOCKED'
         try { Invoke-GeaUpdatePackage $candidate 'reject-downgrade' '/S' 1603 }
