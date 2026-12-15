@@ -146,7 +146,7 @@ jobs:
         if: matrix.os == 'windows-2025'
         shell: pwsh
         run: |
-          foreach ($name in 'install-watch', 'matrix', 'probe', 'procmon', 'shortcut', 'trace', 'ui', 'update') {
+          foreach ($name in 'install-watch', 'matrix', 'probe', 'procmon', 'rollback', 'shortcut', 'trace', 'ui', 'update') {
             pwsh -NoProfile -NonInteractive -File "./scripts/windows-complete-local/360-$name.test.ps1"
             if ($LASTEXITCODE -ne 0) { throw "Windows fixture failed: $name" }
           }
