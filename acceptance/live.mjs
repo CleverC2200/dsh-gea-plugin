@@ -14,12 +14,17 @@ assert.equal((await selected()).pending, plan.id);
 const evidence = process.env.EVIDENCE;
 await mkdir(evidence, { recursive: true });
 const port = 32175;
-const child = spawn(process.env.EX, ["--remote-debugging-port=" + port], {
-  stdio: ["ignore", "pipe", "pipe"],
-});
+const child = spawn(
+  process.env.EX,
+  ["--remote-debugging-port=" + port, "--remote-debugging-address=127.0.0.1"],
+  {
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
 let log = "";
 for (const stream of [child.stdout, child.stderr])
   stream.on("data", (b) => (log = (log + b).slice(-7000)));
+const seen = new Set();
 let browser,
   screen = false;
 try {
@@ -37,14 +42,33 @@ try {
         if (!browser?.isConnected())
           browser = await chromium.connectOverCDP("http://127.0.0.1:" + port, { timeout: 1600 });
         for (const page of browser.contexts().flatMap((c) => c.pages())) {
-          if (!/^https?:\/\/(localhost|127\.0\.0\.1)/.test(page.url())) continue;
-          const content = await page.locator("body").innerText({ timeout: 1300 });
-          if (!content.includes("GEA") || /Failed to load plugins|安装或升级未完成/.test(content))
+          const url = new URL(page.url());
+          const location = url.protocol + "//" + url.hostname;
+          if (!seen.has(location)) {
+            seen.add(location);
+            console.log("renderer", location);
+          }
+          if (location === "dsh-app://shell" && url.pathname.includes("welcome")) {
+            await page.evaluate(() => document.getElementById("company-login")?.click());
             continue;
-          await page.screenshot({ path: join(evidence, "window.png") });
+          }
+          if (location !== "dsh-app://app" || op.stage !== "completed") continue;
+          const content = await page.locator("body").innerText({ timeout: 2000 });
+          if (
+            !content.trim() ||
+            /Failed to load plugins|安装或升级未完成|启动恢复失败/.test(content)
+          )
+            continue;
+          if (!(await page.evaluate(() => Boolean(window.dshDesktop?.updates?.open)))) continue;
+          await page.screenshot({ path: join(evidence, "window.png"), timeout: 4500 });
           screen = true;
         }
-      } catch {}
+      } catch (error) {
+        if (!seen.has(error.name)) {
+          seen.add(error.name);
+          console.log("window observation", error.name, error.message.split("?")[0].slice(0, 90));
+        }
+      }
     }
     if (
       s.active === plan.id &&
@@ -62,6 +86,8 @@ try {
     op = await receipt();
   console.log("selection", JSON.stringify(s), "receipt", op.stage, op.diagnostic, "window", screen);
   assert.ok(ok);
+  assert.equal(s.rollback, null);
+  if (log.includes("GEA_STORAGE_REPAIR_CHECK_DEFERRED")) assert.equal(s.previous, "baseline");
   for (const [name, version] of Object.entries(plan.targets))
     assert.equal((await read(join(dir, "node_modules", name, "package.json"))).version, version);
   assert.equal(await readFile(join(home, "draft-sample.txt"), "utf8"), "preserved");
@@ -76,6 +102,9 @@ try {
     proofs: op.completionProofs.map((p) => [p.host.stamp, p.client.stamp]),
     screen,
     retained: true,
+    previous: s.previous,
+    maintenanceDeferred: log.includes("GEA_STORAGE_REPAIR_CHECK_DEFERRED"),
+    shell: "dsh-app://app",
   };
   await writeFile(join(evidence, "proof.json"), JSON.stringify(result, null, 2));
   console.log("accepted", JSON.stringify(result));
