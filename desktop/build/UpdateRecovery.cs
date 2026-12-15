@@ -2,11 +2,13 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Management;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Threading;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 [assembly: System.Reflection.AssemblyProduct("Synear GEA")]
 [assembly: System.Reflection.AssemblyTitle("GEA Update Recovery")]
@@ -20,8 +22,29 @@ namespace GeaUpdate {
         const string Legacy = @"Software\" + LegacyId;
         static readonly string Log = Path.Combine(Path.GetTempPath(), "Synear-GEA-" + Payload.Version + "-recovery.log");
 
+        [DllImport("advapi32.dll")]
+        static extern int RegFlushKey(SafeRegistryHandle key);
+
+        static int Arm(string installer, string dir, string command) {
+            using (var login = Registry.CurrentUser.CreateSubKey(Login)) {
+                login.SetValue(LoginName, command);
+                int error = RegFlushKey(login.Handle);
+                if (error != 0) return error;
+            }
+            if (Read(Pending, "Version") != Payload.Version || Read(Pending, "Target") != dir ||
+                Read(Pending, "Source") != installer || Read(Login, LoginName) != command) return 1605;
+            return 0;
+        }
+
         static void Record(string stage) {
-            try { File.AppendAllText(Log, DateTime.UtcNow.ToString("o") + " " + stage + Environment.NewLine); }
+            try {
+                using (var file = new FileStream(Log, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                using (var writer = new StreamWriter(file)) {
+                    writer.WriteLine(DateTime.UtcNow.ToString("o") + " " + stage);
+                    writer.Flush();
+                    if (stage == "armed" || stage == "resume") file.Flush(true);
+                }
+            }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
@@ -184,15 +207,12 @@ namespace GeaUpdate {
                     string legacyVersion = Read(Legacy, "InstallLocation") == null ? null :
                         Read(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + LegacyId, "DisplayVersion");
                     pending.SetValue("LegacyVersion", legacyVersion ?? "");
-                    pending.Flush();
-                    using (var login = Registry.CurrentUser.CreateSubKey(Login)) {
-                        login.SetValue(LoginName, command);
-                        login.Flush();
-                    }
-                    Record("armed");
+                    code = RegFlushKey(pending.Handle);
+                    if (code == 0) code = Arm(installer, dir, command);
+                    Record(code == 0 ? "armed" : "registration-error " + code);
                 }
                 bool updated = Complete(dir);
-                if (!updated) {
+                if (!updated && code == 0) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
                     if (!CanReplace(exe, archive)) {
