@@ -54,7 +54,7 @@ function Diagnostic {
     }
     foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
         $line=([string]$line).TrimStart([char]0)
-        if ($line -match '^\d{4}-.* (armed|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
+        if ($line -match '^\d{4}-.* (armed|owner-mismatch|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
     }
 }
 
@@ -102,4 +102,23 @@ function Registration {
     $uninstall=(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id" -ErrorAction SilentlyContinue)
     $saved=(Get-ItemProperty $plan -ErrorAction SilentlyContinue).LegacyVersion
     return @{legacy=[bool]$legacy;legacyVersion=$uninstall.DisplayVersion;command=[bool]$uninstall.UninstallString;uninstaller=(Test-Path 'C:\GEA\Uninstall GEA Desktop.exe');exe=(Test-Path $exe);saved=$saved;version=(Status)}
+}
+
+function Seed {
+    Send baseline-start @{installer=(Get-FileHash $setup).Hash}
+    $p=Start-Process "C:\GeaTest\previous.exe" -ArgumentList '/S /D=C:\GEA' -PassThru
+    if (!$p.WaitForExit(780000) -or $p.ExitCode -ne 0 -or !(Test-Path $exe)) {throw 'baseline-failed'}
+    $hash=(Get-FileHash 'C:\GEA\resources\app.asar').Hash
+    if ($hash -ne 'F7D12312C63B335002FDABBDE49CC2BF99ACE37C26AD52273A5B4CD336483B78') {throw 'baseline-hash'}
+    foreach ($i in 1..3) {
+        $dir="C:\GEA.new-{$([Guid]::NewGuid())}"
+        $null=New-Item -Type Directory "$dir\resources"
+        Copy-Item $exe "$dir\GEA Desktop.exe"
+        Copy-Item 'C:\GEA\resources\app.asar' "$dir\resources\app.asar"
+        if ($i -eq 2) {Copy-Item 'C:\GEA\7zip-installer-LICENSE.txt' $dir}
+    }
+    Send baseline-ready @{hash=$hash;pending=(Test-Path $plan)}
+    $wire.Close()
+    shutdown.exe /s /t 5 /d p:0:0
+
 }

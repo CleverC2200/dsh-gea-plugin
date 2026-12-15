@@ -13,13 +13,14 @@ import time
 root = pathlib.Path(__file__).resolve().parent
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_REF_NAME") != "codex/gea-powercut-1215":
     raise SystemExit("Dedicated isolated runner required")
-work = pathlib.Path(os.environ["RUNNER_TEMP"]) / "guest"
+work = pathlib.Path(os.environ["RUNNER_TEMP"]) / ("guest-owner" if sys.argv[1] in ("base-owner","owner") else "guest")
 work.mkdir(exist_ok=True)
 os.chdir(work)
 password = ""
-if sys.argv[1]=="base":
+if sys.argv[1] in ("base","base-owner"):
     answer = work / "answer"
     answer.mkdir()
+    if sys.argv[1]=="base-owner": (answer/"owner.txt").touch()
     password = "Qa2!" + secrets.token_hex(20)
     (answer / "Autounattend.xml").write_text((root / "answer.xml").read_text().replace("@PASSWORD@", password))
     for name in ["previous.exe","replay.exe","manifest.txt"]:
@@ -136,12 +137,12 @@ def run(phase,scenario,image):
         if emulator.poll() is None:
             emulator.terminate()
             emulator.wait(timeout=10)
-if sys.argv[1]=="base":
+if sys.argv[1] in ("base","base-owner"):
     run("install","base","system.qcow2")
     sys.exit(0)
 failed=[]
 for scenario in [sys.argv[1]]:
-    assert scenario in ("before","during","after")
+    assert scenario in ("owner","before","during","after")
     try:
         overlay=scenario+".qcow2"
         subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)
@@ -158,6 +159,9 @@ for scenario in [sys.argv[1]]:
         reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and boot["power"])
         live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
         integrity=app["checked"]==15507 and not app["mismatches"] and not app["unreadable"]
+        if scenario=="owner":
+            live=app["windows"]==1 and app["host"]==1 and app["updated"]==0 and app["resumed"] and app["preserved"] and not app["pending"] and not app["entry"]
+            integrity=app["mainHash"]=="2E32A22F6A027E1F861166E95E54D8FC202CBAA1ECFE9625D4FEF823221F539C" and app["archiveHash"]=="F7D12312C63B335002FDABBDE49CC2BF99ACE37C26AD52273A5B4CD336483B78"
         record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
         if not (reboot and live and integrity):
             failed.append(scenario)

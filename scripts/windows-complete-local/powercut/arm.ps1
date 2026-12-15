@@ -16,7 +16,9 @@ while ((Get-Date) -lt $limit) {
         $armed=$true
     }
     $cut=$false
-    if ($armed -and $phase -eq 'before') {
+    if ($armed -and $phase -eq 'owner') {
+        $cut=HasLog 'owner-mismatch'
+    } elseif ($armed -and $phase -eq 'before') {
         $cut=HasLog 'install-exit 1618'
     } elseif ($armed -and $phase -eq 'during' -and (Test-Path $journal)) {
         $tail=Get-Content -LiteralPath $journal -Tail 350 -ErrorAction SilentlyContinue

@@ -8,7 +8,7 @@ permissions:
 jobs:
   guest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,7 +45,19 @@ jobs:
           curl --fail --silent --show-error --retry-all-errors --retry 3 --max-time 240 -o previous.exe https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/1dd85d67b7039ed85c5b1df53bdf8fa86dea6ca2/desktop/Synear-GEA-0.2.0-rc.2.20261211.2-win-x64-signed.exe
           echo '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283  previous.exe' | sha256sum -c -
           sha256sum replay.exe
+      - name: Check protection for administrator-owned previous installation
+        id: owner
+        run: |
+          python3 scripts/windows-complete-local/powercut/guest.py base-owner
+          python3 scripts/windows-complete-local/powercut/guest.py owner
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-owner-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/power.jsonl
+          retention-days: 5
       - name: Create a clean Windows installation with signed previous release
+        if: always() && !cancelled() && steps.owner.outcome != 'skipped'
         id: base
         run: python3 scripts/windows-complete-local/powercut/guest.py base
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
