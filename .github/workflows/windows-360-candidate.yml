@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-360-candidate.yml
       - scripts/windows-complete-local/360-candidate.json
+      - scripts/windows-complete-local/360-transfer.mjs
       - scripts/windows-complete-local/360-msi.mjs
       - scripts/windows-complete-local/windows-update.mjs
       - scripts/windows-complete-local/360-native.mjs
@@ -42,7 +43,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
-      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.906"
+      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.908"
       GEA_MSI_UPDATE: ${{ contains(github.event.head_commit.message, '[update-chain]') }}
       GEA_MSI_MIGRATE: ${{ contains(github.event.head_commit.message, '[migrate]') }}
       GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}
@@ -186,7 +187,30 @@ jobs:
           path: ${{ runner.temp }}/gea-updates/packages.json
           retention-days: 7
           if-no-files-found: error
+      - name: Gather signed acceptance inputs
+        if: env.GEA_WINDOWS_SIGNED == '1'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'gea-updates'
+          Copy-Item 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt' $dir
+          & "$env:WINDIR/System32/tar.exe" -cf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Encrypt the archive for this run
+        if: env.GEA_WINDOWS_SIGNED == '1'
+        env:
+          GEA_TRANSFER_KEY: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
+        run: node gea/scripts/windows-complete-local/360-transfer.mjs seal
+      - name: Transfer ciphertext only
+        if: env.GEA_WINDOWS_SIGNED == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}/gea-updates.enc
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Check the selected Windows case
+        if: env.GEA_WINDOWS_SIGNED != '1'
         id: desktop
         shell: pwsh
         timeout-minutes: 85
@@ -218,6 +242,70 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gea-360-${{ matrix.group }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-360-evidence/result.json
+          retention-days: 7
+          if-no-files-found: error
+
+  signed-acceptance:
+    needs: candidate
+    if: contains(github.event.head_commit.message, '[signed-update]')
+    name: Signed upgrade with 360
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      GEA_WINDOWS_SIGNED: "1"
+      GEA_MSI_UPDATE: "true"
+      GEA_MSI_MIGRATE: "true"
+      GEA_MSI_CHECK: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: "24.14.1"
+      - uses: actions/download-artifact@v4
+        with:
+          name: gea-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Authenticate the archive for this run
+        env:
+          GEA_TRANSFER_KEY: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
+        run: node gea/scripts/windows-complete-local/360-transfer.mjs open
+      - name: Restore signed inputs and public certificate identity
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/gea-updates"
+          & "$env:WINDIR/System32/tar.exe" -xf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath "$env:RUNNER_TEMP/gea-updates.tar","$env:RUNNER_TEMP/gea-updates.enc"
+          $target = New-Item -ItemType Directory -Force -Path 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local'
+          Move-Item "$dir/gea-application-manifest.txt" $target.FullName
+          node --input-type=module -e "import { X509Certificate } from 'node:crypto'; import { appendFileSync, readFileSync } from 'node:fs'; const cert = new X509Certificate(readFileSync('gea/desktop/build/codesign-certum.cer')); appendFileSync(process.env.GITHUB_ENV, 'GEA_WINDOWS_STORE_CERT_SHA1=' + cert.fingerprint.replaceAll(':','') + '\n')"
+      - name: Prepare acceptance dependencies
+        working-directory: gea
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
+      - name: Check the selected Windows case
+        id: desktop
+        shell: pwsh
+        timeout-minutes: 85
+        env:
+          GEA_LAUNCH_WITHOUT_PROCMON: "true"
+          GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
+          GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
+        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Group 'F'
+      - name: Retain the sanitized stage receipt
+        if: always() && steps.desktop.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-360-F-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gea-360-evidence/result.json
           retention-days: 7
           if-no-files-found: error
