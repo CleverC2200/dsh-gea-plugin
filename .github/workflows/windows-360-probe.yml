@@ -9,8 +9,18 @@ on:
 permissions:
   contents: read
 jobs:
+  preflight:
+    if: contains(github.event.head_commit.message, '[path-check]')
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: ./scripts/windows-complete-local/360-path.test.ps1
+        shell: pwsh
   compare:
-    if: "!contains(github.event.head_commit.message, '[package-check]') || contains(github.event.head_commit.message, '[seed-check]')"
+    if: "!contains(github.event.head_commit.message, '[path-check]') && (!contains(github.event.head_commit.message, '[package-check]') || contains(github.event.head_commit.message, '[seed-check]'))"
     strategy:
       fail-fast: false
       matrix:
