@@ -1,6 +1,6 @@
 param([ValidateSet('prepare','exercise')][string]$Step)
 $ErrorActionPreference='Stop'
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or $env:GITHUB_REF_NAME -notin @('codex/gea-msi-resume-1215','codex/gea-360-accept-1214')) { throw 'Dedicated Windows runner required' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or $env:GITHUB_REF_NAME -notin @('codex/gea-msi-resume-1215','codex/gea-360-accept-1214','codex/gea-powercut-1215')) { throw 'Dedicated Windows runner required' }
 $dest='D:\GEA'
 if ($Step -eq "prepare" -and (Test-Path $dest)) { throw 'Target occupied' }
 $main="$dest\GEA Desktop.exe"

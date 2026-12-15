@@ -1,0 +1,37 @@
+param([string]$phase)
+$hold=$null
+if ($phase -eq 'before') { $hold=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker') }
+if (Test-Path $plan) {throw 'baseline-not-clean'}
+Start-Sleep -Seconds 10
+Send begin @{phase=$phase;previous=(Get-FileHash 'C:\GEA\resources\app.asar').Hash}
+$process=Start-Process -FilePath $setup -ArgumentList '--updated /S --force-run' -PassThru
+$limit=(Get-Date).AddMinutes(19)
+$expected='"'+$setup+'" /S --gea-resume'
+$armed=$false
+$last=0
+while ((Get-Date) -lt $limit) {
+    if (!$armed -and (Command) -eq $expected -and (Test-Path $plan)) {
+        Send armed @{phase=$phase}
+        $armed=$true
+    }
+    $cut=$false
+    if ($armed -and $phase -eq 'before') {
+        $cut=HasLog 'install-exit 1618'
+    } elseif ($armed -and $phase -eq 'during' -and (Test-Path $journal)) {
+        $tail=Get-Content -LiteralPath $journal -Tail 350 -ErrorAction SilentlyContinue
+        $size=(Get-Item $journal).Length
+        $copying=@($tail | Where-Object {$_ -match 'Executing op: FileCopy\('}).Count
+        if ($size -gt $last+700000) { Send progress @{length=$size;copyOps=$copying};$last=$size }
+        $cut=($copying -ge 3 -and $size -gt 950000 -and !(HasLog 'install-exit 0'))
+    } elseif ($armed -and $phase -eq 'after') {
+        $cut=HasLog 'install-exit 0'
+    }
+    if ($cut) {
+        Send cut @{phase=$phase;writeOperations=$copying;logBytes=$size;ownerAlive=(!$process.HasExited);armed=$armed}
+        Start-Sleep -Seconds 30
+        throw 'cut-missed'
+    }
+    if ($process.HasExited) {throw "early-exit-$($process.ExitCode)"}
+    Start-Sleep -Milliseconds 80
+}
+throw 'cut-deadline'

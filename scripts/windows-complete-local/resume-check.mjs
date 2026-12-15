@@ -7,7 +7,9 @@ import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
   process.platform !== "win32" ||
-  !["codex/gea-msi-resume-1215", "codex/gea-360-accept-1214"].includes(process.env.GITHUB_REF_NAME)
+  !["codex/gea-msi-resume-1215", "codex/gea-360-accept-1214", "codex/gea-powercut-1215"].includes(
+    process.env.GITHUB_REF_NAME,
+  )
 )
   throw Error("Isolated Windows only");
 const desktop = resolve(process.env.CASE === "full" ? "core/apps/desktop" : "runtime"),

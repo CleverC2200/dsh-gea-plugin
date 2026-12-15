@@ -18,7 +18,9 @@ answer = work / "answer"
 answer.mkdir()
 password = "Qa2!" + secrets.token_hex(20)
 (answer / "Autounattend.xml").write_text((root / "answer.xml").read_text().replace("@PASSWORD@", password))
-for file in root.glob("*.ps1"):
+for name in ["previous.exe","replay.exe","manifest.txt"]:
+    shutil.copyfile(work.parent / "media" / name,answer / name)
+for file in [root / x for x in ("common.ps1","observe.ps1","first.ps1")]:
     (answer / file.name).write_bytes(file.read_text().replace("\n", "\r\n").encode("utf-8-sig"))
 subprocess.run(["genisoimage","-quiet","-J","-r","-o","answer.iso","answer"],check=True)
 subprocess.run(["qemu-img","create","-f","qcow2","system.qcow2","50G"],check=True)
@@ -44,18 +46,23 @@ def screen():
     except Exception as exc:
         print(type(exc).__name__)
 
-def run(phase):
-    assert os.stat("system.qcow2").st_ino == disk
-    serial=pathlib.Path(phase+".log")
-    args=["qemu-system-x86_64","-machine","pc,accel=kvm","-cpu","host","-smp","4","-m","7680","-display","none","-vga","std","-nic","none","-rtc","base=localtime","-monitor","unix:console,server=on,wait=off","-serial","file:"+str(serial),"-drive","file=system.qcow2,if=ide,index=0,format=qcow2,cache=none","-boot","order=c"]
+def run(phase,scenario,image):
+    disk = os.stat(image).st_ino
+    serial=pathlib.Path(scenario+"-"+phase+".log")
+    args=["qemu-system-x86_64","-machine","pc,accel=kvm","-cpu","host","-smp","4","-m","7680","-display","none","-vga","std","-nic","none","-rtc","base=localtime","-monitor","unix:console,server=on,wait=off","-serial","file:"+str(serial),"-drive","file="+image+",if=ide,index=0,format=qcow2,cache=none","-boot","order=c"]
     if phase=="install":
         args[-1]="order=c,once=d"
         args+=["-drive","file=../windows.iso,media=cdrom,index=2,readonly=on,format=raw","-drive","file=answer.iso,media=cdrom,index=3,readonly=on,format=raw"]
+    if phase=="arm":
+        args+=["-drive","file="+scenario+".iso,media=cdrom,index=2,readonly=on,format=raw"]
+    if pathlib.Path('console').exists(): pathlib.Path('console').unlink()
     proc=subprocess.Popen(args)
-    record("power-on",dict(phase=phase,disk=disk,pid=proc.pid))
+    record("power-on",dict(phase=phase,scenario=scenario,disk=disk,pid=proc.pid))
     start=time.monotonic()
     checkpoint=90
     processed=0
+    boot=None
+    ready=False
     try:
         while proc.poll() is None:
             if serial.exists():
@@ -65,14 +72,17 @@ def run(phase):
                     if not line.startswith(b"GEA "): continue
                     event=json.loads(line[4:])
                     record(event["action"],event)
-                    if event["action"]=="cut" and phase=="install":
+                    if event["action"]=="boot": boot=event["data"]
+                    if event["action"]=="baseline-ready": ready=True
+                    if event["action"]=="cut" and phase=="arm":
                         proc.kill()
                         code=proc.wait(timeout=10)
                         record("cut-power",dict(signal=code,phase=phase,disk=disk))
                         assert code==-9
-                        return
+                        assert event["data"]["phase"]==scenario and event["data"]["ownerAlive"] and boot
+                        return boot
                     if event["action"]=="result" and phase=="cold":
-                        return
+                        return boot,event["data"]
                     if event["action"]=="fail": raise RuntimeError(event)
             elapsed=time.monotonic()-start
             if elapsed>checkpoint:
@@ -80,11 +90,36 @@ def run(phase):
                 screen()
             if elapsed>1500: raise TimeoutError(phase)
             time.sleep(.1)
+        if phase=="install" and ready and proc.returncode==0:
+            record("baseline-shutdown",dict(clean=True,disk=disk))
+            return
         raise RuntimeError("guest exited "+str(proc.returncode))
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-run("install")
-time.sleep(5)
-run("cold")
+run("install","base","system.qcow2")
+failed=[]
+for scenario in ("during","before","after"):
+    try:
+        overlay=scenario+".qcow2"
+        subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)
+        sector=work/scenario
+        sector.mkdir()
+        shutil.copyfile(root/"arm.ps1",sector/"arm.ps1")
+        (sector/"phase.txt").write_text(scenario+"\n")
+        subprocess.run(["genisoimage","-quiet","-V","INITUPDATE","-J","-r","-o",scenario+".iso",scenario],check=True)
+        original=os.stat(overlay).st_ino
+        oldboot=run("arm",scenario,overlay)
+        time.sleep(5)
+        assert os.stat(overlay).st_ino==original
+        boot,app=run("cold",scenario,overlay)
+        reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and boot["power"])
+        live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
+        integrity=app["checked"]>14000 and not app["mismatches"] and not app["unreadable"]
+        record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
+        if not (reboot and live and integrity): failed.append(scenario)
+    except Exception as error:
+        record("case-error",dict(phase=scenario,error=str(error)[:210]))
+        failed.append(scenario)
+if failed: raise RuntimeError("Incomplete: "+str(failed))
