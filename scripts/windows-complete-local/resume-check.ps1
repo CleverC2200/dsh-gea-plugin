@@ -118,7 +118,7 @@ function ChildOf($owner,$name) {
     Get-CimInstance Win32_Process -Filter "Name='$name' AND ParentProcessId=$($owner.Id)" | Select-Object -First 1
 }
 function WaitChild($owner,$name) {
-    $end=(Get-Date).AddSeconds(40)
+    $end=(Get-Date).AddSeconds(150)
     while (!$owner.HasExited -and (Get-Date) -lt $end) {
         $row=ChildOf $owner $name
         if ($row) {
@@ -142,7 +142,7 @@ function ResumeAfterLogon {
     Record logon-command @{action='windows-startup';sourcePresent=(Test-Path $setup)}
     $dispatcher=Start-Process -FilePath "$env:SystemRoot\System32\runonce.exe" -ArgumentList '/AlternateShellStartup' -PassThru
     Until 'Windows dispatched recovery' { (Test-Path $events) -and (Select-String -Path $events -Pattern ' resume$' -Quiet) } 120
-    Until 'recovery result' { Select-String -Path $events -Pattern ' finished [0-9]+$| error ' -Quiet } 730
+    Until 'recovery result' { Select-String -Path $events -Pattern ' finished [0-9]+$| error ' -Quiet } 1000
     if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'Recovery failed'}
     Until 'Windows consumed login entry' { !(Command) } 90
     Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
@@ -194,7 +194,7 @@ function CheckInterruption {
     Record engine-started @{id=$engine.Id;worker=$inner.Id}
     $inner.Kill()
     $inner.WaitForExit()
-    if (!$helper.WaitForExit(360000)) {throw 'Helper timeout'}
+    if (!$helper.WaitForExit(720000)) {throw 'Helper timeout'}
     Record helper-exit @{code=$helper.ExitCode}
     if ($helper.ExitCode -ne 0 -or !(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'No helper success receipt'}
     if (!(Select-String -Path $events -SimpleMatch 'waiting-for-engine' -Quiet)) {throw 'Missing engine handoff'}
@@ -220,7 +220,7 @@ function TestCommitted {
     $helper.Kill()
     $helper.WaitForExit()
     $outer.WaitForExit()
-    if (!$inner.WaitForExit(420000) -or $engine.HasExited -eq $false) {throw 'MSI did not settle'}
+    if (!$inner.WaitForExit(720000) -or $engine.HasExited -eq $false) {throw 'MSI did not settle'}
     if ((Get-FileHash $asar).Hash -ne $expected -or (State).launch -ne 0) {throw 'Expected committed payload without restart'}
     $commit=(Get-Item $journal).LastWriteTimeUtc
     $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
@@ -237,18 +237,62 @@ function TestCommitted {
     if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
     CloseSample
 }
-function TestRejectedUpdate {
+function TestFailedMigration {
     $empty=New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'unrelated')
-    $null=New-Item -Type Junction -Path "$dest\replay-external" -Target $empty.FullName
-    $entry=StartUpdate
-    if (!$entry.WaitForExit(180000) -or $entry.ExitCode -ne 1605) {throw 'Expected path rejection'}
+    $junction="$dest\replay-external"
+    $null=New-Item -Type Junction -Path $junction -Target $empty.FullName
+    $entry=Start-Process $setup -ArgumentList '/S' -PassThru
+    if (!$entry.WaitForExit(180000) -or $entry.ExitCode -ne 1605 -or (Test-Path $journal)) {throw 'Expected path rejection'}
+    Record path-rejected $entry.ExitCode
+    [IO.Directory]::Delete($junction)
+    $desk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+    $original=(Get-FileHash -LiteralPath $desk).Hash
+    $before=(Get-FileHash -LiteralPath $main).Hash
+    $marker='HKCU:\Software\Synear GEA\InstallerRollback'
+    $helper=Join-Path $PWD 'candidate\GEA-Recovery.exe'
+    $fixture=Join-Path $dest 'unrelated.txt'
+    [IO.File]::WriteAllText($fixture,'must survive')
+    node "$PSScriptRoot/resume-check.mjs" snapshot
+    if ($LASTEXITCODE) { throw 'Cannot snapshot previous files' }
+    $reserve=Start-Process $helper -ArgumentList "`"$setup`" `"$dest\.`" protect" -PassThru
+    if (!$reserve.WaitForExit(180000) -or $reserve.ExitCode -ne 0 -or !(Get-ItemPropertyValue $marker Active)) {throw 'Could not arm interrupted fixture'}
+    [IO.File]::Move($main,(Join-Path $PWD 'interrupted-original.exe'))
+    Record simulated-interruption @{missing=!(Test-Path $main);saved=$true}
+    foreach ($mode in 'manual','update') {
+        $sequence=@(Get-Content -LiteralPath $events).Count
+        $entry=if ($mode -eq 'manual') { Start-Process $setup -ArgumentList '/S' -PassThru } else { StartUpdate }
+        if (!$entry.WaitForExit(720000) -or $entry.ExitCode -ne 1603) {throw "Expected rollback $mode"}
+        $steps=@(Get-Content -LiteralPath $events | Select-Object -Skip $sequence)
+        if (!($steps -match ' legacy-backup-verified$') -or !($steps -match ' legacy-restore-verified$') -or
+            !(Select-String -LiteralPath $journal -SimpleMatch 'GEA_MIGRATION_TEST_ROLLBACK' -Quiet) -or
+            !(Select-String -LiteralPath $journal -Pattern 'Action ended .+ InstallExecute\. Return value 1' -Quiet)) {throw "Unproven transaction $mode"}
+        if ($mode -eq 'update') { AssertHost }
+        elseif ((State).launch -or @($steps -match ' legacy-restore-verified$').Count -ne 2) {throw 'Missing interrupted restore or unexpected relaunch'}
+        if ((Get-FileHash -LiteralPath $desk).Hash -ne $original -or (Get-FileHash -LiteralPath $main).Hash -ne $before -or
+            (Get-FileHash -LiteralPath $asar).Hash -ne $baseline -or (Test-Path $pending) -or (Command) -or
+            (Get-ItemPropertyValue $marker Active -ErrorAction SilentlyContinue)) {throw "Previous version not restored $mode"}
+        node "$PSScriptRoot/resume-check.mjs" previous
+        if ($LASTEXITCODE) {throw 'Previous payload differed'}
+        Record "transaction-rollback-$mode" @{msi=1603;installationExecuted=$true;inventoryMatches=$true;shortcutMatches=$true;client=(State)}
+        Move-Item -LiteralPath $journal -Destination (Join-Path $env:RUNNER_TEMP "transaction-$mode.log")
+    }
+    . (Join-Path $PSScriptRoot '360-ui.ps1')
+    $exe=$main
+    $ready=Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 150
+    if ($ready.state -ne 'workspace') { throw 'Old workspace unavailable after rollback' }
+    $exitRequested=Invoke-Gea360UiAction tray-exit
+    if (!$exitRequested) { $exitRequested=(Invoke-Gea360UiAction application-exit).requested }
+    if (!$exitRequested) { throw 'Could not exit restored client' }
+    Until 'restored exit' { (State).launch -eq 0 } 60
+    if ((Get-FileHash -LiteralPath $desk).Hash -ne $original) {throw 'Original shortcut changed'}
+    Invoke-Gea360UiAction shortcut $desk
     AssertHost
-    $snap=State
-    Record preserved-previous $snap
-    if ($snap.hash -ne $baseline -or (Test-Path $pending) -or (Command) -or (Test-Path $journal)) {throw 'Expected previous client without installation'}
+    $reopen=Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 150
+    if ($reopen.state -ne 'workspace') { throw 'Old shortcut did not open workspace' }
+    Record rollback-reopened @{source='original-shortcut';host=$true;workspace=$true;pid=$reopen.pid}
 }
 try {
-    if ($env:CASE -eq 'rollback') { TestRejectedUpdate; return }
+    if ($env:CASE -eq 'rollback') { TestFailedMigration; return }
     if ($env:CASE -eq 'committed') { TestCommitted; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
     $gate=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker')

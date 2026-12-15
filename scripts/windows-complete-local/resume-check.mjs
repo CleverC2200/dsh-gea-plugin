@@ -18,7 +18,12 @@ const desktop = resolve("runtime"),
   folder = resolve("candidate"),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
-if (process.argv[2] === "verify") {
+const snapshot = join(folder, "previous.txt");
+if (process.argv[2] === "snapshot") {
+  await writeApplicationManifest("D:\\GEA", snapshot);
+} else if (process.argv[2] === "previous") {
+  console.log("Verified previous files", await verifyInstalledFiles("D:\\GEA", snapshot));
+} else if (process.argv[2] === "verify") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
 } else {
   const version =
@@ -29,7 +34,7 @@ if (process.argv[2] === "verify") {
     .map((row, i) => ({ ...row, path: process.argv[2 + i] }));
   await mkdir(folder);
   await writeApplicationManifest(application, manifest);
-  const { file } = await packageMsi({
+  const { file, incoming, obsolete } = await packageMsi({
     desktop,
     folder,
     application,
@@ -37,6 +42,7 @@ if (process.argv[2] === "verify") {
     manifest,
     legacy,
     update: true,
+    rollbackFixture: process.env.CASE === "rollback",
   });
   const require = createRequire(join(desktop, "package.json"));
   require("app-builder-lib");
@@ -48,5 +54,7 @@ if (process.argv[2] === "verify") {
     exe: join(folder, "replay.exe"),
     file,
     makensis: nsis,
+    incoming,
+    obsolete,
   });
 }

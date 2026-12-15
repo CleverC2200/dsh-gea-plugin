@@ -86,6 +86,7 @@ export async function packageMsi({
   manifest,
   legacy,
   update = false,
+  rollbackFixture = false,
 }) {
   if (update && !legacy?.length) throw Error("INVALID_LEGACY_SOURCES");
   const require = createRequire(join(desktop, "package.json"));
@@ -97,9 +98,10 @@ export async function packageMsi({
   const upgradeCode = "7E98AC80-167F-59F5-BF5A-36E69C34FFED";
   const migrate = Boolean(legacy);
   let obsolete;
+  let incoming;
   try {
     if (migrate) {
-      const incoming = await inventory(manifest);
+      incoming = await inventory(manifest);
       obsolete = await migrationFiles(
         legacy,
         scratch,
@@ -116,7 +118,9 @@ export async function packageMsi({
         ...(migrate
           ? {
               msiProjectCreated: (project) =>
-                prepareMigration(project, obsolete, update ? version : undefined),
+                prepareMigration(project, obsolete, update ? version : undefined, {
+                  rollbackFixture,
+                }),
             }
           : {}),
         appId: "com.cleverc2200.gea.desktop",
@@ -143,7 +147,7 @@ export async function packageMsi({
     await rm(scratch, { recursive: true });
   }
   if (file !== join(folder, name)) throw Error("UNEXPECTED_MSI_ARTIFACT");
-  return { file, upgradeCode, obsolete };
+  return { file, upgradeCode, obsolete, incoming };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

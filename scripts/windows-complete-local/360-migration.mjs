@@ -9,7 +9,7 @@ import catalog from "./windows-predecessors.json" with { type: "json" };
 const id = "6a6743eb-e8a2-51c1-bd58-37428caebe5c";
 const install = "Software\\" + id;
 const uninstall = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" + id;
-const legacy = [
+export const legacyInstallerFiles = [
   "Uninstall GEA Desktop.exe",
   "7zip-installer-LICENSE.txt",
   "7zip-installer-COPYING.txt",
@@ -105,7 +105,12 @@ export function installerVersion(version) {
   return [year, month, day * 1000 + serial].join(".");
 }
 
-export async function prepareMigration(project, obsolete, version) {
+export async function prepareMigration(
+  project,
+  obsolete,
+  version,
+  { rollbackFixture = false } = {},
+) {
   let xml = await readFile(project, "utf8");
   const insert = (anchor, body) => {
     if (xml.split(anchor).length !== 2) throw Error("MSI_TEMPLATE_DRIFT");
@@ -175,7 +180,7 @@ export async function prepareMigration(project, obsolete, version) {
       <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="Migrated-${source.version}" Type="integer" Value="1" KeyPath="yes"/>
       <RemoveRegistryKey Id="LegacyInstall${number}" Root="HKCU" Key="${install}" Action="removeOnInstall"/>
       <RemoveRegistryKey Id="LegacyUninstall${number}" Root="HKCU" Key="${uninstall}" Action="removeOnInstall"/>
-      ${[...legacy, ...source.files].map(removeFile).join("\n      ")}
+      ${[...legacyInstallerFiles, ...source.files].map(removeFile).join("\n      ")}
     </Component>`;
   });
   insert(
@@ -191,9 +196,14 @@ export async function prepareMigration(project, obsolete, version) {
     <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND APPLICATIONFOLDER AND ((${nsis} AND (${sources.map(match).join(" OR ")})) OR (NOT GEA_OLD_VERSION AND (${msi}))))</Condition>
     <Property Id="REINSTALLMODE" Value="amus"/>
     ${
-      version
-        ? ""
-        : `<CustomAction Id="GeaRollbackTest" Error="GEA_MIGRATION_TEST_ROLLBACK"/>
+      rollbackFixture
+        ? `<CustomAction Id="GeaRollbackTest" Error="GEA_MIGRATION_TEST_ROLLBACK"/>
+    <InstallExecuteSequence>
+      <Custom Action="GeaRollbackTest" After="InstallExecute">NOT Installed</Custom>
+    </InstallExecuteSequence>`
+        : version
+          ? ""
+          : `<CustomAction Id="GeaRollbackTest" Error="GEA_MIGRATION_TEST_ROLLBACK"/>
     <InstallExecuteSequence>
       <InstallExecute Sequence="6500">GEA_TEST_ROLLBACK = "1" AND NOT Installed</InstallExecute>
       <Custom Action="GeaRollbackTest" After="InstallExecute">GEA_TEST_ROLLBACK = "1" AND NOT Installed</Custom>

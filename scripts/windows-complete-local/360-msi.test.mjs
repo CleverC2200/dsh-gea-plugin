@@ -182,3 +182,21 @@ test("an MSI cannot authorize duplicate, ambiguous or unlisted legacy versions",
   }
   assert.throws(() => installerVersion("0.2.0-rc.2.20261125.01"), /INVALID_MSI_VERSION/);
 });
+
+test("only the rollback fixture fails after the install script ran", async (t) => {
+  const project = await createProject(t);
+  const version = "0.2.0-rc.2.20261215.913";
+  await prepareMigration(project, [], version, { rollbackFixture: true });
+  const fixture = await readFile(project, "utf8");
+  assert.match(
+    fixture,
+    /<Custom Action="GeaRollbackTest" After="InstallExecute">NOT Installed<\/Custom>/,
+  );
+  assert.match(fixture, /GEA_MIGRATION_TEST_ROLLBACK/);
+  const ordinary = await createProject(t);
+  await prepareMigration(ordinary, [], version);
+  assert.doesNotMatch(
+    await readFile(ordinary, "utf8"),
+    /GeaRollbackTest|GEA_MIGRATION_TEST_ROLLBACK/,
+  );
+});

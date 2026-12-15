@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import catalog from "./windows-predecessors.json" with { type: "json" };
-import { installerVersion, migrationFiles } from "./360-migration.mjs";
+import { installerVersion, legacyInstallerFiles, migrationFiles } from "./360-migration.mjs";
 import { packageMsi } from "./360-msi.mjs";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { certumWindowsCertificate, createCompanyWindowsSigner } from "./signing.mjs";
@@ -86,7 +86,33 @@ export async function historicalLayouts(basePaths) {
   }));
 }
 
-export async function buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign }) {
+export function rollbackInventory(incoming, obsolete) {
+  const lines = incoming.map((line) => "P|" + line.slice(1, 65) + "|" + line.slice(66));
+  for (const { version, files } of obsolete) {
+    const old = catalog.find((row) => row.version === version);
+    assert.ok(old, "UNKNOWN_PREDECESSOR");
+    lines.push(["V", version, old.exeHash, old.asarHash].join("|"));
+    for (const file of [...legacyInstallerFiles, ...files])
+      lines.push(["F", version, file].join("|"));
+  }
+  return lines.join("\n");
+}
+
+export async function buildUpdateWrapper({
+  folder,
+  unpacked,
+  version,
+  exe,
+  file,
+  makensis,
+  sign,
+  incoming,
+  obsolete,
+}) {
+  const inventory = join(folder, "rollback.txt");
+  await writeFile(inventory, rollbackInventory(incoming, obsolete), {
+    flag: "wx",
+  });
   const helper = join(folder, "GEA-Recovery.exe");
   const config = join(folder, "Payload.cs");
   const executable = await identity(join(unpacked, "GEA Desktop.exe"));
@@ -104,6 +130,9 @@ export async function buildUpdateWrapper({ folder, unpacked, version, exe, file,
       "/platform:x64",
       "/optimize+",
       "/reference:System.Management.dll",
+      "/reference:System.IO.Compression.dll",
+      "/resource:" + inventory + ",Rollback.txt",
+      fileURLToPath(new URL("../../desktop/build/RollbackFiles.cs", import.meta.url)),
       "/out:" + helper,
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
@@ -156,7 +185,7 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
   const { stringify } = await import("yaml");
   const manifest = join(folder, "inventory.txt");
   await writeApplicationManifest(unpacked, manifest);
-  const { file, upgradeCode } = await packageMsi({
+  const { file, upgradeCode, incoming, obsolete } = await packageMsi({
     desktop,
     folder,
     application: unpacked,
@@ -179,7 +208,17 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
       if (error.code !== "ENOENT" || filename === original) throw error;
     }
   }
-  await buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign });
+  await buildUpdateWrapper({
+    folder,
+    unpacked,
+    version,
+    exe,
+    file,
+    makensis,
+    sign,
+    incoming,
+    obsolete,
+  });
   const { sha512, size } = await buildBlockMap(exe, "gzip", exe + ".blockmap");
   const bytes = await identity(exe);
   assert.equal(size, bytes.size);

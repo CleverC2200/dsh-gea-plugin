@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Management;
@@ -50,6 +51,90 @@ namespace GeaUpdate {
             return Registered(dir) && Read(Install, "Version") == Payload.Version &&
                 Hash(Path.Combine(dir, "GEA Desktop.exe")) == Payload.Exe &&
                 Hash(Path.Combine(dir, @"resources\app.asar")) == Payload.Archive;
+        }
+
+        const string Rollback = @"Software\Synear GEA\InstallerRollback";
+        const string Uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
+
+        static Dictionary<string, string> Scope(string dir, string legacy, bool check) {
+            var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool known = legacy == "";
+            using (var lines = new StreamReader(typeof(Recovery).Assembly.GetManifestResourceStream("Rollback.txt"))) {
+                string line;
+                while ((line = lines.ReadLine()) != null) {
+                    var parts = line.Split('|');
+                    if (parts[0] == "P") files.Add(parts[2], parts[1]);
+                    else if (parts[1] == legacy) {
+                        if (parts[0] == "F") files.Add(parts[2], "");
+                        else if (parts[0] == "V") known = !check || (
+                            Hash(Path.Combine(dir, "GEA Desktop.exe")) == parts[2] &&
+                            Hash(Path.Combine(dir, @"resources\app.asar")) == parts[3] &&
+                            File.Exists(Path.Combine(dir, "Uninstall GEA Desktop.exe")));
+                    }
+                }
+            }
+            if (!known || !files.ContainsKey("GEA Desktop.exe") || !files.ContainsKey(@"resources\app.asar")) throw new InvalidDataException();
+            return files;
+        }
+
+        static string Snapshot(Guid id) {
+            string folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!Local(folder)) throw new InvalidDataException();
+            return Path.Combine(folder, "Synear-GEA-rollback-" + id.ToString("N") + ".zip");
+        }
+
+        static void Settle(string dir, bool failed) {
+            string marker = Read(Rollback, "Active");
+            if (marker == null) return;
+            string[] parts = marker.Split('|');
+            if (parts.Length != 6 || parts[0] != Payload.Version || !String.Equals(parts[1], dir, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException();
+            string file = Snapshot(Guid.ParseExact(parts[4], "N"));
+            if (!Local(file)) throw new InvalidDataException();
+            if (!failed && Complete(dir)) {
+                if (Hash(file) != parts[5]) throw new InvalidDataException();
+                Record("legacy-backup-committed");
+            } else {
+                if (!Registered(dir) || (Read(Install, "Version") ?? "") != parts[2] ||
+                    (Read(Uninstall, "DisplayVersion") ?? "") != parts[3]) throw new InvalidDataException();
+                RollbackFiles.Restore(dir, file, parts[5], Scope(dir, parts[3], false));
+                Record("legacy-restore-verified");
+            }
+            using (var key = Registry.CurrentUser.OpenSubKey(Rollback, true)) {
+                key.DeleteValue("Active");
+                key.Flush();
+            }
+            try { File.Delete(file); }
+            catch (IOException) { Record("legacy-backup-retained"); }
+            catch (UnauthorizedAccessException) { Record("legacy-backup-retained"); }
+        }
+
+        static int Protect(string dir, string action) {
+            if (!Local(dir) || !Registered(dir)) return 1605;
+            try { Settle(dir, action == "failed"); }
+            catch (Exception ex) {
+                Record("legacy-restore-failed " + ex.GetType().Name + " retain-backup");
+                return 1603;
+            }
+            if (action != "protect") return 0;
+            string version = Read(Install, "Version") ?? "";
+            string legacy = Read(Uninstall, "DisplayVersion") ?? "";
+            if ((version == "") == (legacy == "")) return 1605;
+            try {
+                var files = Scope(dir, legacy, true);
+                var id = Guid.NewGuid();
+                string file = Snapshot(id);
+                string digest = RollbackFiles.Save(dir, file, files, new DriveInfo(Path.GetPathRoot(file)).AvailableFreeSpace);
+                using (var key = Registry.CurrentUser.CreateSubKey(Rollback)) {
+                    key.SetValue("Active", String.Join("|", Payload.Version, dir, version, legacy, id.ToString("N"), digest));
+                    key.Flush();
+                }
+                Record("legacy-backup-verified");
+                return 0;
+            } catch (Exception ex) {
+                Record("legacy-backup-failed " + ex.GetType().Name);
+                return 1603;
+            }
         }
 
         static bool HasDesktopHost(int pid) {
@@ -176,16 +261,21 @@ namespace GeaUpdate {
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
-                bool previous = !updated && code != 0 && Registered(dir) &&
+                if (updated && Read(Rollback, "Active") != null && Protect(dir, code == 0 ? "settle" : "failed") != 0) return 1603;
+                bool previous = Read(Rollback, "Active") == null && !updated && code != 0 && Registered(dir) &&
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
                 if (!updated && !previous) return code == 0 ? 1603 : code;
+                if (previous && (string)pending.GetValue("PreviousVersion") == "") {
+                    string legacy = Read(Uninstall, "DisplayVersion");
+                    if (String.IsNullOrEmpty(legacy)) return 1605;
+                    Scope(dir, legacy, true);
+                }
                 if (updated && !EnsureShortcuts()) return 1603;
                 if (!Launch(dir, updated)) {
                     Record("window-or-host-not-ready");
                     return 1603;
                 }
-                if (updated) code = 0;
                 Record(updated ? "update-window" : "previous-window");
             }
             if (!resume) using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
@@ -198,6 +288,8 @@ namespace GeaUpdate {
         static int Main(string[] args) {
             try {
                 if (args.Length != 3) return 87;
+                if (args[2] == "protect" || args[2] == "settle" || args[2] == "failed")
+                    return Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]);
                 if (args[2] == "shortcuts") {
                     string dir = Path.GetFullPath(args[1]).TrimEnd('\\');
                     if (!Local(dir) || !Complete(dir)) {

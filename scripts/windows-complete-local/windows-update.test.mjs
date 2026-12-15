@@ -86,3 +86,19 @@ test("historical layouts keep the common files and add only their own changing p
     ["0.2.0-rc.2.20261214.1"],
   );
 });
+
+test("rollback inventory identifies verified predecessors and scopes removals to their versions", async () => {
+  const { rollbackInventory } = await import("./windows-update.mjs");
+  const previous = catalog.at(-2);
+  const incoming = ["F" + "1".repeat(64) + " resources\\app.asar"];
+  const obsolete = [{ version: previous.version, files: ["resources\\old.txt"] }];
+  const lines = rollbackInventory(incoming, obsolete).split("\n");
+  assert.ok(lines.includes("P|" + "1".repeat(64) + "|resources\\app.asar"));
+  assert.ok(
+    lines.includes("V|" + previous.version + "|" + previous.exeHash + "|" + previous.asarHash),
+  );
+  assert.ok(lines.includes("F|" + previous.version + "|resources\\old.txt"));
+  assert.ok(lines.includes("F|" + previous.version + "|Uninstall GEA Desktop.exe"));
+  assert.ok(!lines.some((line) => line.includes(catalog[0].version)));
+  assert.throws(() => rollbackInventory(incoming, [{ version: "unknown", files: [] }]));
+});

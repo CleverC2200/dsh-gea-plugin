@@ -155,6 +155,9 @@ Function ExtractRecovery
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=GEA-Recovery.exe "@RECOVERY@"
+  FileOpen $0 "$PLUGINSDIR\GEA-Recovery.exe.config" w
+  FileWrite $0 '<configuration><runtime><AppContextSwitchOverrides value="Switch.System.IO.UseLegacyPathHandling=false;Switch.System.IO.BlockLongPaths=false"/></runtime></configuration>'
+  FileClose $0
   StrCpy $OUTDIR "$INSTDIR"
   StrCpy $2 0
   ${Do}
@@ -195,8 +198,6 @@ Section
   ${ElseIf} $2 != ""
     StrCpy $INSTDIR "$2"
     ${If} $3 != '"$INSTDIR\Uninstall GEA Desktop.exe" /currentuser'
-    ${OrIfNot} ${FileExists} "$INSTDIR\Uninstall GEA Desktop.exe"
-    ${OrIfNot} ${FileExists} "$INSTDIR\GEA Desktop.exe"
       Call Refuse
     ${EndIf}
   ${Else}
@@ -258,17 +259,51 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=Synear-GEA.msi "@MSI@"
+  ${If} $options != "GEA_FRESH=1"
+    Call ExtractRecovery
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." protect' $1
+    ${If} ${Errors}
+      SetErrorLevel 1603
+      Quit
+    ${ElseIf} $1 != 0
+      SetErrorLevel $1
+      Quit
+    ${EndIf}
+  ${EndIf}
   ClearErrors
   ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
   ${If} ${Errors}
-    SetErrorLevel 1619
-    Quit
+    StrCpy $1 1619
+  ${EndIf}
+  ${If} $options != "GEA_FRESH=1"
+  ${AndIf} $1 != 3010
+  ${AndIf} $1 != 1641
+    StrCpy $3 "settle"
+    ${If} $1 != 0
+      StrCpy $3 "failed"
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." $3' $2
+    ${If} ${Errors}
+    ${OrIf} $2 != 0
+      ${GetParameters} $2
+      ClearErrors
+      ${GetOptions} $2 "/S" $3
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "GEA 安装未完成。请保留旧版备份，退出 GEA 后重新运行同一安装包。若仍失败，请联系 IT。"
+      ${EndIf}
+      SetErrorLevel 1603
+      Quit
+    ${EndIf}
   ${EndIf}
   ${If} $1 != 0
     SetErrorLevel $1
     Quit
   ${EndIf}
-  Call ExtractRecovery
+  ${If} $options == "GEA_FRESH=1"
+    Call ExtractRecovery
+  ${EndIf}
   ClearErrors
   ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." shortcuts' $1
   ${If} ${Errors}

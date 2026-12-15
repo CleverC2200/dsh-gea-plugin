@@ -1,0 +1,49 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -Path (Join-Path $PSScriptRoot '../../desktop/build/RollbackFiles.cs') -CompilerOptions '/langversion:5'
+$homeDir = [IO.Directory]::CreateTempSubdirectory('gea-restore-').FullName
+function Refused([scriptblock]$attempt) {
+    try { & $attempt } catch { return }
+    throw 'Unsafe operation succeeded'
+}
+try {
+    $dir = Join-Path $homeDir 'GEA'
+    $exe = Join-Path $dir 'GEA Desktop.exe'
+    $asar = Join-Path $dir 'resources/app.asar'
+    $backup = Join-Path $homeDir 'prior.zip'
+    $draft = Join-Path $dir 'draft.txt'
+    $null = New-Item -ItemType Directory -Path (Split-Path $asar)
+    [IO.File]::WriteAllText($exe, 'old')
+    [IO.File]::WriteAllText($asar, 'original')
+    [IO.File]::WriteAllText($draft, 'draft')
+    $scope = [Collections.Generic.Dictionary[string,string]]::new()
+    $scope.Add('GEA Desktop.exe', '')
+    $scope.Add([IO.Path]::Combine('resources','app.asar'), (Get-FileHash $draft).Hash.ToLowerInvariant())
+    $scope.Add('missing', '')
+    Refused { [GeaUpdate.RollbackFiles]::Save($dir, $homeDir, $scope, [long]::MaxValue) }
+    if ([IO.File]::ReadAllText($exe) -ne 'old') { throw 'Backup failure damaged current version' }
+    Refused { [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, 1) }
+    if ([IO.File]::Exists($backup) -or [IO.File]::ReadAllText($exe) -ne 'old') { throw 'Space preflight changed files' }
+    $digest = [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, [long]::MaxValue)
+    if ($digest -ne (Get-FileHash $backup).Hash) { throw 'Backup identity' }
+    $zip = [IO.Compression.ZipFile]::OpenRead($backup)
+    try {
+        if ($zip.Entries.Count -ne 2) { throw 'Unexpected backup scope' }
+    } finally { $zip.Dispose() }
+    [IO.File]::Delete($exe)
+    [IO.File]::WriteAllText($asar, 'draft')
+    [IO.File]::WriteAllText($draft, 'changed')
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, 'invalid', $scope) }
+    if ([IO.File]::Exists($exe)) { throw 'Unverified file restored' }
+    [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope)
+    [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope)
+    if ([IO.File]::ReadAllText($exe) -ne 'old' -or [IO.File]::ReadAllText($asar) -ne 'original' -or [IO.File]::ReadAllText($draft) -ne 'changed') { throw 'Incorrect restoration' }
+    [IO.File]::WriteAllText($exe, 'unknown')
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) }
+    if ([IO.File]::ReadAllText($exe) -ne 'unknown' -or (Get-FileHash $backup).Hash -ne $digest) { throw 'Unknown bytes or backup lost' }
+    [IO.File]::Delete($exe)
+    [IO.Directory]::Move((Split-Path $asar), (Join-Path $homeDir 'external'))
+    $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+    $null = New-Item -ItemType $linkType -Path (Split-Path $asar) -Target (Join-Path $homeDir 'external')
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) }
+    Refused { [GeaUpdate.RollbackFiles]::Save($dir, (Join-Path $homeDir 'unsafe.zip'), $scope, [long]::MaxValue) }
+} finally { [IO.Directory]::Delete($homeDir, $true) }

@@ -1,0 +1,106 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+
+namespace GeaUpdate {
+    public static class RollbackFiles {
+        static string Hex(byte[] hash) {
+            return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+        }
+
+        static string Digest(Stream source) {
+            using (var sha = SHA256.Create()) return Hex(sha.ComputeHash(source));
+        }
+
+        static bool Exists(string path, bool folder) {
+            try {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0 || folder != ((attributes & FileAttributes.Directory) != 0))
+                    throw new InvalidDataException();
+                return true;
+            } catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
+        static string Resolve(string root, string relative, bool create) {
+            if (Path.IsPathRooted(relative) || relative.IndexOf(':') >= 0 || !Exists(root, true)) throw new InvalidDataException();
+            string path = Path.Combine(root, relative);
+            if (Path.GetFullPath(path) != path) throw new InvalidDataException();
+            string parent = Path.GetDirectoryName(path);
+            for (var item = parent; item != root; item = Path.GetDirectoryName(item)) {
+                if (item == null) throw new InvalidDataException();
+                Exists(item, true);
+            }
+            if (create) Directory.CreateDirectory(parent);
+            return path;
+        }
+
+        public static string Save(string root, string archive, IDictionary<string, string> files, long available) {
+            var present = new List<string>();
+            long required = 65536;
+            long largest = 0;
+            foreach (string relative in files.Keys) {
+                string path = Resolve(root, relative, false);
+                if (!Exists(path, false)) continue;
+                long length = new FileInfo(path).Length;
+                required = checked(required + length + length / 500 + 256 + 6 * relative.Length);
+                largest = Math.Max(largest, length);
+                present.Add(relative);
+            }
+            if (String.Equals(Path.GetPathRoot(root), Path.GetPathRoot(archive), StringComparison.OrdinalIgnoreCase))
+                required = checked(required + largest);
+            if (required > available) throw new IOException("Insufficient space");
+            string digest;
+            using (var output = new FileStream(archive, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var sha = SHA256.Create())
+            using (var writer = new CryptoStream(output, sha, CryptoStreamMode.Write)) {
+                using (var zip = new ZipArchive(writer, ZipArchiveMode.Create, true)) {
+                    foreach (string relative in present) {
+                        string path = Resolve(root, relative, false);
+                        if (!Exists(path, false)) throw new InvalidDataException();
+                        using (var source = File.OpenRead(path))
+                        using (var entry = zip.CreateEntry(relative, CompressionLevel.NoCompression).Open()) source.CopyTo(entry);
+                    }
+                }
+                writer.FlushFinalBlock();
+                output.Flush(true);
+                digest = Hex(sha.Hash);
+            }
+            using (var check = File.OpenRead(archive)) if (Digest(check) != digest) throw new InvalidDataException();
+            return digest;
+        }
+
+        public static void Restore(string root, string archive, string digest, IDictionary<string, string> files) {
+            if (!Exists(archive, false)) throw new InvalidDataException();
+            using (var input = File.OpenRead(archive)) {
+                if (Digest(input) != digest) throw new InvalidDataException();
+                input.Position = 0;
+                using (var zip = new ZipArchive(input, ZipArchiveMode.Read)) {
+                    foreach (var entry in zip.Entries) {
+                        string incoming;
+                        string relative = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                        if (!files.TryGetValue(relative, out incoming)) throw new InvalidDataException();
+                        string path = Resolve(root, relative, true);
+                        string previous;
+                        using (var stream = entry.Open()) previous = Digest(stream);
+                        bool replace = Exists(path, false);
+                        if (replace) {
+                            string current;
+                            using (var stream = File.OpenRead(path)) current = Digest(stream);
+                            if (current == previous) continue;
+                            if (current != incoming) throw new InvalidDataException();
+                        }
+                        string staging = Path.Combine(Path.GetDirectoryName(path), Guid.NewGuid().ToString("N") + ".tmp");
+                        using (var stream = entry.Open())
+                        using (var output = new FileStream(staging, FileMode.CreateNew)) stream.CopyTo(output);
+                        if (replace) File.Replace(staging, path, null);
+                        else File.Move(staging, path);
+                        using (var stream = File.OpenRead(path)) if (Digest(stream) != previous) throw new InvalidDataException();
+                    }
+                }
+            }
+        }
+    }
+}
