@@ -1,4 +1,4 @@
-import { isSapOperator, sapProductIndex, sapQuerySkus } from "./sap-production-catalog.ts";
+import { isSapOperator } from "./sap-production-catalog.ts";
 import {
   readSapPlantStatus,
   sapPlantStatusQuery,
@@ -117,7 +117,7 @@ export function createFreezeStatusScope(
   ) => Promise<{ kind: "updated" | "unchanged"; plant: string; sku: string; code: string }>,
 ) {
   const production = environment === "production";
-  if (production) config = { mode: "catalog" };
+  if (production) config = { mode: "turnover" };
   const admitted = new Map<string, string>();
   const catalogMode = config?.mode === "catalog";
   const products = new Map<string, Product>();
@@ -136,10 +136,10 @@ export function createFreezeStatusScope(
     if (p01Plants.has(product.base) && skuFormat.test(product.sku) && product.name)
       products.set(keyOf(product), product);
   }
-  function route(item: Item, requireCatalog = catalogMode) {
+  function route(item: Item) {
     const key = keyOf(item);
     const category = admitted.get(key);
-    return (!requireCatalog || products.has(key)) && category !== undefined
+    return (!catalogMode || products.has(key)) && category !== undefined
       ? plantsFor(item.base, category)
       : [];
   }
@@ -174,11 +174,15 @@ export function createFreezeStatusScope(
     return authorizeOperator ? authorizeOperator(signal) : true;
   }
   return {
-    observeStock(result: {
-      rows?: unknown[];
-      returnedColumns?: unknown[];
-      rejectedColumns?: unknown[];
-    }) {
+    observeStock(
+      result: {
+        rows?: unknown[];
+        returnedColumns?: unknown[];
+        rejectedColumns?: unknown[];
+      },
+      reset = false,
+    ) {
+      if (reset) admitted.clear();
       if (
         !fields.every((field) => result.returnedColumns?.includes(field)) ||
         fields.some((field) => result.rejectedColumns?.includes(field))
@@ -190,17 +194,7 @@ export function createFreezeStatusScope(
         if (typeof base !== "string" || typeof sku !== "string" || !skuFormat.test(sku)) continue;
         const normalized = normalizedBase(base);
         const key = keyOf({ base: normalized, sku });
-        if (production && p01Plants.has(normalized) && sapProductIndex(normalized, sku) >= 0) {
-          const name = (row as Record<string, unknown>).material_name;
-          const visible =
-            result.returnedColumns?.includes("material_name") &&
-            !result.rejectedColumns?.includes("material_name");
-          products.set(key, {
-            base: normalized,
-            sku,
-            name: visible && typeof name === "string" ? name : sku,
-          });
-        }
+        if (production && !p01Plants.has(normalized)) continue;
         if (catalogMode && !products.has(key)) continue;
         if (admitted.size >= 50000 && !admitted.has(key))
           admitted.delete(admitted.keys().next().value!);
@@ -219,17 +213,17 @@ export function createFreezeStatusScope(
         input.operation === "catalog"
       ) {
         if (!catalogMode)
-          return { mode: "turnover", ...(environment === "test" && { visible: true }) };
+          return {
+            mode: "turnover",
+            ...(environment && { visible: true }),
+            ...(production && { managed: true }),
+          };
         return {
           mode: "catalog",
           ...(environment && { visible: true }),
-          ...(production && { skuFilter: [...sapQuerySkus] }),
           products: [...products]
             .filter(([key]) => admitted.has(key))
-            .map(([, product]) => product)
-            .sort((a, b) =>
-              production ? sapProductIndex(a.base, a.sku) - sapProductIndex(b.base, b.sku) : 0,
-            ),
+            .map(([, product]) => product),
         };
       }
       if (!Array.isArray(input) || input.length > 10) throw Error("SAP 状态查询范围无效");
@@ -275,7 +269,7 @@ export function createFreezeStatusScope(
           ? Boolean(changeProxy && status.canChange)
           : Boolean(writeEndpoint(status.plant)));
       if (
-        catalogMode &&
+        (production || catalogMode) &&
         result.some(({ plants }) => plants.some(actionable)) &&
         (production || (await canOperate(signal)))
       ) {
@@ -290,7 +284,7 @@ export function createFreezeStatusScope(
     },
     async change(input: unknown, signal: AbortSignal) {
       signal.throwIfAborted();
-      if (!catalogMode) throw Error("当前未启用 SAP 指定产品清单");
+      if (!production && !catalogMode) throw Error("当前未启用 SAP 指定产品清单");
       if (!input || typeof input !== "object" || !("action" in input) || !("item" in input))
         throw Error("SAP 参数无效");
       const { action, item } = input;
@@ -301,7 +295,7 @@ export function createFreezeStatusScope(
         typeof base !== "string" ||
         typeof sku !== "string" ||
         typeof plant !== "string" ||
-        !route({ base: normalizedBase(base), sku }, true).includes(plant)
+        !route({ base: normalizedBase(base), sku }).includes(plant)
       )
         throw Error("工厂与产品组合不在当前授权的 SAP 清单");
       const destination = writeEndpoint(plant);
