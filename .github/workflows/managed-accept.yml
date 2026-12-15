@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 10
       - uses: actions/setup-node@v7
         with:
           node-version: 24.14.1
@@ -36,7 +36,7 @@ jobs:
           set -eu
           gh api repos/CleverC2200/dsh-gea-plugin/releases/482727059 | jq -e '.draft==true and .tag_name=="v0.0.469" and any(.assets[]; .id==883493672 and .digest=="sha256:6e09144656ffe1f3258ee8731706c15326fb33c298343d088b9d7817010e8433")' >/dev/null
           gh api -H 'Accept: application/octet-stream' repos/CleverC2200/dsh-gea-plugin/releases/assets/883493672 >candidate.tgz
-          echo '6e09144656ffe1f3258ee8731706c15326fb33c298343d088b9d7817010e8433  candidate.tgz'|sha256sum --check
+          echo '6e09144656ffe1f3258ee8731706c15326fb33c298343d088b9d7817010e8433  candidate.tgz'|sha256sum -c
       - name: Verify source and prepare isolated dependencies
         shell: bash
         run: |
@@ -79,7 +79,7 @@ jobs:
           INPUT: ${{ runner.temp }}/frozen
           CANDIDATE: ${{ github.workspace }}/candidate.tgz
         run: |
-          node acceptance/stage.mjs
+          node acceptance/stage.mjs || exit 1
           node acceptance/live.mjs
       - uses: actions/upload-artifact@v7
         if: always()
