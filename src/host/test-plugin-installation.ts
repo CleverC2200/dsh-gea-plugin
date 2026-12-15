@@ -14,6 +14,7 @@ import {
   validatePluginCombination,
   type FixedCore,
   type PluginRelease,
+  type PluginManifest,
 } from "../shared/plugin-release.mjs";
 import {
   canonical,
@@ -104,6 +105,22 @@ export async function managedInstallAttempts(
   };
 }
 
+export function managedConflict(
+  core: FixedCore,
+  installed: PluginManifest[],
+  releases: PluginRelease<string>[],
+) {
+  const targets = new Set(releases.map(({ name }) => name));
+  return validatePluginCombination({ core, manifests: [...installed, ...releases] }).some(
+    ({ packageName, dependency }) =>
+      dependency !== undefined &&
+      (targets.has(dependency) ||
+        (targets.has(packageName) &&
+          (dependency.startsWith("@deepseek-ai/") ||
+            updatablePackageNames.some((name) => name === dependency)))),
+  );
+}
+
 export async function stageTestBundles(
   ctx: Context,
   directory: string,
@@ -113,38 +130,35 @@ export async function stageTestBundles(
   signal: AbortSignal,
   attempts: Awaited<ReturnType<typeof managedInstallAttempts>>,
   retryKey?: string,
+  replacePending?: string | null,
+  finalManaged?: PluginRelease<string>[],
 ): Promise<"staged" | "waiting" | "incompatible" | { paused: ManagedPause; error?: unknown }> {
   signal.throwIfAborted();
   const profile = ctx.profileContext;
-  if (await pendingTestPluginRestart(profile.dir, directory)) return "staged";
+  if (replacePending === undefined && (await pendingTestPluginRestart(profile.dir, directory)))
+    return "staged";
   const releases = archives.map(({ release }) => release);
-  const targets = new Set(releases.map(({ name }) => name));
   const hasConflict = (before: ProfileSnapshot) => {
     const dependencies = object(before.manifest.dependencies ?? {});
     if (archives.some(({ release, previousSpec }) => dependencies[release.name] !== previousSpec))
       throw Error("TEST_PLUGIN_INSTALLATION_CHANGED");
-    const combination = validatePluginCombination({
-      core,
-      manifests: [...before.packages, ...releases],
-    });
-    return combination.some(
-      ({ packageName, dependency }) =>
-        dependency !== undefined &&
-        (targets.has(dependency) ||
-          (targets.has(packageName) &&
-            (dependency.startsWith("@deepseek-ai/") ||
-              updatablePackageNames.some((name) => name === dependency)))),
-    );
+    return managedConflict(core, before.packages, finalManaged ?? releases);
   };
   const lockProfile = <T>(run: () => Promise<T>) =>
     withFileLock(join(profile.dir, "package.json"), run, { waitMs: 30_000 });
   const installation = await openCompanyInstallation(profile.dir);
   if (!installation) throw Error("TEST_PLUGIN_MANAGED_DESKTOP_REQUIRED");
+  const hasOtherActivation = async () =>
+    (await installation.hasPendingActivation()) &&
+    (!replacePending || (await installation.pendingTestPluginActivation()) !== replacePending);
   const baseline = await lockProfile(async () => {
     signal.throwIfAborted();
     assertCurrent();
-    if (await installation.hasPendingActivation())
-      return (await pendingTestPluginRestart(profile.dir, directory)) ? "staged" : "waiting";
+    if (await hasOtherActivation())
+      return replacePending === undefined &&
+        (await pendingTestPluginRestart(profile.dir, directory))
+        ? "staged"
+        : "waiting";
     if (companyUpdateActive(await readCompanyUpdate(profile.dir))) return "waiting";
     await assertProfileIdle(profile.dir, {});
     if (!profilePackageRunStopped(profile.dir)) throw Error("PROFILE_WRITER_UNCONFIRMED");
@@ -278,6 +292,7 @@ export async function stageTestBundles(
         signal,
         {
           testPlugin: true,
+          replacePending,
           commitActivation: (activate: () => Promise<void>) =>
             lockProfile(async () => {
               signal.throwIfAborted();
@@ -286,12 +301,14 @@ export async function stageTestBundles(
               if (!profilePackageRunStopped(profile.dir)) throw Error("PROFILE_WRITER_UNCONFIRMED");
               if (
                 companyUpdateActive(await readCompanyUpdate(profile.dir)) ||
-                (await installation.hasPendingActivation()) ||
+                (await hasOtherActivation()) ||
                 (await readPluginProfile(profile.dir)).sha256 !== baseline.profile.sha256
               )
                 throw Error("TEST_PLUGIN_INSTALLATION_CHANGED");
+              const pendingPath = join(directory, "pending-restart.json");
+              const previous = await optionalFile(pendingPath);
               await writeFileAtomic(
-                join(directory, "pending-restart.json"),
+                pendingPath,
                 JSON.stringify({
                   id,
                   bundles: archives.map(({ release }) => ({
@@ -301,7 +318,13 @@ export async function stageTestBundles(
                 }),
                 { mode: 0o600 },
               );
-              await activate();
+              try {
+                await activate();
+              } catch (error) {
+                if (previous)
+                  await writeFileAtomic(pendingPath, previous.toString("utf8"), { mode: 0o600 });
+                throw error;
+              }
             }),
         },
       );

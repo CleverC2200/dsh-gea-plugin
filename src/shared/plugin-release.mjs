@@ -477,12 +477,15 @@ export function mergePluginChannelRelease({ previous, release, revision, issuedA
       expiresAt,
       optionalReleases: [release],
     });
-  if (channel.suite) throw Error("CHANNEL_SUITE_REPLACEMENT_REQUIRED");
-  const selected =
-    channel.companionReleases && release.name !== "@cleverc2200/gea-dsh-prototype"
+  const managed = isManagedPluginName(release.name);
+  if (managed && !isManagedPluginChannel(channel.channel)) throw Error("SOURCE_CHANNEL_INVALID");
+  if (!managed && channel.suite) throw Error("CHANNEL_SUITE_REPLACEMENT_REQUIRED");
+  const selected = managed
+    ? "managedReleases"
+    : channel.companionReleases && release.name !== "@cleverc2200/gea-dsh-prototype"
       ? "companionReleases"
       : "releases";
-  const references = channel[selected];
+  const references = channel[selected] ?? [];
   return parsePluginChannel({
     ...channel,
     revision,

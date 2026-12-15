@@ -59,10 +59,14 @@ export function mountPluginUpdates(
   ctx: Context,
   raw: unknown,
   deployment: { requestTimeoutMs: number; runtimeDir: string },
-  options: Pick<PluginUpdateControllerOptions, "priority" | "installRegistries"> & {
+  options: Pick<
+    PluginUpdateControllerOptions,
+    "priority" | "installRegistries" | "managedPlan" | "managedActive"
+  > & {
     testRestart?: () => Promise<string | null>;
+    managedOffer?: () => string | undefined;
     managedPause?: () => UpdateClientStatus["managedPause"];
-    retryManaged?: (key: string) => void;
+    checkManaged?: (signal: AbortSignal) => Promise<void>;
   } = {},
 ): () => Promise<void> {
   const lifetime = new AbortController(),
@@ -149,6 +153,9 @@ export function mountPluginUpdates(
           runtimeDirectory: join(deployment.runtimeDir, "plugin-updates"),
           fileCommit,
           priority: options.priority,
+          testRestart: options.testRestart,
+          managedPlan: options.managedPlan,
+          managedActive: options.managedActive,
           installRegistries: options.installRegistries,
           readRuntimeProofs: async () => {
             const proofs = await readHostPluginModules(ctx);
@@ -249,8 +256,11 @@ export function mountPluginUpdates(
                 restartReady:
                   testPluginRestart || (controllerReady && controller?.restartReady() === true),
                 ...(testPluginRestart ? { testPluginRestart } : {}),
+                managedOffer: options.managedOffer?.(),
                 managedPause: options.managedPause?.(),
-                operationId: state?.operation?.id ?? null,
+                operationId: testPluginRestart
+                  ? pendingTestRestart
+                  : (state?.operation?.id ?? null),
                 revision: Math.max(state?.revision ?? 0, revision),
                 companyUpdate: controllerReady
                   ? ((await controller?.companyStatus().catch(() => null)) ?? null)
@@ -275,17 +285,19 @@ export function mountPluginUpdates(
               if (Object.keys(payload).length) throw Error("UPDATE_REQUEST_INVALID");
               await controller.cancelDesktop();
             } else if (action === "check") {
-              const retry = payload.retryManaged;
-              if (
-                Object.keys(payload).some((key) => key !== "retryManaged") ||
-                (retry !== undefined &&
-                  (typeof retry !== "string" || !/^[a-f0-9]{64}$/.test(retry)))
-              )
-                throw Error("UPDATE_REQUEST_INVALID");
-              await controller.check(
-                AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(timeout)]),
-              );
-              if (retry) options.retryManaged?.(retry);
+              if (Object.keys(payload).length) throw Error("UPDATE_REQUEST_INVALID");
+              const signal = AbortSignal.any([
+                request.signal,
+                lifetime.signal,
+                AbortSignal.timeout(timeout),
+              ]);
+              await Promise.all([controller.check(signal), options.checkManaged?.(signal)]);
+            } else if (
+              action === "update-all" &&
+              payload.latest === true &&
+              Object.keys(payload).length === 1
+            ) {
+              return Response.json({ ok: true, value: await controller.prepareAll() });
             } else if (action === "update-all") {
               if (
                 Object.keys(payload).length !== 1 ||
@@ -304,11 +316,7 @@ export function mountPluginUpdates(
                   throw Error("UPDATE_REQUEST_INVALID");
                 return { packageName: updatePackageName(plan.packageName), planId: plan.planId };
               });
-              const operation = await controller.submitBatch(plans);
-              return Response.json({
-                ok: true,
-                value: { id: operation.id, stage: operation.stage },
-              });
+              return Response.json({ ok: true, value: await controller.prepareAll(plans) });
             } else if (action === "update") {
               if (
                 Object.keys(payload).some((key) => !["packageName", "planId"].includes(key)) ||

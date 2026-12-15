@@ -61,6 +61,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
     ],
   });
   let phase = "idle",
+    managedOnly = false,
     checks = 0,
     batches = 0,
     singles = 0,
@@ -68,7 +69,11 @@ test("official installed list keeps status while the sidebar owns suite actions 
     revision = 0;
   const status = () => ({
     revision: ++revision,
+    ...(managedOnly
+      ? { managedOffer: "@future/new-plugin@1.0.0", testPluginRestart: phase === "pending-restart" }
+      : {}),
     restartReady: phase === "pending-restart",
+    operationId: phase === "pending-restart" ? "22222222-2222-4222-8222-222222222222" : null,
     ...(phase === "idle" ? { managedPause: { key: "a".repeat(64), reason: "dependency" } } : {}),
     hostProcessIdentity: "list-host",
     challenge: "list-nonce",
@@ -76,7 +81,11 @@ test("official installed list keeps status while the sidebar owns suite actions 
     pollIntervalMs: 1000,
     items: names.map((packageName) => ({
       packageName,
-      state: singleTarget && packageName !== singleTarget ? "current" : phase,
+      state: managedOnly
+        ? "current"
+        : singleTarget && packageName !== singleTarget
+          ? "current"
+          : phase,
       installedVersion: phase === "pending-restart" ? "1.2.4" : "1.2.3",
       runningHostVersion: "1.2.3",
       runningClientVersion: "1.2.3",
@@ -91,7 +100,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
       for await (const chunk of req) body += chunk;
       const payload = JSON.parse(body);
       if (req.url.endsWith("/check")) {
-        if (!checks) assert.deepEqual(payload, { retryManaged: "a".repeat(64) });
+        assert.deepEqual(payload, {});
         checks++;
         await new Promise((resolve) => setTimeout(resolve, 120));
         if (phase !== "pending-restart") phase = "available";
@@ -106,6 +115,12 @@ test("official installed list keeps status while the sidebar owns suite actions 
         phase = "installing";
       }
       if (req.url.endsWith("/update-all")) {
+        if (managedOnly) phase = "pending-restart";
+        if (phase === "pending-restart") {
+          assert.deepEqual(payload, { latest: true });
+          res.end(JSON.stringify({ ok: true, value: { ready: true, id: status().operationId } }));
+          return;
+        }
         batches++;
         assert.deepEqual(
           payload.plans,
@@ -198,8 +213,16 @@ test("official installed list keeps status while the sidebar owns suite actions 
   await mkdir(".runtime/takeover-visual", { recursive: true });
   await page.screenshot({ path: ".runtime/takeover-visual/entry.png" });
   await footer.getByRole("button", { name: "更新全部", exact: true }).click();
+  await page.waitForFunction(() => window.nativeRequests.length === 1);
   assert.deepEqual(await page.evaluate(() => window.nativeRequests), [{ kind: "plugins-restart" }]);
   assert.equal(batches, previous);
+  phase = "current";
+  managedOnly = true;
+  await page.goto(url + "?sidebar");
+  await footer.getByRole("button", { name: "更新全部", exact: true }).click();
+  await page.waitForFunction(() => window.nativeRequests.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.nativeRequests), [{ kind: "plugins-restart" }]);
+  managedOnly = false;
   phase = "confirming";
   await page.goto(url + "?sidebar");
   await footer.getByText("正在确认插件更新", { exact: true }).waitFor();

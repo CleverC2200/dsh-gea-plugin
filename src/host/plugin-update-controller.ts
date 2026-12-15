@@ -16,6 +16,7 @@ import { performance } from "node:perf_hooks";
 import {
   companyPackageNames,
   personalMemoryPackageName,
+  isManagedPluginName,
   updatablePackageNames,
   parsePluginRelease,
   planPluginSuiteVersions,
@@ -57,10 +58,15 @@ import {
 import { companyPnpmNetworkArguments } from "../../desktop/company-pnpm.mjs";
 
 export const pluginUpdateProcessIdentity = `${process.pid}:${performance.timeOrigin}`;
+type ManagedPlan = {
+  archives: readonly import("./test-plugin-installation.ts").TestBundleArchive[];
+  assertCurrent(): void;
+  stage(replacePending: string | null): Promise<void>;
+};
 type Source = Pick<
   ReturnType<typeof createPluginReleaseSource>,
   "check" | "download" | "assertCurrentRelease"
->;
+> & { snapshot?: () => { channel: string; payloadSha256: string } | undefined };
 export type PluginUpdateControllerOptions = {
   profile: Pick<
     ProfileContext,
@@ -70,6 +76,13 @@ export type PluginUpdateControllerOptions = {
   fileCommit?: PluginUpdateFileCommit;
   runtimeDirectory: string;
   source: Source;
+  managedPlan?: (
+    signal: AbortSignal,
+    suite: PluginRelease[],
+    snapshot?: { channel: string; payloadSha256: string },
+  ) => Promise<ManagedPlan | undefined>;
+  testRestart?: () => Promise<string | null>;
+  managedActive?: (name: string, version: string) => boolean;
   priority?: PluginUpdatePriority;
   installRegistries?: {
     plan(signal: AbortSignal): Promise<readonly (readonly string[])[]>;
@@ -154,6 +167,28 @@ async function durableJson(path: string, value: unknown, commit?: PluginUpdateFi
 }
 function parseOperation(raw: unknown): PluginUpdateOperation {
   const value = object(raw);
+  if (value.managedTargets !== undefined) {
+    if (
+      !Array.isArray(value.managedTargets) ||
+      !value.managedTargets.length ||
+      value.installationId !== value.id
+    )
+      fail("UPDATE_JOURNAL_INVALID");
+    const seen = new Set<string>();
+    for (const rawTarget of value.managedTargets) {
+      const target = object(rawTarget);
+      if (
+        !isManagedPluginName(target.name) ||
+        seen.has(target.name) ||
+        typeof target.version !== "string" ||
+        !target.version ||
+        typeof target.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/.test(target.sha256)
+      )
+        fail("UPDATE_JOURNAL_INVALID");
+      seen.add(target.name);
+    }
+  }
   if (value.installationId !== undefined && value.installationId !== value.id)
     return fail("UPDATE_JOURNAL_INVALID");
   if (
@@ -329,6 +364,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   };
   const pendingChecks = new Set<Promise<PluginUpdateSnapshot>>();
   let initialization: Promise<PluginUpdateSnapshot> | null = null;
+  let preparingAll = false;
   let storageMaintenance = false;
   let initialized = false,
     closed = false,
@@ -621,6 +657,28 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
           }
           completionProofs.push({ processIdentity: pluginUpdateProcessIdentity, host, client });
         }
+        for (const target of latestOperation.managedTargets ?? []) {
+          const installed = object(
+            JSON.parse(
+              await readFile(
+                join(options.profile.dir, "node_modules", target.name, "package.json"),
+                "utf8",
+              ),
+            ),
+          );
+          const spec = object(profile.manifest.dependencies)[target.name];
+          if (
+            installed.name !== target.name ||
+            installed.version !== target.version ||
+            typeof spec !== "string" ||
+            !spec.replaceAll("\\", "/").endsWith("/" + target.sha256 + ".tgz")
+          ) {
+            await stage("unknown", "LOADED_OWNER_MISMATCH");
+            return snapshot();
+          }
+          if (options.managedActive && !options.managedActive(target.name, target.version))
+            return snapshot();
+        }
         await stage("completed", null, {
           completionProof: completionProofs[0] ?? null,
           ...(operation.targets ? { completionProofs } : {}),
@@ -688,10 +746,11 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     initialization ??= initializeState();
     return initialization;
   }
-  async function checkState(signal?: AbortSignal) {
+  async function checkState(signal?: AbortSignal, refreshPending = false) {
     if (!initialized) await initialize();
     if (closed) fail("UPDATE_HOST_CLOSED");
-    if (active || journalBroken || blocking(state.operation)) return snapshot();
+    if (active || journalBroken || (blocking(state.operation) && !refreshPending))
+      return snapshot();
     const generation = ++checking;
     plans.clear();
     suiteReleases = [];
@@ -751,6 +810,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
           );
         })
       ) {
+        suiteReleases = releases;
         for (const release of releases)
           row(release.name, {
             candidateVersion: release.version,
@@ -861,6 +921,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     return snapshot();
   }
   function check(signal?: AbortSignal) {
+    if (preparingAll) return Promise.resolve(snapshot());
     const pending = checkState(signal);
     pendingChecks.add(pending);
     void pending.finally(() => pendingChecks.delete(pending)).catch(() => undefined);
@@ -869,13 +930,122 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   function submit(request: { packageName: UpdatablePackageName; planId: string }) {
     return submitBatch([request]);
   }
+  async function prepareAll(
+    requests: readonly { packageName: UpdatablePackageName; planId: string }[] = [],
+  ) {
+    if (!initialized) await initialize();
+    if (
+      preparingAll ||
+      closed ||
+      active ||
+      journalBroken ||
+      (blocking(state.operation) && !restartReady())
+    )
+      fail("UPDATE_OPERATION_BLOCKED");
+    if (new Set(requests.map((row) => row.packageName)).size !== requests.length)
+      fail("UPDATE_REQUEST_INVALID");
+    for (const request of requests)
+      if (plans.get(request.packageName)?.id !== request.planId) fail("UPDATE_PLAN_STALE");
+    preparingAll = true;
+    const previous = restartReady() ? state.operation : null;
+    const run = async () => {
+      await checkState(lifetime.signal, Boolean(previous));
+      if (
+        !suiteReleases.length ||
+        state.items.some((row) => row.state !== "current" && row.state !== "available")
+      )
+        fail("UPDATE_SUITE_UNAVAILABLE");
+      const suite = suiteReleases;
+      const managed = await options.managedPlan?.(
+        lifetime.signal,
+        suite,
+        options.source.snapshot?.(),
+      );
+      const pending = (await options.testRestart?.()) ?? null;
+      lifetime.signal.throwIfAborted();
+      for (const release of suite) options.source.assertCurrentRelease(release);
+      managed?.assertCurrent();
+      if (!plans.size) {
+        if (previous) fail("UPDATE_PENDING_CHANGED");
+        if (managed?.archives.length) {
+          await managed.stage(pending);
+          const id = await options.testRestart?.();
+          if (!id) fail("UPDATE_OPERATION_BLOCKED");
+          return { id, ready: true };
+        }
+        if (pending) fail("UPDATE_PENDING_CHANGED");
+        return { current: true };
+      }
+      if (pending && !managed?.archives.length) fail("UPDATE_PENDING_CHANGED");
+      const selected = [...plans.values()];
+      if (previous) {
+        const prior = operationTargets(previous);
+        const archives = managed?.archives ?? [];
+        if (
+          prior.length === selected.length &&
+          prior.every((target) =>
+            selected.some(
+              ({ release }) =>
+                release.name === target.packageName &&
+                release.version === target.targetVersion &&
+                release.artifact.sha256 === target.targetSha256,
+            ),
+          ) &&
+          (previous.managedTargets?.length ?? 0) === archives.length &&
+          archives.every(({ release }) =>
+            previous.managedTargets?.some(
+              (target) =>
+                target.name === release.name &&
+                target.version === release.version &&
+                target.sha256 === release.artifact.sha256,
+            ),
+          ) &&
+          (await readLatest())?.id === previous.id &&
+          (await readCandidateSelection(previous)) &&
+          restartReady()
+        ) {
+          reflectOperation(previous);
+          return { id: previous.id, ready: true };
+        }
+      }
+      const operation = await submitBatch(
+        selected.map(({ release, id }) => ({ packageName: release.name, planId: id })),
+        { previous, pending, managed },
+      );
+      return {
+        id: operation.id,
+        stage: operation.stage,
+        names: selected.map(({ release }) => release.name),
+      };
+    };
+    try {
+      return await (options.priority?.company(run) ?? run());
+    } catch (error) {
+      if (previous && state.operation?.id === previous.id) reflectOperation(previous);
+      throw error;
+    } finally {
+      preparingAll = false;
+      publish();
+    }
+  }
   async function submitBatch(
     requests: readonly { packageName: UpdatablePackageName; planId: string }[],
+    unified?: {
+      previous: PluginUpdateOperation | null;
+      pending: string | null;
+      managed?: ManagedPlan;
+    },
   ): Promise<PluginUpdateOperation> {
     if (!initialized) await initialize();
     const company = await readCompanyUpdate(options.profile.dir);
     if (closed) fail("UPDATE_HOST_CLOSED");
-    if (active || journalBroken || blocking(state.operation) || companyUpdateActive(company))
+    if (
+      active ||
+      journalBroken ||
+      (preparingAll && !unified) ||
+      (blocking(state.operation) && !unified?.previous) ||
+      companyUpdateActive(company)
+    )
       fail("UPDATE_OPERATION_BLOCKED");
     if (
       !requests.length ||
@@ -912,6 +1082,9 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
             ),
           });
         }
+        const managed = unified?.managed;
+        const archives = managed?.archives ?? [];
+        const allDownloads = [...downloads, ...archives];
         const archive = downloads[0]?.archivePath;
         if (!archive) fail("UPDATE_REQUEST_INVALID");
         const plannedRegistries = await options.installRegistries?.plan(lifetime.signal);
@@ -924,7 +1097,10 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
             lifetime.signal.throwIfAborted();
             const diskOperation = await readLatest();
             if (
-              blocking(diskOperation) ||
+              (unified?.previous
+                ? diskOperation?.id !== unified.previous.id ||
+                  diskOperation.stage !== "pending-restart"
+                : blocking(diskOperation)) ||
               companyUpdateActive(await readCompanyUpdate(options.profile.dir))
             )
               fail("UPDATE_OPERATION_BLOCKED");
@@ -932,6 +1108,9 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
             if (selected.some((selectedPlan) => baseline.sha256 !== selectedPlan.baseline.sha256))
               fail("UPDATE_BASELINE_CHANGED");
             const direct = object(baseline.manifest.dependencies ?? {});
+            managed?.assertCurrent();
+            if (archives.some(({ release, previousSpec }) => direct[release.name] !== previousSpec))
+              fail("UPDATE_BASELINE_CHANGED");
             const runtimeProofs = await options.readRuntimeProofs(pluginUpdateProcessIdentity);
             const manifests = baseline.packages;
             for (const release of selectedSuite) {
@@ -974,7 +1153,8 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
             await mkdir(operationDirectory, { mode: 0o700 });
             const installation = await openCompanyInstallation(options.profile.dir);
             if (!installation) fail("UPDATE_DESKTOP_INSTALLATION_REQUIRED");
-            if (await installation.hasTestPluginActivation()) fail("UPDATE_OPERATION_BLOCKED");
+            if ((await installation.hasTestPluginActivation()) && !unified?.pending)
+              fail("UPDATE_OPERATION_BLOCKED");
             lifetime.signal.throwIfAborted();
             for (const release of selectedSuite) options.source.assertCurrentRelease(release);
             const operation: PluginUpdateOperation = {
@@ -987,6 +1167,15 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                       targetVersion: release.version,
                       targetSha256: release.artifact.sha256,
                       archivePath,
+                    })),
+                  }
+                : {}),
+              ...(archives.length
+                ? {
+                    managedTargets: archives.map(({ release }) => ({
+                      name: release.name,
+                      version: release.version,
+                      sha256: release.artifact.sha256,
                     })),
                   }
                 : {}),
@@ -1006,7 +1195,8 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
               processes: [],
             };
             await persist(operation);
-            await durableJson(latest, { schema: 1, id }, options.fileCommit);
+            if (!unified?.previous)
+              await durableJson(latest, { schema: 1, id }, options.fileCommit);
             plans.clear();
             state = {
               ...state,
@@ -1058,7 +1248,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                       },
                       [
                         "add",
-                        ...downloads.map(({ archivePath }) => "file:" + archivePath),
+                        ...allDownloads.map(({ archivePath }) => "file:" + archivePath),
                         "--store-dir=" + store,
                         "--save-exact",
                         "--ignore-scripts",
@@ -1141,7 +1331,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                     )
                       throw Error(packageFailure(outcome, lifetime.signal.aborted));
                     else if (
-                      !retainsProfileUpdates(baseline, after, downloads) ||
+                      !retainsProfileUpdates(baseline, after, allDownloads) ||
                       downloads.some(
                         ({ release }) =>
                           !after.packages.some(
@@ -1150,9 +1340,30 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                       )
                     )
                       throw Error("PACKAGE_POSTCHECK_FAILED");
+                    for (const { release } of archives) {
+                      const actual = object(
+                        JSON.parse(
+                          await readFile(
+                            join(directory, "node_modules", release.name, "package.json"),
+                            "utf8",
+                          ),
+                        ),
+                      );
+                      if (actual.name !== release.name || actual.version !== release.version)
+                        fail("PACKAGE_POSTCHECK_FAILED");
+                    }
                   }
                 },
                 lifetime.signal,
+                {
+                  replacePending: unified?.previous?.id ?? unified?.pending ?? null,
+                  commitActivation: async (commit) => {
+                    managed?.assertCurrent();
+                    for (const release of selectedSuite)
+                      options.source.assertCurrentRelease(release);
+                    await commit();
+                  },
+                },
               );
             for (const [index, registryArgs] of registryAttempts.entries()) {
               lifetime.signal.throwIfAborted();
@@ -1169,6 +1380,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
               }
             }
             await stage("pending-restart", null, { logs: operation.logs });
+            if (unified?.previous) await durableJson(latest, { schema: 1, id }, options.fileCommit);
           },
           { waitMs: options.lockWaitMs ?? 30_000 },
         );
@@ -1204,6 +1416,10 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
               },
             };
           }
+        if (unified?.previous && state.operation?.stage !== "unknown") {
+          await readCandidateSelection(unified.previous);
+          if (candidateActivation === "pending") reflectOperation(unified.previous);
+        }
         reject(error);
       } finally {
         if (state.operation?.stage !== "unknown") {
@@ -1222,7 +1438,13 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   async function prepareDesktop(desktopVersion: string) {
     if (!initialized) await initialize();
     const pending = restartReady();
-    if (closed || active || journalBroken || (blocking(state.operation) && !pending))
+    if (
+      closed ||
+      active ||
+      preparingAll ||
+      journalBroken ||
+      (blocking(state.operation) && !pending)
+    )
       fail("UPDATE_OPERATION_BLOCKED");
     if (!process.env.GEA_DESKTOP_VERSION || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(desktopVersion))
       fail("UPDATE_DESKTOP_UNAVAILABLE");
@@ -1238,6 +1460,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
         fail("UPDATE_OPERATION_BLOCKED");
       return;
     }
+    if (await options.testRestart?.()) return;
     const run = async () => {
       const previous = await readCompanyUpdate(options.profile.dir);
       if (companyUpdateActive(previous)) {
@@ -1408,6 +1631,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   }
   return {
     initialize,
+    prepareAll,
     prepareDesktop,
     cancelDesktop,
     companyStatus,

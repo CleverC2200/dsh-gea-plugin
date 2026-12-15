@@ -49,7 +49,7 @@ const modulePath = join(work, "controller.mjs");
 const subjectPath = join(work, "subjects.ts");
 await writeFile(
   subjectPath,
-  `export {planPluginInstallRegistries,retryPluginInstallFromRegistry} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-install-registry.ts", import.meta.url)))};export {stageTestBundles,managedInstallAttempts} from ${JSON.stringify(fileURLToPath(new URL("../src/host/test-plugin-installation.ts", import.meta.url)))};export {mountDesktopUpdateOperations} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-desktop.ts", import.meta.url)))};export * from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-controller.ts", import.meta.url)))};export {parseUpdateClientStatus} from ${JSON.stringify(fileURLToPath(new URL("../src/shared/plugin-update-wire.ts", import.meta.url)))};export {retainsProfileUpdates, readPluginProfile, pluginProfileStoreDirectory} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-profile.ts", import.meta.url)))};`,
+  `export {planPluginInstallRegistries,retryPluginInstallFromRegistry} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-install-registry.ts", import.meta.url)))};export {stageTestBundles,managedInstallAttempts,managedConflict} from ${JSON.stringify(fileURLToPath(new URL("../src/host/test-plugin-installation.ts", import.meta.url)))};export {mountDesktopUpdateOperations} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-desktop.ts", import.meta.url)))};export * from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-controller.ts", import.meta.url)))};export {parseUpdateClientStatus} from ${JSON.stringify(fileURLToPath(new URL("../src/shared/plugin-update-wire.ts", import.meta.url)))};export {retainsProfileUpdates, readPluginProfile, pluginProfileStoreDirectory} from ${JSON.stringify(fileURLToPath(new URL("../src/host/plugin-update-profile.ts", import.meta.url)))};`,
 );
 
 await build({
@@ -83,6 +83,7 @@ await build({
 const {
   createPluginUpdateController,
   stageTestBundles,
+  managedConflict,
   managedInstallAttempts,
   planPluginInstallRegistries,
   retryPluginInstallFromRegistry,
@@ -184,6 +185,131 @@ async function managedInstallFixture(t, mode, releasePeers) {
       ),
   };
 }
+
+test("update all replaces a managed restart with one graph for the final suite and new managed packages", async (t) => {
+  const { waitForStage } = await import("./fixtures/plugin-updates/profile.mjs");
+  const { makeArchive } = await import("./fixtures/plugin-updates/installed-runtime.mjs");
+  const f = await managedInstallFixture(t, "cached");
+  await f.stage(AbortSignal.timeout(15000));
+  const prior = await f.installation.pendingTestPluginActivation();
+  assert.ok(prior);
+  const gea = "@cleverc2200/gea-dsh-prototype";
+  const archives = await Promise.all(
+    ["@fixture/managed", "@future/new-plugin"].map(async (name) => {
+      const a = await makeArchive(f.root, name, "1.1.0", { [gea]: "3.1.0" });
+      const sha256 = createHash("sha256").update(a.bytes).digest("hex");
+      const archivePath = join(f.root, sha256 + ".tgz");
+      await writeFile(archivePath, a.bytes);
+      return {
+        release: {
+          ...a.manifest,
+          artifact: { sha256 },
+        },
+        archivePath,
+      };
+    }),
+  );
+  const releases = archives.map((a) => a.release);
+  const baseline = await readPluginProfile(f.dir);
+  assert.equal(managedConflict(f.options.core, baseline.packages, releases), true);
+  let invalid = false;
+  const controller = createPluginUpdateController({
+    ...f.options,
+    testRestart: () => f.installation.pendingTestPluginActivation(),
+    managedPlan: async (signal, suite, channel) => {
+      assert.ok(channel.payloadSha256);
+      assert.equal(managedConflict(f.options.core, suite, releases), false);
+      return {
+        archives,
+        assertCurrent() {
+          signal.throwIfAborted();
+          if (invalid) throw Error("IDENTITY_CHANGED");
+        },
+      };
+    },
+  });
+  t.after(() => controller.dispose());
+  await controller.initialize();
+  invalid = true;
+  await assert.rejects(controller.prepareAll(), /IDENTITY_CHANGED/);
+  assert.equal(await f.installation.pendingTestPluginActivation(), prior);
+  invalid = false;
+  const accepted = await controller.prepareAll();
+  const op = await waitForStage(controller, ["pending-restart", "failed"]);
+  assert.equal(op.stage, "pending-restart", JSON.stringify(op));
+  assert.equal(op.id, accepted.id);
+  assert.deepEqual(
+    op.managedTargets.map((x) => x.name),
+    releases.map((r) => r.name),
+  );
+  const calls = (await readFile(join(f.evidence, "invocations.ndjson"), "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  const last = calls.at(-1);
+  assert.equal(last.args.filter((s) => s.startsWith("file:")).length, 3);
+  assert.equal(await f.installation.pendingTestPluginActivation(), null);
+  assert.equal(controller.restartReady(), true);
+  assert.deepEqual(await controller.prepareAll(), { id: accepted.id, ready: true });
+  const boot = await f.installation.beginBoot({ activatePending: true });
+  assert.equal(boot.id, accepted.id);
+  for (const r of releases.concat([{ name: gea, version: "3.1.0" }])) {
+    assert.equal(
+      JSON.parse(await readFile(join(f.dir, "node_modules", r.name, "package.json"))).version,
+      r.version,
+    );
+  }
+  assert.equal((await f.installation.store.status()).pending, null);
+  await controller.dispose();
+  const path = join(op.directory, "receipt.json");
+  await writeFile(path, JSON.stringify({ ...op, processIdentity: "previous-host" }));
+  const proof = f.proofs.find((p) => p.name === gea);
+  proof.host.stamp.version = proof.client.stamp.version = "3.1.0";
+  let loaded = false;
+  const restarted = createPluginUpdateController({ ...f.options, managedActive: () => loaded });
+  t.after(() => restarted.dispose());
+  await restarted.initialize();
+  assert.equal(restarted.snapshot().operation.stage, "pending-restart");
+  loaded = true;
+  await restarted.reconcileRuntime();
+  assert.equal(restarted.snapshot().operation.stage, "completed");
+  assert.ok((await restarted.check()).items.every((item) => item.state === "current"));
+});
+
+test("a failed replacement preserves a queued company update and its receipt", async (t) => {
+  const { controllerFixture, waitForStage } = await import("./fixtures/plugin-updates/profile.mjs");
+  const f = await controllerFixture(t);
+  let extra = false;
+  const controller = createPluginUpdateController({
+    ...f.options,
+    managedPlan: async () =>
+      extra
+        ? {
+            archives: [
+              {
+                release: {
+                  name: "@future/managed",
+                  version: "2.0.0",
+                  artifact: { sha256: "a".repeat(64) },
+                },
+                archivePath: join(f.root, "missing.tgz"),
+              },
+            ],
+            assertCurrent() {},
+          }
+        : undefined,
+  });
+  t.after(() => controller.dispose());
+  const { id } = await controller.prepareAll();
+  await waitForStage(controller, ["pending-restart"]);
+  extra = true;
+  const next = await controller.prepareAll();
+  assert.notEqual(next.id, id);
+  await until(() => controller.restartReady(), Boolean);
+  assert.equal(controller.snapshot().operation.id, id);
+  assert.equal((await f.installation.store.status()).pending, id);
+  assert.equal(JSON.parse(await readFile(join(f.options.runtimeDirectory, "latest.json"))).id, id);
+});
 
 test(
   "managed failures count whole polls, survive restart and allow one explicit retry",
