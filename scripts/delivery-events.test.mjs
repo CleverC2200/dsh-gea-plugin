@@ -167,6 +167,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_diagnostics",
     "windows_online_update",
     "windows_overwrite_artifact_run",
+    "windows_recovery_only",
     "windows_signed",
     "windows_store_probe",
     "windows_store_signing",
@@ -177,6 +178,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
       [
         "windows_signed",
         "windows_candidate_acceptance",
+        "windows_recovery_only",
         "windows_certificate_test",
         "windows_diagnostics",
         "windows_certum_bridge",
@@ -232,7 +234,7 @@ test("macOS complete delivery uses the main-only signed reusable workflow", () =
   const job = workflow.jobs["mac-complete-package"];
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
   );
   assert.equal(job.uses, "./.github/workflows/mac-source-package.yml");
   assert.deepEqual(job.with, { desktop_input: "${{ inputs.mac_complete_input }}" });
@@ -345,7 +347,7 @@ test("Windows delivery selects checkout and build metadata from the required Cor
 test("Windows complete packaging uses its own input or Native bundle without selecting macOS", () => {
   assert.equal(
     workflow.jobs["windows-complete-package"].if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
   );
 });
 
@@ -354,7 +356,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
+    "(github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
   );
   assert.deepEqual(
     steps
@@ -497,7 +499,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
+    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);
@@ -740,7 +742,7 @@ test("manual type step preserves a failing process status and its tee diagnostic
   );
 });
 
-test("signed candidate dispatch isolates the protected branch from all delivery jobs", () => {
+test("signed and recovery-only dispatch isolate the protected branch from delivery jobs", () => {
   const inputs = {
     windows_candidate_acceptance: true,
     windows_complete_input: "unrelated",
@@ -765,11 +767,50 @@ test("signed candidate dispatch isolates the protected branch from all delivery 
   for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
     assert.deepEqual(selected({ ...event, [key]: "other" }), []);
   }
+  inputs.windows_recovery_only = true;
+  assert.deepEqual(selected(event), []);
   inputs.windows_candidate_acceptance = false;
+  assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
+    assert.deepEqual(selected({ ...event, [key]: "other" }), []);
+  }
+  inputs.windows_overwrite_artifact_run = "";
+  inputs.prepare_windows_cache = true;
+  inputs.windows_store_signing = true;
+  inputs.windows_signed = true;
+  inputs.mac_complete_input = "unrelated";
+  assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  assert.deepEqual(selected({ ...event, ref: "refs/heads/main" }), []);
+  for (const [key, input] of Object.entries(workflow.on.workflow_dispatch.inputs)) {
+    inputs[key] = input.default ?? "";
+  }
+  inputs.windows_recovery_only = true;
+  assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  inputs.windows_recovery_only = false;
   assert.deepEqual(
-    selected(event).filter((id) => candidateJobs.includes(id)),
+    selected(event).filter((id) => candidateJobs.includes(id) || id === "windows-recovery-only"),
     [],
   );
+});
+
+test("recovery-only dispatch runs the unsigned Windows preflight and all four interruption cases", () => {
+  const job = workflow.jobs["windows-recovery-only"];
+  assert.deepEqual(Object.keys(job).sort(), ["if", "uses"]);
+  assert.equal(job.uses, "./.github/workflows/verify-msi-recovery.yml");
+  const recovery = parse(readFileSync(job.uses, "utf8"));
+  assert.doesNotMatch(
+    JSON.stringify(recovery),
+    /"environment"|"secrets"|secrets\s*(?:\.|\[)|windows-certum/,
+  );
+  assert.deepEqual(Object.keys(recovery.jobs).sort(), ["msi", "preflight"]);
+  assert.equal(recovery.jobs.msi.env.GEA_WINDOWS_SIGNED, "0");
+  assert.deepEqual(recovery.jobs.msi.strategy.matrix.case, [
+    "small",
+    "committed",
+    "rollback",
+    "logon",
+  ]);
+  assert.ok(recovery.jobs.preflight.steps.some((step) => step.run?.includes("360-*.test.ps1")));
 });
 
 test("only the direct candidate job signs and only the isolated probe receives the transfer key", () => {
