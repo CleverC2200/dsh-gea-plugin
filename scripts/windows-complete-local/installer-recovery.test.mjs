@@ -3,27 +3,37 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { recoverableDirectoryInstaller } from "./installer-recovery.mjs";
 
-test("starts recovery before extraction and refuses directory changes until recovery is ready", async () => {
-  const source = [
-    "!macro dshStageApplication",
-    '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"',
-    "  !insertmacro installApplicationFiles",
-    "!macroend",
-    "Function dshPromoteDirectories",
-    "    Rename $dshFinalDirectory $dshOldDirectory",
-    "FunctionEnd",
-    "!macro dshFinishDirectories",
-    '    RMDir /r "\\\\?\\$dshOldDirectory"',
-    "!macroend",
-  ].join("\n");
+const source = [
+  "  CreateDirectory $dshNewDirectory",
+  '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"',
+  "  !insertmacro installApplicationFiles",
+  "    Rename $dshOldDirectory $dshFinalDirectory",
+  "Function dshPromoteDirectories",
+  "    Rename $dshFinalDirectory $dshOldDirectory",
+  "  Rename $dshNewDirectory $dshFinalDirectory",
+  '    RMDir /r "\\\\?\\$dshOldDirectory"',
+].join("\n");
+
+test("the recovery guard runs before backup and a failed switch exits before the generic close-app dialog", async () => {
   const installer = recoverableDirectoryInstaller(source);
   assert.match(
     installer,
-    /Call GeaStartDirectoryRecovery\n  \$\{If\} \$\{Errors\}\n    Call dshRollbackDirectories\n    SetErrorLevel 2\n    Quit\n  \$\{EndIf\}[\s\S]*!insertmacro installApplicationFiles/u,
+    /Call GeaStartDirectoryRecovery\n  \$\{If\} \$\{Errors\}\n    Call dshRollbackDirectories\n    Call GeaAbortInstall\n  \$\{EndIf\}[\s\S]*!insertmacro installApplicationFiles/u,
   );
   assert.match(
     installer,
-    /Call GeaWaitDirectoryRecovery\n    \$\{If\} \$\{Errors\}\n      Call dshRollbackDirectories\n      SetErrors\n      Return\n    \$\{EndIf\}\n    Rename \$dshFinalDirectory \$dshOldDirectory/u,
+    /Call GeaWaitDirectoryRecovery\n    \$\{If\} \$\{Errors\}\n      Call dshRollbackDirectories\n      SetErrors\n      Return\n    \$\{EndIf\}\n    !insertmacro GEA_MOVE_DIRECTORY backup[\s\S]*GEA_MOVE_DIRECTORY activate/u,
+  );
+  assert.match(installer, /GEA_MOVE_DIRECTORY restore/u);
+  const failure = await readFile(
+    new URL("../../desktop/build/installer-failure.nsh", import.meta.url),
+    "utf8",
+  );
+  assert.match(installer, /Function GeaPromoteDirectories/u);
+  assert.match(failure, /Call GeaPromoteDirectories[\s\S]*Call GeaAbortInstall/u);
+  assert.throws(
+    () => recoverableDirectoryInstaller(source.replace("Rename", "Copy")),
+    /ADAPTER_DRIFT/u,
   );
   const hooks = await readFile(
     new URL("../../desktop/build/installer-recovery.nsh", import.meta.url),

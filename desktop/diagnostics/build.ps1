@@ -1,6 +1,6 @@
 ﻿param([Parameter(Mandatory=$true)][string]$OutputDirectory)
 $ErrorActionPreference='Stop'
-$version='0.2.1'
+$version='0.2.2'
 $output=[IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $info='[assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")][assembly:System.Reflection.AssemblyFileVersion("'+$version+'.0")][assembly:System.Reflection.AssemblyTitle("GEA日志采集")][assembly:System.Reflection.AssemblyProduct("GEA日志采集")] namespace GeaDiagnostics { internal static class BuildInfo { internal const string Version="'+$version+'"; } }'

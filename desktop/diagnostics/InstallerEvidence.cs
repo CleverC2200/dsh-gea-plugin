@@ -14,6 +14,14 @@ namespace GeaDiagnostics {
             var match = Regex.Match(text, @"(?im)^Result: (7-Zip exit code [0-9]{1,3}|Windows error [0-9]{1,10}|7-Zip terminated with status 0x[0-9a-f]{8})\b");
             return match.Success ? match.Groups[1].Value : "unrecognized";
         }
+        internal static object InstallFailure(string file) {
+            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
+            uint pid, code = 0;
+            if (!match.Success || !UInt32.TryParse(match.Groups[2].Value, out pid) ||
+                (match.Groups[4].Value != "-" && !UInt32.TryParse(match.Groups[4].Value, out code))) throw new InvalidDataException();
+            return new { modifiedUtc = File.GetLastWriteTimeUtc(file).ToString("o"), version = match.Groups[1].Value, pid,
+                stage = match.Groups[3].Value, win32Error = code == 0 ? (uint?)null : code };
+        }
         internal static string Role(string name, bool installerChild) {
             if (Regex.IsMatch(name, @"(?i)^Synear-GEA-[0-9][a-z0-9.-]*-win-x64-signed(?: \(\d+\))?\.exe$")) return "installer";
             if (!installerChild) return null;
@@ -112,7 +120,7 @@ namespace GeaDiagnostics {
                             string name = Convert.ToString(row["Name"]);
                             bool linked = installers.Contains(parent);
                             string role = Role(name, linked);
-                            if (String.Equals(name, "powershell.exe", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(Convert.ToString(row["CommandLine"]), @"(?i)\gea-installer-recovery\.ps1""?\s")) role = "recovery-watch";
+                            if (String.Equals(name, "powershell.exe", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(Convert.ToString(row["CommandLine"]), @"(?i)\\gea-installer-recovery\.ps1""?\s")) role = "recovery-watch";
                             if (role == null) continue;
                             DateTime started = ManagementDateTimeConverter.ToDateTime((string)row["CreationDate"]).ToUniversalTime();
                             samples.Add(new { role, pid, parentPid = parent, installerParentObserved = linked,

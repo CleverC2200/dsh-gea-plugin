@@ -39,6 +39,8 @@ internal static class ExecutionRegression {
                 Assert(text.Contains("PROBE_TIMEOUT") && text.Contains("\"timedOut\":true"), "TIMEOUT_NOT_REPORTED");
                 Assert(zip.Entries.Any(e => e.FullName.StartsWith("诊断数据/requests/")), "OTHER_GROUP_LOST");
                 Assert(!zip.Entries.Any(e => e.FullName.EndsWith(".tar.gz")), "NESTED_ARCHIVE");
+                var install = Read(zip, "诊断数据/updates/install-failures.txt");
+                Assert(install.Contains("\"win32Error\":32") && install.Contains("activate"), "INSTALL_FAILURE_MISSING");
                 foreach (var entry in zip.Entries) Assert(!Read(zip, entry.FullName).Contains("sensitive-fixture-"), "SECRET_IN_ARCHIVE");
             }
         });
