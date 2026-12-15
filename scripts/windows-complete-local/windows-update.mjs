@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import catalog from "./windows-predecessors.json" with { type: "json" };
 import { installerVersion, legacyInstallerFiles, migrationFiles } from "./360-migration.mjs";
-import { packageMsi } from "./360-msi.mjs";
+import { packageMsi, parseInventory } from "./360-msi.mjs";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { certumWindowsCertificate, createCompanyWindowsSigner } from "./signing.mjs";
 
@@ -26,7 +26,7 @@ export function verifyCandidatePair(pair) {
   const [first, second] = pair;
   candidateSequence(first.version, second.version);
   for (const key of ["run", "source", "signed"]) assert.equal(first[key], second[key]);
-  for (const key of ["sha256", "inputSha256"]) {
+  for (const key of ["sha256", "inputSha256", "inventorySha256"]) {
     for (const candidate of pair) assert.match(candidate[key], /^[a-f0-9]{64}$/);
     assert.notEqual(first[key], second[key]);
   }
@@ -277,9 +277,17 @@ export async function retainCandidate(destination, receipt, output, receiptPath,
   const version = receipt.packaged.version;
   assert.equal(receipt.windowsInstaller.version, version);
   assert.equal(receipt.sha256, receipt.windowsInstaller.sha256);
+  const inventory = await readFile(join(folder, "inventory.txt"));
+  const files = parseInventory(inventory);
+  assert.ok(
+    files.includes("F" + receipt.executable.sha256 + " GEA Desktop.exe") &&
+      files.includes("F" + receipt.appAsar.sha256 + " resources\\app.asar"),
+    "INVENTORY_IDENTITY_MISMATCH",
+  );
   const dir = join(destination, version);
   await mkdir(join(dir, "artifacts"), { recursive: true });
   await mkdir(join(dir, "gea-local"));
+  await writeFile(join(dir, "inventory.txt"), inventory, { flag: "wx" });
   for (const name of [receipt.artifact, receipt.artifact + ".blockmap", "nightly.yml"]) {
     await retainFile(join(output, name), join(dir, "artifacts", name));
   }
@@ -300,6 +308,7 @@ export async function retainCandidate(destination, receipt, output, receiptPath,
     run: receipt.runner.runId,
     signed: !receipt.unsigned,
     inputSha256: receipt.inputSha256,
+    inventorySha256: createHash("sha256").update(inventory).digest("hex"),
     phases: receipt.stages.filter((stage) => stage.code === 0).map((stage) => stage.name),
     exeHash: receipt.executable.sha256,
     asarHash: receipt.appAsar.sha256,

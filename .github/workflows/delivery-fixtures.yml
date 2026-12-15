@@ -271,7 +271,6 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'gea-updates'
-          Copy-Item 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt' $dir
           & "$env:WINDIR/System32/tar.exe" -cf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Encrypt the archive for this run

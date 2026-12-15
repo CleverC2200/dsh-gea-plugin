@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import catalog from "./windows-predecessors.json" with { type: "json" };
-import { candidateSequence, verifyCandidatePair, historicalLayouts } from "./windows-update.mjs";
+import {
+  candidateSequence,
+  verifyCandidatePair,
+  historicalLayouts,
+  retainCandidate,
+} from "./windows-update.mjs";
 
 const initial = "0.2.0-rc.2.20261215.901";
 const next = "0.2.0-rc.2.20261215.902";
@@ -18,6 +27,7 @@ test("require each candidate to have its own verified inputs and first install",
     source: "a".repeat(40),
     run: "71",
     signed: true,
+    inventorySha256: version === initial ? "4".repeat(64) : "5".repeat(64),
     inputSha256: version === initial ? "7".repeat(64) : "8".repeat(64),
     phases: ["package-windows", "smoke-windows", "isolated-first-install", "package-msi-update"],
     sha256: version === initial ? "b".repeat(64) : "c".repeat(64),
@@ -26,6 +36,8 @@ test("require each candidate to have its own verified inputs and first install",
   verifyCandidatePair(pair);
   for (const change of [
     { inputSha256: pair[0].inputSha256 },
+    { inventorySha256: pair[0].inventorySha256 },
+    { inventorySha256: undefined },
     { phases: ["package-windows"] },
     { source: "d".repeat(40) },
     { signed: false },
@@ -180,4 +192,46 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
     assert.equal(await readFile(payload, "utf8"), "sample");
     assert.equal(await readFile(missing, "utf8"), "prior");
   }
+});
+
+test("qualification retains only each candidate's own payload inventory and rejects swapped content", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gea-inventory-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const output = join(dir, "out");
+  await mkdir(output);
+  for (const file of ["test.exe", "test.exe.blockmap", "nightly.yml", "result.json"])
+    await writeFile(join(output, file), "fixture");
+  const inputs = [initial, next].map((version, i) => ({
+    packaged: { version },
+    windowsInstaller: { version, sha256: "b".repeat(64) },
+    sha256: "b".repeat(64),
+    runner: { runId: "11" },
+    artifact: "test.exe",
+    stages: [],
+    executable: { sha256: (i ? "c" : "a").repeat(64) },
+    appAsar: { sha256: "e".repeat(64) },
+  }));
+  const retain = (receipt, destination) =>
+    retainCandidate(join(dir, destination), receipt, output, join(output, "result.json"), output);
+  for (const row of inputs) {
+    const version = row.packaged.version;
+    const data = Buffer.from(
+      [
+        "GEA_APPLICATION_MANIFEST_V1",
+        "F" + row.executable.sha256,
+        "GEA Desktop.exe",
+        "F" + row.appAsar.sha256,
+        "resources\\app.asar",
+        "END",
+        "",
+      ].join("\r\n"),
+      "utf16le",
+    );
+    await writeFile(join(output, "inventory.txt"), data);
+    await writeFile(join(output, "Synear-GEA-" + version + ".msi"), "msi");
+    const retained = await retain(row, "cases");
+    assert.equal(retained.inventorySha256, createHash("sha256").update(data).digest("hex"));
+    assert.deepEqual(await readFile(join(dir, "cases", version, "inventory.txt")), data);
+  }
+  await assert.rejects(retain(inputs[0], "swapped"), /INVENTORY_IDENTITY/);
 });

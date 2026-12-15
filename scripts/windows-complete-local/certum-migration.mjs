@@ -129,6 +129,7 @@ Object.assign(environment, {
   TMP: root,
 });
 delete environment.DSH_HOME;
+delete environment.GEA_TEST_INVENTORIES;
 const gitTar = join(process.env.ProgramFiles, "Git", "usr", "bin");
 await stat(join(gitTar, "tar.exe"));
 environment.PATH = gitTar + delimiter + process.env.PATH;
@@ -748,7 +749,7 @@ try {
           (result.installations ??= {}),
           phase,
           target.plan.version,
-          environment,
+          { ...environment, GEA_TEST_INVENTORIES: process.env.GEA_TEST_INVENTORIES },
           () => operation(...args),
         )
       : operation(...args);

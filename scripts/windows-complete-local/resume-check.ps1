@@ -169,7 +169,7 @@ function AssertApp($phase) {
     Record $phase $snap
     if ($snap.pending -or $snap.autorun -or $snap.version -ne $version -or $snap.hash -ne $expected) { throw "incomplete $phase" }
     if ($SignedCandidate) {
-        node "$PSScriptRoot/360-msi.mjs" verify
+        node "$PSScriptRoot/360-msi.mjs" verify $SignedCandidate.version $SignedCandidate.inventorySha256
     } else {
         node "$PSScriptRoot/resume-check.mjs" verify
     }

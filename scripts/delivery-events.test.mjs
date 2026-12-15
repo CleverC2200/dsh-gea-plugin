@@ -881,6 +881,7 @@ test("candidate workflows retain only the encrypted input and sanitized evidence
     return Object.values(config.jobs);
   });
   jobs.unshift(workflow.jobs["windows-candidate"]);
+  assert.doesNotMatch(JSON.stringify(jobs), /gea-application-manifest\.txt/);
   assert.deepEqual(
     jobs.flatMap((job) => job.environment ?? []),
     ["windows-certum"],

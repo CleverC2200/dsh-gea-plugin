@@ -53,8 +53,6 @@ jobs:
           & "$env:WINDIR/System32/tar.exe" -xf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath "$env:RUNNER_TEMP/gea-updates.tar","$env:RUNNER_TEMP/gea-updates.enc"
-          $target = New-Item -ItemType Directory -Force -Path 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local'
-          Move-Item "$dir/gea-application-manifest.txt" $target.FullName
           node --input-type=module -e "import { X509Certificate } from 'node:crypto'; import { appendFileSync, readFileSync } from 'node:fs'; const cert = new X509Certificate(readFileSync('gea/desktop/build/codesign-certum.cer')); appendFileSync(process.env.GITHUB_ENV, 'GEA_WINDOWS_STORE_CERT_SHA1=' + cert.fingerprint.replaceAll(':','') + '\n')"
       - name: Prepare acceptance dependencies
         working-directory: gea

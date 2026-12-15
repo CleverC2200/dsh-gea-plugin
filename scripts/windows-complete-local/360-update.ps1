@@ -5,7 +5,10 @@ function New-GeaUpdatePackages {
     $report.stages['build-updates'] = $inputData
     if ($signedUpdate -and !$env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'signer-required' }
     foreach ($item in $inputData.candidates) {
-        if ($Qualification) { Assert-GeaSignedInput $item }
+        if ($Qualification) {
+            Assert-GeaSignedInput $item
+            $null = Get-GeaMsiFileIndex $item
+        }
         $location = Join-Path $updateRoot $item.version
         $installer = Join-Path $location "artifacts\$($item.artifact)"
         $payload = Join-Path $location "Synear-GEA-$($item.version).msi"
@@ -55,20 +58,30 @@ function Get-GeaRollbackObservation([string]$Version, [string]$Folder = [Environ
     return $state
 }
 
-function Get-GeaMsiFileIndex([string]$Manifest) {
-    $index = @{}
+function Get-GeaMsiFileIndex($Candidate) {
     try {
-        $lines = [IO.File]::ReadAllLines($Manifest,[Text.Encoding]::Unicode)
-        if ($lines[0] -ceq 'GEA_APPLICATION_MANIFEST_V1' -and $lines[-1] -ceq 'END' -and $lines.Length % 2 -eq 0) {
-            for ($i=1; $i -lt $lines.Length-1; $i+=2) {
-                if ($lines[$i] -match '^F[a-f0-9]{64}$') { $index[$lines[$i+1]] = $i+2 }
-            }
+        if ($Candidate.version -notmatch '^0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}\z' -or
+            $Candidate.inventorySha256 -notmatch '^[a-f0-9]{64}\z') { throw 'identity' }
+        $file = Join-Path $updateRoot $Candidate.version 'inventory.txt'
+        $bytes = [IO.File]::ReadAllBytes($file)
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $Candidate.inventorySha256) { throw 'digest' }
+        $lines = [Text.Encoding]::Unicode.GetString($bytes).TrimStart([char]0xfeff) -split '\r?\n'
+        if ($lines[0] -cne 'GEA_APPLICATION_MANIFEST_V1' -or $lines[-2] -cne 'END' -or $lines[-1] -ne '' -or $lines.Length % 2 -ne 1) { throw 'format' }
+        $index = @{}
+        for ($i=1; $i -lt $lines.Length-2; $i+=2) {
+            if ($lines[$i] -ceq 'D') { continue }
+            if ($lines[$i] -notmatch '^F[a-f0-9]{64}$' -or !$lines[$i+1]) { throw 'entry' }
+            $index.Add($lines[$i+1], $i+2)
         }
-    } catch { return @{} }
-    return $index
+        foreach ($name in 'GEA Desktop.exe','resources\app.asar') {
+            $hash = if ($name -eq 'GEA Desktop.exe') { $Candidate.exeHash } else { $Candidate.asarHash }
+            if (!$index[$name] -or $lines[$index[$name]-2] -ne "F$hash") { throw 'payload' }
+        }
+        return $index
+    } catch { throw 'invalid-candidate-inventory' }
 }
 
-function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Manifest = 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt', [int]$SkipMsiLines = 0) {
+function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, $Candidate, [int]$SkipMsiLines = 0) {
     $state = @{ status='unknown'; errors=@(); writeErrors=@(); systemErrors=@(); returnCodes=@(); failedActions=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@(); restoreErrors=@() }
     if ($RecoveryLog -and (Test-Path -LiteralPath $RecoveryLog -PathType Leaf)) {
         $events = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines)
@@ -106,7 +119,15 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Man
         } | Select-Object -Last 24)
     }
     if (!$Log -or !(Test-Path -LiteralPath $Log -PathType Leaf)) { return $state }
-    $operation = $affected = $inventory = $null
+    $operation = $affected = $null
+    $inventory = @{}
+    if ($Candidate) {
+        try {
+            $inventory = Get-GeaMsiFileIndex $Candidate
+            $state.version = $Candidate.version
+            $state.inventorySha256 = $Candidate.inventorySha256
+        } catch { $state.inventoryStatus = 'unverified' }
+    }
     $rollback = $false
     $number = 0
     foreach ($line in [IO.File]::ReadLines($Log)) {
@@ -161,8 +182,14 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Man
                             '\.(dll|exe|node|asar|pak|json|bin|dat|js|mjs|yml|yaml|tgz)$' { $Matches[1].ToLowerInvariant(); break }
                             default { 'other' }
                         }
-                        if ($null -eq $inventory) { $inventory = Get-GeaMsiFileIndex $Manifest }
                         $entry.manifestLine = $inventory[$relative]
+                        if ($entry.manifestLine) {
+                            $key = [Text.Encoding]::UTF8.GetBytes($relative.ToLowerInvariant())
+                            $entry.relativePathSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($key)).ToLowerInvariant()
+                            foreach ($dll in 'd3dcompiler_47.dll','libEGL.dll','libGLESv2.dll','ffmpeg.dll','vk_swiftshader.dll','vulkan-1.dll','dxcompiler.dll','dxil.dll') {
+                                if ($relative -eq $dll) { $entry.publicDll = $dll; break }
+                            }
+                        }
                         if ($entry.target -notin $state.affected) { $state.affected += $entry.target }
                     }
                 }
@@ -192,7 +219,7 @@ function Invoke-GeaUpdatePackage($Item, [string]$Action, [string]$Parameters, [i
         Install-GeaProbePackage $file $Action $Parameters 720000 @($Expected)
     } finally {
         try {
-            $msi = Get-GeaMsiObservation $log $recoveryLog $skip
+            $msi = Get-GeaMsiObservation $log $recoveryLog $skip $Item
             $report.stages[$Action].msi = $msi
             $report.stages[$Action].returnCodes = $msi.returnCodes
             $report.stages[$Action].failedActions = $msi.failedActions
@@ -252,7 +279,7 @@ function Invoke-GeaUpdateChain {
         if ($installedSignature.Status -ne 'Valid' -or !$installedSignature.TimeStamperCertificate -or $installedSignature.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1) { throw 'installed-client-signature-invalid' }
     }
     Set-GeaProbeStage 'verify-payload'
-    $count = node (Join-Path $PSScriptRoot '360-msi.mjs') verify
+    $count = node (Join-Path $PSScriptRoot '360-msi.mjs') verify $last.version $last.inventorySha256
     if ($LASTEXITCODE -ne 0 -or [int]$count -lt 1) { throw 'msi-inventory-mismatch' }
     $report.stages[$stage].files = [int]$count
     $report.stages[$stage].status = 'passed'
@@ -287,13 +314,14 @@ function Invoke-GeaNativeChain {
             }
         }
     } catch { $record.previousDigest = $null }
+    $env:GEA_TEST_INVENTORIES = @($first,$last) | Select-Object version,inventorySha256,exeHash,asarHash | ConvertTo-Json -Compress
     $env:GEA_TEST_ORIGINAL_LINK = $shortcut
     $env:GEA_TEST_ORIGINAL_LINK_HASH = $report.originalShortcut.sha256
     try {
         node (Join-Path $PSScriptRoot 'certum-migration.mjs') (Join-Path $updateRoot $first.version) (Join-Path $updateRoot $last.version) $output 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'native-update-failed' }
     } finally {
-        Remove-Item Env:GEA_TEST_ORIGINAL_LINK,Env:GEA_TEST_ORIGINAL_LINK_HASH -ErrorAction SilentlyContinue
+        Remove-Item Env:GEA_TEST_ORIGINAL_LINK,Env:GEA_TEST_ORIGINAL_LINK_HASH,Env:GEA_TEST_INVENTORIES -ErrorAction SilentlyContinue
         if ($LASTEXITCODE -ne 0) {
             try { $record.retained = Get-GeaPreviousFiles }
             catch { $record.retained = @{status='unknown'} }

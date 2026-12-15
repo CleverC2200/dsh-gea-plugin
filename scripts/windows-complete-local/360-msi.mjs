@@ -9,8 +9,19 @@ import { writeApplicationManifest } from "./installer-recovery.mjs";
 
 import { migrationFiles, prepareMigration } from "./360-migration.mjs";
 
-async function inventory(path) {
-  const lines = (await readFile(path, "utf16le")).split("\r\n");
+async function inventory(path, expectedDigest) {
+  const bytes = await readFile(path);
+  if (
+    expectedDigest !== undefined &&
+    createHash("sha256").update(bytes).digest("hex") !== expectedDigest
+  ) {
+    throw Error("INVENTORY_DIGEST_MISMATCH");
+  }
+  return parseInventory(bytes);
+}
+
+export function parseInventory(bytes) {
+  const lines = bytes.toString("utf16le").split("\r\n");
   if (
     lines[0] !== "GEA_APPLICATION_MANIFEST_V1" ||
     lines.at(-2) !== "END" ||
@@ -28,12 +39,12 @@ async function inventory(path) {
   return entries;
 }
 
-export async function verifyInstalledFiles(directory, manifest) {
+export async function verifyInstalledFiles(directory, manifest, expectedDigest) {
   const temp = await mkdtemp(join(tmpdir(), "gea-verify-"));
   try {
     const actual = join(temp, "installed.txt");
     await writeApplicationManifest(directory, actual);
-    const expected = await inventory(manifest);
+    const expected = await inventory(manifest, expectedDigest);
     const installed = await inventory(actual);
     if (expected.length !== installed.length || expected.some((v, i) => v !== installed[i]))
       throw Error("PAYLOAD_MISMATCH");
@@ -41,6 +52,17 @@ export async function verifyInstalledFiles(directory, manifest) {
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+}
+
+export async function verifyCandidateFiles(directory, temp, version, digest) {
+  if (!/^0\.2\.0-rc\.2\.2026\d{4}\.\d{1,3}$/.test(version) || !/^[a-f0-9]{64}$/.test(digest)) {
+    throw Error("CANDIDATE_INVENTORY_REQUIRED");
+  }
+  return verifyInstalledFiles(
+    directory,
+    join(temp, "gea-updates", version, "inventory.txt"),
+    digest,
+  );
 }
 
 async function buildMsi(desktop, target) {
@@ -165,9 +187,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await writeApplicationManifest("D:\\GEA", join(tmpdir(), "gea-old.txt"));
   else if (process.argv[2] === "rollback")
     console.log(await verifyInstalledFiles("D:\\GEA", join(tmpdir(), "gea-old.txt")));
-  else if (process.argv[2] === "verify")
+  else if (process.argv[2] === "verify") {
+    const [version, digest] = process.argv.slice(3);
+    const isolated = process.env.GEA_WINDOWS_SIGNED !== "0" || version !== undefined;
     console.log(
-      await verifyInstalledFiles("D:\\GEA", join(target, "gea-local/gea-application-manifest.txt")),
+      isolated
+        ? await verifyCandidateFiles("D:\\GEA", process.env.RUNNER_TEMP, version, digest)
+        : await verifyInstalledFiles(
+            "D:\\GEA",
+            join(target, "gea-local/gea-application-manifest.txt"),
+          ),
     );
-  else throw Error("INVALID_CHECK");
+  } else throw Error("INVALID_CHECK");
 }

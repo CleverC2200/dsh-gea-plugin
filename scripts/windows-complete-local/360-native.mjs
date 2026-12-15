@@ -112,7 +112,7 @@ export function nativeDiagnosticFailure(error) {
   else if (error instanceof SyntaxError) kind = "invalid-json";
   else if (/ParserError|ParseException/.test(String(error.stderr))) kind = "powershell-parse";
   else if (exitCode !== null) kind = "powershell-exit";
-  return {kind,timedOut:kind === "timeout",exitCode};
+  return { kind, timedOut: kind === "timeout", exitCode };
 }
 
 export async function observeNativeInstaller(results, phase, version, environment, action) {
@@ -141,12 +141,17 @@ export async function observeNativeInstaller(results, phase, version, environmen
           String.raw`$ErrorActionPreference='Stop'
 . $env:GEA_OBSERVATION_TOOL
 $install='D:\GEA'
-Get-GeaMsiObservation $env:GEA_MSI_LOG $env:GEA_RECOVERY_LOG ([int]$env:GEA_RECOVERY_SKIP) -SkipMsiLines ([int]$env:GEA_MSI_SKIP) | ConvertTo-Json -Depth 8 -Compress`,
+if ($env:GEA_TEST_INVENTORIES) {
+    $updateRoot = Join-Path $env:RUNNER_TEMP 'gea-updates'
+    $candidate = ($env:GEA_TEST_INVENTORIES | ConvertFrom-Json) | Where-Object version -eq $env:GEA_MSI_VERSION
+}
+Get-GeaMsiObservation $env:GEA_MSI_LOG $env:GEA_RECOVERY_LOG ([int]$env:GEA_RECOVERY_SKIP) -Candidate $candidate -SkipMsiLines ([int]$env:GEA_MSI_SKIP) | ConvertTo-Json -Depth 8 -Compress`,
         ],
         {
           env: {
             ...environment,
             GEA_OBSERVATION_TOOL: join(import.meta.dirname, "360-update.ps1"),
+            GEA_MSI_VERSION: version,
             GEA_MSI_LOG: changed ? log : "",
             GEA_MSI_SKIP:
               changed && previous && current.startsWith(previous)
@@ -163,7 +168,12 @@ Get-GeaMsiObservation $env:GEA_MSI_LOG $env:GEA_RECOVERY_LOG ([int]$env:GEA_RECO
       );
       results[phase] = { version, ...JSON.parse(record) };
     } catch (error) {
-      results[phase] = { version, status: "unknown", reason: "diagnostics-unavailable", diagnosticFailure:nativeDiagnosticFailure(error) };
+      results[phase] = {
+        version,
+        status: "unknown",
+        reason: "diagnostics-unavailable",
+        diagnosticFailure: nativeDiagnosticFailure(error),
+      };
     }
   }
 }

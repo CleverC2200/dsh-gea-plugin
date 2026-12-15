@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile, mkdtemp, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import {
   prepareMigration,
   migrationFiles,
 } from "./360-migration.mjs";
-import { verifyInstalledFiles, packageMsi } from "./360-msi.mjs";
+import { verifyCandidateFiles, verifyInstalledFiles, packageMsi } from "./360-msi.mjs";
 
 test("MSI acceptance checks every staged file, including nested entries, before launching", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "gea-payload-"));
@@ -23,6 +24,14 @@ test("MSI acceptance checks every staged file, including nested entries, before 
   await writeFile(join(root, "test.dll"), "library");
   await writeApplicationManifest(root, manifest);
   assert.equal(await verifyInstalledFiles(root, manifest), 2);
+  const expected = createHash("sha256")
+    .update(await readFile(manifest))
+    .digest("hex");
+  assert.equal(await verifyInstalledFiles(root, manifest, expected), 2);
+  await assert.rejects(
+    verifyInstalledFiles(root, manifest, "f".repeat(64)),
+    /INVENTORY_DIGEST_MISMATCH/,
+  );
   await writeFile(file, "modified");
   await assert.rejects(verifyInstalledFiles(root, manifest), /PAYLOAD_MISMATCH/);
   await rm(file);
@@ -32,6 +41,36 @@ test("MSI acceptance checks every staged file, including nested entries, before 
   await assert.rejects(
     verifyInstalledFiles(root, manifest),
     /APPLICATION_MANIFEST_ENTRY_UNSUPPORTED/,
+  );
+});
+
+test("isolated candidate verification selects the requested version without a Core checkout", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "gea-no-core-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const app = join(home, "app");
+  const first = "0.2.0-rc.2.20261215.929";
+  const second = "0.2.0-rc.2.20261215.930";
+  await mkdir(app);
+  const digests = {};
+  for (const version of [first, second]) {
+    const dir = join(home, "gea-updates", version);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(app, "GEA Desktop.exe"), version);
+    const path = join(dir, "inventory.txt");
+    await writeApplicationManifest(app, path);
+    digests[version] = createHash("sha256")
+      .update(await readFile(path))
+      .digest("hex");
+    assert.equal(await verifyCandidateFiles(app, home, version, digests[version]), 1);
+  }
+  await assert.rejects(verifyCandidateFiles(app, home, first, digests[first]), /PAYLOAD_MISMATCH/);
+  await assert.rejects(
+    verifyCandidateFiles(app, home, second, digests[first]),
+    /INVENTORY_DIGEST_MISMATCH/,
+  );
+  await assert.rejects(
+    verifyCandidateFiles(app, home, second, undefined),
+    /CANDIDATE_INVENTORY_REQUIRED/,
   );
 });
 

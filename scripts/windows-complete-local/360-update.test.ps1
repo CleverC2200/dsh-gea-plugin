@@ -89,8 +89,11 @@ try {
     }
     $path = Join-Path $dir "Synear-GEA-$($candidate.version).log"
     $hash = 'a' * 64
-    $manifest = Join-Path $dir 'inventory.txt'
-    [IO.File]::WriteAllLines($manifest, [string[]]@('GEA_APPLICATION_MANIFEST_V1',"F$hash",'GEA Desktop.exe',"F$hash",'resources\app.asar',"F$hash",'resources\private file.dll','END'), [Text.Encoding]::Unicode)
+    $null = New-Item -ItemType Directory -Path (Join-Path $dir $candidate.version)
+    $manifest = Join-Path $dir $candidate.version 'inventory.txt'
+    [IO.File]::WriteAllLines($manifest, [string[]]@('GEA_APPLICATION_MANIFEST_V1',"F$hash",'GEA Desktop.exe',"F$hash",'resources\app.asar',"F$hash",'resources\private file.dll',"F$hash",'libEGL.dll','END'), [Text.Encoding]::Unicode)
+    $candidate.inventorySha256 = (Get-FileHash $manifest).Hash
+    $candidate.exeHash = $candidate.asarHash = $hash
     $install = 'D:\GEA'
     Set-Content $path @(
         'MSI (s) (10:18): Note: 1: 2203 2: private 3: 5',
@@ -106,7 +109,7 @@ try {
         'MSI (s) (10:18): Note: 1: 1310 2: 5 3: D:\GEA\unlisted.dll',
         'MSI (s) (10:18): Note: 1: 1310 2: 5 3: D:\GEA\..\private\app.asar'
     )
-    $diagnosis = Get-GeaMsiObservation $path $recovery 99 $manifest
+    $diagnosis = Get-GeaMsiObservation $path $recovery 99 $candidate
     $errors = $diagnosis.writeErrors
     if ($errors.Count -ne 6 -or $errors[0].line -ne 4 -or $errors[0].systemError -ne 32 -or $errors[0].target -ne 'dll' -or
         $errors[0].manifestLine -ne 7 -or $errors[0].precedingOperation -ne 'FileCopy' -or $errors[0].precedingTarget -ne 'main-exe' -or $errors[0].rollback) { throw 'numeric-1310-not-bound' }
@@ -124,10 +127,24 @@ try {
         'Rollback: private',
         'MSI (s) (10:18): Note: 1: 1310 2: 5 3: D:\GEA\resources\private file.dll'
     )
-    $stages = Get-GeaMsiObservation $path $recovery 99 $manifest
+    $stages = Get-GeaMsiObservation $path $recovery 99 $candidate
     if ($stages.writeErrors[0].rollback -or !$stages.writeErrors[1].rollback -or
         $stages.rollbackStart.line -ne 5 -or $stages.rollbackStart.type -ne 'rolling-back-action') { throw 'rollback-misclassified' }
     if (($stages | ConvertTo-Json -Depth 8) -match 'private') { throw 'unsafe-rollback-marker' }
+    if ($diagnosis.version -ne $candidate.version -or $diagnosis.inventorySha256 -ne $candidate.inventorySha256 -or
+        $errors[0].relativePathSha256 -notmatch '^[a-f0-9]{64}$' -or $errors[0].publicDll -or $errors[4].relativePathSha256) { throw 'unverified-target-published' }
+    Set-Content $path 'Note: 1: 1310 2: 0 3: D:\GEA\libEGL.dll'
+    $valid = Get-GeaMsiObservation $path $recovery 99 $candidate
+    if ($valid.writeErrors[0].publicDll -cne 'libEGL.dll' -or $valid.writeErrors[0].manifestLine -ne 9) { throw 'public-dll-not-bound' }
+    foreach ($field in 'version','inventorySha256','exeHash','asarHash') {
+        $other = $candidate.Clone()
+        $other[$field] = if ($field -eq 'version') { '0.2.0-rc.2.20261215.902' } else { 'f'*64 }
+        try { $null = Get-GeaMsiFileIndex $other; throw 'unbound-inventory-accepted' }
+        catch { if ($_.Exception.Message -ne 'invalid-candidate-inventory') { throw } }
+        $invalid = Get-GeaMsiObservation $path $recovery 99 $other
+        if ($invalid.inventorySha256 -or $invalid.writeErrors[0].publicDll -or $invalid.writeErrors[0].manifestLine -or
+            $invalid.writeErrors[0].target -ne 'dll') { throw 'misattributed-inventory' }
+    }
     foreach ($fresh in @('', 'MainEngineThread is returning 1603', 'Property(S): GEA_MSI_DOWNGRADE_BLOCKED = 1')) {
         Set-Content -LiteralPath $path -Value 'Product: Synear GEA -- GEA_MSI_DOWNGRADE_BLOCKED'
         try { Invoke-GeaUpdatePackage $candidate 'reject-downgrade' '/S' 1603 }
@@ -147,7 +164,8 @@ try {
         $module = Join-Path $PSScriptRoot '360-native.mjs'
         $script = @'
 import {join} from "node:path";
-import {writeFile,appendFile} from "node:fs/promises";
+import {writeFile,appendFile,mkdir} from "node:fs/promises";
+import {createHash} from "node:crypto";
 import {pathToFileURL} from 'node:url';
 const {observeNativeInstaller} = await import(pathToFileURL(process.argv[1]));
 const temp = process.argv[2];
@@ -155,7 +173,18 @@ const version = "0.2.0-rc.2.20261215.927";
 const log = join(temp,"Synear-GEA-"+version+".log");
 const recovery = join(temp,"Synear-GEA-"+version+"-recovery.log");
 const results = {};
-const run = (phase, action) => observeNativeInstaller(results,phase,version,{...process.env,TEMP:temp,TMP:temp},action);
+const next = "0.2.0-rc.2.20261215.930";
+const candidates = [];
+for (const [index, v] of [version,next].entries()) {
+  const dir = join(temp,"gea-updates",v);
+  await mkdir(dir,{recursive:true});
+  const exeHash=(index?"c":"a").repeat(64);
+  const asarHash="e".repeat(64);
+  const bytes=Buffer.from(["GEA_APPLICATION_MANIFEST_V1","F"+exeHash,"GEA Desktop.exe","F"+asarHash,"resources\\app.asar","END",""].join("\r\n"),"utf16le");
+  await writeFile(join(dir,"inventory.txt"),bytes);
+  candidates.push({version:v,exeHash,asarHash,inventorySha256:createHash("sha256").update(bytes).digest("hex")});
+}
+const run = (phase, action) => observeNativeInstaller(results,phase,phase==="second"?next:version,{...process.env,TEMP:temp,TMP:temp,RUNNER_TEMP:temp,GEA_TEST_INVENTORIES:JSON.stringify(candidates)},action);
 await writeFile(log,"MainEngineThread is returning 1311\n");
 await writeFile(recovery,"2026-12-15T11:52:00.000Z legacy-restore-failed\n");
 await run("first",async()=>{
@@ -168,8 +197,8 @@ try { await run("repair",async()=>{throw failure}) }
 catch (error) { if (error!==failure) throw error; thrown=true; }
 if (!thrown) throw Error('original-failure-lost');
 await run("second",async()=>{
-  await appendFile(log,"MainEngineThread is returning 0\n");
-  await appendFile(recovery,"2026-12-15T11:55:00.000Z update-window\n");
+  await writeFile(join(temp,"Synear-GEA-"+next+".log"),"MainEngineThread is returning 0\n");
+  await writeFile(join(temp,"Synear-GEA-"+next+"-recovery.log"),"2026-12-15T11:55:00.000Z update-window\n");
 });
 console.log(JSON.stringify(results));
 '@
@@ -180,6 +209,8 @@ console.log(JSON.stringify(results));
             ($data.first.recovery -join ',') -ne 'legacy-restore-verified,previous-window') { throw 'first-hop-unbound' }
         if ($data.repair.status -ne 'unknown' -or $data.repair.recovery.Count -or $data.repair.returnCodes.Count) { throw 'stale-repair-log' }
         if (($data.second.returnCodes -join ',') -ne '0' -or ($data.second.recovery -join ',') -ne 'update-window') { throw 'second-hop-unbound' }
+        if (!$data.first.inventorySha256 -or !$data.second.inventorySha256 -or $data.first.inventorySha256 -eq $data.second.inventorySha256 -or
+            $data.first.writeErrors[0].manifestLine -ne 3 -or $data.first.version -eq $data.second.version) { throw 'native-inventory-not-bound' }
         if ($value -match 'native failure|gea-native-|restore-failed|D:|1311') { throw 'unsafe-native-observation' }
     } finally {
         [IO.Directory]::Delete($temp,$true)

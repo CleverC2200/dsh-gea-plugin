@@ -64,7 +64,7 @@ function Invoke-GeaShortcutInstall([string]$Installer, [string]$InstallDir, [str
     } catch {
         try {
             if ($process.HasExited) { $evidence.exitCode = $process.ExitCode }
-            $evidence.msi = Get-GeaMsiObservation $fixture.journal $fixture.events 0
+            $evidence.msi = Get-GeaMsiObservation $fixture.journal $fixture.events 0 $inputReceipt
             if ($evidence.msi.returnCodes.Count -and $evidence.msi.returnCodes[-1] -eq '1603') { $evidence.earlierFailure = 'msi' }
         } catch { $evidence.msi = @{status='unknown';reason='diagnostics-unavailable'} }
         throw
