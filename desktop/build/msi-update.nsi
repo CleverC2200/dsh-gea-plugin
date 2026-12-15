@@ -123,6 +123,40 @@ Function CheckPath
   ${EndIf}
 FunctionEnd
 
+Function ExtractRecovery
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=GEA-Recovery.exe "@RECOVERY@"
+FunctionEnd
+
+Function ShortcutFailure
+  ClearErrors
+  FileOpen $0 "$TEMP\Synear-GEA-@DISPLAY@-recovery.log" a
+  ${IfNot} ${Errors}
+    FileSeek $0 0 END
+    FileWrite $0 "shortcut-install-failed $1 rerun-same-installer$\r$\n"
+    FileClose $0
+  ${EndIf}
+  System::Call 'kernel32::GetCurrentProcessId() i.r2'
+  System::Call 'kernel32::GetTickCount() i.r3'
+  StrCpy $4 "$LOCALAPPDATA\synear-gea-desktop-updater\installer-logs"
+  ClearErrors
+  CreateDirectory "$4"
+  FileOpen $0 "$4\install-failure-$2-$3-shortcut.log" w
+  ${IfNot} ${Errors}
+    FileWrite $0 "@DISPLAY@|$2|shortcut|-$\r$\n"
+    FileClose $0
+  ${EndIf}
+  ${GetParameters} $2
+  ClearErrors
+  ${GetOptions} $2 "/S" $3
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONEXCLAMATION "GEA 已安装，但无法创建桌面或开始菜单快捷方式。请检查同名项目和写入权限，退出 GEA 后重新运行同一安装包修复。若仍失败，请保留此提示并联系 IT。"
+  ${EndIf}
+  SetErrorLevel 1603
+  Quit
+FunctionEnd
+
 Section
   SetRegView 64
   SetShellVarContext current
@@ -187,9 +221,7 @@ Section
     ${If} $options == "GEA_FRESH=1"
       Call Refuse
     ${EndIf}
-    InitPluginsDir
-    SetOutPath "$PLUGINSDIR"
-    File /oname=GEA-Recovery.exe "@RECOVERY@"
+    Call ExtractRecovery
     ClearErrors
     ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$6"' $1
     ${If} ${Errors}
@@ -220,16 +252,32 @@ Section
     SetErrorLevel $1
     Quit
   ${EndIf}
-  SetOutPath "$INSTDIR"
-  ${If} $options == "GEA_FRESH=1"
-    ClearErrors
-    CreateShortcut "$DESKTOP\Synear GEA.lnk" "$INSTDIR\GEA Desktop.exe"
-    CreateShortcut "$SMPROGRAMS\Synear GEA.lnk" "$INSTDIR\GEA Desktop.exe"
+  ${If} $options != ""
+    Call ExtractRecovery
+    SetOutPath "$INSTDIR"
+    StrCpy $2 0
+    ${Do}
+      ClearErrors
+      CreateShortcut "$PLUGINSDIR\Synear GEA.lnk" "$INSTDIR\GEA Desktop.exe"
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $2 + 1
+      ${If} $2 >= 3
+        StrCpy $1 "create"
+        Call ShortcutFailure
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." shortcuts' $1
     ${If} ${Errors}
-      SetErrorLevel 1603
-      Quit
+      StrCpy $1 "helper"
+      Call ShortcutFailure
+    ${ElseIf} $1 != 0
+      Call ShortcutFailure
     ${EndIf}
   ${EndIf}
+  SetOutPath "$INSTDIR"
   ${GetParameters} $2
   ClearErrors
   ${GetOptions} $2 "--force-run" $3

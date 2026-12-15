@@ -4,6 +4,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      windows_candidate_acceptance:
+        description: "Run isolated Windows candidate signing and installation tests without delivery"
+        default: false
+        required: false
+        type: boolean
       windows_diagnostics:
         description: "Build the standalone log collector and run its privacy and durable-state regressions"
         default: false
@@ -94,8 +99,14 @@ permissions:
   contents: read
 
 jobs:
+  windows-candidate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance
+    uses: ./.github/workflows/windows-360-candidate.yml
+    secrets:
+      transfer_key: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
+
   windows-diagnostics:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && inputs.windows_diagnostics
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -133,7 +144,7 @@ jobs:
             ${{ runner.temp }}/diagnostics-ui/*.zip
 
   windows-overwrite-recheck:
-    if: github.event_name == 'workflow_dispatch' && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update)
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update)
     runs-on: windows-2025
     timeout-minutes: 20
     permissions:
@@ -264,7 +275,7 @@ jobs:
             ${{ runner.temp }}/native-artifact-recheck/*.json
             ${{ runner.temp }}/native-artifact-recheck/public/**
   windows-store-signature-probe:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_store_probe
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && inputs.windows_store_probe
     runs-on: windows-2025
     timeout-minutes: 10
     environment: windows-certum
@@ -290,7 +301,7 @@ jobs:
           if-no-files-found: error
 
   windows-certificate-fixture:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_certificate_test
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && inputs.windows_certificate_test
     runs-on: windows-2025
     timeout-minutes: 10
     defaults:
@@ -309,7 +320,7 @@ jobs:
           path: ${{ runner.temp }}/gea-certificate-result/result.json
           if-no-files-found: warn
   core-cache-fixtures:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -326,13 +337,13 @@ jobs:
       - run: node --test scripts/windows-complete-local/core-cache.test.mjs
 
   mac-complete-package:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''
     uses: ./.github/workflows/mac-source-package.yml
     with:
       desktop_input: ${{ inputs.mac_complete_input }}
 
   delivery-fixtures:
-    if: (github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    if: (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -556,7 +567,7 @@ jobs:
             candidate-group.json
 
   windows-complete-package:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')
     permissions:
       contents: read
       actions: write

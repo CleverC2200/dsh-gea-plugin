@@ -71,7 +71,10 @@ test("the MSI accepts fresh installs and reports a specific downgrade reason", a
   await prepareMigration(project, [], "0.2.0-rc.2.20261215.1");
   const xml = await readFile(project, "utf8");
   assert.match(xml, /DowngradeErrorMessage="GEA_MSI_DOWNGRADE_BLOCKED"/);
-  assert.match(xml, /GEA_FRESH = "1" AND NOT GEA_OLD_VERSION/);
+  assert.match(
+    xml,
+    /NOT GEA_OLD_VERSION AND \(WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR GEA_FRESH = "1"\)/,
+  );
   assert.doesNotMatch(xml, /D:\\GEA/);
 });
 
@@ -128,4 +131,54 @@ test("a known but newer legacy version cannot be authorized for replacement", as
     prepareMigration(project, input, "0.2.0-rc.2.20261214.1"),
     /INVALID_LEGACY_VERSION/,
   );
+});
+
+test("a private or unpublished installer cannot authorize removal even with its own valid hash", async (t) => {
+  const path = await createProject(t);
+  const { createHash } = await import("node:crypto");
+  const sha256 = createHash("sha256")
+    .update(await readFile(path))
+    .digest("hex");
+  for (const version of ["0.2.0-rc.2.20261125.3", "0.2.0-rc.2.20261125.1"]) {
+    await assert.rejects(
+      migrationFiles([{ version, path, sha256 }], tmpdir(), []),
+      /UNEXPECTED_LEGACY_INSTALLER/,
+    );
+  }
+});
+
+test("MSI must not treat an unknown NSIS registration as a clean or existing MSI installation", async (t) => {
+  const project = await createProject(t);
+  const published = "0.2.0-rc.2.20261125.1";
+  await prepareMigration(project, [{ version: published, files: [] }], "0.2.0-rc.2.20261215.1");
+  const xml = await readFile(project, "utf8");
+  assert.match(xml, /NOT GEA_OLD_VERSION AND \(WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED/);
+  assert.match(
+    xml,
+    /NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT WIX_DOWNGRADE_DETECTED AND GEA_OLD_VERSION = "0.2.0-rc.2.20261125.1"/,
+  );
+  assert.match(xml, /AllowSameVersionUpgrades="no"/);
+  assert.doesNotMatch(xml, /0\.2\.0-rc\.2\.20261125\.3/);
+});
+
+test("an edited layout cannot authorize removing an unrelated file under a valid installer identity", async () => {
+  const source = {
+    version: "0.2.0-rc.2.20261125.1",
+    sha256: "93b9ef17ed5f393a99d03ce828139160847fd8851964ed51d133e90e9c19a73e",
+    paths: ["GEA Desktop.exe", "resources\\app.asar", "user-draft.txt"],
+  };
+  await assert.rejects(migrationFiles([source], tmpdir(), []), /UNEXPECTED_LEGACY_LAYOUT/);
+});
+
+test("an MSI cannot authorize duplicate, ambiguous or unlisted legacy versions", async (t) => {
+  const project = await createProject(t);
+  const current = "0.2.0-rc.2.20261215.1";
+  const published = { version: "0.2.0-rc.2.20261125.1", files: [] };
+  for (const sources of [
+    [published, published],
+    [{ version: "0.2.0-rc.2.20261125.3", files: [] }],
+  ]) {
+    await assert.rejects(prepareMigration(project, sources, current), /INVALID_LEGACY_VERSION/);
+  }
+  assert.throws(() => installerVersion("0.2.0-rc.2.20261125.01"), /INVALID_MSI_VERSION/);
 });

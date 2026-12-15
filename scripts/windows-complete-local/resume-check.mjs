@@ -7,10 +7,14 @@ import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
   process.platform !== "win32" ||
-  !["codex/gea-msi-resume-1215", "codex/gea-360-accept-1214"].includes(process.env.GITHUB_REF_NAME)
+  process.env.GITHUB_REF_NAME !== "codex/gea-360-signed-1215" ||
+  process.env.GITHUB_REPOSITORY !== "CleverC2200/dsh-gea-plugin" ||
+  process.env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+  process.env.GITHUB_ACTOR !== "CleverC2200" ||
+  !["small", "committed", "rollback", "logon"].includes(process.env.CASE)
 )
   throw Error("Isolated Windows only");
-const desktop = resolve(process.env.CASE === "full" ? "core/apps/desktop" : "runtime"),
+const desktop = resolve("runtime"),
   folder = resolve("candidate"),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");

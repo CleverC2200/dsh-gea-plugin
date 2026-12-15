@@ -1,52 +1,37 @@
-name: GEA Windows candidate acceptance
+name: GEA Windows signed candidate
 on:
-  push:
-    branches: [codex/gea-360-accept-1214]
-    paths:
-      - .github/workflows/windows-360-candidate.yml
-      - scripts/windows-complete-local/360-candidate.json
-      - scripts/windows-complete-local/360-transfer.mjs
-      - scripts/windows-complete-local/360-msi.mjs
-      - scripts/windows-complete-local/windows-update.mjs
-      - scripts/windows-complete-local/360-native.mjs
-      - scripts/windows-complete-local/windows-predecessors.json
-      - scripts/windows-complete-local/certum-migration.mjs
-      - desktop/build/msi-update.nsi
-      - scripts/windows-complete-local/360-migration.mjs
-      - scripts/windows-complete-local/360-history.mjs
-      - scripts/windows-complete-local/360-*.ps1
-      - scripts/windows-complete-local/installer-recovery.mjs
-      - scripts/windows-complete-local/build.mjs
-      - desktop/company-*.mjs
-      - desktop/build/installer-extract.nsh
+  workflow_call:
+    secrets:
+      GEA_CERTUM_ACCOUNT:
+        required: false
+      GEA_CERTUM_TOTP_SECRET:
+        required: false
+      transfer_key:
+        required: true
+
 permissions:
   contents: read
 jobs:
   candidate:
-    if: contains(github.event.head_commit.message, '[package-check]') && (!contains(github.event.head_commit.message, '[signed-update]') || (github.actor == 'CleverC2200' && github.repository == 'CleverC2200/dsh-gea-plugin' && contains(github.event.head_commit.message, '[update-chain]')))
-    environment: ${{ contains(github.event.head_commit.message, '[signed-update]') && 'windows-certum' || '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[update-chain]') && '["F"]' || contains(github.event.head_commit.message, '[migrate]') && '["C","F"]' || contains(github.event.head_commit.message, '[msi]') && '["A","B"]' || contains(github.event.head_commit.message, '[guarded]') && '["B","E","F"]' || '["A","B","C","E","F"]') }}
-    name: GEA candidate ${{ matrix.group }}
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
+    environment: windows-certum
+    outputs:
+      cases: ${{ steps.plan.outputs.cases }}
     runs-on: windows-2025
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       DSH_DESKTOP_TARGET_PLATFORM: win32
       DSH_DESKTOP_TARGET_ARCH: x64
       DSH_DESKTOP_APP_ID: com.cleverc2200.gea.desktop
       DSH_DESKTOP_UNSIGNED: "1"
-      GEA_WINDOWS_SIGNED: ${{ contains(github.event.head_commit.message, '[signed-update]') && '1' || '0' }}
+      GEA_WINDOWS_SIGNED: "1"
       GEA_WINDOWS_STORE_CERT_SHA1: ${{ vars.GEA_WINDOWS_STORE_CERT_SHA1 }}
       DSH_DESKTOP_BUILD_DIRTY: "0"
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
-      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.908"
-      GEA_MSI_UPDATE: ${{ contains(github.event.head_commit.message, '[update-chain]') }}
-      GEA_MSI_MIGRATE: ${{ contains(github.event.head_commit.message, '[migrate]') }}
-      GEA_MSI_CHECK: ${{ contains(github.event.head_commit.message, '[msi]') }}
+      GEA_NEXT_VERSION: "0.2.0-rc.2.20261215.922"
+      GEA_MSI_UPDATE: "true"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,6 +42,14 @@ jobs:
         id: node
         with:
           node-version: "24.14.1"
+      - name: Bind acceptance cases to the pinned release inventory
+        id: plan
+        shell: pwsh
+        run: |
+          . ./gea/scripts/windows-complete-local/360-matrix.ps1
+          $rows = Get-Content -Raw gea/scripts/windows-complete-local/windows-predecessors.json | ConvertFrom-Json
+          $cases = @(Get-GeaSignedCases $rows.version)
+          "cases=$(ConvertTo-Json -InputObject $cases -Compress)" >> $env:GITHUB_OUTPUT
       - name: Select required desktop Core
         id: desktop-core
         shell: bash
@@ -158,7 +151,6 @@ jobs:
           $tarDirectory | Out-File -Append -FilePath $env:GITHUB_PATH
           'TAR_OPTIONS=--force-local --quoting-style=literal' | Out-File -Append -FilePath $env:GITHUB_ENV
       - name: Authenticate the approved Windows signing identity
-        if: env.GEA_WINDOWS_SIGNED == '1'
         uses: ./gea/.github/actions/windows-certum
         with:
           account: ${{ secrets.GEA_CERTUM_ACCOUNT }}
@@ -168,11 +160,7 @@ jobs:
           DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
         run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
-      - name: Package the same unmodified application using Windows Installer
-        if: env.GEA_MSI_CHECK == 'true' && env.GEA_MSI_MIGRATE != 'true'
-        run: node gea/scripts/windows-complete-local/360-msi.mjs package
       - name: Collect the two signed build identities before setup
-        if: env.GEA_MSI_UPDATE == 'true'
         shell: pwsh
         run: |
           $record = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'gea-updates/packages.json') | ConvertFrom-Json
@@ -180,7 +168,6 @@ jobs:
           Get-PSDrive -Name C,D | Select-Object Name,Free
           $record.candidates | Select-Object version,sha256,msi | Format-List
       - name: Save only hashes and stage names before installation
-        if: env.GEA_MSI_UPDATE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gea-build-identities-${{ github.run_attempt }}
@@ -188,7 +175,6 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Gather signed acceptance inputs
-        if: env.GEA_WINDOWS_SIGNED == '1'
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'gea-updates'
@@ -196,12 +182,10 @@ jobs:
           & "$env:WINDIR/System32/tar.exe" -cf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Encrypt the archive for this run
-        if: env.GEA_WINDOWS_SIGNED == '1'
         env:
-          GEA_TRANSFER_KEY: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
+          GEA_TRANSFER_KEY: ${{ secrets.transfer_key }}
         run: node gea/scripts/windows-complete-local/360-transfer.mjs seal
       - name: Transfer ciphertext only
-        if: env.GEA_WINDOWS_SIGNED == '1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gea-encrypted-${{ github.run_id }}
@@ -209,103 +193,15 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-      - name: Check the selected Windows case
-        if: env.GEA_WINDOWS_SIGNED != '1'
-        id: desktop
-        shell: pwsh
-        timeout-minutes: 85
-        env:
-          GEA_LAUNCH_WITHOUT_PROCMON: "true"
-          GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
-          GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
-        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Group '${{ matrix.group }}'
-      - name: Summarize the observed stages
-        if: always() && steps.desktop.outcome != 'skipped'
-        shell: pwsh
-        run: |
-          $receipt = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') | ConvertFrom-Json
-          $summary = @(
-            "### Group $($receipt.group) · $($receipt.status)"
-            "Runner image $($receipt.runner.imageVersion)"
-            ''
-            '| Stage | Result |'
-            '| --- | --- |'
-            foreach ($stage in $receipt.stages.PSObject.Properties) {
-              "| $($stage.Name) | $($stage.Value.status) |"
-            }
-            ''
-            'A partial result covers only the observed stages on Windows Server. Windows 10 acceptance is separate.'
-          )
-          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-      - name: Retain the sanitized stage receipt
-        if: always() && steps.desktop.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: gea-360-${{ matrix.group }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/gea-360-evidence/result.json
-          retention-days: 7
-          if-no-files-found: error
 
   signed-acceptance:
     needs: candidate
-    if: contains(github.event.head_commit.message, '[signed-update]')
-    name: Signed upgrade with 360
-    runs-on: windows-2025
-    timeout-minutes: 90
-    env:
-      GEA_WINDOWS_SIGNED: "1"
-      GEA_MSI_UPDATE: "true"
-      GEA_MSI_MIGRATE: "true"
-      GEA_MSI_CHECK: "true"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: gea
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        id: node
-        with:
-          node-version: "24.14.1"
-      - uses: actions/download-artifact@v4
-        with:
-          name: gea-encrypted-${{ github.run_id }}
-          path: ${{ runner.temp }}
-      - name: Authenticate the archive for this run
-        env:
-          GEA_TRANSFER_KEY: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
-        run: node gea/scripts/windows-complete-local/360-transfer.mjs open
-      - name: Restore signed inputs and public certificate identity
-        shell: pwsh
-        run: |
-          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/gea-updates"
-          & "$env:WINDIR/System32/tar.exe" -xf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir.FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item -LiteralPath "$env:RUNNER_TEMP/gea-updates.tar","$env:RUNNER_TEMP/gea-updates.enc"
-          $target = New-Item -ItemType Directory -Force -Path 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local'
-          Move-Item "$dir/gea-application-manifest.txt" $target.FullName
-          node --input-type=module -e "import { X509Certificate } from 'node:crypto'; import { appendFileSync, readFileSync } from 'node:fs'; const cert = new X509Certificate(readFileSync('gea/desktop/build/codesign-certum.cer')); appendFileSync(process.env.GITHUB_ENV, 'GEA_WINDOWS_STORE_CERT_SHA1=' + cert.fingerprint.replaceAll(':','') + '\n')"
-      - name: Prepare acceptance dependencies
-        working-directory: gea
-        shell: pwsh
-        run: |
-          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
-      - name: Check the selected Windows case
-        id: desktop
-        shell: pwsh
-        timeout-minutes: 85
-        env:
-          GEA_LAUNCH_WITHOUT_PROCMON: "true"
-          GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
-          GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
-        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Group 'F'
-      - name: Retain the sanitized stage receipt
-        if: always() && steps.desktop.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: gea-360-F-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/gea-360-evidence/result.json
-          retention-days: 7
-          if-no-files-found: error
+    uses: ./.github/workflows/windows-360-probe.yml
+    with:
+      cases: ${{ needs.candidate.outputs.cases }}
+    secrets:
+      transfer_key: ${{ secrets.transfer_key }}
+
+  recovery-fixtures:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
+    uses: ./.github/workflows/verify-msi-recovery.yml

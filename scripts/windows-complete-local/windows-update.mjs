@@ -5,7 +5,8 @@ import { mkdir, readFile, stat, writeFile, rename, copyFile, link, rm } from "no
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { installerVersion } from "./360-migration.mjs";
+import catalog from "./windows-predecessors.json" with { type: "json" };
+import { installerVersion, migrationFiles } from "./360-migration.mjs";
 import { packageMsi } from "./360-msi.mjs";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { certumWindowsCertificate, createCompanyWindowsSigner } from "./signing.mjs";
@@ -47,31 +48,42 @@ const identity = async (path) => ({
 });
 
 export async function loadPredecessors(directory) {
-  const rows = JSON.parse(
-    await readFile(new URL("./windows-predecessors.json", import.meta.url), "utf8"),
+  const base = catalog.at(-1);
+  const { version, source, url } = base;
+  installerVersion(version);
+  assert.match(source, /^[a-f0-9]{40}$/);
+  const name = "Synear-GEA-" + version + "-win-x64-signed.exe";
+  assert.equal(
+    url,
+    "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/" +
+      source +
+      "/desktop/" +
+      name,
   );
   await mkdir(directory, { recursive: true });
-  const installers = [];
-  for (const row of rows) {
-    const { version, source, sha256 } = row;
-    installerVersion(version);
-    assert.match(source, /^[a-f0-9]{40}$/);
-    const name = "Synear-GEA-" + version + "-win-x64-signed.exe";
-    const path = join(directory, name);
-    const response = await fetch(
-      "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/" +
-        source +
-        "/desktop/" +
-        name,
-      { redirect: "error", signal: AbortSignal.timeout(240000) },
-    );
-    assert.equal(response.status, 200);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    assert.equal(createHash("sha256").update(bytes).digest("hex"), sha256);
-    await writeFile(path, bytes, { flag: "wx" });
-    installers.push({ version, path, sha256 });
-  }
-  return installers;
+  const path = join(directory, name);
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(240000) });
+  assert.equal(response.status, 200);
+  await writeFile(path, response.body, { flag: "wx" });
+  const [layout] = await migrationFiles([{ ...base, path }], directory, []);
+  return historicalLayouts(layout.files);
+}
+
+export async function historicalLayouts(basePaths) {
+  const changes = JSON.parse(
+    await readFile(new URL("./360-layout-changes.json", import.meta.url), "utf8"),
+  );
+  const variable = new Set(changes.flatMap((group) => group.paths));
+  const common = basePaths.filter((file) => !variable.has(file));
+  return catalog.map((row) => ({
+    version: row.version,
+    sha256: row.sha256,
+    paths: common.concat(
+      changes
+        .filter((group) => group.versions.includes(row.version))
+        .flatMap((group) => group.paths),
+    ),
+  }));
 }
 
 export async function buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign }) {
@@ -95,6 +107,7 @@ export async function buildUpdateWrapper({ folder, unpacked, version, exe, file,
       "/out:" + helper,
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
+      fileURLToPath(new URL("../../desktop/build/InstallShortcuts.cs", import.meta.url)),
     ],
     { stdio: "inherit" },
   );

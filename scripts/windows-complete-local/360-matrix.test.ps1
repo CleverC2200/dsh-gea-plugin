@@ -1,0 +1,52 @@
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '360-matrix.ps1')
+$sample = @{status='partial'; stages=@{native=@{acceptance=@{downloadUrl='http://127.0.0.1:1234/private';pid=742};hops=@(@{candidateFeedUrl='https://example.invalid?secret';draft=$true})}}}
+$output = ConvertTo-GeaPublicReceipt $sample
+$restored = $output | ConvertFrom-Json
+if ($output -match 'http|private|secret|downloadUrl|candidateFeedUrl' -or $restored.stages.native.acceptance.pid -ne 742 -or !$restored.stages.native.hops[0].draft) { throw 'unsafe-or-incomplete-receipt' }
+$versions = '20261125.1','20261125.4','20261130.2','20261207.3','20261211.2','20261214.1' | ForEach-Object { "0.2.0-rc.2.$_" }
+$cases = @(Get-GeaSignedCases $versions)
+if (($cases.id -join ',') -ne 'A,B,C,D-20261125.1,D-20261125.4,D-20261130.2,D-20261207.3,D-20261211.2,E-I,F,G,H') { throw 'signed-case-missing' }
+if (($cases | Where-Object id -eq 'E-I').baseline -ne $versions[-1]) { throw 'wrong-live-baseline' }
+foreach ($invalid in @(@($versions[1..5]),@($versions+$versions[0]),@($versions[0..4]))) {
+    try { Get-GeaSignedCases $invalid }
+    catch { if ($_.Exception.Message -eq 'invalid-signed-baselines') { continue }; throw }
+    throw 'invalid-baselines-accepted'
+}
+$env:RUNNER_TEMP = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+$env:GITHUB_ACTIONS = 'false'
+try {
+    foreach ($case in $cases) {
+        & (Join-Path $PSScriptRoot '360-probe.ps1') -Candidate -Qualification -Group $case.group -Baseline $case.baseline
+        $receipt = Get-Content (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') -Raw | ConvertFrom-Json
+        if ($receipt.failure.stage -ne 'runner' -or $receipt.status -ne 'failed' -or $receipt.baseline -ne $case.baseline -or $receipt.group -ne $case.group) { throw 'wrong-signed-case' }
+        if ($receipt.guard.expected -ne ($case.group -ne 'A') -or ($receipt.stages.old.status -eq 'blocked') -ne ($case.group -in 'D','E','G')) { throw 'wrong-security-or-upgrade-expectation' }
+    }
+} finally {
+    Remove-Item -LiteralPath $env:RUNNER_TEMP -Recurse -Force -ErrorAction SilentlyContinue
+}
+$bridge = @{version='0.2.0-rc.2.20261125.1';signer='bridge'}
+$signature = @{Status='NotTrusted';SignerCertificate=@{Thumbprint='CF9D9B12FE43DA6DF5411A00AAE2C0DD0ED280E2'};TimeStamperCertificate=$true}
+Assert-GeaPredecessorSignature $bridge $signature -BeforeInstall
+foreach ($errorCase in 'installed','modern','thumbprint','tampered') {
+    $row = $bridge.Clone()
+    $sample = $signature.Clone()
+    if ($errorCase -eq 'modern') { $row.version='0.2.0-rc.2.20261214.1' }
+    if ($errorCase -eq 'thumbprint') { $sample.SignerCertificate=@{Thumbprint='wrong'} }
+    if ($errorCase -eq 'tampered') { $sample.Status='HashMismatch' }
+    try { Assert-GeaPredecessorSignature $row $sample -BeforeInstall:($errorCase -ne 'installed') }
+    catch { if ($_.Exception.Message -eq 'invalid-predecessor-signature') { continue }; throw }
+    throw 'unexpected-legacy-signer-accepted'
+}
+$env:GITHUB_SHA = 'a' * 40
+$env:GITHUB_RUN_ID = '55'
+$env:GEA_WINDOWS_STORE_CERT_SHA1 = 'e' * 40
+$item = @{run='55';source=$env:GITHUB_SHA;signed=$true;timestampedSigner=$env:GEA_WINDOWS_STORE_CERT_SHA1;recoverySha256=('b' * 64);version='0.2.0-rc.2.20261215.921';artifact='Synear-GEA-0.2.0-rc.2.20261215.921-win-x64-signed.exe'}
+Assert-GeaSignedInput $item
+foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','artifact') {
+    $invalid = $item.Clone()
+    $invalid[$key] = 'wrong'
+    try { Assert-GeaSignedInput $invalid }
+    catch { if ($_.Exception.Message -eq 'signed-input-mismatch') { continue }; throw }
+    throw 'candidate-identity-not-verified'
+}

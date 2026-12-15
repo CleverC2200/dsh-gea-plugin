@@ -1,60 +1,79 @@
-name: GEA Windows 360 comparison
+name: Signed Windows installation and upgrade
 on:
-  push:
-    branches: [codex/gea-360-accept-1214]
-    paths:
-      - .github/workflows/windows-360-probe.yml
-      - scripts/windows-complete-local/360-*.ps1
-      - desktop/build/msi-update.nsi
-      - desktop/company-bootstrap.mjs
+  workflow_call:
+    inputs:
+      cases:
+        required: true
+        type: string
+    secrets:
+      transfer_key:
+        required: true
+
 permissions:
   contents: read
 jobs:
-  preflight:
-    if: contains(github.event.head_commit.message, '[path-check]')
-    runs-on: windows-2025
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: ./scripts/windows-complete-local/360-path.test.ps1
-        shell: pwsh
-  compare:
-    if: "!contains(github.event.head_commit.message, '[path-check]') && (!contains(github.event.head_commit.message, '[package-check]') || contains(github.event.head_commit.message, '[seed-check]'))"
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
+    name: Windows ${{ matrix.id }}
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(contains(github.event.head_commit.message, '[legacy-check]') && '["A"]' || contains(github.event.head_commit.message, '[index-check]') && '["Seed"]' || contains(github.event.head_commit.message, '[notice-check]') && '["B"]' || contains(github.event.head_commit.message, '[write-check]') && '["A","B"]' || contains(github.event.head_commit.message, '[old-control]') && '["D"]' || contains(github.event.head_commit.message, '[seed-baseline]') && '["OldDll","Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[seed-check]') && '["Seed","GuardedSeed"]' || contains(github.event.head_commit.message, '[launch-only]') && '["E"]' || '["A","B","C","D","E"]') }}
-    name: GEA group ${{ matrix.group }}
+        include: ${{ fromJSON(inputs.cases) }}
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 50
+    env:
+      GEA_WINDOWS_SIGNED: "1"
+      GEA_MSI_UPDATE: "true"
+      GEA_MSI_MIGRATE: "true"
+      GEA_MSI_CHECK: "true"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@v4
         with:
+          path: gea
+          fetch-depth: 0
           persist-credentials: false
-      - name: Prepare the source bootstrap dependency
-        if: matrix.group == 'Seed' || matrix.group == 'GuardedSeed'
-        run: npm install --prefix desktop --ignore-scripts --no-save --no-package-lock --no-audit --no-fund semver@7.7.4
-      - name: Prepare offline notice recognition
-        if: contains(github.event.head_commit.message, '[notice-check]')
-        run: npm install --prefix "$RUNNER_TEMP/ocr" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund tesseract.js@6.0.1 @tesseract.js-data/chi_sim@1.0.0 @tesseract.js-data/eng@1.0.0
-        shell: bash
-      - name: Check the selected Windows case
-        shell: pwsh
-        timeout-minutes: 30
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: "24.14.1"
+      - uses: actions/download-artifact@v4
+        with:
+          name: gea-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Authenticate the archive for this run
         env:
-          GEA_LEGACY_CHECK: ${{ contains(github.event.head_commit.message, '[legacy-check]') }}
-          GEA_INSTALL_WATCH: ${{ contains(github.event.head_commit.message, '[write-check]') }}
-          GEA_READONLY_INDEX: ${{ contains(github.event.head_commit.message, '[index-check]') }}
-          GEA_INSTALL_ONLY: ${{ contains(github.event.head_commit.message, '[write-check]') }}
-          GEA_NOTICE_CHECK: ${{ contains(github.event.head_commit.message, '[notice-check]') }}
-          GEA_LAUNCH_WITHOUT_PROCMON: ${{ contains(github.event.head_commit.message, '[launch-only]') || contains(github.event.head_commit.message, '[notice-check]') }}
+          GEA_TRANSFER_KEY: ${{ secrets.transfer_key }}
+        run: node gea/scripts/windows-complete-local/360-transfer.mjs open
+      - name: Restore signed inputs and public certificate identity
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/gea-updates"
+          & "$env:WINDIR/System32/tar.exe" -xf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath "$env:RUNNER_TEMP/gea-updates.tar","$env:RUNNER_TEMP/gea-updates.enc"
+          $target = New-Item -ItemType Directory -Force -Path 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local'
+          Move-Item "$dir/gea-application-manifest.txt" $target.FullName
+          node --input-type=module -e "import { X509Certificate } from 'node:crypto'; import { appendFileSync, readFileSync } from 'node:fs'; const cert = new X509Certificate(readFileSync('gea/desktop/build/codesign-certum.cer')); appendFileSync(process.env.GITHUB_ENV, 'GEA_WINDOWS_STORE_CERT_SHA1=' + cert.fingerprint.replaceAll(':','') + '\n')"
+      - name: Prepare acceptance dependencies
+        working-directory: gea
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
+      - name: Check the selected Windows case
+        id: desktop
+        shell: pwsh
+        timeout-minutes: 44
+        env:
+          GEA_LAUNCH_WITHOUT_PROCMON: "true"
           GEA_GUARD_URL: https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe
           GEA_GUARD_SHA256: DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373
-        run: ./scripts/windows-complete-local/360-probe.ps1 -Group '${{ matrix.group }}'
+          GEA_SIGNED_GROUP: ${{ matrix.group }}
+          GEA_SIGNED_BASELINE: ${{ matrix.baseline }}
+        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Qualification -Group $env:GEA_SIGNED_GROUP -Baseline $env:GEA_SIGNED_BASELINE
       - name: Summarize the observed stages
-        if: always()
+        if: always() && steps.desktop.outcome != 'skipped'
         shell: pwsh
         run: |
           $receipt = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') | ConvertFrom-Json
@@ -72,10 +91,10 @@ jobs:
           )
           $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
       - name: Retain the sanitized stage receipt
-        if: always()
+        if: always() && steps.desktop.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: gea-360-${{ matrix.group }}-${{ github.run_attempt }}
+          name: gea-360-${{ matrix.id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gea-360-evidence/result.json
           retention-days: 7
           if-no-files-found: error
