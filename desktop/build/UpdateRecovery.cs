@@ -69,7 +69,10 @@ namespace GeaUpdate {
                 UseShellExecute = false, WorkingDirectory = dir
             })) {
                 for (int i = 0; i < 180; i++) {
-                    if (Visible(exe)) return true;
+                    if (Visible(exe)) {
+                        Thread.Sleep(1200);
+                        if (Visible(exe)) return true;
+                    }
                     if (process.HasExited) return false;
                     Thread.Sleep(500);
                 }
@@ -77,8 +80,8 @@ namespace GeaUpdate {
             return false;
         }
 
-        static bool EngineFinished(Process worker) {
-            string query = "SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name='msiexec.exe' AND ParentProcessId=" + worker.Id;
+        static bool EngineFinished(int workerId, DateTime started) {
+            string query = "SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name='msiexec.exe' AND ParentProcessId=" + workerId;
             using (var search = new ManagementObjectSearcher(query)) {
                 search.Options.Timeout = TimeSpan.FromSeconds(5);
                 using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
@@ -86,7 +89,7 @@ namespace GeaUpdate {
                     if (command.IndexOf(@"\Synear-GEA.msi", StringComparison.OrdinalIgnoreCase) < 0) continue;
                     try {
                         using (var engine = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]))) {
-                            if (engine.StartTime < worker.StartTime || engine.SessionId != Process.GetCurrentProcess().SessionId) continue;
+                            if (engine.StartTime < started || engine.SessionId != Process.GetCurrentProcess().SessionId) continue;
                             Record("waiting-for-engine");
                             if (!engine.WaitForExit(900000)) return false;
                         }
@@ -102,10 +105,11 @@ namespace GeaUpdate {
                 using (var task = Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
                 })) {
+                    var started = task.StartTime;
                     task.WaitForExit();
                     Record("install-exit " + task.ExitCode);
                     if (task.ExitCode == 0) return 0;
-                    if (!EngineFinished(task)) return 1618;
+                    if (!EngineFinished(task.Id, started)) return 1618;
                     if (task.ExitCode != 1618) {
                         if (task.ExitCode != 1 && task.ExitCode >= 0) return task.ExitCode;
                         if (Complete(dir)) return 0;
@@ -145,11 +149,14 @@ namespace GeaUpdate {
                     }
                     Record("armed");
                 }
-                if (!Complete(dir)) {
+                bool updated = Complete(dir);
+                if (!updated) {
+                    string installed = Read(Install, "Version") ?? "";
+                    if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
                     code = Apply(installer, dir);
                     if (code == 1618 || code == 3010 || code == 1641) return code;
+                    updated = Complete(dir);
                 }
-                bool updated = Complete(dir);
                 bool previous = !updated && code != 0 && Registered(dir) &&
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");

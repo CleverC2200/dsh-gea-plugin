@@ -58,29 +58,27 @@ class Desktop {
     Set-Content payload/version 'marker'
 }
 if ($Step -eq 'prepare') {
-$old=Package '0.2.0-rc.2.20261211.2'
-$new=Package '0.2.0-rc.2.20261214.1'
-if ($env:CASE -eq "small") { SmallPayload } else {
-7z e $new -r app-64.7z -oassets -y | Out-Null
-if ($LASTEXITCODE) {throw 'Read payload failed'}
-7z x assets/app-64.7z -opayload -y | Out-Null
-if ($LASTEXITCODE) {throw 'Extract payload failed'}
-}
-Record build-start (Get-PSDrive D).Free
-node "$PSScriptRoot/resume-check.mjs" $old $new
-if ($LASTEXITCODE) {throw 'Package failed'}
-Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
-InstallBase $old
-$baseline=(Get-FileHash $asar).Hash
-$expected=(Get-FileHash 'payload/resources/app.asar').Hash
-foreach($i in 1..3){
-    $dir="$dest.new-{$([guid]::NewGuid())}"
-    New-Item -ItemType Directory "$dir\resources" | Out-Null
-    Copy-Item $main "$dir\GEA Desktop.exe"
-    Copy-Item $asar "$dir\resources\app.asar"
-    if ($i -eq 2) {Copy-Item "$dest\7zip-installer-LICENSE.txt" $dir}
-}
-return
+    $old=Package '0.2.0-rc.2.20261211.2'
+    $new=Package '0.2.0-rc.2.20261214.1'
+    if ($env:CASE -ne "full") { SmallPayload } else {
+    7z e $new -r app-64.7z -oassets -y | Out-Null
+    if ($LASTEXITCODE) {throw 'Read payload failed'}
+    7z x assets/app-64.7z -opayload -y | Out-Null
+    if ($LASTEXITCODE) {throw 'Extract payload failed'}
+    }
+    Record build-start (Get-PSDrive D).Free
+    node "$PSScriptRoot/resume-check.mjs" $old $new
+    if ($LASTEXITCODE) {throw 'Package failed'}
+    Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
+    InstallBase $old
+    foreach($i in 1..3){
+        $dir="$dest.new-{$([guid]::NewGuid())}"
+        New-Item -ItemType Directory "$dir\resources" | Out-Null
+        Copy-Item $main "$dir\GEA Desktop.exe"
+        Copy-Item $asar "$dir\resources\app.asar"
+        if ($i -eq 2) {Copy-Item "$dest\7zip-installer-LICENSE.txt" $dir}
+    }
+    return
 }
 $baseline=(Get-FileHash $asar).Hash
 $expected=(Get-FileHash 'payload/resources/app.asar').Hash
@@ -146,15 +144,21 @@ function CheckInterruption {
     $outer=StartUpdate
     $helper=WaitChild $outer 'GEA-Recovery.exe'
     WaitArmed
+    $inner=WaitChild $helper 'replay.exe'
     $outer.Kill()
     $outer.WaitForExit()
     $duplicate=StartUpdate
     if (!$duplicate.WaitForExit(30000) -or $duplicate.ExitCode -ne 1618) { throw 'Duplicate not rejected' }
     Record duplicate $duplicate.ExitCode
+    $engine=WaitChild $inner 'msiexec.exe'
+    Record engine-started @{id=$engine.Id;worker=$inner.Id}
+    $inner.Kill()
+    $inner.WaitForExit()
     if (!$helper.WaitForExit(360000)) {throw 'Helper timeout'}
     Record helper-exit @{code=$helper.ExitCode}
     if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'No helper success receipt'}
-    AssertApp 'outer-only'
+    if (!(Select-String -Path $events -SimpleMatch 'waiting-for-engine' -Quiet)) {throw 'Missing engine handoff'}
+    AssertApp 'outer-and-worker-interrupted'
     CloseSample
     $before=(Get-Item $journal).LastWriteTimeUtc
     $second=StartUpdate
@@ -166,7 +170,27 @@ function CheckInterruption {
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
     Record stale-rejected $stale.ExitCode
 }
+function TestCommitted {
+    $outer=StartUpdate
+    $helper=WaitChild $outer 'GEA-Recovery.exe'
+    WaitArmed
+    $inner=WaitChild $helper 'replay.exe'
+    $engine=WaitChild $inner 'msiexec.exe'
+    $outer.Kill()
+    $helper.Kill()
+    $helper.WaitForExit()
+    $outer.WaitForExit()
+    if (!$inner.WaitForExit(420000) -or $engine.HasExited -eq $false) {throw 'MSI did not settle'}
+    if ((Get-FileHash $asar).Hash -ne $expected -or (State).launch -ne 0) {throw 'Expected committed payload without restart'}
+    $commit=(Get-Item $journal).LastWriteTimeUtc
+    Record committed-no-start (State)
+    ResumeAfterLogon
+    AssertApp 'resumed-after-commit'
+    if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
+    CloseSample
+}
 try {
+    if ($env:CASE -eq 'committed') { TestCommitted; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
     $p=StartUpdate
     $helper=WaitChild $p 'GEA-Recovery.exe'
@@ -175,8 +199,8 @@ try {
     $p.WaitForExit()
     $inner=WaitChild $helper 'replay.exe'
     Record 'outer-stopped' @{helper=$helper.Id;inner=$inner.Id;armed=[bool](Command)}
-    $inner.Kill()
     $helper.Kill()
+    $inner.Kill()
     $helper.WaitForExit()
     $inner.WaitForExit()
     if ((Test-Path $journal) -or (Get-FileHash $asar).Hash -ne $baseline) { throw 'missed pre-engine interval' }
