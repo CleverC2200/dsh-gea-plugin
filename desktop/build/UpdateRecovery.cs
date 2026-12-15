@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Threading;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 [assembly: System.Reflection.AssemblyProduct("Synear GEA")]
 [assembly: System.Reflection.AssemblyTitle("GEA Update Recovery")]
