@@ -85,7 +85,12 @@ $expected=(Get-FileHash 'payload/resources/app.asar').Hash
 $pending='HKCU:\Software\Synear GEA\PendingUpdate'
 $login='HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
 $key='!Synear GEA Update'
-function Command { Get-ItemPropertyValue -LiteralPath $login -Name $key -ErrorAction SilentlyContinue }
+function Command {
+    if (Test-Path -LiteralPath $login) {
+        $entry=Get-Item -LiteralPath $login
+        try { return $entry.GetValue($key) } finally { $entry.Close() }
+    }
+}
 function Until($name,[scriptblock]$check,[int]$seconds) {
     $end=(Get-Date).AddSeconds($seconds)
     do {
@@ -119,6 +124,7 @@ function WaitArmed {
 function ResumeAfterLogon {
     $cmd=Command
     if ($cmd -ne ('"'+$setup+'" /S --gea-resume')) {throw 'unexpected logon command'}
+    Record logon-command @{action='simulate-once';sourcePresent=(Test-Path $setup)}
     $entry=Start-Process -FilePath $setup -ArgumentList $cmd.Substring($setup.Length+3) -PassThru
     if (!$entry.WaitForExit(720000) -or $entry.ExitCode -ne 0) {throw "Recovery failed $($entry.ExitCode)"}
     if ((Command) -eq $cmd) {Remove-ItemProperty -LiteralPath $login -Name $key}
@@ -128,6 +134,8 @@ function AssertApp($phase) {
     $snap=State
     $snap.version=(Get-ItemProperty $registry).Version
     $snap.pending=Test-Path $pending
+    $snap.updated=@(Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" | Where-Object { $_.ExecutablePath -eq $main -and $_.CommandLine -match '(?:^|\s)--updated(?:\s|$)' }).Count
+    if ($snap.updated -ne 1) {throw 'Expected one automatically relaunched process'}
     $snap.autorun=[bool](Command)
     Record $phase $snap
     if ($snap.pending -or $snap.autorun -or $snap.version -ne $version -or $snap.hash -ne $expected) { throw "incomplete $phase" }
@@ -156,7 +164,7 @@ function CheckInterruption {
     $inner.WaitForExit()
     if (!$helper.WaitForExit(360000)) {throw 'Helper timeout'}
     Record helper-exit @{code=$helper.ExitCode}
-    if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'No helper success receipt'}
+    if ($helper.ExitCode -ne 0 -or !(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'No helper success receipt'}
     if (!(Select-String -Path $events -SimpleMatch 'waiting-for-engine' -Quiet)) {throw 'Missing engine handoff'}
     AssertApp 'outer-and-worker-interrupted'
     CloseSample
