@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  nativeDiagnosticFailure,
   verifyStageData,
   downloadRepair,
   nativeEvidence,
@@ -139,4 +140,22 @@ test("the latest version message must identify the exact installed version", () 
   assert.ok(!latestVersionShown(chinese, next));
   assert.ok(!latestVersionShown({ ...chinese, detail: chinese.detail + "0" }, first));
   assert.ok(!latestVersionShown({ ...chinese, message: "检查失败" }, first));
+});
+
+test("native diagnostic failures expose only bounded process and parsing reasons", () => {
+  for (const [error, kind] of [
+    [{ code: "ETIMEDOUT", status: null }, "timeout"],
+    [{ code: "ENOENT", path: "private" }, "shell-not-found"],
+    [{ code: "EACCES", message: "private" }, "access-denied"],
+    [{ status: 1, stderr: Buffer.from("ParserError: private") }, "powershell-parse"],
+    [{ status: 7, stderr: "private" }, "powershell-exit"],
+    [new SyntaxError("private"), "invalid-json"],
+    [{ code: "private", status: "private" }, "unknown"],
+  ]) {
+    const actual = nativeDiagnosticFailure(error);
+    assert.equal(actual.kind, kind);
+    assert.equal(actual.timedOut, kind === "timeout");
+    assert.equal(actual.exitCode, Number.isInteger(error.status) ? error.status : null);
+    assert.doesNotMatch(JSON.stringify(actual), /private/);
+  }
 });

@@ -374,7 +374,12 @@ function Test-GeaPreviousDesktop {
     $state.reason = 'transaction'
     if ($report.failure.stage -eq 'native') {
         $first = $attempt.installations.first
-        if (!$first -or $first.version -ne $report.stages['build-updates'].candidates[0].version -or
+        if (!$first -or $first.status -ne 'observed' -or !$first.version -or
+            $first.returnCodes -isnot [array] -or !$first.returnCodes.Count -or $first.recovery -isnot [array] -or !$first.recovery.Count) {
+            $state.reason = 'diagnostics-incomplete'
+            return
+        }
+        if ($first.version -ne $report.stages['build-updates'].candidates[0].version -or
             $attempt.installations.second -or $attempt.installations.repair -or $first.returnCodes[-1] -ne '1603' -or
             'legacy-restore-verified' -notin $first.recovery -or 'legacy-restore-failed' -in $first.recovery) { return }
     } elseif ($attempt.exitCode -ne 1603 -and $report.failure.reason -ne 'installer-launch-failed') { return }

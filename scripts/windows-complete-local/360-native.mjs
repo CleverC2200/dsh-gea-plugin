@@ -102,6 +102,19 @@ export function latestVersionShown(state, version) {
   );
 }
 
+export function nativeDiagnosticFailure(error) {
+  const exitCode = Number.isInteger(error.status) ? error.status : null;
+  let kind = "unknown";
+  if (error.code === "ETIMEDOUT") kind = "timeout";
+  else if (error.code === "ENOENT") kind = "shell-not-found";
+  else if (error.code === "EACCES" || error.code === "EPERM") kind = "access-denied";
+  else if (error.code === "ENOBUFS") kind = "output-limit";
+  else if (error instanceof SyntaxError) kind = "invalid-json";
+  else if (/ParserError|ParseException/.test(String(error.stderr))) kind = "powershell-parse";
+  else if (exitCode !== null) kind = "powershell-exit";
+  return {kind,timedOut:kind === "timeout",exitCode};
+}
+
 export async function observeNativeInstaller(results, phase, version, environment, action) {
   const base = join(environment.TEMP, "Synear-GEA-" + version);
   const log = base + ".log";
@@ -149,8 +162,8 @@ Get-GeaMsiObservation $env:GEA_MSI_LOG $env:GEA_RECOVERY_LOG ([int]$env:GEA_RECO
         },
       );
       results[phase] = { version, ...JSON.parse(record) };
-    } catch {
-      results[phase] = { version, status: "unknown", reason: "diagnostics-unavailable" };
+    } catch (error) {
+      results[phase] = { version, status: "unknown", reason: "diagnostics-unavailable", diagnosticFailure:nativeDiagnosticFailure(error) };
     }
   }
 }
