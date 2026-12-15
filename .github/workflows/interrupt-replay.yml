@@ -53,3 +53,20 @@ jobs:
           name: msi-evidence
           path: replay.jsonl
           retention-days: 5
+  controls:
+    if: contains(github.event.head_commit.message, '[controls]')
+    runs-on: windows-2025
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          persist-credentials: false
+      - run: ./gea/scripts/windows-complete-local/replay-controls.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: control-evidence
+          path: replay.jsonl
+          retention-days: 5
