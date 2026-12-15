@@ -16,6 +16,7 @@ await build({
         "plugin-update-priority",
         "plugin-update-windows",
         "test-plugin-distribution",
+        "test-plugin-installation",
         "plugin-update-core",
       ]
         .map((name) => 'export * from "./src/host/' + name + '.ts"')

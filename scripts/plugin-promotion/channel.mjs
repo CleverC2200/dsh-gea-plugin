@@ -12,7 +12,7 @@ import {
 const digest = (data) => createHash("sha256").update(data).digest("hex");
 const base = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/";
 const channelUrl = (lane) => base + "channels/plugin-detail-" + lane + ".json";
-const refs = (channel) => [
+export const channelReferences = (channel) => [
   ...channel.releases,
   ...(channel.companionReleases ?? []),
   ...(channel.optionalReleases ?? []),
@@ -24,7 +24,7 @@ function decode(bytes, lane) {
   const payload = parsePluginChannel(JSON.parse(Buffer.from(payloadBase64, "base64")));
   assert.equal(payload.channel, lane === "stable" ? "stable" : testPluginChannel);
   assert.equal(payload.suite, true);
-  const names = refs(payload).map((row) => row.name);
+  const names = channelReferences(payload).map((row) => row.name);
   assert.equal(new Set(names).size, names.length);
   assert.ok(companyPackageNames.every((name) => names.includes(name)));
   return payload;
@@ -52,7 +52,7 @@ export async function inspectChannel(bytes, lane, save = async () => {}, read = 
     "CHANNEL_TIME_INVALID",
   );
   const packages = [];
-  for (const ref of refs(payload)) {
+  for (const ref of channelReferences(payload)) {
     const file = ref.sha256 + ".release.json";
     assert.equal(ref.url, base + "packages/" + ref.sha256 + "/" + file);
     const metadata = await read(ref.url);

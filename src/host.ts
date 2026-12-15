@@ -302,6 +302,7 @@ export async function apply(
   ctx.effect(() =>
     mountPluginUpdates(ctx, input.pluginUpdates, config, {
       testRestart: managedRestart,
+      identitySignal: () => business.identitySignal(),
       managedOffer: () => distribution?.offer,
       managedActive: (name, version) => distribution?.active(name, version) ?? !hasManagedSources,
       managedPlan: hasManagedSources

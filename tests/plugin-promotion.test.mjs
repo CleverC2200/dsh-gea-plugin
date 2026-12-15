@@ -41,3 +41,35 @@ test("native runners have read-only repository access and export no desktop scre
   assert.equal(config.jobs.native.steps.at(-1).with.path, "proof/proof.json");
   assert.doesNotMatch(file, /secrets\.|contents: write|OSS_ACCESS/);
 });
+
+test("native evidence supports one business package, a suite and managed-only installations", async () => {
+  const { installationTargets, loadedProofs } =
+    await import("../scripts/plugin-promotion/evidence.mjs");
+  const one = { packageName: "gea", targetVersion: "1.0.0" };
+  const two = { packageName: "companion", targetVersion: "2.0.0" };
+  const managed = { name: "@future/widget", version: "3.0.0" };
+  const proof = (target) => {
+    const stamp = { name: target.packageName, version: target.targetVersion };
+    return { host: { stamp }, client: { stamp } };
+  };
+  const pending = { ...one, stage: "pending-restart", id: "company" };
+  assert.deepEqual(installationTargets("company", pending), { gea: "1.0.0" });
+  assert.deepEqual(
+    installationTargets("company", { ...pending, targets: [one, two], managedTargets: [managed] }),
+    { gea: "1.0.0", companion: "2.0.0", "@future/widget": "3.0.0" },
+  );
+  assert.deepEqual(installationTargets("managed", null, { id: "managed", bundles: [managed] }), {
+    "@future/widget": "3.0.0",
+  });
+  assert.throws(() => installationTargets("other", null, { id: "managed", bundles: [managed] }));
+  assert.equal(loadedProofs({ ...one, stage: "completed", completionProof: proof(one) }).length, 1);
+  assert.equal(
+    loadedProofs({
+      stage: "completed",
+      targets: [one, two],
+      completionProofs: [proof(one), proof(two)],
+    }).length,
+    2,
+  );
+  assert.throws(() => loadedProofs({ ...one, stage: "completed", completionProof: proof(two) }));
+});
