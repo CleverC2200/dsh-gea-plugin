@@ -56,7 +56,8 @@ namespace GeaUpdate {
         const string Rollback = @"Software\Synear GEA\InstallerRollback";
         const string Uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
 
-        static Dictionary<string, string> Scope(string dir, string legacy, bool check) {
+        static Dictionary<string, string> Scope(string dir, string legacy, bool check, Dictionary<string, string> core = null) {
+            if (core == null) core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             bool known = legacy == "";
             using (var lines = new StreamReader(typeof(Recovery).Assembly.GetManifestResourceStream("Rollback.txt"))) {
@@ -66,14 +67,29 @@ namespace GeaUpdate {
                     if (parts[0] == "P") files.Add(parts[2], parts[1]);
                     else if (parts[1] == legacy) {
                         if (parts[0] == "F") files.Add(parts[2], "");
-                        else if (parts[0] == "V") known = !check || (
-                            Hash(Path.Combine(dir, "GEA Desktop.exe")) == parts[2] &&
-                            Hash(Path.Combine(dir, @"resources\app.asar")) == parts[3] &&
-                            File.Exists(Path.Combine(dir, "Uninstall GEA Desktop.exe")));
+                        else if (parts[0] == "V") {
+                            known = true;
+                            core.Add("GEA Desktop.exe", parts[2]);
+                            core.Add(@"resources\app.asar", parts[3]);
+                            core.Add("Uninstall GEA Desktop.exe", null);
+                        }
                     }
                 }
             }
             if (!known || !files.ContainsKey("GEA Desktop.exe") || !files.ContainsKey(@"resources\app.asar")) throw new InvalidDataException();
+            bool repair = legacy == "" && Read(Install, "Version") == Payload.Version;
+            if (legacy == "") {
+                core.Add("GEA Desktop.exe", null);
+                core.Add(@"resources\app.asar", null);
+            }
+            foreach (string relative in new List<string>(core.Keys)) {
+                if (check) {
+                    string original = RollbackFiles.Original(dir, relative);
+                    if (repair && original == null) core.Remove(relative);
+                    else if (original == null || (core[relative] != null && original != core[relative])) throw new InvalidDataException();
+                    else core[relative] = original;
+                } else if (repair) core.Remove(relative);
+            }
             return files;
         }
 
@@ -83,30 +99,50 @@ namespace GeaUpdate {
             return Path.Combine(folder, "Synear-GEA-rollback-" + id.ToString("N") + ".zip");
         }
 
-        static void Settle(string dir, string action) {
+        static void Settle(string dir, string action, ref string phase) {
+            phase = "marker";
             string marker = Read(Rollback, "Active");
-            if (marker == null) return;
+            bool required = RollbackFiles.RequiresRestore(marker, Read(Rollback, "RestoreRequired"));
+            if (marker == null && action == "protect") return;
+            if (marker == null) throw new InvalidDataException();
             string[] parts = marker.Split('|');
             if ((parts.Length != 6 && parts.Length != 8) || !String.Equals(parts[1], dir, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
+            phase = "archive";
             string file = Snapshot(Guid.ParseExact(parts[4], "N"));
             if (!Local(file)) throw new InvalidDataException();
             if (parts[0] != Payload.Version) {
-                if (action != "protect" || Read(Legacy, "InstallLocation") != null || Read(Uninstall, "DisplayVersion") != null)
+                if (required || action != "protect" || Read(Legacy, "InstallLocation") != null || Read(Uninstall, "DisplayVersion") != null)
                     throw new InvalidDataException();
                 string location = (Read(Install, "InstallLocation") ?? "").TrimEnd('\\');
                 RollbackFiles.VerifyPriorCommit(parts, dir, location, Read(Install, "Version"), file);
                 Record("legacy-backup-committed");
-            } else if (action != "failed" && Complete(dir)) {
+            } else if (!required && action != "failed" && Complete(dir)) {
                 if (Hash(file) != parts[5]) throw new InvalidDataException();
                 Record("legacy-backup-committed");
             } else {
-                if (!Registered(dir) || (Read(Install, "Version") ?? "") != parts[2] ||
-                    (Read(Uninstall, "DisplayVersion") ?? "") != parts[3]) throw new InvalidDataException();
-                RollbackFiles.Restore(dir, file, parts[5], Scope(dir, parts[3], false));
+                phase = "marker";
+                using (var key = Registry.CurrentUser.OpenSubKey(Rollback, true)) {
+                    if (key == null || key.GetValue("Active") as string != marker) throw new InvalidDataException();
+                    key.SetValue("RestoreRequired", marker);
+                    key.Flush();
+                }
+                phase = "registration";
+                VerifyRegistration(dir, parts);
+                phase = "scope";
+                var core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var files = Scope(dir, parts[3], false, core);
+                phase = null;
+                RollbackFiles.Restore(dir, file, parts[5], files, core, Record);
+                phase = "registration";
+                VerifyRegistration(dir, parts);
                 Record("legacy-restore-verified");
             }
+            phase = "cleanup";
             using (var key = Registry.CurrentUser.OpenSubKey(Rollback, true)) {
+                if (key == null || key.GetValue("Active") as string != marker) throw new InvalidDataException();
+                RollbackFiles.RequiresRestore(marker, key.GetValue("RestoreRequired") as string);
+                key.DeleteValue("RestoreRequired", false);
                 key.DeleteValue("Active");
                 key.Flush();
             }
@@ -115,10 +151,21 @@ namespace GeaUpdate {
             catch (UnauthorizedAccessException) { Record("legacy-backup-retained"); }
         }
 
+        static void VerifyRegistration(string dir, string[] parts) {
+            if (!Registered(dir) || (Read(Install, "Version") ?? "") != parts[2] ||
+                (Read(Uninstall, "DisplayVersion") ?? "") != parts[3]) throw new InvalidDataException();
+        }
+
         static int Protect(string dir, string action) {
-            if (!Local(dir) || !Registered(dir)) return 1605;
-            try { Settle(dir, action); }
-            catch (Exception ex) {
+            string phase = "registration";
+            try {
+                if (!Local(dir) || !Registered(dir)) {
+                    if (action == "protect") return 1605;
+                    throw new InvalidDataException();
+                }
+                Settle(dir, action, ref phase);
+            } catch (Exception ex) {
+                if (phase != null) Record(RollbackFiles.Diagnostic(phase, null, ex));
                 Record("legacy-restore-failed " + ex.GetType().Name + " retain-backup");
                 return 1603;
             }
@@ -128,12 +175,13 @@ namespace GeaUpdate {
             if ((version == "") == (legacy == "")) return 1605;
             try {
                 Record("legacy-backup-stage scope");
-                var files = Scope(dir, legacy, true);
+                var core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var files = Scope(dir, legacy, true, core);
                 Record("legacy-backup-stage snapshot");
                 var id = Guid.NewGuid();
                 string file = Snapshot(id);
                 string digest = RollbackFiles.Save(dir, file, files, new DriveInfo(Path.GetPathRoot(file)).AvailableFreeSpace,
-                    stage => Record("legacy-backup-stage " + stage));
+                    stage => Record("legacy-backup-stage " + stage), core);
                 Record("legacy-backup-stage register");
                 using (var key = Registry.CurrentUser.CreateSubKey(Rollback)) {
                     key.SetValue("Active", String.Join("|", Payload.Version, dir, version, legacy, id.ToString("N"), digest, Payload.Exe, Payload.Archive));
@@ -271,7 +319,9 @@ namespace GeaUpdate {
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
-                if (updated && Read(Rollback, "Active") != null && Protect(dir, code == 0 ? "settle" : "failed") != 0) return 1603;
+                if (updated && Read(Rollback, "Active") != null &&
+                    (code != 0 || Protect(dir, "settle") != 0 || !Complete(dir))) return 1603;
+                if (Read(Rollback, "RestoreRequired") != null) return 1603;
                 bool previous = Read(Rollback, "Active") == null && !updated && code != 0 && Registered(dir) &&
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
