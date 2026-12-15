@@ -139,7 +139,11 @@ export async function prepareMigration(project, obsolete, version) {
       '" On="install"/>'
     );
   };
-  const match = (source) => 'GEA_OLD_VERSION = "' + source.version + '"';
+  const match = (source) => {
+    const installed = 'GEA_OLD_VERSION = "' + source.version + '"';
+    if (!version) return installed;
+    return `(${installed} OR (GEA_RECOVER = "1" AND NOT GEA_OLD_VERSION AND GEA_INTERRUPTED_VERSION = "${source.version}"))`;
+  };
   const cleanup = sources.map((source, number) => {
     installerVersion(source.version);
     const [, date, serial] = source.version.split(".").slice(-3);
@@ -158,7 +162,11 @@ export async function prepareMigration(project, obsolete, version) {
   insert(
     "</Product>",
     `
-    ${version ? '<Property Id="GEA_FRESH" Secure="yes"/>' : ""}
+    ${version ? `<Property Id="GEA_FRESH" Secure="yes"/>
+    <Property Id="GEA_RECOVER" Secure="yes"/>
+    <Property Id="GEA_INTERRUPTED_VERSION" Secure="yes">
+      <RegistrySearch Id="FindInterruptedVersion" Root="HKCU" Key="Software\\Synear GEA\\PendingUpdate" Name="LegacyVersion" Type="raw" Win64="yes"/>
+    </Property>` : ""}
     <Property Id="APPLICATIONFOLDER" Secure="yes">
       <RegistrySearch Id="FindGeaLocation" Root="HKCU" Key="${install}" Name="InstallLocation" Type="raw" Win64="yes"/>
     </Property>

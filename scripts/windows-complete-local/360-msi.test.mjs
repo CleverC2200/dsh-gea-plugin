@@ -102,6 +102,13 @@ test("each migration can retire only files from its own verified version", async
   for (const entry of input) {
     const group = groups.find((item) => item.includes(entry.files[0].split("\\").at(-1)));
     assert.ok(group.includes('GEA_OLD_VERSION = "' + entry.version + '"'));
+    assert.ok(
+      group.includes(
+        'GEA_RECOVER = "1" AND NOT GEA_OLD_VERSION AND GEA_INTERRUPTED_VERSION = "' +
+          entry.version +
+          '"',
+      ),
+    );
     assert.match(group, /NOT Installed/);
     assert.match(group, /Uninstall GEA Desktop.exe/);
   }
