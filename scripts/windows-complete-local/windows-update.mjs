@@ -107,6 +107,7 @@ export async function buildUpdateWrapper({ folder, unpacked, version, exe, file,
       "/out:" + helper,
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
+      fileURLToPath(new URL("../../desktop/build/InstallShortcuts.cs", import.meta.url)),
     ],
     { stdio: "inherit" },
   );
