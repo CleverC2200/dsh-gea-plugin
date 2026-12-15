@@ -1,6 +1,7 @@
 import sqlite3
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -176,7 +177,7 @@ class FactStructureTests(unittest.TestCase):
     def test_legacy_metadata_adds_no_implicit_permission(self):
         with TemporaryDirectory() as folder:
             path = str(Path(folder) / 'meta.db')
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute('CREATE TABLE documents(scope TEXT, generation INTEGER, id TEXT, title TEXT)')
                 db.execute("INSERT INTO documents VALUES ('scope',0,'original','岗位')")
             with Metadata(path).transaction() as db:
