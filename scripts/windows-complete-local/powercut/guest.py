@@ -45,7 +45,7 @@ def screen():
             monitor.sendall(b"screendump display.ppm\n")
             time.sleep(1)
         info=subprocess.run(["tesseract","display.ppm","stdout"],capture_output=True,text=True,timeout=12).stdout
-        print("Guest display:", info.replace(password,"[private]")[:420],flush=True)
+        print("Guest display:", (info.replace(password,"[private]") if password else info)[:420],flush=True)
     except Exception as exc:
         print(type(exc).__name__)
 
@@ -124,7 +124,7 @@ for scenario in [sys.argv[1]]:
         assert os.stat(overlay).st_ino==original
         boot,app=run("cold",scenario,overlay)
         reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and boot["power"])
-        live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
+        live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
         integrity=app["checked"]>14000 and not app["mismatches"] and not app["unreadable"]
         record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
         if not (reboot and live and integrity): failed.append(scenario)

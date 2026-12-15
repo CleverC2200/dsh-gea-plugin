@@ -1,6 +1,11 @@
 . "$PSScriptRoot\common.ps1"
 try {
     Boot
+    SendPolicy
+    if ($null -ne (Get-ItemProperty $policy -ErrorAction SilentlyContinue).DisableMSI) {throw 'unexpected-managed-guest'}
+    if (!(Test-Path $policy)) { $null=New-Item -Path $policy -Force }
+    $null=New-ItemProperty -Path $policy -Name DisableMSI -PropertyType DWord -Value 0
+    SendPolicy
     $tools=New-Item -Type Directory 'C:\GeaTest'
     Copy-Item "$PSScriptRoot\observe.ps1","$PSScriptRoot\common.ps1","$PSScriptRoot\replay.exe","$PSScriptRoot\manifest.txt" -Destination $tools
     Set-Content C:\GeaTest\initial.txt (BootId)

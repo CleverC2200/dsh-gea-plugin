@@ -31,7 +31,8 @@ while ((Get-Date) -lt $limit) {
         Start-Sleep -Seconds 30
         throw 'cut-missed'
     }
-    if ($process.HasExited) {throw "early-exit-$($process.ExitCode)"}
+    if ($process.HasExited) {Diagnostic;throw "early-exit-$($process.ExitCode)"}
     Start-Sleep -Milliseconds 80
 }
+Diagnostic
 throw 'cut-deadline'

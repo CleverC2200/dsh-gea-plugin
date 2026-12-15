@@ -2,6 +2,7 @@ if ((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToS
 . "$PSScriptRoot\common.ps1"
 try {
     Boot
+    SendPolicy
     $media=Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=5' | Where-Object VolumeName -eq 'INITUPDATE' | Select-Object -First 1
     if ($media) {
         $drive=$media.DeviceID
@@ -24,12 +25,11 @@ try {
         $json=$state|ConvertTo-Json -Compress
         if ($last -ne $json -or $tick%10 -eq 0) {Send observation $state; $last=$json}
         if ($state.ready -and $state.resumed -and $v -eq $version -and $windows.Count -eq 1 -and $hosts.Count -eq 1 -and $started.Count -eq 1 -and !$pending -and !$runonce) {break}
+        if (!$pending -and (HasLog 'previous-window')) {break}
         $tick++
         Start-Sleep -Seconds 3
     }while ((Get-Date) -lt $limit)
-    foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
-        if ($line -match '^\d{4}-.* (armed|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=$line}}
-    }
+    Diagnostic
     $list=[IO.File]::ReadAllLines('C:\GeaTest\manifest.txt',[Text.Encoding]::Unicode)
     $checked=0
     $mismatches=0

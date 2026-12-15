@@ -34,3 +34,24 @@ function BootId {
 function Fail($err) {
     Send fail @{line=$err.InvocationInfo.ScriptLineNumber;script=$err.InvocationInfo.MyCommand.Name;type=$err.Exception.GetType().Name;code=$err.Exception.HResult;reason=$err.FullyQualifiedErrorId.Split(',')[0].Substring(0,[Math]::Min(65,$err.FullyQualifiedErrorId.Split(',')[0].Length))}
 }
+
+$policy='HKLM:\Software\Policies\Microsoft\Windows\Installer'
+function SendPolicy {
+    $principal=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    $configured=(Get-ItemProperty $policy -ErrorAction SilentlyContinue).DisableMSI
+    Send environment @{disableMsi=$configured;elevated=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}
+}
+function Diagnostic {
+    $len=(Get-Item $journal -ErrorAction SilentlyContinue).Length
+    Send diagnostic @{bytes=$len;pending=(Test-Path $plan);entry=[bool](Command);target=(Status)}
+    if ($len) {
+        $lines=@(Get-Content $journal -TotalCount 250 -ErrorAction SilentlyContinue)+(Get-Content $journal -Tail 500 -ErrorAction SilentlyContinue)
+        $codes=foreach($line in $lines) {
+            if ($line -match "MainEngineThread is returning \d+|[Pp]olicy value '[A-Za-z]+' is \d+|[Aa]ction ended [\d:]+: [a-zA-Z0-9_]+\. Return value 3|[Ee]rror \d{4}|Installation success or error status: \d+|This installation is forbidden by system policy|not permitted by software restriction policy|Installation forbidden by system policy") {$Matches[0]}
+        }
+        Send msi @{markers=@($codes | Select-Object -Unique -Last 24)}
+    }
+    foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
+        if ($line -match '^\d{4}-.* (armed|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=$line}}
+    }
+}
