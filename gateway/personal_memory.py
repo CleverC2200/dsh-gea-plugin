@@ -2100,6 +2100,7 @@ class Gateway:
         topic_recheck_limited = set()
         privacy_limited = bool(restricted_groups)
         timed_out = set()
+        timed_out_rechecks = set()
 
         def recheck(key):
             return self.recall_hits(scope, state['bankGeneration'], key.query, rows if key.stage == 'topic_recheck' else [],
@@ -2133,6 +2134,7 @@ class Gateway:
                     if not ready:
                         backend_error = MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503)
                         failed_documents.update(key for key in pending.values() if isinstance(key, str))
+                        timed_out_rechecks.update(key for key in pending.values() if isinstance(key, RecallRecheck))
                         break
                     for task in ready:
                         key = pending.pop(task)
@@ -2144,6 +2146,8 @@ class Gateway:
                             backend_error = error
                             if isinstance(key, str):
                                 failed_documents.add(key)
+                            elif isinstance(getattr(error.__cause__, 'reason', error.__cause__), TimeoutError):
+                                timed_out_rechecks.add(key)
                             continue
                         if isinstance(key, str):
                             documents[key] = result
@@ -2266,7 +2270,7 @@ class Gateway:
             query, hits, directory = groups[group_index]
             candidates = candidate_groups[group_index]
             if key not in results:
-                if time.monotonic() >= read_deadline:
+                if key in timed_out_rechecks or time.monotonic() >= read_deadline:
                     timed_out.add(group_index)
                 continue
             supplement = results[key]

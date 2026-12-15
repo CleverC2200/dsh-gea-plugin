@@ -1,4 +1,8 @@
 import threading
+import urllib.error
+from unittest.mock import patch
+
+from personal_memory import MemoryError
 
 import test_recall
 
@@ -84,6 +88,29 @@ class RecallLatencyHTTPTests(test_recall.RecallHTTPFixture):
                              [(0, "timeout")])
         finally:
             release.set()
+
+    def test_early_transport_timeout_is_not_an_empty_recheck(self):
+        self.save([{'key': 'notice', 'category': 'preference', 'title': '值班提醒',
+                    'content': '我希望值班提醒只发文字。'}])
+        doc = test_recall.GenerationUpstream.writes[0]['items'][0]['document_id']
+        test_recall.RecallUpstream.hits = {'值班提醒我希望怎么发': [{'document_id': doc}]}
+        events = []
+        self.gateway.recall_diagnostics = events.append
+        backend = self.gateway.backend
+
+        def respond(scope, generation, path, body, **kwargs):
+            if body['query'] == '我在甲组先做什么':
+                raise MemoryError('MEMORY_BACKEND_UNAVAILABLE', 503) from urllib.error.URLError(reason)
+            return backend(scope, generation, path, body, **kwargs)
+
+        for reason, expected in [(TimeoutError(), 'timeout'), (ConnectionRefusedError(), 'no_evidence')]:
+            events.clear()
+            with patch.object(self.gateway, 'backend', respond):
+                result = self.recall('我在甲组先做什么？值班提醒我希望怎么发？')
+            self.assertTrue(result['partial'])
+            self.assertEqual([item['title'] for item in result['memories']], ['值班提醒'])
+            self.assertEqual([(e['group'], e['reason']) for e in events if e['branch'] == 'coverage'],
+                             [(0, expected)])
 
     def test_directory_limit_does_not_open_an_extra_identity_search(self):
         for start in [0, 3]:
