@@ -323,6 +323,10 @@ function Invoke-Gea360UiAction([string]$Action, $Value) {
     }
 }
 
+function Request-Gea360NormalExit([scriptblock]$Driver, [int]$OwnerId) {
+    return (& $Driver tray-exit) -or (Request-Gea360ApplicationExit $Driver $OwnerId).requested
+}
+
 function Request-Gea360ApplicationExit([scriptblock]$Driver, [int]$OwnerId) {
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         if ($attempt -gt 1) {

@@ -83,6 +83,10 @@ function Receive-GeaProbeInstaller([string]$Url, [string]$Name, [string]$Hash, [
 
 function Install-GeaProbePackage([string]$File, [string]$Name, [string]$Arguments, [int]$TimeoutMs, [int[]]$AllowedExitCodes = @(0)) {
     Set-GeaProbeStage $Name
+    if ($Qualification -and $Group -eq 'D' -and $Name -eq 'overwrite') {
+        try { $report.stages[$Name].previousDigest = Get-GeaPreviousDigest }
+        catch { $report.stages[$Name].previousDigest = $null }
+    }
     $isGeaInstaller = $Name -ne 'install-360'
     $watch = $noticeJob = $null
     $observe = $isGeaInstaller -and $env:GEA_INSTALL_WATCH -eq 'true'
@@ -653,6 +657,11 @@ try {
         if ($report.stages[$dependent].status -eq 'not-run') { $report.stages[$dependent] = @{ status = 'blocked'; blockedBy = $stage } }
     }
 } finally {
+    if ($Qualification -and $Group -eq 'D' -and $report.failure.stage -eq 'overwrite') {
+        Save-GeaReport
+        try { Test-GeaPreviousDesktop }
+        catch { $report.stages.overwrite.previousDesktop.checkFailed = $true }
+    }
     try { Stop-GeaFirstLaunchObservation } catch {
         if ($firstLaunchAfterGuard) { $report.firstLaunch.cleanup = 'unknown' }
     }

@@ -138,3 +138,70 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }
+& {
+    . (Join-Path $PSScriptRoot '360-ui.ps1')
+    . (Join-Path $PSScriptRoot '360-update.ps1')
+    $install = [IO.Directory]::CreateTempSubdirectory('previous-').FullName
+    try {
+        $exe = Join-Path $install 'GEA Desktop.exe'
+        $null = New-Item -ItemType Directory -Path "$install/resources"
+        Set-Content $exe old
+        Set-Content "$install/resources/app.asar" previous
+        $Baseline = $bridge.version
+        $id = '6a6743eb-e8a2-51c1-bd58-37428caebe5c'
+        $original = @{target=$exe;path='desktop.lnk';sha256='e'*64;arguments=''}
+        $report = @{
+            status='failed';failure=@{stage='overwrite';reason='installer-nonzero-exit'}
+            originalShortcut=$original
+            stages=@{
+                overwrite=@{status='failed';exitCode=1603;retained=@{exe=$true;asar=$true;shortcut=$true;fixture=$true}}
+                'verify-old'=@{status='passed';version=$Baseline;exeSha256=(Get-FileHash $exe).Hash;appAsarSha256=(Get-FileHash "$install/resources/app.asar").Hash}
+                'legacy-registration'=@{status='passed';displayVersion=$Baseline;id=$id;uninstaller='Uninstall GEA Desktop.exe'}
+                'build-updates'=@{candidates=@(@{upgradeCode='7E98AC80-167F-59F5-BF5A-36E69C34FFED'})}
+            }
+        }
+        $report.stages.overwrite.previousDigest = Get-GeaPreviousDigest
+        function Get-GeaRegistration {
+            @{PSChildName=$id;DisplayVersion=$(if ($case -ne 'registration') {$Baseline});UninstallString=('"'+$install+'\Uninstall GEA Desktop.exe" /currentuser')}
+        }
+        function Get-GeaMsiProducts { if ($case -eq 'msi') { 5 } }
+        function Get-ItemPropertyValue { $install }
+        function Get-ItemProperty { @{Active='previous'} }
+        function Test-Path { param($LiteralPath) $case -eq 'pending' -or ($case -eq 'active' -and $LiteralPath -like '*InstallerRollback') }
+        function Get-GeaProbeInstalledVersion { $Baseline }
+        function Get-GeaProbeShortcut { 'desktop.lnk' }
+        function Get-GeaProbeShortcutRecord {
+            $link = $original.Clone()
+            if ($case -eq 'shortcut') { $link.sha256='changed' }
+            $link
+        }
+        function Get-AuthenticodeSignature {
+            @{Status=$(if ($case -eq 'signature') {'UnknownError'} else {'Valid'});SignerCertificate=$signature.SignerCertificate;TimeStamperCertificate=$true}
+        }
+        function Get-GeaProbeGuardState { @{activeDefenseRunning=$case -ne 'guard'} }
+        function Get-Gea360UiProcesses { @{Id=555;MainWindowHandle=$(if ($case -eq 'hidden') {0} else {1})} }
+        function Get-CimInstance {
+            if ($case -ne 'host') { @{ProcessId=777;ParentProcessId=$(if ($case -eq 'unrelated') {888} else {555});CommandLine='dsh-desktop-host/lib/index.js'} }
+        }
+        function Invoke-Gea360UiAction($Action, $Value) {
+            switch ($Action) {
+                snapshot { @{running=$ui.started;pid=555;state=$(if (!$ui.started) {'absent'} elseif ($case -eq 'window') {'recovery'} else {'workspace'})} }
+                wait {}
+                shortcut { if ($Value -ne 'desktop.lnk') { throw 'not-original-link' };$ui.started=$true }
+                menu { @{passed=$true} }
+                default { throw 'unexpected-action' }
+            }
+        }
+        function Save-GeaReport { if ($report.status -ne 'failed' -or $report.failure.stage -ne 'overwrite') { throw 'lost-first-failure' } }
+        foreach ($case in 'ok','registration','pending','active','signature','shortcut','msi','guard','window','hidden','host','unrelated','asar','missing') {
+            $ui = @{started=$false}
+            if ($case -eq 'asar') { Set-Content "$install/resources/app.asar" changed }
+            if ($case -eq 'missing') { $report.stages.overwrite.retained.exe=$false }
+            Test-GeaPreviousDesktop
+            $result = $report.stages.overwrite.previousDesktop
+            $expected = if ($case -eq 'ok') {'usable'} elseif ($case -eq 'missing') {'unverified'} else {'files-only'}
+            if ($result.status -ne $expected -or $ui.started -ne ($case -in 'ok','window','hidden','host','unrelated')) { throw "unexpected-old-launch-$case-$($result.reason)" }
+            if ($report.status -ne 'failed' -or $report.failure.reason -ne 'installer-nonzero-exit' -or $report.stages.overwrite.exitCode -ne 1603) { throw 'first-failure-replaced' }
+        }
+    } finally { [IO.Directory]::Delete($install,$true) }
+}

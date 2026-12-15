@@ -15,6 +15,6 @@ $window = Wait-Gea360Ui $driver @('workspace','recovery','failed') 45
 if ($window.state -ne 'workspace') { throw 'successor-workspace-unavailable' }
 if ($ExpectedPid -and $window.pid -ne $ExpectedPid) { throw 'successor-pid-mismatch' }
 if (!(Invoke-Gea360UiAction 'menu').passed) { throw 'successor-ui-unresponsive' }
-if (!(Invoke-Gea360UiAction 'tray-exit') -and !(Request-Gea360ApplicationExit $driver $window.pid).requested) { throw 'normal-exit-unavailable' }
+if (!(Request-Gea360NormalExit $driver $window.pid)) { throw 'normal-exit-unavailable' }
 if ((Wait-Gea360Ui $driver @('absent') 30).running) { throw 'successor-still-running' }
 if ($OpenShortcut) { [int]$window.pid }

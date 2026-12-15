@@ -280,9 +280,7 @@ function TestFailedMigration {
     $exe=$main
     $ready=Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 150
     if ($ready.state -ne 'workspace') { throw 'Old workspace unavailable after rollback' }
-    $exitRequested=Invoke-Gea360UiAction tray-exit
-    if (!$exitRequested) { $exitRequested=(Invoke-Gea360UiAction application-exit).requested }
-    if (!$exitRequested) { throw 'Could not exit restored client' }
+    if (!(Request-Gea360NormalExit ${function:Invoke-Gea360UiAction} $ready.pid)) { throw 'Could not exit restored client' }
     Until 'restored exit' { (State).launch -eq 0 } 60
     if ((Get-FileHash -LiteralPath $desk).Hash -ne $original) {throw 'Original shortcut changed'}
     Invoke-Gea360UiAction shortcut $desk

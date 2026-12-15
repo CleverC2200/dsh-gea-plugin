@@ -257,3 +257,13 @@ foreach ($scenario in 'retry','other-window','never-open') {
         Assert-UiResult $sample.attempts $(if ($scenario -eq 'other-window') { 1 } else { 3 })
     }
 }
+
+$restored = {
+    param($Action, $Value)
+    switch ($Action) {
+        'tray-exit' { $false }
+        'application-exit' { @{ requested = ($Value.pid -eq 7256 -and $Value.attempt -eq 1) } }
+        default { throw "Unexpected restored UI action $Action" }
+    }
+}
+Assert-UiResult (Request-Gea360NormalExit $restored 7256) $true

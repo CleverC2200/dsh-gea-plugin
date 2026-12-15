@@ -329,3 +329,72 @@ function Invoke-GeaSignedCase {
     $report.execution = @{status='passed';nativeUpdater=$false}
     $report.status = 'partial'
 }
+
+function Get-GeaPreviousDigest {
+    if ((Get-GeaInstalledRedirectCount $install) -ne 0) { throw 'previous-install-redirect' }
+    $files = Get-ChildItem -LiteralPath $install -File -Recurse -Force -ErrorAction Stop | Sort-Object FullName | ForEach-Object {
+        (Get-FileHash -LiteralPath $_.FullName -ErrorAction Stop).Hash + ' ' + $_.FullName
+    }
+    if (!$files) { throw 'previous-install-empty' }
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($files -join "`n")))
+}
+
+function Test-GeaPreviousDesktop {
+    $attempt = $report.stages.overwrite
+    $state = @{status='unverified';reason='files';registration=$false;identity=$false;workspace=$false;desktopHost=$false}
+    $attempt.previousDesktop = $state
+    if (!$attempt.retained.exe -or !$attempt.retained.asar) { return }
+    $state.status = 'files-only'
+    $state.reason = 'transaction'
+    if ($attempt.exitCode -ne 1603 -and $report.failure.reason -ne 'installer-launch-failed') { return }
+    $rollback = 'HKCU:\Software\Synear GEA\InstallerRollback'
+    if ((Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\Installer') -or
+        (Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate') -or
+        ((Test-Path -LiteralPath $rollback) -and (Get-ItemProperty -LiteralPath $rollback -ErrorAction Stop).Active)) { return }
+    $inputReceipt = $report.stages['build-updates'].candidates[0]
+    $state.reason = 'registration'
+    $legacy = $report.stages['legacy-registration']
+    $registration = @(Get-GeaRegistration)
+    if ($legacy.status -ne 'passed' -or $legacy.displayVersion -ne $Baseline -or $registration.Count -ne 1 -or
+        $registration[0].PSChildName -ne $legacy.id -or $registration[0].DisplayVersion -ne $Baseline -or
+        $registration[0].UninstallString -ne ('"' + $install + '\' + $legacy.uninstaller + '" /currentuser') -or
+        (Get-ItemPropertyValue -LiteralPath "HKCU:\Software\$($legacy.id)" -Name InstallLocation) -ne $install -or
+        @(Get-GeaMsiProducts).Count) { return }
+    $state.registration = $true
+    $state.reason = 'identity'
+    $old = $report.stages['verify-old']
+    if ($old.status -ne 'passed' -or $old.version -ne $Baseline -or !$attempt.previousDigest -or
+        (Get-GeaPreviousDigest) -ne $attempt.previousDigest -or
+        (Get-FileHash -LiteralPath $exe).Hash -ne $old.exeSha256 -or
+        (Get-FileHash -LiteralPath (Join-Path $install 'resources/app.asar')).Hash -ne $old.appAsarSha256 -or
+        (Get-GeaProbeInstalledVersion) -ne $Baseline) { return }
+    $row = Get-Content (Join-Path $PSScriptRoot 'windows-predecessors.json') -Raw | ConvertFrom-Json | Where-Object version -eq $Baseline
+    if (!$row) { return }
+    try { Assert-GeaPredecessorSignature $row (Get-AuthenticodeSignature -LiteralPath $exe) } catch { return }
+    $state.identity = $true
+    $state.reason = 'shortcut'
+    if (!$attempt.retained.shortcut -or !$attempt.retained.fixture) { return }
+    $shortcut = Get-GeaProbeShortcut
+    $link = Get-GeaProbeShortcutRecord $shortcut
+    if ($link.path -ne $report.originalShortcut.path -or $link.sha256 -ne $report.originalShortcut.sha256 -or $link.target -ne $exe -or $link.arguments) { return }
+    $state.reason = 'launch'
+    if (!(Get-GeaProbeGuardState).activeDefenseRunning -or (Invoke-Gea360UiAction snapshot).running) { return }
+    Save-GeaReport
+    Invoke-Gea360UiAction shortcut $shortcut
+    $state.source = 'original-shortcut'
+    $state.reason = 'workspace'
+    $window = Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 120
+    if ($window.state -ne 'workspace' -or !$window.pid -or !(Invoke-Gea360UiAction menu).passed) { return }
+    if (@(Get-Gea360UiProcesses | Where-Object { $_.Id -eq $window.pid -and $_.MainWindowHandle -ne 0 }).Count -ne 1) { return }
+    $state.workspace = $true
+    $state.pid = [int]$window.pid
+    $state.reason = 'desktop-host'
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($state.pid)" | Where-Object {
+        $_.ParentProcessId -eq $state.pid -and $_.CommandLine -match 'dsh-desktop-host[\\/]lib[\\/]index\.js'
+    })
+    if ($children.Count -ne 1) { return }
+    $state.desktopHost = $true
+    $state.hostPid = [int]$children[0].ProcessId
+    $state.status = 'usable'
+    $state.reason = $null
+}

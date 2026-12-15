@@ -72,6 +72,20 @@ namespace GeaUpdate {
             return digest;
         }
 
+        public static void VerifyPriorCommit(string[] marker, string root, string location, string version, string archive) {
+            if (marker.Length != 8 || String.IsNullOrEmpty(version) || version != marker[0] ||
+                !String.Equals(root, marker[1], StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(root, location, StringComparison.OrdinalIgnoreCase) || !Exists(archive, false))
+                throw new InvalidDataException();
+            using (var stream = File.OpenRead(archive)) if (Digest(stream) != marker[5]) throw new InvalidDataException();
+            var targets = new [] { "GEA Desktop.exe", Path.Combine("resources", "app.asar") };
+            for (int i = 0; i < targets.Length; i++) {
+                var file = Resolve(root, targets[i], false);
+                if (!Exists(file, false)) throw new InvalidDataException();
+                using (var stream = File.OpenRead(file)) if (Digest(stream) != marker[6 + i]) throw new InvalidDataException();
+            }
+        }
+
         public static void Restore(string root, string archive, string digest, IDictionary<string, string> files) {
             if (!Exists(archive, false)) throw new InvalidDataException();
             using (var input = File.OpenRead(archive)) {

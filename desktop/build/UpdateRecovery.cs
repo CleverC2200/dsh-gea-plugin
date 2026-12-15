@@ -83,15 +83,21 @@ namespace GeaUpdate {
             return Path.Combine(folder, "Synear-GEA-rollback-" + id.ToString("N") + ".zip");
         }
 
-        static void Settle(string dir, bool failed) {
+        static void Settle(string dir, string action) {
             string marker = Read(Rollback, "Active");
             if (marker == null) return;
             string[] parts = marker.Split('|');
-            if (parts.Length != 6 || parts[0] != Payload.Version || !String.Equals(parts[1], dir, StringComparison.OrdinalIgnoreCase))
+            if ((parts.Length != 6 && parts.Length != 8) || !String.Equals(parts[1], dir, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
             string file = Snapshot(Guid.ParseExact(parts[4], "N"));
             if (!Local(file)) throw new InvalidDataException();
-            if (!failed && Complete(dir)) {
+            if (parts[0] != Payload.Version) {
+                if (action != "protect" || Read(Legacy, "InstallLocation") != null || Read(Uninstall, "DisplayVersion") != null)
+                    throw new InvalidDataException();
+                string location = (Read(Install, "InstallLocation") ?? "").TrimEnd('\\');
+                RollbackFiles.VerifyPriorCommit(parts, dir, location, Read(Install, "Version"), file);
+                Record("legacy-backup-committed");
+            } else if (action != "failed" && Complete(dir)) {
                 if (Hash(file) != parts[5]) throw new InvalidDataException();
                 Record("legacy-backup-committed");
             } else {
@@ -111,7 +117,7 @@ namespace GeaUpdate {
 
         static int Protect(string dir, string action) {
             if (!Local(dir) || !Registered(dir)) return 1605;
-            try { Settle(dir, action == "failed"); }
+            try { Settle(dir, action); }
             catch (Exception ex) {
                 Record("legacy-restore-failed " + ex.GetType().Name + " retain-backup");
                 return 1603;
@@ -126,7 +132,7 @@ namespace GeaUpdate {
                 string file = Snapshot(id);
                 string digest = RollbackFiles.Save(dir, file, files, new DriveInfo(Path.GetPathRoot(file)).AvailableFreeSpace);
                 using (var key = Registry.CurrentUser.CreateSubKey(Rollback)) {
-                    key.SetValue("Active", String.Join("|", Payload.Version, dir, version, legacy, id.ToString("N"), digest));
+                    key.SetValue("Active", String.Join("|", Payload.Version, dir, version, legacy, id.ToString("N"), digest, Payload.Exe, Payload.Archive));
                     key.Flush();
                 }
                 Record("legacy-backup-verified");

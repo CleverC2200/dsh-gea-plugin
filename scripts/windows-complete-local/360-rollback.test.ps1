@@ -25,6 +25,19 @@ try {
     if ([IO.File]::Exists($backup) -or [IO.File]::ReadAllText($exe) -ne 'old') { throw 'Space preflight changed files' }
     $digest = [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, [long]::MaxValue)
     if ($digest -ne (Get-FileHash $backup).Hash) { throw 'Backup identity' }
+    $installed = '0.2.0-rc.2.20261215.922'
+    $marker = @($installed, $dir, 'previous', '', [guid]::NewGuid().ToString('N'), $digest,
+        (Get-FileHash $exe).Hash.ToLowerInvariant(), (Get-FileHash $asar).Hash.ToLowerInvariant())
+    [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, $installed, $backup)
+    Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, 'previous', $backup) }
+    Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $homeDir, $installed, $backup) }
+    Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker[0..5], $dir, $dir, $installed, $backup) }
+    foreach ($index in 1,5,6,7) {
+        $changed = $marker.Clone()
+        $changed[$index] = 'invalid'
+        Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($changed, $dir, $dir, $installed, $backup) }
+    }
+    if ((Get-FileHash $backup).Hash -ne $digest) { throw 'Unconfirmed backup lost' }
     $zip = [IO.Compression.ZipFile]::OpenRead($backup)
     try {
         if ($zip.Entries.Count -ne 2) { throw 'Unexpected backup scope' }
