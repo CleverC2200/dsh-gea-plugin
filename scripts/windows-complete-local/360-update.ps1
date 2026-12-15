@@ -22,8 +22,21 @@ function New-GeaUpdatePackages {
     Save-GeaReport
 }
 
-function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines) {
-    $state = @{ status='unknown'; errors=@(); systemErrors=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@() }
+function Get-GeaMsiFileIndex([string]$Manifest) {
+    $index = @{}
+    try {
+        $lines = [IO.File]::ReadAllLines($Manifest,[Text.Encoding]::Unicode)
+        if ($lines[0] -ceq 'GEA_APPLICATION_MANIFEST_V1' -and $lines[-1] -ceq 'END' -and $lines.Length % 2 -eq 0) {
+            for ($i=1; $i -lt $lines.Length-1; $i+=2) {
+                if ($lines[$i] -match '^F[a-f0-9]{64}$') { $index[$lines[$i+1]] = $i+2 }
+            }
+        }
+    } catch { return @{} }
+    return $index
+}
+
+function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, [string]$Manifest = 'core/apps/desktop/.desktop-build/targets/win-x64/gea-local/gea-application-manifest.txt') {
+    $state = @{ status='unknown'; errors=@(); writeErrors=@(); systemErrors=@(); returnCodes=@(); failedActions=@(); precedingOperations=@(); precedingTargets=@(); affected=@(); recovery=@(); backupStages=@() }
     if (Test-Path -LiteralPath $RecoveryLog -PathType Leaf) {
         $events = @(Get-Content -LiteralPath $RecoveryLog | Select-Object -Skip $SkipLines)
         $state.backupStages = @($events | ForEach-Object {
@@ -34,22 +47,58 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines) {
         } | Select-Object -Last 12)
     }
     if (!(Test-Path -LiteralPath $Log -PathType Leaf)) { return $state }
-    $operation = $null
-    $affected = $null
+    $operation = $affected = $inventory = $null
+    $rollback = $false
+    $number = 0
     foreach ($line in [IO.File]::ReadLines($Log)) {
+        $number++
+        if ($line -match '\b(?:Rollback\s*=\s*1\b|Rollback:|Rolling back action:|Rollback started\b)') {
+            $rollback = $true
+            $operation = $affected = $null
+        }
+        if ($line -match 'MainEngineThread is returning (\d{1,6})\b') { $state.returnCodes += $Matches[1] }
+        if ($line -match 'Action ended [0-9:]+: (InstallExecute|INSTALL|InstallFinalize|InstallFiles|RemoveFiles|RemoveExistingProducts|InstallValidate)\. Return value 3' -and
+            $Matches[1] -notin $state.failedActions) { $state.failedActions += $Matches[1] }
         if ($line -match 'Executing op: (FileCopy|FileRemove|FileRename|FileMove|InstallFiles|RemoveFiles|RegAddValue|RegRemoveValue|InstallFinalize|InstallExecute|SetTargetFolder|CreateFolder|RemoveFolder)\(') {
             $operation = $Matches[1]
             $affected = if ($line -match 'GEA Desktop\.exe\b') { 'main-exe' } elseif ($line -match 'app\.asar\b') { 'app-asar' }
             continue
         }
-        if ($line -notmatch '\b(?:Error|Return value|LastError)\b|Note: 1:') { continue }
-        if ($line -match '\b(?:Error\s+|Note: 1: )(1[0-9]{3}|2[0-9]{3})\b') {
+        if ($line -notmatch '\b(?:Error|Return value)\b|Note:\s*1:') { continue }
+        if ($line -match '\b(?:Error\s+|Note:\s*1:\s*)([12]\d{3})\b') {
             $code = [int]$Matches[1]
             if ($code -notin $state.errors -and $state.errors.Count -lt 20) { $state.errors += $code }
-        }
-        if ($line -match '(?:system error|LastError)[:= ]+(\d{1,6})\b') {
-            $code = [int]$Matches[1]
-            if ($code -notin $state.systemErrors -and $state.systemErrors.Count -lt 12) { $state.systemErrors += $code }
+            $system = $null
+            $target = ''
+            if ($line -match '\bNote:\s*1:\s*1310\s+2:\s*(\d{1,9})\s+3:\s*(.*?)(?:\s+4:.*)?$') {
+                $system = [int]$Matches[1]
+                $target = $Matches[2]
+            } elseif ($line -match '\bError\s+\d{4}\b.*?\bSystem error(?: code)?[:= ]+(\d{1,9})\b') {
+                $system = [int]$Matches[1]
+                if ($line -match '\bError\s+1310\b.*?(?:destination file|writing to file):?\s+(.*?)\.?\s+System error\b') { $target = $Matches[1] }
+            }
+            if ($null -ne $system -and $system -notin $state.systemErrors -and $state.systemErrors.Count -lt 12) { $state.systemErrors += $system }
+            if ($code -eq 1310 -and $state.writeErrors.Count -lt 16) {
+                $entry = @{line=$number;rollback=$rollback;systemError=$system;target='unknown';manifestLine=$null;precedingOperation=$operation;precedingTarget=$affected}
+                $target = $target.Trim().Trim('"').Replace('/','\')
+                $prefix = ([string]$install).TrimEnd('\') + '\'
+                if ($install -and $target.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
+                    $relative = $target.Substring($prefix.Length)
+                    if ($relative -notmatch '(^|\\)\.{1,2}(\\|$)|[:*?"<>|]|\\\\') {
+                        $entry.target = switch -Regex ($relative) {
+                            '^GEA Desktop\.exe$' { 'main-exe'; break }
+                            '^resources\\app\.asar$' { 'app-asar'; break }
+                            '\.(dll|exe|node|asar|pak|json|bin|dat|js|mjs|yml|yaml|tgz)$' { $Matches[1].ToLowerInvariant(); break }
+                            default { 'other' }
+                        }
+                        if ($null -eq $inventory) { $inventory = Get-GeaMsiFileIndex $Manifest }
+                        $entry.manifestLine = $inventory[$relative]
+                        if ($entry.target -notin $state.affected) { $state.affected += $entry.target }
+                    }
+                }
+                $state.writeErrors += $entry
+                continue
+            }
         }
         if ($line -match 'Return value 3|\bError\s+\d{3,4}\b|Note: 1: 1[23]\d\d\b') {
             if ($affected -and $affected -notin $state.precedingTargets) { $state.precedingTargets += $affected }
@@ -72,12 +121,13 @@ function Invoke-GeaUpdatePackage($Item, [string]$Action, [string]$Parameters, [i
     try {
         Install-GeaProbePackage $file $Action $Parameters 720000 @($Expected)
     } finally {
-        try { $report.stages[$Action].msi = Get-GeaMsiObservation $log $recoveryLog $skip }
-        catch { $report.stages[$Action].msi = @{ status='unknown'; reason='diagnostics-unavailable' } }
-        if (Test-Path -LiteralPath $log) {
-            $report.stages[$Action].returnCodes = @(Select-String -LiteralPath $log -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
-            $report.stages[$Action].failedActions = @(Select-String -LiteralPath $log -Pattern 'Action ended [0-9:]+: ([A-Za-z0-9_]+)\. Return value 3' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -Unique -First 6)
+        try {
+            $msi = Get-GeaMsiObservation $log $recoveryLog $skip
+            $report.stages[$Action].msi = $msi
+            $report.stages[$Action].returnCodes = $msi.returnCodes
+            $report.stages[$Action].failedActions = $msi.failedActions
         }
+        catch { $report.stages[$Action].msi = @{ status='unknown'; reason='diagnostics-unavailable' } }
     }
     if ($Action -eq 'reject-downgrade') {
         $state = $report.stages[$Action]

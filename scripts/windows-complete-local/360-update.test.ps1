@@ -44,6 +44,33 @@ try {
     if (($failure.backupStages -join ',') -ne 'write,verify') { throw 'missing-or-stale-backup-stages' }
     if (($failure | ConvertTo-Json) -match 'private|token|secret|Exception|retain-backup|legacy-restore-verified|D:') { throw 'unsafe-or-stale-evidence' }
     $path = Join-Path $dir "Synear-GEA-$($candidate.version).log"
+    $hash = 'a' * 64
+    $manifest = Join-Path $dir 'inventory.txt'
+    [IO.File]::WriteAllLines($manifest, [string[]]@('GEA_APPLICATION_MANIFEST_V1',"F$hash",'GEA Desktop.exe',"F$hash",'resources\app.asar',"F$hash",'resources\private file.dll','END'), [Text.Encoding]::Unicode)
+    $install = 'D:\GEA'
+    Set-Content $path @(
+        'MSI (s) (10:18): Note: 1: 2203 2: private 3: 5',
+        'LastError = 0',
+        'MSI (s) (10:18): Executing op: FileCopy(SourceName=private,DestName=GEA Desktop.exe)',
+        'MSI (s) (10:18): Note: 1: 1310 2: 32 3: D:\GEA\resources\private file.dll 4: private',
+        'Error 1310. Error attempting to create the destination file: D:\GEA\resources\app.asar. System error code: 5.',
+        'MSI (s) (10:18): Note: 1: 1310 2: unknown 3: C:\Users\private\token.exe',
+        'System error code: 999.',
+        'MSI (s) (10:18): Executing op: Header(Signature=abc,Version=500,Format=1,Rollback=1)',
+        'MSI (s) (10:18): Executing op: FileRemove(FileName=private.dll)',
+        'Error 1310.Error writing to file: D:\GEA\GEA Desktop.exe. System error 112. Verify access.',
+        'MSI (s) (10:18): Note: 1: 1310 2: 5 3: D:\GEA\unlisted.dll',
+        'MSI (s) (10:18): Note: 1: 1310 2: 5 3: D:\GEA\..\private\app.asar'
+    )
+    $diagnosis = Get-GeaMsiObservation $path $recovery 99 $manifest
+    $errors = $diagnosis.writeErrors
+    if ($errors.Count -ne 6 -or $errors[0].line -ne 4 -or $errors[0].systemError -ne 32 -or $errors[0].target -ne 'dll' -or
+        $errors[0].manifestLine -ne 7 -or $errors[0].precedingOperation -ne 'FileCopy' -or $errors[0].precedingTarget -ne 'main-exe' -or $errors[0].rollback) { throw 'numeric-1310-not-bound' }
+    if ($errors[1].target -ne 'app-asar' -or $errors[1].systemError -ne 5 -or $errors[1].manifestLine -ne 5) { throw 'text-1310-not-bound' }
+    if ($null -ne $errors[2].systemError -or $errors[2].target -ne 'unknown' -or $null -ne $errors[2].manifestLine) { throw 'unrelated-error-or-target-attributed' }
+    if (!$errors[3].rollback -or $errors[3].systemError -ne 112 -or $errors[3].target -ne 'main-exe' -or $errors[3].precedingOperation -ne 'FileRemove') { throw 'rollback-error-missing' }
+    if ($errors[4].manifestLine -or $errors[5].manifestLine -or $errors[5].target -ne 'unknown') { throw 'invalid-manifest-match' }
+    if (($diagnosis | ConvertTo-Json -Depth 8) -match 'private|token|Users|D:|C:|unlisted|\.exe|\.dll|\.asar') { throw 'unsafe-msi-diagnosis' }
     foreach ($fresh in @('', 'MainEngineThread is returning 1603', 'Property(S): GEA_MSI_DOWNGRADE_BLOCKED = 1')) {
         Set-Content -LiteralPath $path -Value 'Product: Synear GEA -- GEA_MSI_DOWNGRADE_BLOCKED'
         try { Invoke-GeaUpdatePackage $candidate 'reject-downgrade' '/S' 1603 }
