@@ -86,3 +86,11 @@ class RequestedEvidenceTests(unittest.TestCase):
         from personal_memory import recall_skipped
         self.assertTrue(recall_skipped('继续按上次那样做吗？'))
         self.assertFalse(recall_skipped('我的值班提醒还按上次那样做吗？'))
+
+    def test_requesting_an_example_subject_differs_from_asking_about_format(self):
+        from personal_memory import recall_requested_evidence
+        requirement = '我希望每篇报告包含一个完整案例。'
+        entries = [({'category': 'preference'}, {'content': text}, {}) for text in
+                   (requirement, requirement + '例如，用青山工厂的回收流程为例。')]
+        self.assertEqual(recall_requested_evidence('案例讲的是哪家工厂？', entries), entries[1:])
+        self.assertEqual(recall_requested_evidence('案例要完整吗？', entries), entries)

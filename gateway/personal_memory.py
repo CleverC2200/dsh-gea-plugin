@@ -751,6 +751,13 @@ def recall_requested_evidence(query, candidates):
     clauses = recall_split(query, r'[，,。；;？?！!\n]')
     if len(clauses) != 1 or not candidates:
         return candidates
+    example = r'(?:例子|示例|案例|范例|故事)'
+    if re.search(example + r'.{0,8}(?:讲|介绍|涉及|关于|描写|展示).{0,4}(?:哪|谁|什么)', query):
+        format_only = (r'(?:保留|提供|附上|加入|包含|给出|放入)(?:[一二两三四五六七八九十\d]+[个份则条])?'
+                       r'(?:完整|详细|简短)?的?' + example + r'(?=[。！!；;，,\s]|$)')
+        candidates = [c for c in candidates if c[0]['category'] != 'preference'
+                      or not re.search(format_only, c[1]['content'])
+                      or re.search(example + r'|例如|比如|为例', re.sub(format_only, '', c[1]['content']))]
     fields = re.findall(r'工号|员工编号|保单号|订单号|车牌号|序列号|入职日期|入职时间', query)
     patterns = [pattern for request, pattern in RECALL_EXPLICIT_FIELDS if re.search(request, query)]
     quantity = re.search(r'(?:多少|几)(件|套|台|张|份|箱)(?!事)', query)
@@ -770,10 +777,6 @@ def recall_missing_attributes(query, memories):
             continue
         if 'duration' in recall_facets(part) and not any(recall_duration_supported(part, fact) for fact in facts):
             return True
-        if re.search(r'哪(?:一)?(?:件|份|本|张|家|台|款)[\u3400-\u9fff]{2,6}$', part):
-            noun = re.search(r'哪(?:一)?(?:件|份|本|张|家|台|款)([\u3400-\u9fff]{2,6})$', part)[1]
-            if not any(noun in fact for fact in facts):
-                return True
         fields = re.findall(r'型号|规格|序列号|品牌|预算|金额|单价|字体|字号|绩效等级|直属领导|工号|车牌号', part)
         if '字体' in fields and any(re.search(r'(?:宋|黑|楷|隶|明|仿宋|圆|等线)体|微软雅黑|思源|[A-Za-z]+\s*(?:Sans|Serif)', fact) for fact in facts):
             fields.remove('字体')
