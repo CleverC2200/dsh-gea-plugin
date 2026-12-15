@@ -1,6 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.ComponentModel;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.IO.Compression;
 using System.Security.Cryptography;
 
@@ -54,6 +59,32 @@ namespace GeaUpdate {
         }
 
         public static string Save(string root, string archive, IDictionary<string, string> files, long available, Action<string> stage) {
+            return Save(root, archive, files, available, stage, new Dictionary<string, string>());
+        }
+
+        static string InvalidCore(IDictionary<string, string> expected, IDictionary<string, string> saved) {
+            foreach (var pair in expected) {
+                string hash;
+                if (!saved.TryGetValue(pair.Key, out hash) || (pair.Value != null && hash != pair.Value)) return pair.Key;
+            }
+            return null;
+        }
+
+        internal static string Original(string root, string relative) {
+            return Current(Resolve(root, relative, false));
+        }
+
+        static string Current(string path) {
+            if (!Exists(path, false)) return null;
+            using (var stream = File.OpenRead(path)) return Digest(stream);
+        }
+
+        static void VerifyFile(string root, string relative, string expected) {
+            if (Original(root, relative) != expected) throw new InvalidDataException();
+        }
+
+        public static string Save(string root, string archive, IDictionary<string, string> files, long available,
+            Action<string> stage, IDictionary<string, string> core) {
             stage("scan");
             var present = new List<string>();
             long required = 65536;
@@ -96,6 +127,7 @@ namespace GeaUpdate {
                 output.Flush(true);
             }
             stage("verify");
+            if (InvalidCore(core, saved) != null) throw new InvalidDataException();
             if (!Exists(archive, false)) throw new InvalidDataException();
             using (var check = File.OpenRead(archive)) {
                 using (var zip = new ZipArchive(check, ZipArchiveMode.Read, true)) {
@@ -110,8 +142,16 @@ namespace GeaUpdate {
                 }
                 stage("digest");
                 check.Position = 0;
-                return Digest(check);
+                string digest = Digest(check);
+                foreach (var pair in core) VerifyFile(root, pair.Key, pair.Value);
+                return digest;
             }
+        }
+
+        public static bool RequiresRestore(string active, string required) {
+            if (String.IsNullOrEmpty(required)) return false;
+            if (required != active) throw new InvalidDataException();
+            return true;
         }
 
         public static void VerifyPriorCommit(string[] marker, string root, string location, string version, string archive) {
@@ -128,36 +168,144 @@ namespace GeaUpdate {
             }
         }
 
+        sealed class ConflictException : IOException { }
+
+        static string Target(string name) {
+            if (name == null) return "none";
+            if (String.Equals(name, "GEA Desktop.exe", StringComparison.OrdinalIgnoreCase)) return "main-exe";
+            if (String.Equals(name, Path.Combine("resources", "app.asar"), StringComparison.OrdinalIgnoreCase)) return "app-asar";
+            if (String.Equals(name, "Uninstall GEA Desktop.exe", StringComparison.OrdinalIgnoreCase)) return "uninstaller";
+            return "other";
+        }
+
+        internal static string Diagnostic(string stage, string name, Exception ex) {
+            string kind = ex is ConflictException ? "conflict" :
+                ex is InvalidDataException ? "invalid-data" :
+                ex is UnauthorizedAccessException || (ex is Win32Exception && ((Win32Exception)ex).NativeErrorCode == 5) ? "access-denied" :
+                ex is FileNotFoundException || ex is DirectoryNotFoundException ? "missing" :
+                ex is IOException || ex is Win32Exception ? "io" : "other";
+            int code = ex is Win32Exception ? ((Win32Exception)ex).NativeErrorCode : ex.HResult;
+            return "legacy-restore-error " + stage + " " + Target(name) + " " + kind + " " +
+                code.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInformation {
+            public FileAttributes Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation info);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+
+        static void CheckExclusiveTarget(FileStream output, string path) {
+            FileInformation info;
+            if (!GetFileInformationByHandle(output.SafeFileHandle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (info.Links != 1 || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0)
+                throw new ConflictException();
+            var resolved = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandle(output.SafeFileHandle, resolved, (uint)resolved.Capacity, 0);
+            if (length == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            string expected = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path : @"\\?\" + path;
+            if (length >= resolved.Capacity || !String.Equals(resolved.ToString(), expected, StringComparison.OrdinalIgnoreCase))
+                throw new ConflictException();
+        }
+
+        static void RestoreCandidate(ZipArchiveEntry entry, string path, string incoming, string previous) {
+            if (Path.DirectorySeparatorChar != '\\') throw new ConflictException();
+            using (var stream = entry.Open())
+            using (var output = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                CheckExclusiveTarget(output, path);
+                if (Digest(output) != incoming) throw new ConflictException();
+                CheckExclusiveTarget(output, path);
+                output.Position = 0;
+                stream.CopyTo(output);
+                output.SetLength(output.Position);
+                output.Flush(true);
+                output.Position = 0;
+                if (Digest(output) != previous) throw new InvalidDataException();
+            }
+        }
+
+        static void PublishMissing(string root, string relative, ZipArchiveEntry entry, string previous, ref string stage) {
+            stage = "write";
+            string name = Guid.NewGuid().ToString("N") + ".tmp";
+            string temporary = relative.Substring(0, relative.LastIndexOf(Path.DirectorySeparatorChar) + 1) + name;
+            string staging = Resolve(root, temporary, true);
+            using (var stream = entry.Open())
+            using (var output = new FileStream(staging, FileMode.CreateNew)) {
+                stream.CopyTo(output);
+                output.Flush(true);
+            }
+            VerifyFile(root, temporary, previous);
+            stage = "publish";
+            File.Move(staging, Resolve(root, relative, true));
+        }
+
         public static void Restore(string root, string archive, string digest, IDictionary<string, string> files) {
-            if (!Exists(archive, false)) throw new InvalidDataException();
-            using (var input = File.OpenRead(archive)) {
-                if (Digest(input) != digest) throw new InvalidDataException();
-                input.Position = 0;
-                using (var zip = new ZipArchive(input, ZipArchiveMode.Read)) {
-                    foreach (var entry in zip.Entries) {
-                        string incoming;
-                        string relative = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-                        if (!files.TryGetValue(relative, out incoming)) throw new InvalidDataException();
-                        string path = Resolve(root, relative, true);
-                        string previous;
-                        using (var stream = entry.Open()) previous = Digest(stream);
-                        bool replace = Exists(path, false);
-                        if (replace) {
-                            string current;
-                            using (var stream = File.OpenRead(path)) current = Digest(stream);
-                            if (current == previous) continue;
-                            if (current != incoming) throw new InvalidDataException();
+            Restore(root, archive, digest, files, new Dictionary<string, string>(), delegate { });
+        }
+
+        public static void Restore(string root, string archive, string digest, IDictionary<string, string> files,
+            IDictionary<string, string> core, Action<string> record) {
+            string stage = "archive";
+            string item = null;
+            Exception failure = null;
+            try {
+                if (!Exists(archive, false)) throw new FileNotFoundException();
+                using (var input = File.OpenRead(archive)) {
+                    if (Digest(input) != digest) throw new InvalidDataException();
+                    input.Position = 0;
+                    using (var zip = new ZipArchive(input, ZipArchiveMode.Read)) {
+                        var originals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var entry in zip.Entries) {
+                            item = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                            if (!files.ContainsKey(item) || entries.ContainsKey(item)) throw new InvalidDataException();
+                            entries.Add(item, entry);
+                            using (var stream = entry.Open()) originals.Add(item, Digest(stream));
                         }
-                        string name = Guid.NewGuid().ToString("N") + ".tmp";
-                        string staging = Resolve(root, relative.Substring(0, relative.LastIndexOf(Path.DirectorySeparatorChar) + 1) + name, false);
-                        using (var stream = entry.Open())
-                        using (var output = new FileStream(staging, FileMode.CreateNew)) stream.CopyTo(output);
-                        if (replace) File.Replace(staging, path, null);
-                        else File.Move(staging, path);
-                        using (var stream = File.OpenRead(path)) if (Digest(stream) != previous) throw new InvalidDataException();
+                        item = InvalidCore(core, originals);
+                        if (item != null) throw new InvalidDataException();
+                        var blocked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string relative in entries.Keys.OrderBy(name => Target(name) == "other")) {
+                            item = relative;
+                            stage = "inspect";
+                            try {
+                                string path = Resolve(root, relative, false);
+                                string current = Current(path);
+                                if (current == originals[relative]) continue;
+                                if (current == null) {
+                                    PublishMissing(root, relative, entries[relative], originals[relative], ref stage);
+                                } else {
+                                    if (current != files[relative]) throw new ConflictException();
+                                    stage = "write";
+                                    RestoreCandidate(entries[relative], path, current, originals[relative]);
+                                }
+                            } catch (Exception ex) {
+                                if (!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException || ex is Win32Exception)) throw;
+                                blocked.Add(item);
+                                record(Diagnostic(stage, item, ex));
+                                if (failure == null) failure = ex;
+                            }
+                        }
+                        stage = "verify";
+                        foreach (var pair in originals) {
+                            item = pair.Key;
+                            if (blocked.Contains(item)) continue;
+                            VerifyFile(root, item, pair.Value);
+                        }
                     }
                 }
+            } catch (Exception ex) {
+                record(Diagnostic(stage, item, ex));
+                throw;
             }
+            if (failure != null) throw failure;
         }
     }
 }

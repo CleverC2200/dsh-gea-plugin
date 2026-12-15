@@ -34,6 +34,17 @@ try {
     if ([IO.File]::ReadAllText($exe) -ne 'old') { throw 'Backup failure damaged current version' }
     Refused { [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, 1) }
     if ([IO.File]::Exists($backup) -or [IO.File]::ReadAllText($exe) -ne 'old') { throw 'Space preflight changed files' }
+    $core = [Collections.Generic.Dictionary[string,string]]::new()
+    $core.Add('GEA Desktop.exe', (Get-FileHash $exe).Hash.ToLowerInvariant())
+    $late = Join-Path $homeDir 'late.zip'
+    $lateChange = [Action[string]]{ param($step) if ($step -eq 'scan') { [IO.File]::WriteAllText($exe, 'later') } }
+    Refused { [GeaUpdate.RollbackFiles]::Save($dir, $late, $scope, [long]::MaxValue, $lateChange, $core) }
+    if ([IO.File]::ReadAllText($exe) -ne 'later') { throw 'Changed main was not preserved' }
+    [IO.File]::Delete($exe)
+    $absent = Join-Path $homeDir 'absent.zip'
+    Refused { [GeaUpdate.RollbackFiles]::Save($dir, $absent, $scope, [long]::MaxValue, [Action[string]]{}, $core) }
+    if ([IO.File]::Exists($exe)) { throw 'Absent file was created during preflight' }
+    [IO.File]::WriteAllText($exe, 'old')
     $damaged = Join-Path $homeDir 'damaged.zip'
     $steps = [Collections.Generic.List[string]]::new()
     $interfere = [Action[string]]{
@@ -51,11 +62,52 @@ try {
     }
     Refused { [GeaUpdate.RollbackFiles]::Save($dir, $damaged, $scope, [long]::MaxValue, $interfere) }
     if ($steps[-1] -ne 'tampered' -or [IO.File]::ReadAllText($exe) -ne 'old') { throw 'Missing archive verification before MSI' }
+    $conflict = Join-Path $dir 'first.dll'
+    [IO.File]::WriteAllText($conflict, 'prior')
+    $ordered = [Collections.Generic.Dictionary[string,string]]::new()
+    $ordered.Add('first.dll', '')
+    foreach ($name in $scope.Keys) { $ordered.Add($name, $scope[$name]) }
+    $independent = Join-Path $homeDir 'independent.zip'
+    $saved = [GeaUpdate.RollbackFiles]::Save($dir, $independent, $ordered, [long]::MaxValue)
+    [IO.File]::WriteAllText($conflict, 'unrelated')
+    [IO.File]::Delete($exe)
+    [IO.File]::Delete($asar)
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $independent, $saved, $ordered) }
+    if (![IO.File]::Exists($exe) -or ![IO.File]::Exists($asar) -or [IO.File]::ReadAllText($exe) -ne 'old' -or
+        [IO.File]::ReadAllText($asar) -ne 'original' -or [IO.File]::ReadAllText($conflict) -ne 'unrelated' -or
+        (Get-FileHash $independent).Hash -ne $saved) { throw 'Conflict must preserve backup and allow independent core recovery' }
+    $errors = [Collections.Generic.List[string]]::new()
+    $changedDuringRestore = [Action[string]]{
+        param($line)
+        $errors.Add($line)
+        if ($line -match ' inspect other conflict ') { [IO.File]::WriteAllText($exe, 'independent-change') }
+    }
+    [IO.File]::Delete($exe)
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $independent, $saved, $ordered, $core, $changedDuringRestore) }
+    if ($errors.Count -ne 2 -or $errors[0] -notmatch '^legacy-restore-error inspect other conflict -?\d+$' -or
+        $errors[1] -notmatch '^legacy-restore-error verify main-exe invalid-data -?\d+$' -or
+        [IO.File]::ReadAllText($exe) -ne 'independent-change') { throw 'Late conflict was missed or logged unsafe fields' }
+    [IO.File]::WriteAllText($exe, 'old')
+    $incomplete = Join-Path $homeDir 'incomplete.zip'
+    $subset = [Collections.Generic.Dictionary[string,string]]::new()
+    $subset.Add([IO.Path]::Combine('resources','app.asar'), '')
+    $partial = [GeaUpdate.RollbackFiles]::Save($dir, $incomplete, $subset, [long]::MaxValue)
+    [IO.File]::Delete($asar)
+    $errors.Clear()
+    $observer = [Action[string]]{ param($line) $errors.Add($line) }
+    Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $incomplete, $partial, $scope, $core, $observer) }
+    if ([IO.File]::Exists($asar) -or $errors.Count -ne 1 -or
+        $errors[0] -notmatch '^legacy-restore-error archive main-exe invalid-data -?\d+$') { throw 'Incomplete archive accepted or failure not classified' }
+    [GeaUpdate.RollbackFiles]::Restore($dir, $incomplete, $partial, $scope)
     $digest = [GeaUpdate.RollbackFiles]::Save($dir, $backup, $scope, [long]::MaxValue)
     if ($digest -ne (Get-FileHash $backup).Hash) { throw 'Backup identity' }
     $installed = '0.2.0-rc.2.20261215.922'
     $marker = @($installed, $dir, 'previous', '', [guid]::NewGuid().ToString('N'), $digest,
         (Get-FileHash $exe).Hash.ToLowerInvariant(), (Get-FileHash $asar).Hash.ToLowerInvariant())
+    $active = $marker -join '|'
+    if ([GeaUpdate.RollbackFiles]::RequiresRestore($active, '') -or
+        ![GeaUpdate.RollbackFiles]::RequiresRestore($active, $active)) { throw 'Unexpected recovery decision' }
+    Refused { [GeaUpdate.RollbackFiles]::RequiresRestore($active, 'different') }
     [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, $installed, $backup)
     Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, 'previous', $backup) }
     Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $homeDir, $installed, $backup) }
@@ -75,6 +127,20 @@ try {
     [IO.File]::WriteAllText($draft, 'changed')
     Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, 'invalid', $scope) }
     if ([IO.File]::Exists($exe)) { throw 'Unverified file restored' }
+    if ($IsWindows) {
+        $other = Join-Path $homeDir 'linked.txt'
+        $null = New-Item -ItemType HardLink -Path $other -Target $asar
+        Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) }
+        if ([IO.File]::ReadAllText($other) -ne 'draft' -or [IO.File]::ReadAllText($asar) -ne 'draft') { throw 'Shared target overwritten' }
+        [IO.File]::Delete($other)
+        $reader = [IO.File]::Open($asar, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        try { Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) } } finally { $reader.Dispose() }
+        if ([IO.File]::ReadAllText($asar) -ne 'draft') { throw 'Occupied target overwritten' }
+    } else {
+        Refused { [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope) }
+        if ([IO.File]::ReadAllText($asar) -ne 'draft') { throw 'Existing data overwritten without Windows handle proof' }
+        [IO.File]::Delete($asar)
+    }
     [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope)
     [GeaUpdate.RollbackFiles]::Restore($dir, $backup, $digest, $scope)
     if ([IO.File]::ReadAllText($exe) -ne 'old' -or [IO.File]::ReadAllText($asar) -ne 'original' -or [IO.File]::ReadAllText($draft) -ne 'changed') { throw 'Incorrect restoration' }

@@ -49,16 +49,22 @@ public static class FrameworkRollback {
             if (File.ReadAllText(payload) != "sample" || File.ReadAllText(missing) != "prior") throw new InvalidDataException();
             stage = "long-attributes";
             if ((File.GetAttributes(payload) & FileAttributes.ReadOnly) == 0) throw new InvalidDataException();
-            var files = new Dictionary<string, string> { { "GEA Desktop.exe", "" }, { nested, "" }, { prior, "" } };
+            string owned = Path.Combine(root, "runtime.dll");
+            File.WriteAllText(owned, "old payload");
+            string candidate;
+            using (var sha = SHA256.Create())
+                candidate = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes("incoming"))).Replace("-", "").ToLowerInvariant();
+            var files = new Dictionary<string, string> { { "GEA Desktop.exe", "" }, { nested, "" }, { prior, "" }, { "runtime.dll", candidate } };
             string digest = RollbackFiles.Save(root, archive, files, long.MaxValue, step => stage = step);
             stage = "interrupt";
             File.Move(main, Path.Combine(root, "prior.exe"));
             stage = "move-tree";
             Directory.Move(Path.Combine(root, "restore"), Path.Combine(root, "interrupted"));
+            if (Path.DirectorySeparatorChar == '\\') File.WriteAllText(owned, "incoming");
             stage = "restore";
             RollbackFiles.Restore(root, archive, digest, files);
             stage = "check";
-            if (File.ReadAllText(main) != content || File.ReadAllText(payload) != "sample" ||
+            if (File.ReadAllText(owned) != "old payload" || File.ReadAllText(main) != content || File.ReadAllText(payload) != "sample" ||
                 (File.GetAttributes(payload) & FileAttributes.ReadOnly) == 0) throw new InvalidDataException();
             stage = "restored-tree";
             if (File.ReadAllText(missing) != "prior") throw new InvalidDataException();
