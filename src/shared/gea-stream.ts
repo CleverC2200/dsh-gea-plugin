@@ -199,7 +199,7 @@ function completion(data: string): {
 export async function* geaTextStream(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
-  offered?: { names: readonly string[] },
+  offered?: { names: readonly string[]; unavailable?: ReadonlySet<string> },
   activity?: () => void,
   capture?: {
     received(text: string): void;
@@ -281,7 +281,8 @@ export async function* geaTextStream(
           yield { type: "reasoning-delta", index: 1, text: chunk.reasoning };
         }
         for (const value of chunk.tools ?? []) {
-          if (!offered?.names.length) invalid("GEA_MODEL_UNSUPPORTED_TOOL_CALL");
+          if (!offered?.names.length && !offered?.unavailable?.size)
+            invalid("GEA_MODEL_UNSUPPORTED_TOOL_CALL");
           const delta = record(value);
           if (
             !Number.isSafeInteger(delta.index) ||
@@ -327,6 +328,8 @@ export async function* geaTextStream(
           for (const call of calls.values()) {
             if (!call.id || ids.has(call.id))
               invalid("GEA_MODEL_INVALID_TOOL_CALL", "工具调用标识为空或重复");
+            if (!offered?.names.length && !offered?.unavailable?.has(call.name))
+              invalid("GEA_MODEL_UNSUPPORTED_TOOL_CALL");
             if (!offered?.names.includes(call.name)) throw new UnofferedToolCall(call.name);
             ids.add(call.id);
             let args: unknown;

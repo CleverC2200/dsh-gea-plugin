@@ -92,10 +92,10 @@ const {
   retainsProfileUpdates,
 } = await import(pathToFileURL(modulePath));
 
-async function managedInstallFixture(t, mode) {
+async function managedInstallFixture(t, mode, releasePeers) {
   const { controllerFixture } = await import("./fixtures/plugin-updates/profile.mjs");
   const { makeArchive } = await import("./fixtures/plugin-updates/installed-runtime.mjs");
-  const fixture = await controllerFixture(t);
+  const fixture = await controllerFixture(t, { releasePeers });
   const directory = join(fixture.dir, "gea/test-plugin-distribution");
   const launcher = join(fixture.root, "managed-pnpm.cjs");
   const log = join(fixture.root, "managed-pnpm.ndjson");
@@ -155,17 +155,41 @@ async function managedInstallFixture(t, mode) {
         .filter(Boolean)
         .map(JSON.parse);
     },
-    stage: (signal) =>
+    stage: (signal, candidate = archive) =>
       stageTestBundles(
         ctx,
         directory,
         fixture.options.core,
-        [{ release: archive.manifest, archivePath: archive.path }],
+        [{ release: candidate.manifest, archivePath: candidate.path }],
         () => {},
         signal,
       ),
   };
 }
+
+test("an installed peer blocks repeated managed updates before copying the graph", async (t) => {
+  const f = await managedInstallFixture(t, "cached", {
+    "@cleverc2200/gea-dsh-prototype": { "@fixture/managed": "1.0.1" },
+  });
+  const directory = join(f.dir, "gea/test-plugin-distribution");
+  const before = await readdir(f.installation.store.root);
+  for (let poll = 0; poll < 2; poll++)
+    assert.equal(await f.stage(AbortSignal.timeout(10000)), "incompatible");
+  assert.deepEqual(await readdir(f.installation.store.root), before);
+  assert.deepEqual(await readdir(directory), []);
+  assert.deepEqual(await f.calls(), []);
+  assert.equal(await f.installation.pendingTestPluginActivation(), null);
+  await t.test(
+    "a compatible release can still stage",
+    { skip: process.platform === "win32" },
+    async () => {
+      const { makeArchive } = await import("./fixtures/plugin-updates/installed-runtime.mjs");
+      const compatible = await makeArchive(f.root, "@fixture/managed", "1.0.1");
+      assert.equal(await f.stage(AbortSignal.timeout(10000), compatible), "staged");
+      assert.ok(await f.installation.pendingTestPluginActivation());
+    },
+  );
+});
 
 test(
   "ordinary checks and installs can proceed while optional pnpm staging is stalled",

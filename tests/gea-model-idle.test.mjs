@@ -436,6 +436,105 @@ test("invalid tool responses retain a request id without automatic retry or payl
   );
 });
 
+function personalToolFixture(t, reply) {
+  const requests = [];
+  const access = async () => ({
+    consumerCode: "workbench",
+    personalAgent: true,
+    signal: new AbortController().signal,
+  });
+  const { adapter } = fixture(
+    t,
+    async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      return new Response(reply(requests.length), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    },
+    { access },
+  );
+  return { adapter, requests };
+}
+
+function missingTool(name) {
+  const call = { index: 0, id: "missing", function: { name, arguments: "{}" } };
+  return event({ tool_calls: [call] }, "tool_calls");
+}
+
+test("personal agents answer without executing a stale knowledge tool from their prompt", async (t) => {
+  const { adapter, requests } = personalToolFixture(t, (attempt) =>
+    attempt === 1
+      ? event({ content: "尚未验证" }) + missingTool("weknora_ask")
+      : event({ content: "可以根据已提供的数据分析库存。" }, "stop"),
+  );
+  const chunks = await collect(
+    adapter.stream({
+      ...options,
+      messages: [
+        {
+          role: "system",
+          content: [
+            {
+              type: "text",
+              text: "查询知识库请调用 weknora_ask，指标数据请调用 query_business_data。",
+            },
+          ],
+        },
+        { role: "user", content: [{ type: "text", text: "你都能干什么？" }] },
+      ],
+      tools: [
+        {
+          name: "mcp__gea-gateway__query_business_data",
+          description: "fixture",
+          parameters: { type: "object" },
+        },
+      ],
+    }),
+  );
+  assert.equal(requests.length, 2);
+  assert.match(requests[0].messages[0].content, /不可用.*weknora_ask/);
+  assert.match(requests[0].messages[0].content, /mcp__gea-gateway__query_business_data/);
+  assert.equal(requests[1].tools, undefined);
+  assert.doesNotMatch(requests[1].messages[0].content, /MPS|页面进度/);
+  assert.doesNotMatch(JSON.stringify(chunks), /尚未验证|missing|tool-call/);
+  assert.match(JSON.stringify(chunks), /分析库存/);
+});
+
+test("an empty personal tool list recovers only for a referenced missing tool", async (t) => {
+  const { adapter, requests } = personalToolFixture(t, (attempt) =>
+    attempt === 2
+      ? event({ content: "无法查询实时库存。" }, "stop")
+      : missingTool("inspect_cube_model"),
+  );
+  const empty = { ...options, tools: [] };
+  const chunks = await collect(adapter.stream({ ...empty, system: "调用 inspect_cube_model" }));
+  assert.match(JSON.stringify(chunks), /无法查询实时库存/);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every((request) => request.tools === undefined));
+  await assert.rejects(
+    collect(adapter.stream({ ...empty, system: "调用 weknora_ask" })),
+    /GEA_MODEL_UNSUPPORTED_TOOL_CALL/,
+  );
+  assert.equal(requests.length, 3);
+});
+
+test("personal tool recovery stops after one retry and ignores unrelated calls", async (t) => {
+  const { adapter, requests } = personalToolFixture(t, () =>
+    missingTool("mcp__gea-gateway__weknora_ask"),
+  );
+  const tools = [{ name: "read", description: "fixture", parameters: { type: "object" } }];
+  const chunks = await collect(adapter.stream({ ...options, tools, system: "调用 weknora_ask" }));
+  assert.equal(requests.length, 2);
+  assert.match(JSON.stringify(chunks), /未执行查询/);
+  await assert.rejects(
+    collect(adapter.stream({ ...options, tools, system: "调用 inspect_cube_model" })),
+    {
+      code: "GEA_MODEL_INVALID_TOOL_CALL",
+    },
+  );
+  assert.equal(requests.length, 3);
+});
+
 test("a detached MPS turn answers once from history if the model calls the removed page tool", async (t) => {
   const requests = [];
   const grant = new AbortController();
