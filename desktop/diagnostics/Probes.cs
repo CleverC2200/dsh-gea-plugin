@@ -18,17 +18,20 @@ namespace GeaDiagnostics {
         public string[] Profiles;
         public bool Fixture;
         public string InstallerLogs;
+        public string UpdaterCache;
+        public string UserTemp;
         internal static CollectionPlan Discover(string run, string output) {
             var homes = new List<string> { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dsh") };
             string configured = Environment.GetEnvironmentVariable("DSH_HOME");
             if (!String.IsNullOrWhiteSpace(configured) && Path.IsPathRooted(configured)) homes.Insert(0, configured);
             string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             homes.Insert(0, Path.Combine(roaming, "Synear GEA", "DSH"));
-            var appRoots = new List<string> { Path.Combine(roaming, "GEA Desktop"), Path.Combine(roaming, "Synear GEA"), Path.Combine(roaming, "dsh-gea-desktop"), Path.Combine(roaming, "DeepSeek Harness"), Path.Combine(roaming, "deepseek-harness") };
+            homes.Add(Path.Combine(roaming, "Synear GEA Test", "DSH"));
+            var appRoots = new List<string> { Path.Combine(roaming, "GEA Desktop"), Path.Combine(roaming, "GEA Desktop Test"), Path.Combine(roaming, "Synear GEA Test"), Path.Combine(roaming, "Synear GEA"), Path.Combine(roaming, "dsh-gea-desktop"), Path.Combine(roaming, "DeepSeek Harness"), Path.Combine(roaming, "deepseek-harness") };
             foreach (string key in new [] { "DSH_GEA_DESKTOP_DATA", "DSH_DESKTOP_USER_DATA_DIR" }) {
                 string path = Environment.GetEnvironmentVariable(key); if (!String.IsNullOrWhiteSpace(path) && Path.IsPathRooted(path) && !path.StartsWith(@"\\", StringComparison.Ordinal)) appRoots.Insert(0, path);
             }
-            return new CollectionPlan { InstallerLogs = Path.Combine(Path.GetTempPath(), "GEA-Install-Diagnostics"), Run = run, Output = output, AppRoots = appRoots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Profiles = homes.Distinct().Select(p => Path.Combine(p, "profiles", "desktop")).ToArray() };
+            return new CollectionPlan { UserTemp = Path.GetTempPath(), UpdaterCache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "synear-gea-desktop-updater"), InstallerLogs = Path.Combine(Path.GetTempPath(), "GEA-Install-Diagnostics"), Run = run, Output = output, AppRoots = appRoots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), Profiles = homes.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => Path.Combine(p, "profiles", "desktop")).ToArray() };
         }
         internal void Save() { File.WriteAllText(Path.Combine(Run, "plan.json"), Privacy.Json.Serialize(this), new UTF8Encoding(false)); }
         internal static CollectionPlan Load(string run) { return Privacy.Json.Deserialize<CollectionPlan>(File.ReadAllText(Path.Combine(run, "plan.json"))); }
@@ -53,7 +56,10 @@ namespace GeaDiagnostics {
                     case "startup": Logs(); break;
                     case "updates": Updates(); break;
                     case "requests": Requests(); break;
-                    case "events": Events(); break;
+                    case "events":
+                        if (plan.Fixture) Source(Path.Combine(plan.Run, "fixture-event.log"), false);
+                        else Events();
+                        break;
                     case "performance": Performance(); break;
                 }
             } catch (Exception error) { status = "partial"; coverage.Add(new { state = "unavailable", code = ErrorCode(error) }); }
@@ -96,8 +102,21 @@ namespace GeaDiagnostics {
             if (name == "requests.jsonl") return "request-metadata";
             if (name.StartsWith("crash-")) return "crash-log";
             if (name.StartsWith("stages-")) return "installer-stages";
+            if (name == "company-update.json") return "desktop-update-state";
+            if (name.StartsWith("company-update-")) return "desktop-update-history";
+            if (name == "latest.json") return "update-operation-pointer";
             if (name == "receipt.json") return "update-receipt";
             return "technical" + Path.GetExtension(file);
+        }
+        string ProfileSource(string file) {
+            foreach (string profile in plan.Profiles) {
+                if (!file.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+                if (profile.EndsWith(Path.Combine("Synear GEA", "DSH", "profiles", "desktop"), StringComparison.OrdinalIgnoreCase)) return "production";
+                if (profile.EndsWith(Path.Combine("Synear GEA Test", "DSH", "profiles", "desktop"), StringComparison.OrdinalIgnoreCase)) return "test";
+                if (profile.EndsWith(Path.Combine(".dsh", "profiles", "desktop"), StringComparison.OrdinalIgnoreCase)) return "legacy";
+                return "custom";
+            }
+            return null;
         }
         void Source(string file, bool structured) {
             try {
@@ -108,8 +127,9 @@ namespace GeaDiagnostics {
                 else content = Privacy.TechnicalText(raw);
                 if (String.IsNullOrWhiteSpace(content) || (content == "{}" || content == "[]")) { coverage.Add(new { source = Path.GetExtension(file), state = "excluded", code = "NO_DIAGNOSTIC_FIELDS" }); return; }
                 if (content.Contains("[incomplete-structured-record]")) coverage.Add(new { source = SourceLabel(file), state = "limited", code = "INCOMPLETE_RECORDS" });
-                if (!Text("record-" + sequence, content)) return;
-                coverage.Add(new { source = SourceLabel(file), state = "collected", lastModifiedUtc = File.GetLastWriteTimeUtc(file).ToString("o"), encoding = "utf8-normalized", projection = "technical-fields" });
+                string record = "record-" + sequence;
+                if (!Text(record, content)) return;
+                coverage.Add(new { source = SourceLabel(file), profile = ProfileSource(file), record, state = "collected", lastModifiedUtc = File.GetLastWriteTimeUtc(file).ToString("o"), encoding = "utf8-normalized", projection = "technical-fields" });
             } catch (Exception error) { coverage.Add(new { source = SourceLabel(file), state = "unavailable", code = ErrorCode(error) }); }
         }
         void Logs() {
@@ -134,9 +154,36 @@ namespace GeaDiagnostics {
         }
         void Updates() {
             int before = sequence;
+            if (!String.IsNullOrEmpty(plan.UpdaterCache)) {
+                try {
+                    string logs = Path.Combine(plan.UpdaterCache, "installer-logs");
+                    if (InstallerEvidence.Physical(logs)) {
+                        var failures = Files(logs, 0, 8, file => Regex.IsMatch(Path.GetFileName(file), @"^extract-failure-\d{8}-\d{6}\.log$"), false)
+                            .Select(file => new { modifiedUtc = File.GetLastWriteTimeUtc(file).ToString("o"), result = InstallerEvidence.FailureResult(Privacy.ReadBounded(file, 1048576)) }).ToArray();
+                        if (failures.Length > 0) Json("extract-failures", failures);
+                    }
+                } catch (Exception error) { coverage.Add(new { source = "installer-logs", state = "unavailable", code = ErrorCode(error) }); }
+            }
             foreach (string profile in plan.Profiles) {
+                var stateFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string updateRoot = Path.Combine(profile, "gea", "plugin-updates");
+                foreach (string file in Files(Path.Combine(profile, "gea"), 1, 2, p => String.Equals(Path.GetDirectoryName(p), updateRoot, StringComparison.OrdinalIgnoreCase) && (Path.GetFileName(p) == "company-update.json" || Path.GetFileName(p) == "latest.json"), false)) {
+                    stateFiles.Add(file);
+                    Source(file, true);
+                    if (Path.GetFileName(file) != "latest.json") continue;
+                    try {
+                        var pointer = Privacy.Json.DeserializeObject(Privacy.ReadBounded(file, 4096)) as IDictionary<string, object>;
+                        object value;
+                        Guid id;
+                        if (pointer == null || !pointer.TryGetValue("id", out value) || !(value is string) || !Guid.TryParse((string)value, out id)) throw new IOException("UPDATE_POINTER_INVALID");
+                        string operations = Path.Combine(profile, "gea", "plugin-updates", "operations");
+                        if (!Directory.Exists(operations)) continue;
+                        if ((File.GetAttributes(operations) & FileAttributes.ReparsePoint) != 0) throw new IOException("LINKED_SOURCE_SKIPPED");
+                        foreach (string receipt in Files(Path.Combine(operations, id.ToString()), 0, 1, p => Path.GetFileName(p) == "receipt.json", false)) { stateFiles.Add(receipt); Source(receipt, true); }
+                    } catch (Exception error) { coverage.Add(new { source = "update-operation-pointer", state = "unavailable", code = ErrorCode(error) }); }
+                }
                 foreach (string relative in new [] { "gea/plugin-updates", "gea/bootstrap", "gea/bundled-refresh" })
-                    foreach (string file in Files(Path.Combine(profile, relative.Replace('/', Path.DirectorySeparatorChar)), 3, 60, p => Path.GetExtension(p).Equals(".json", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(p).StartsWith("before-") && !Path.GetFileName(p).Equals("package.json", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(p) != "windows-job-ack.json")) {
+                    foreach (string file in Files(Path.Combine(profile, relative.Replace('/', Path.DirectorySeparatorChar)), 3, 60, p => !stateFiles.Contains(p) && Path.GetExtension(p).Equals(".json", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(p).StartsWith("before-") && !Path.GetFileName(p).Equals("package.json", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(p) != "windows-job-ack.json")) {
                         Source(file, true);
                     }
                 foreach (string file in Files(Path.Combine(profile, ".plugin-manager/logs"), 2, 12, p => Path.GetExtension(p).Equals(".log", StringComparison.OrdinalIgnoreCase))) Source(file, false);
@@ -181,7 +228,6 @@ namespace GeaDiagnostics {
             }
         }
         void Events() {
-            if (plan.Fixture) { Source(Path.Combine(plan.Run, "fixture-event.log"), false); return; }
             int count = 0;
             foreach (string channel in new [] { "Application", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-CodeIntegrity/Operational" }) {
                 try {
@@ -201,16 +247,32 @@ namespace GeaDiagnostics {
             }
         }
         void Performance() {
-            if (plan.Fixture) { Json("process-samples", new [] { new { name = "GEA Desktop", pid = 42, workingBytes = 1024, sample = 1 } }); return; }
+            if (!String.IsNullOrEmpty(plan.UpdaterCache)) {
+                try { Json("pending-install", InstallerEvidence.Pending(plan.UpdaterCache)); }
+                catch (Exception error) { coverage.Add(new { source = "pending-install", state = "unavailable", code = ErrorCode(error) }); }
+            }
+            if (plan.Fixture) {
+                Json("installer-0", new { fixture = true, directories = InstallerEvidence.Directories(Path.Combine(plan.Run, "sources", "GEA")) });
+                Json("process-samples", new [] { new { name = "GEA Desktop", pid = 42, workingBytes = 1024, sample = 1 } });
+                return;
+            }
             var samples = new List<object>();
             for (int index = 0; index < 4; index++) {
+                var time = DateTime.UtcNow.ToString("o");
+                object registration = null;
+                object[] installerProcesses = null;
+                try { registration = InstallerEvidence.RegistrationState(); }
+                catch (Exception error) { coverage.Add(new { source = "install-location", state = "unavailable", code = ErrorCode(error) }); }
+                try { installerProcesses = InstallerEvidence.Processes(plan.UserTemp); }
+                catch (Exception error) { coverage.Add(new { source = "installer-processes", state = "unavailable", code = ErrorCode(error) }); }
+                Json("installer-" + index, new { timeUtc = time, registration, installerProcesses });
                 var owned = new HashSet<int>(); var roster = new List<ManagementBaseObject>();
                 using (var search = new ManagementObjectSearcher("SELECT Name,ProcessId,ParentProcessId FROM Win32_Process")) {
                     foreach (ManagementBaseObject row in search.Get()) roster.Add(row);
                     foreach (var row in roster) if (Regex.IsMatch((string)row["Name"], "(?i)^(GEA Desktop|Synear GEA)\\.exe$")) owned.Add(Convert.ToInt32(row["ProcessId"]));
                     bool changed; do { changed = false; foreach (var row in roster) if (owned.Contains(Convert.ToInt32(row["ParentProcessId"])) && owned.Add(Convert.ToInt32(row["ProcessId"]))) changed = true; } while (changed);
                     foreach (var row in roster.Where(r => owned.Contains(Convert.ToInt32(r["ProcessId"])))) {
-                        try { using (var process = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]))) samples.Add(new { sample = index, timeUtc = DateTime.UtcNow.ToString("o"), pid = process.Id, parentPid = row["ParentProcessId"], name = process.ProcessName, cpuMs = process.TotalProcessorTime.TotalMilliseconds, workingBytes = process.WorkingSet64, threads = process.Threads.Count, responding = process.Responding }); } catch (InvalidOperationException) { }
+                        try { using (var process = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]))) samples.Add(new { sample = index, timeUtc = DateTime.UtcNow.ToString("o"), pid = process.Id, parentPid = row["ParentProcessId"], name = process.ProcessName, cpuMs = process.TotalProcessorTime.TotalMilliseconds, workingBytes = process.WorkingSet64, threads = process.Threads.Count, responding = process.Responding }); } catch (InvalidOperationException) { } catch (ArgumentException) { } catch (System.ComponentModel.Win32Exception) { }
                     }
                     foreach (var row in roster) row.Dispose();
                 }
