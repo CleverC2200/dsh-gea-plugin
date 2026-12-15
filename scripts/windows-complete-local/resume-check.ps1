@@ -250,8 +250,24 @@ try {
     }
     if ((Test-Path $journal) -or (Get-FileHash $asar).Hash -ne $baseline) { throw 'missed pre-engine interval' }
     Record 'all-stopped' (State)
+    if ($env:CASE -eq 'interrupted-migration') {
+        $legacy='6a6743eb-e8a2-51c1-bd58-37428caebe5c'
+        $location="HKCU:\Software\$legacy"
+        $registration="HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$legacy"
+        $plan=Get-ItemProperty $pending
+        if ($plan.Version -ne $version -or $plan.Target -ne $dest -or $plan.Source -ne $setup -or $plan.LegacyVersion -ne '0.2.0-rc.2.20261211.2' -or (Get-ItemProperty $location).InstallLocation -ne $dest -or (Get-ItemProperty $registration).DisplayVersion -ne $plan.LegacyVersion) { throw 'Unverified test installation' }
+        $uninstaller=Join-Path $dest 'Uninstall GEA Desktop.exe'
+        Move-Item -LiteralPath $uninstaller -Destination (Join-Path $env:RUNNER_TEMP 'interrupted-uninstaller.exe')
+        Set-ItemProperty -LiteralPath $pending -Name Source -Value "$setup.unrelated"
+        $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
+        if (!$stale.WaitForExit(45000) -or $stale.ExitCode -ne 1605 -or (Test-Path $journal)) {throw 'Wrong pending source accepted'}
+        Set-ItemProperty -LiteralPath $pending -Name Source -Value $setup
+        Remove-Item -LiteralPath $location,$registration -Recurse
+        Record migration-interrupted @{legacy=(Test-Path $location);uninstaller=(Test-Path $uninstaller);rejected=$stale.ExitCode}
+    }
     ResumeAfterLogon
-    AssertApp 'resumed-before-msi'
+    if ($env:CASE -eq 'interrupted-migration') {AssertApp 'resumed-without-legacy-registration'}
+    else {AssertApp 'resumed-before-msi'}
 } finally {
     $clients=@(Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" | Where-Object ExecutablePath -eq $main)
     foreach($client in $clients) {

@@ -130,7 +130,47 @@ Section
   ReadRegStr $1 HKCU "Software\Synear GEA\Installer" "Version"
   ReadRegStr $2 HKCU "Software\${LEGACY_ID}" "InstallLocation"
   ReadRegStr $3 HKCU "${LEGACY_UNINSTALL}" "UninstallString"
-  ${If} $0 != ""
+  ${GetParameters} $4
+  StrCpy $7 ""
+  ClearErrors
+  ${GetOptions} $4 "--gea-resume" $5
+  ${If} ${Errors}
+    ClearErrors
+    ${GetOptions} $4 "--gea-replay" $5
+  ${EndIf}
+  ${IfNot} ${Errors}
+    ReadRegStr $5 HKCU "Software\Synear GEA\PendingUpdate" "Source"
+    ReadRegStr $7 HKCU "Software\Synear GEA\PendingUpdate" "Target"
+    ReadRegStr $8 HKCU "Software\Synear GEA\PendingUpdate" "Version"
+    ${If} $5 != $EXEPATH
+    ${OrIf} $7 == ""
+    ${OrIf} $8 != "@DISPLAY@"
+      Call Refuse
+    ${EndIf}
+    ReadRegStr $8 HKCU "Software\Synear GEA\PendingUpdate" "LegacyVersion"
+    ${If} $8 == ""
+    ${OrIf} $0 != ""
+    ${OrIf} $1 != ""
+      StrCpy $7 ""
+    ${EndIf}
+  ${EndIf}
+  ${If} $7 != ""
+    StrCpy $INSTDIR "$7"
+    ${If} $2 != ""
+    ${AndIf} $2 != $INSTDIR
+      Call Refuse
+    ${EndIf}
+    ${If} $3 != ""
+    ${AndIf} $3 != '"$INSTDIR\Uninstall GEA Desktop.exe" /currentuser'
+      Call Refuse
+    ${EndIf}
+    ReadRegStr $9 HKCU "${LEGACY_UNINSTALL}" "DisplayVersion"
+    ${If} $9 != ""
+    ${AndIf} $9 != $8
+      Call Refuse
+    ${EndIf}
+    StrCpy $options "GEA_RECOVER=1"
+  ${ElseIf} $0 != ""
     ${If} $1 == ""
     ${OrIf} $2 != ""
     ${OrIf} $3 != ""

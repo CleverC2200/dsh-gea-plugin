@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(contains(github.event.head_commit.message, '[recovery]') && '["small","committed","rollback"]' || '["logon","committed"]') }}
+        case: ${{ fromJSON(contains(github.event.head_commit.message, '[recovery]') && '["small","committed","rollback","interrupted-migration"]' || '["logon","committed"]') }}
     runs-on: windows-2025
     timeout-minutes: 40
     env:

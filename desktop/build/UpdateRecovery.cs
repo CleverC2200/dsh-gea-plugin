@@ -2,7 +2,9 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Management;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -14,7 +16,8 @@ namespace GeaUpdate {
         const string Pending = @"Software\Synear GEA\PendingUpdate";
         const string Login = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
         const string LoginName = "!Synear GEA Update";
-        const string Legacy = @"Software\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
+        const string LegacyId = "6a6743eb-e8a2-51c1-bd58-37428caebe5c";
+        const string Legacy = @"Software\" + LegacyId;
         static readonly string Log = Path.Combine(Path.GetTempPath(), "Synear-GEA-" + Payload.Version + "-recovery.log");
 
         static void Record(string stage) {
@@ -44,6 +47,29 @@ namespace GeaUpdate {
         static bool Registered(string dir) {
             var location = Read(Install, "InstallLocation") ?? Read(Legacy, "InstallLocation");
             return location != null && String.Equals(location.TrimEnd('\\'), dir, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool CanReplace(string exe, string archive) {
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return true;
+                foreach (string path in new string[] { exe, archive }) {
+                    if (!File.Exists(path)) continue;
+                    try {
+                        var owner = File.GetAccessControl(path, AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
+                        if (!owner.Equals(identity.User)) return false;
+                    } catch (UnauthorizedAccessException) { return false; }
+                }
+                return true;
+            }
+        }
+
+        static bool InterruptedMigration(string dir) {
+            if (Read(Install, "InstallLocation") != null || Read(Install, "Version") != null ||
+                Read(Legacy, "InstallLocation") != null || String.IsNullOrEmpty(Read(Pending, "LegacyVersion"))) return false;
+            string exe = Hash(Path.Combine(dir, "GEA Desktop.exe"));
+            string archive = Hash(Path.Combine(dir, @"resources\app.asar"));
+            return (exe != null && (exe == Payload.Exe || exe == Read(Pending, "PreviousExe"))) ||
+                (archive != null && (archive == Payload.Archive || archive == Read(Pending, "PreviousArchive")));
         }
 
         static bool Complete(string dir) {
@@ -111,10 +137,10 @@ namespace GeaUpdate {
             return true;
         }
 
-        static int Apply(string installer, string dir) {
+        static int Apply(string installer, string dir, bool resume) {
             bool interrupted = false;
             for (int i = 0; i < 90; i++) {
-                using (var task = Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
+                using (var task = Process.Start(new ProcessStartInfo(installer, resume ? "/S --gea-replay" : "/S --gea-apply") {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
                 })) {
                     var started = task.StartTime;
@@ -135,7 +161,7 @@ namespace GeaUpdate {
         }
 
         static int Run(string installer, string dir, bool resume) {
-            if (!Local(installer) || !Local(dir) || !Registered(dir)) return 1605;
+            if (!Local(installer) || !Local(dir) || (!Registered(dir) && !resume)) return 1605;
             string command = "\"" + installer + "\" /S --gea-resume";
             if (command.Length > 260) return 206;
             string exe = Path.Combine(dir, "GEA Desktop.exe");
@@ -146,6 +172,7 @@ namespace GeaUpdate {
                 if (resume) {
                     if ((string)pending.GetValue("Version") != Payload.Version || (string)pending.GetValue("Target") != dir ||
                         (string)pending.GetValue("Source") != installer) return 1605;
+                    if (!Registered(dir) && !InterruptedMigration(dir)) return 1605;
                     Record("resume");
                 } else {
                     pending.SetValue("Version", Payload.Version);
@@ -154,6 +181,9 @@ namespace GeaUpdate {
                     pending.SetValue("PreviousExe", Hash(exe) ?? "");
                     pending.SetValue("PreviousArchive", Hash(archive) ?? "");
                     pending.SetValue("PreviousVersion", Read(Install, "Version") ?? "");
+                    string legacyVersion = Read(Legacy, "InstallLocation") == null ? null :
+                        Read(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + LegacyId, "DisplayVersion");
+                    pending.SetValue("LegacyVersion", legacyVersion ?? "");
                     pending.Flush();
                     using (var login = Registry.CurrentUser.CreateSubKey(Login)) {
                         login.SetValue(LoginName, command);
@@ -165,7 +195,12 @@ namespace GeaUpdate {
                 if (!updated) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
-                    code = Apply(installer, dir);
+                    if (!CanReplace(exe, archive)) {
+                        Record("owner-mismatch");
+                        code = 5;
+                    } else {
+                        code = Apply(installer, dir, resume);
+                    }
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
