@@ -20,7 +20,7 @@ $lines = for ($n=0; $n -lt $template.Count; $n++) {
     if ($line.Trim() -eq 'Call Refuse') { 'SetErrorLevel ' + ($n+1); 'Quit' }
     else {
         if ($line.Trim() -eq 'InitPluginsDir') { 'SetErrorLevel 0'; 'Quit' }
-        $line.Replace('@EXE@',$exe).Replace('@MSI@',$fixture).Replace('@VERSION@','26.12.15001').Replace('@DISPLAY@','0.2.0-rc.2.20261215.1')
+        $line.Replace('@EXE@',$exe).Replace('@MSI@',$fixture).Replace('@RECOVERY@',$fixture).Replace('@VERSION@','26.12.15001').Replace('@DISPLAY@','0.2.0-rc.2.20261215.1')
     }
 }
 $lines | Set-Content $nsi -Encoding utf8BOM

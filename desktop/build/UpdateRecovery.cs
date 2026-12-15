@@ -1,0 +1,153 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
+using System.Threading;
+using Microsoft.Win32;
+
+[assembly: System.Reflection.AssemblyProduct("Synear GEA")]
+[assembly: System.Reflection.AssemblyTitle("GEA Update Recovery")]
+namespace GeaUpdate {
+    static class Recovery {
+        const string Install = @"Software\Synear GEA\Installer";
+        const string Pending = @"Software\Synear GEA\PendingUpdate";
+        const string Login = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
+        const string LoginName = "!Synear GEA Update";
+        const string Legacy = @"Software\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
+        static readonly string Log = Path.Combine(Path.GetTempPath(), "Synear-GEA-" + Payload.Version + "-recovery.log");
+
+        static void Record(string stage) {
+            try { File.AppendAllText(Log, DateTime.UtcNow.ToString("o") + " " + stage + Environment.NewLine); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        static string Read(string key, string name) {
+            using (var k = Registry.CurrentUser.OpenSubKey(key)) return k == null ? null : k.GetValue(name) as string;
+        }
+
+        static bool Local(string path) {
+            if (String.IsNullOrEmpty(path) || path.Length < 4 || path[1] != ':' || path[2] != '\\' ||
+                Path.GetFullPath(path) != path || new DriveInfo(path.Substring(0, 3)).DriveType != DriveType.Fixed) return false;
+            for (var item = path; item != null; item = Path.GetDirectoryName(item))
+                if ((File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0) return false;
+            return true;
+        }
+
+        static string Hash(string path) {
+            if (!File.Exists(path) || !Local(path)) return null;
+            using (var stream = File.OpenRead(path))
+            using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+        }
+
+        static bool Registered(string dir) {
+            var location = Read(Install, "InstallLocation") ?? Read(Legacy, "InstallLocation");
+            return location != null && String.Equals(location.TrimEnd('\\'), dir, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool Complete(string dir) {
+            return Registered(dir) && Read(Install, "Version") == Payload.Version &&
+                Hash(Path.Combine(dir, "GEA Desktop.exe")) == Payload.Exe &&
+                Hash(Path.Combine(dir, @"resources\app.asar")) == Payload.Archive;
+        }
+
+        static bool Visible(string exe) {
+            foreach (var p in Process.GetProcessesByName("GEA Desktop")) using (p) {
+                try {
+                    if (p.MainWindowHandle != IntPtr.Zero && String.Equals(p.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true;
+                } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+            }
+            return false;
+        }
+
+        static bool Launch(string dir, bool updated) {
+            string exe = Path.Combine(dir, "GEA Desktop.exe");
+            if (Visible(exe)) return true;
+            Record(updated ? "launch-update" : "launch-previous");
+            using (var process = Process.Start(new ProcessStartInfo(exe, updated ? "--updated" : "") {
+                UseShellExecute = false, WorkingDirectory = dir
+            })) {
+                for (int i = 0; i < 180; i++) {
+                    if (Visible(exe)) return true;
+                    if (process.HasExited) return false;
+                    Thread.Sleep(500);
+                }
+            }
+            return false;
+        }
+
+        static int Apply(string installer) {
+            for (int i = 0; i < 90; i++) {
+                using (var task = Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
+                    UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
+                })) {
+                    task.WaitForExit();
+                    Record("install-exit " + task.ExitCode);
+                    if (task.ExitCode != 1618) return task.ExitCode;
+                }
+                Thread.Sleep(5000);
+            }
+            return 1618;
+        }
+
+        static int Run(string installer, string dir, bool resume) {
+            if (!Local(installer) || !Local(dir) || !Registered(dir)) return 1605;
+            string command = "\"" + installer + "\" /S --gea-resume";
+            if (command.Length > 260) return 206;
+            string exe = Path.Combine(dir, "GEA Desktop.exe");
+            string archive = Path.Combine(dir, @"resources\app.asar");
+            int code = 0;
+            using (var pending = Registry.CurrentUser.CreateSubKey(Pending)) {
+                if (resume) {
+                    if ((string)pending.GetValue("Version") != Payload.Version || (string)pending.GetValue("Target") != dir ||
+                        (string)pending.GetValue("Source") != installer) return 1605;
+                    Record("resume");
+                } else {
+                    pending.SetValue("Version", Payload.Version);
+                    pending.SetValue("Source", installer);
+                    pending.SetValue("Target", dir);
+                    pending.SetValue("PreviousExe", Hash(exe) ?? "");
+                    pending.SetValue("PreviousArchive", Hash(archive) ?? "");
+                    pending.SetValue("PreviousVersion", Read(Install, "Version") ?? "");
+                    pending.Flush();
+                    using (var login = Registry.CurrentUser.CreateSubKey(Login)) {
+                        login.SetValue(LoginName, command);
+                        login.Flush();
+                    }
+                    Record("armed");
+                }
+                if (!Complete(dir)) {
+                    code = Apply(installer);
+                    if (code == 1618 || code == 3010 || code == 1641) return code;
+                }
+                bool updated = Complete(dir);
+                bool previous = !updated && code != 0 && Registered(dir) &&
+                    (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
+                    Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
+                if (!updated && !previous) return code == 0 ? 1603 : code;
+                if (!Launch(dir, updated)) return 1603;
+                if (updated) code = 0;
+                Record(updated ? "update-window" : "previous-window");
+            }
+            if (!resume) using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
+                if (login != null && (string)login.GetValue(LoginName) == command) login.DeleteValue(LoginName, false);
+            }
+            Registry.CurrentUser.DeleteSubKey(Pending, false);
+            return code;
+        }
+
+        static int Main(string[] args) {
+            try {
+                if (args.Length != 3 || (args[2] != "begin" && args[2] != "resume")) return 87;
+                using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
+                    try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
+                    try { return Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume"); }
+                    finally { gate.ReleaseMutex(); }
+                }
+            } catch (Exception ex) {
+                Record("error " + ex.GetType().Name);
+                return 1603;
+            }
+        }
+    }
+}

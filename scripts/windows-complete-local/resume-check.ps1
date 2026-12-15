@@ -1,0 +1,136 @@
+param([ValidateSet('prepare','exercise')][string]$Step)
+$ErrorActionPreference='Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or $env:GITHUB_REF_NAME -ne 'codex/gea-msi-resume-1215') { throw 'Dedicated Windows runner required' }
+$dest='D:\GEA'
+if ($Step -eq "prepare" -and (Test-Path $dest)) { throw 'Target occupied' }
+$main="$dest\GEA Desktop.exe"
+$asar="$dest\resources\app.asar"
+$log=Join-Path $env:GITHUB_WORKSPACE 'resume.jsonl'
+function Record($action,$data) {
+    $entry=[ordered]@{time=[datetime]::UtcNow.ToString('o');action=$action;data=$data}
+    $line=$entry | ConvertTo-Json -Depth 8 -Compress
+    Write-Host $line
+    Add-Content -LiteralPath $log -Value $line
+}
+function Package($version) {
+    $row=Get-Content "$PSScriptRoot/windows-predecessors.json" -Raw | ConvertFrom-Json | Where-Object version -eq $version
+    if (!$row) {throw 'Missing version'}
+    $name="Synear-GEA-$version-win-x64-signed.exe"
+    $path=Join-Path $env:RUNNER_TEMP $name
+    if (!(Test-Path -LiteralPath $path)) {
+        curl.exe --fail --silent --show-error --max-time 240 --retry 2 -o $path "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/$($row.source)/desktop/$name"
+        if ($LASTEXITCODE) {throw 'Download failed'}
+    }
+    if ((Get-FileHash $path).Hash -ne $row.sha256) {throw 'Package identity mismatch'}
+    Record package $row
+    return $path
+}
+function State {
+    $items=foreach ($d in Get-ChildItem D:\ -Directory -Filter 'GEA*' | Where-Object Name -Match '^GEA($|\.(old|new)-\{)') {
+        [ordered]@{name=$d.Name;main=[IO.File]::Exists("$d\GEA Desktop.exe");asar=[IO.File]::Exists("$d\resources\app.asar");tail=[IO.File]::Exists("$d\vulkan-1.dll");uninstaller=[IO.File]::Exists("$d\Uninstall GEA Desktop.exe");license=[IO.File]::Exists("$d\7zip-installer-LICENSE.txt")}
+    }
+    return @{dirs=@($items);hash=if(Test-Path $asar){(Get-FileHash $asar).Hash};launch=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object Path -eq $main).Count}
+}
+function InstallBase($path) {
+    $p=Start-Process -FilePath $path -ArgumentList "/S /D=$dest" -PassThru
+    if (!$p.WaitForExit(300000) -or $p.ExitCode -ne 0 -or !(Test-Path $asar)) { throw 'Baseline failed' }
+    Record baseline (State)
+}
+$version='0.2.0-rc.2.20261215.913'
+$journal=Join-Path $env:TEMP "Synear-GEA-$version.log"
+$events=Join-Path $env:TEMP "Synear-GEA-$version-recovery.log"
+$setup=Join-Path $PWD 'candidate\replay.exe'
+$registry='HKCU:\Software\Synear GEA\Installer'
+if ($Step -eq 'prepare') {
+$old=Package '0.2.0-rc.2.20261211.2'
+$new=Package '0.2.0-rc.2.20261214.1'
+7z e $new -r app-64.7z -oassets -y | Out-Null
+if ($LASTEXITCODE) {throw 'Read payload failed'}
+7z x assets/app-64.7z -opayload -y | Out-Null
+if ($LASTEXITCODE) {throw 'Extract payload failed'}
+Record build-start (Get-PSDrive D).Free
+node "$PSScriptRoot/resume-check.mjs" $old $new
+if ($LASTEXITCODE) {throw 'Package failed'}
+Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
+InstallBase $old
+$baseline=(Get-FileHash $asar).Hash
+$expected=(Get-FileHash 'payload/resources/app.asar').Hash
+foreach($i in 1..3){
+    $dir="$dest.new-{$([guid]::NewGuid())}"
+    New-Item -ItemType Directory "$dir\resources" | Out-Null
+    Copy-Item $main "$dir\GEA Desktop.exe"
+    Copy-Item $asar "$dir\resources\app.asar"
+    if ($i -eq 2) {Copy-Item "$dest\7zip-installer-LICENSE.txt" $dir}
+}
+return
+}
+$baseline=(Get-FileHash $asar).Hash
+$expected=(Get-FileHash 'payload/resources/app.asar').Hash
+$pending='HKCU:\Software\Synear GEA\PendingUpdate'
+$login='HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$key='!Synear GEA Update'
+function Command { Get-ItemPropertyValue -LiteralPath $login -Name $key -ErrorAction SilentlyContinue }
+function Until($name,[scriptblock]$check,[int]$seconds) {
+    $end=(Get-Date).AddSeconds($seconds)
+    do {
+        if (& $check) {return}
+        Start-Sleep -Milliseconds 100
+    }while((Get-Date) -lt $end)
+    throw "Timeout $name"
+}
+function ChildOf($owner,$name) {
+    Get-CimInstance Win32_Process -Filter "Name='$name' AND ParentProcessId=$($owner.Id)" | Select-Object -First 1
+}
+function WaitChild($owner,$name) {
+    $end=(Get-Date).AddSeconds(40)
+    while (!$owner.HasExited -and (Get-Date) -lt $end) {
+        $row=ChildOf $owner $name
+        if ($row) {return (Get-Process -Id $row.ProcessId)}
+        Start-Sleep -Milliseconds 60
+    }
+    throw "No $name under $($owner.Id)"
+}
+function StartUpdate {
+    Start-Process $setup -ArgumentList '--updated /S --force-run' -PassThru
+}
+function WaitArmed {
+    Until 'startup entry' { (Command) -eq ('"'+$setup+'" /S --gea-resume') } 40
+}
+function ResumeAfterLogon {
+    $cmd=Command
+    if ($cmd -ne ('"'+$setup+'" /S --gea-resume')) {throw 'unexpected logon command'}
+    $entry=Start-Process -FilePath $setup -ArgumentList $cmd.Substring($setup.Length+3) -PassThru
+    if (!$entry.WaitForExit(720000) -or $entry.ExitCode -ne 0) {throw "Recovery failed $($entry.ExitCode)"}
+    if ((Command) -eq $cmd) {Remove-ItemProperty -LiteralPath $login -Name $key}
+}
+function AssertApp($phase) {
+    Until 'visible GEA' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}).Count -eq 1 } 120
+    $snap=State
+    $snap.version=(Get-ItemProperty $registry).Version
+    $snap.pending=Test-Path $pending
+    $snap.autorun=[bool](Command)
+    Record $phase $snap
+    if ($snap.pending -or $snap.autorun -or $snap.version -ne $version -or $snap.hash -ne $expected) { throw "incomplete $phase" }
+    node "$PSScriptRoot/resume-check.mjs" verify
+    if ($LASTEXITCODE) {throw 'payload changed'}
+}
+try {
+    $p=StartUpdate
+    $helper=WaitChild $p 'GEA-Recovery.exe'
+    WaitArmed
+    $p.Kill()
+    $p.WaitForExit()
+    $inner=WaitChild $helper 'replay.exe'
+    Record 'outer-stopped' @{helper=$helper.Id;inner=$inner.Id;armed=[bool](Command)}
+    $inner.Kill()
+    $helper.Kill()
+    $helper.WaitForExit()
+    $inner.WaitForExit()
+    if ((Test-Path $journal) -or (Get-FileHash $asar).Hash -ne $baseline) { throw 'missed pre-engine interval' }
+    Record 'all-stopped' (State)
+    ResumeAfterLogon
+    AssertApp 'resumed-before-msi'
+} finally {
+    if (Test-Path $events) { Get-Content $events | ForEach-Object {Record recovery $_} }
+    if (Test-Path $journal) {Select-String -Path $journal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object {Record msi $_.Matches[0].Groups[1].Value}}
+}
