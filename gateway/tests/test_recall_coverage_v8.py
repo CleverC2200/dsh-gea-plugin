@@ -2,7 +2,7 @@ import json
 import unittest
 
 from personal_memory import (hindsight_reviewer, recall_answered, recall_attribute_supported,
-                             recall_fact_applicable, recall_queries, recall_requirement)
+                             recall_fact_applicable, recall_queries, recall_requirement, recall_review_conflict)
 
 
 class RecallCoverageV8Tests(unittest.TestCase):
@@ -59,3 +59,12 @@ class RecallCoverageV8Tests(unittest.TestCase):
     def test_shared_time_and_agenda_stay_with_the_same_meeting(self):
         question = '说一下我参加安全例会的固定时间和汇报指标。'
         self.assertEqual(recall_queries(question, []), [question])
+
+    def test_format_only_sentence_does_not_start_a_second_lookup(self):
+        question = '两种设备各预热几秒？请分开写，别把时长加起来。'
+        self.assertEqual(recall_queries(question, []), ['两种设备各预热几秒'])
+
+    def test_explicit_partner_attribution_is_not_the_users_habit(self):
+        fact = '春风工厂的质检员在开会前检查图纸。此处记录的是合作方的工作习惯。'
+        self.assertTrue(recall_review_conflict('质检会需要准备什么？', fact))
+        self.assertFalse(recall_review_conflict('春风工厂的质检员需要准备什么？', fact))

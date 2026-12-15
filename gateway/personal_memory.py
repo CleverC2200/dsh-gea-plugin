@@ -643,6 +643,12 @@ def recall_profile_request(query):
     return None
 
 
+def recall_review_conflict(query, content):
+    return (not re.search(r'合作方|外部|对方|客户', query)
+            and bool(re.search(r'(?:记录|描述|说明)(?:的)?是合作方的', content))
+            and not any(name in query for name in re.findall(r'^([^，。；的]{2,12})的', content)))
+
+
 def recall_answered(query, requirement, available, directory=False):
     if missing_identity_topics(query, available) or not recall_coverage(requirement, available)[1]:
         return False
@@ -915,6 +921,8 @@ def recall_answer_groups(query, rows):
     if len(clauses) > 1:
         clauses = [part for part in clauses if not re.fullmatch(
             r'(?:请|帮我)?(?:分开写|分别写|逐项核实|按[^，,。？?]{1,12}分开列|别把[^，,。？?]+加起来|给我.{1,4}短答案)[。？?]?', part)]
+        if not clauses:
+            return []
         if len(clauses) > 1 and any(re.match(r'^(?:再报|最后(?:说明|确认|核对)|还有我|再按我的|再列出|以及给)', part) for part in clauses[1:]):
             return [group for part in clauses for group in recall_answer_groups(part, rows)]
         if (len(clauses) > 1 and all(re.match(r'^(?:分别|各自|各|均|哪些)', part) for part in clauses[1:])
@@ -2173,6 +2181,11 @@ class Gateway:
                 payload['groups'].append({'id': 'g' + str(review_group.group), 'query': review_group.query, 'candidates': values})
             try:
                 accepted, partial_evidence = self.review_recall(payload, deadline)
+                accepted = accepted - {
+                    'g' + str(group.group) + 'c' + str(index)
+                    for group in disputed_groups for index, item in enumerate(group.disputed)
+                    if recall_review_conflict(group.query, item[1]['content'])
+                }
                 for review_group in disputed_groups:
                     group = selected_groups[review_group.group]
                     for index, candidate in enumerate(review_group.disputed):
