@@ -487,6 +487,12 @@ async function buildVersion(input, output, stages, run) {
       )
         throw Error("DESKTOP_INSTALLER_SIGNATURE_INVALID");
     }
+    if (windowsInstaller) {
+      windowsInstaller.timestampedSigner = expectedThumbprint;
+      windowsInstaller.recoverySha256 = createHash("sha256")
+        .update(await readFile(join(folder, "GEA-Recovery.exe")))
+        .digest("hex");
+    }
   }
   for (const cwd of [root, gea])
     if (

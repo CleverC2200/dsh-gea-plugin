@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 const { RUNNER_TEMP, GITHUB_SHA, GITHUB_RUN_ID, GEA_TRANSFER_KEY } = process.env;
-if (!/^[a-f0-9]{64}$/.test(GEA_TRANSFER_KEY ?? "") || !GITHUB_SHA || !GITHUB_RUN_ID)
+if (
+  !/^[a-f0-9]{64}$/.test(GEA_TRANSFER_KEY ?? "") ||
+  !/^[a-f0-9]{40}$/.test(GITHUB_SHA ?? "") ||
+  !/^[1-9][0-9]*$/.test(GITHUB_RUN_ID ?? "")
+)
   throw Error("SIGNED_TRANSFER_INPUT_REQUIRED");
 const key = Buffer.from(GEA_TRANSFER_KEY, "hex");
 const context = Buffer.from(GITHUB_SHA + "/" + GITHUB_RUN_ID);
