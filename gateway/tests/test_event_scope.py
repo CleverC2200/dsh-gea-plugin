@@ -322,3 +322,16 @@ class OrdinaryEventTests(test_recall.RecallHTTPFixture):
         for old, new in [('两秒', '三秒'), ('现场', '电视'), ('不加', '加')]:
             changed = dict(item, content=normalized.replace(old, new))
             self.assertIsNone(source_candidates(dict(candidates=[changed]), text, text, text, []))
+
+    def test_collection_lookup_needs_the_requested_count_and_a_specific_intent(self):
+        from personal_memory import linked_question_evidence, bank_id
+        self.meeting('north', '北区例会')
+        self.meeting('south', '南区例会')
+        scope = self.request('state')[1]['result']['scope']
+        bank = bank_id(scope, 0)
+        with self.metadata.transaction() as db:
+            rows = db.execute('SELECT * FROM documents').fetchall()
+        group = [(row, dict(content=GenerationUpstream.memories[bank, row['backend_id']]['original_text']), {}) for row in rows]
+        self.assertEqual(len(linked_question_evidence('请查一下我的两场例会。', bank, rows, [group])), 2)
+        for query in ['我准备参加两场例会。', '请查我的三场例会。', '帮我核对同事的两场例会。', '帮我核对两场例会的报销金额。']:
+            self.assertFalse(linked_question_evidence(query, bank, rows, [group]))

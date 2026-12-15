@@ -1976,6 +1976,10 @@ def linked_question_match(query, kind, label, content):
         return any(re.search(r'(?:^|[，,、：]|我的|问|核对)' + re.escape(name) + r'(?:碰头|例|周|晨)?会', query)
                    for name in (label, label[-2:])) and bool(re.search(r'报|同步|时间|几点|哪天|准备|会前|会后', query))
     if kind == 'route':
+        if re.search(r'(?:说|查|问|核对|回顾)', query):
+            names = {*event_names(label, kind), label[-2:]} if label.endswith('码头') else event_names(label, kind)
+            if any(re.search(r'我去' + re.escape(name) + r'(?:的事|那趟|的安排)', query) for name in names):
+                return True
         if not re.search(r'开录|录制|收工|采声|录什么|录的|时间|几点|到哪|拍摄', query):
             return False
         if any(re.search(r'(?:^|[，,、]|去|到|我的)' + re.escape(name), query) for name in event_names(label, kind)):
@@ -2010,8 +2014,10 @@ def linked_question_evidence(query, bank, rows, candidates):
     linked = []
     for kind, records in events.items():
         count = linked_question_count(query, kind)
-        if count and not re.search(r'各|分别|时间|几点|何时|多久|时长|汇报|同步|录什么|几秒|地名|准备|收工', query):
-            continue
+        if count and not re.search(r'各|分别|时间|几点|何时|多久|时长|汇报|同步|录什么|几秒|地名|会前准备|怎么准备|准备什么|收工', query):
+            if not (re.search(r'查|核对|对一下|复核|先问|回顾|更正|改口|说错', query)
+                    and re.search(r'(?:路线|外景|采声|会议|例会|混音|混音版本)[。？?！!]*$', query)):
+                continue
         if count and (count != len(records) or len({name for _, name, _ in records}) != count):
             continue
         matching = []
