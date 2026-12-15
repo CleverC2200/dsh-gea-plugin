@@ -327,6 +327,10 @@ def recall_skipped(query):
         return True
     if re.search(r'我(?!们)|本人|个人|\b(?:my|me)\b', outside, re.I):
         return False
+    if re.search(r'^(?:请)?(?:列(?:出)?几(?:个|项|条|种)(?:适合|常见|常用|典型)|(?:如何|怎样|怎么)用.{1,24}(?:解释|介绍|翻译))', outside):
+        return True
+    if re.fullmatch(r'(?:还|继续)?按(?:之前|以前|刚才|上次)(?:的)?(?:那个|这个|那样|这样)(?:来|做|办)?(?:吗|呢)?[。？?]?', outside):
+        return True
     if re.search(r'通常|一般|通用|\b(?:generally|generic|typical)\b', outside, re.I):
         return True
     return bool(re.search(r'^(?:计算|翻译|解释|推荐|介绍|说明|讲(?:一)?(?:个|段|则))|(?:把|将).{0,100}(?:翻译|解释)|(?:需要|请)(?:解释|翻译)|(?:为|替).{1,12}(?:写|撰写|创作)|写[一条个篇份段首]|撰写|创作|生成|一词|这个词|的定义|是什么意思|行业.{0,40}(?:通常|一般|常见|惯例|做法)|(?:一般|通常)(?:公司|企业|团队).{0,50}(?:流程|做法|规范)|(?:常见|通常|一般).{0,40}(?:框架|隐患|流程|方法|做法|规范|包括|包含|有哪些|是什么|怎么)|行业.{0,12}(?:最佳实践|标准|规范)|(?:英文|英语|中文|汉语).{0,4}(?:怎么说|如何说|译法)|科普|(?i:\b(?:translate|explain|write|compose|recommend|calculate)\b)', subject))
@@ -734,6 +738,31 @@ def recall_personal_comparison(query, candidates):
     return supported if len(supported) == 1 else []
 
 
+RECALL_EXPLICIT_FIELDS = (
+    (r'哪(?:间|个|一间|一个)会议室|会议室(?:号|在哪|是哪个)', r'会议室|会场|[0-9]{2,4}室'),
+    (r'(?:几号|多大)(?:的)?字(?:体)?|字号(?:多少|是几)', r'(?:[零一二三四五六七八九十百小初\d.]+号|\d+(?:\.\d+)?\s*(?:pt|磅|px))'),
+    (r'(?:多少钱|几元|多少元)', r'(?:[零一二三四五六七八九十百千万两\d.,]+\s*(?:元|块|美元|人民币)|[¥￥$]\s*\d)'),
+    (r'(?:主持人|记录员)还是(?:主持人|记录员)', r'主持|记录员|负责记录'),
+    (r'谁.{0,4}(?:批的|批准|审批)', r'审批|批准|批复|签批'),
+)
+
+
+def recall_requested_evidence(query, candidates):
+    clauses = recall_split(query, r'[，,。；;？?！!\n]')
+    if len(clauses) != 1 or not candidates:
+        return candidates
+    fields = re.findall(r'工号|员工编号|保单号|订单号|车牌号|序列号|入职日期|入职时间', query)
+    patterns = [pattern for request, pattern in RECALL_EXPLICIT_FIELDS if re.search(request, query)]
+    quantity = re.search(r'(?:多少|几)(件|套|台|张|份|箱)(?!事)', query)
+    if quantity and not re.search(r'还是|或者|或是', query):
+        patterns.append(r'(?:[一二三四五六七八九十百千万两\d][零一二三四五六七八九十百千万两\d]*|(?:为|是|共|计)零)\s*' + quantity[1])
+    if fields:
+        patterns.append('|'.join('入职' if name.startswith('入职') else name for name in fields))
+    if not patterns or re.search(r'和|以及|与|、', query) and len(fields) < 2:
+        return candidates
+    return [c for c in candidates if any(re.search(pattern, c[1]['content'], re.I) for pattern in patterns)]
+
+
 def recall_missing_attributes(query, memories):
     facts = [item['content'] for item in memories]
     for part in recall_split(query, r'[，,。；;？?！!\n]'):
@@ -741,6 +770,10 @@ def recall_missing_attributes(query, memories):
             continue
         if 'duration' in recall_facets(part) and not any(recall_duration_supported(part, fact) for fact in facts):
             return True
+        if re.search(r'哪(?:一)?(?:件|份|本|张|家|台|款)[\u3400-\u9fff]{2,6}$', part):
+            noun = re.search(r'哪(?:一)?(?:件|份|本|张|家|台|款)([\u3400-\u9fff]{2,6})$', part)[1]
+            if not any(noun in fact for fact in facts):
+                return True
         fields = re.findall(r'型号|规格|序列号|品牌|预算|金额|单价|字体|字号|绩效等级|直属领导|工号|车牌号', part)
         if '字体' in fields and any(re.search(r'(?:宋|黑|楷|隶|明|仿宋|圆|等线)体|微软雅黑|思源|[A-Za-z]+\s*(?:Sans|Serif)', fact) for fact in facts):
             fields.remove('字体')
@@ -2368,6 +2401,7 @@ class Gateway:
                     emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=review_group.group))
         if not denied:
             for index, (query, _, directory) in enumerate(groups):
+                selected_groups[index] = recall_requested_evidence(query, selected_groups[index])
                 if directory:
                     continue
                 group = selected_groups[index]

@@ -62,3 +62,27 @@ class SharedIdentityTests(test_recall.RecallHTTPFixture):
         self.save([{'key': 'branch', 'category': 'habit', 'title': '分部清单', 'content': fact}])
         self.confirm_fact(fact)
         self.assertEqual(self.recall('我在星期几复核资料？')['memories'], [])
+
+
+class RequestedEvidenceTests(unittest.TestCase):
+    def test_an_event_is_not_evidence_for_a_room_or_a_price(self):
+        from personal_memory import recall_requested_evidence
+        facts = [({}, {'content': '我在周三参加排班会。'}, {})]
+        for question in ('我在哪间会议室参加排班会？', '排班会的资料多少钱？'):
+            self.assertEqual(recall_requested_evidence(question, facts), [])
+        self.assertEqual(recall_requested_evidence('排班会什么时候开？', facts), facts)
+
+    def test_a_count_must_have_the_right_unit(self):
+        from personal_memory import recall_requested_evidence
+        batches = [({}, {'content': text}, {}) for text in ['我收到了七箱零件。', '我收到了二十件产品。']]
+        self.assertEqual(recall_requested_evidence('我收到几件产品？', batches), batches[1:])
+
+    def test_an_alternative_to_a_specific_quantity_can_answer_the_question(self):
+        from personal_memory import recall_requested_evidence
+        facts = [({}, {'content': '我会逐箱检查。'}, {})]
+        self.assertEqual(recall_requested_evidence('我应该抽几箱还是逐箱检查？', facts), facts)
+
+    def test_unanchored_reference_requires_context(self):
+        from personal_memory import recall_skipped
+        self.assertTrue(recall_skipped('继续按上次那样做吗？'))
+        self.assertFalse(recall_skipped('我的值班提醒还按上次那样做吗？'))
