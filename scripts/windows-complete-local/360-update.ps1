@@ -268,8 +268,16 @@ function Invoke-GeaNativeChain {
     Set-GeaProbeStage 'native'
     $output = Join-Path $updateRoot 'native'
     $record = $report.stages.native
-    try { $record.previousDigest = Get-GeaPreviousDigest }
-    catch { $record.previousDigest = $null }
+    $script:geaNativeFeed = $null
+    try {
+        $record.previousDigest = Get-GeaPreviousDigest
+        if ($Qualification -and $report.group -eq 'E' -and $signedUpdate -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $feed = Get-Item -LiteralPath (Join-Path $install 'resources/app-update.yml') -Force -ErrorAction Stop
+            if (!$feed.LinkType -and $feed.Length -gt 0 -and $feed.Length -le 65536) {
+                $script:geaNativeFeed = @{bytes=[IO.File]::ReadAllBytes($feed.FullName);attributes=$feed.Attributes}
+            }
+        }
+    } catch { $record.previousDigest = $null }
     $env:GEA_TEST_ORIGINAL_LINK = $shortcut
     $env:GEA_TEST_ORIGINAL_LINK_HASH = $report.originalShortcut.sha256
     try {
@@ -288,6 +296,10 @@ function Invoke-GeaNativeChain {
             $record.hops = @($native.hops | ForEach-Object {
                 @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; configuration=$_.data.configuration.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256 }
             })
+            if ($script:geaNativeFeed -and $native.firstFeed.previous -match '^[a-f0-9]{64}\z' -and $native.firstFeed.staged -match '^[a-f0-9]{64}\z') {
+                $script:geaNativeFeed.previous = $native.firstFeed.previous
+                $script:geaNativeFeed.staged = $native.firstFeed.staged
+            }
             $record.installations = $native.installations
             $record.repair = $native.sameVersionRepair
             $record.acceptance = $native.acceptance

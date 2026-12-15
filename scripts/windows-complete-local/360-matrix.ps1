@@ -332,13 +332,37 @@ function Invoke-GeaSignedCase {
     $report.status = 'partial'
 }
 
-function Get-GeaPreviousDigest {
+function Get-GeaPreviousDigest([string]$OriginalFeedHash) {
     if ((Get-GeaInstalledRedirectCount $install) -ne 0) { throw 'previous-install-redirect' }
     $files = Get-ChildItem -LiteralPath $install -File -Recurse -Force -ErrorAction Stop | Sort-Object FullName | ForEach-Object {
-        (Get-FileHash -LiteralPath $_.FullName -ErrorAction Stop).Hash + ' ' + $_.FullName
+        $hash = if ($OriginalFeedHash -and $_.FullName -eq (Join-Path $install 'resources/app-update.yml')) {
+            $OriginalFeedHash
+        } else { (Get-FileHash -LiteralPath $_.FullName -ErrorAction Stop).Hash }
+        $hash + ' ' + $_.FullName
     }
     if (!$files) { throw 'previous-install-empty' }
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($files -join "`n")))
+}
+
+function Restore-GeaNativeTestFeed($Attempt) {
+    $snapshot = $script:geaNativeFeed
+    if (!$Qualification -or !$signedUpdate -or $report.group -ne 'E' -or !$snapshot.previous -or !$snapshot.staged -or
+        $snapshot.previous -eq $snapshot.staged -or !(Get-GeaProbeGuardState).activeDefenseRunning -or
+        (Invoke-Gea360UiAction snapshot).running) { return $false }
+    $original = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($snapshot.bytes))
+    if ($original -ne $snapshot.previous -or (Get-GeaPreviousDigest $original) -ne $Attempt.previousDigest) { return $false }
+    $feed = Get-Item -LiteralPath (Join-Path $install 'resources/app-update.yml') -Force -ErrorAction Stop
+    if ($feed.LinkType -or ($feed.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    $stream = [IO.File]::Open($feed.FullName,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try {
+        if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) -ne $snapshot.staged) { return $false }
+        $stream.Position = 0
+        $stream.Write($snapshot.bytes, 0, $snapshot.bytes.Length)
+        $stream.SetLength($snapshot.bytes.Length)
+        $stream.Flush($true)
+    } finally { $stream.Dispose() }
+    [IO.File]::SetAttributes($feed.FullName, $snapshot.attributes)
+    return $true
 }
 
 function Test-GeaPreviousDesktop {
@@ -373,14 +397,19 @@ function Test-GeaPreviousDesktop {
     $state.registration = $true
     $state.reason = 'identity'
     $old = $report.stages['verify-old']
-    if ($old.status -ne 'passed' -or $old.version -ne $Baseline -or !$attempt.previousDigest -or
-        (Get-GeaPreviousDigest) -ne $attempt.previousDigest -or
-        (Get-FileHash -LiteralPath $exe).Hash -ne $old.exeSha256 -or
+    if ($old.status -ne 'passed' -or $old.version -ne $Baseline -or !$attempt.previousDigest) { return }
+    $tree = Get-GeaPreviousDigest
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $old.exeSha256 -or
         (Get-FileHash -LiteralPath (Join-Path $install 'resources/app.asar')).Hash -ne $old.appAsarSha256 -or
         (Get-GeaProbeInstalledVersion) -ne $Baseline) { return }
     $row = Get-Content (Join-Path $PSScriptRoot 'windows-predecessors.json') -Raw | ConvertFrom-Json | Where-Object version -eq $Baseline
     if (!$row) { return }
     try { Assert-GeaPredecessorSignature $row (Get-AuthenticodeSignature -LiteralPath $exe) } catch { return }
+    if ($tree -ne $attempt.previousDigest) {
+        if ($report.failure.stage -ne 'native' -or !(Restore-GeaNativeTestFeed $attempt)) { return }
+        if ((Get-GeaPreviousDigest) -ne $attempt.previousDigest) { return }
+        $state.testFeedRestored = $true
+    }
     $state.identity = $true
     $state.reason = 'shortcut'
     if (!$attempt.retained.shortcut -or !$attempt.retained.fixture) { return }

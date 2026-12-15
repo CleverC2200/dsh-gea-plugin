@@ -206,10 +206,30 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
         Set-Content "$install/resources/app.asar" previous
         $report.failure = @{stage='native';reason='native-update-failed'}
         $report.stages['build-updates'].candidates[0].version='0.2.0-rc.2.20261215.927'
-        foreach ($case in 'ok','unbound','pending','repair','earlier','failed-restore','changed') {
+        $feed = Join-Path $install 'resources/app-update.yml'
+        $report.group = 'E'
+        $Qualification = $signedUpdate = $true
+        $originalFeed = "url: https://example.invalid/previous/`r`n"
+        $injectedFeed = "url: http://127.0.0.1:49153/legacy/`r`n"
+        foreach ($case in 'ok','unchanged','unbound','pending','repair','earlier','failed-restore','changed','foreign-feed','foreign-tree','wrong-original','no-evidence','wrong-group','active','guard','hardlink') {
+            [IO.File]::WriteAllText($feed, $originalFeed)
+            $before = Get-GeaPreviousDigest
+            $script:geaNativeFeed = @{bytes=[IO.File]::ReadAllBytes($feed);attributes=[IO.File]::GetAttributes($feed)}
+            $originalHash = (Get-FileHash $feed).Hash
+            [IO.File]::WriteAllText($feed, $injectedFeed)
+            $script:geaNativeFeed.staged = (Get-FileHash $feed).Hash
+            $script:geaNativeFeed.previous = $originalHash
+            if ($case -eq 'unchanged') { [IO.File]::WriteAllText($feed, $originalFeed) }
+            if ($case -eq 'hardlink') { $null = New-Item -ItemType HardLink -Path "$install-owner" -Target $feed }
+            if ($case -eq 'wrong-original') { $script:geaNativeFeed.previous = 'a'*64 }
+            if ($case -eq 'no-evidence') { $script:geaNativeFeed = $null }
+            if ($case -eq 'foreign-feed') { [IO.File]::AppendAllText($feed, 'other') }
+            if ($case -eq 'foreign-tree') { [IO.File]::WriteAllText("$install/unrelated.txt", 'other') }
+            $report.group = if ($case -eq 'wrong-group') { 'D' } else { 'E' }
+            $atFailure = [IO.File]::ReadAllText($feed)
             $ui = @{started=$false}
             $first = @{version='0.2.0-rc.2.20261215.927';returnCodes=@('1603');recovery=@('legacy-restore-verified')}
-            $native = @{status='failed';installations=@{first=$first};previousDigest=$report.stages.overwrite.previousDigest;retained=@{exe=$true;asar=$true;shortcut=$true;fixture=$true}}
+            $native = @{status='failed';installations=@{first=$first};previousDigest=$before;retained=@{exe=$true;asar=$true;shortcut=$true;fixture=$true}}
             $report.stages.native=$native
             if ($case -eq 'unbound') { $first.version='other' }
             if ($case -eq 'repair') { $native.installations.repair=@{status='unknown'} }
@@ -217,7 +237,14 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
             if ($case -eq 'failed-restore') { $first.recovery=@('legacy-restore-failed') }
             if ($case -eq 'changed') { $native.previousDigest='changed' }
             Test-GeaPreviousDesktop
-            if (($native.previousDesktop.status -eq 'usable') -ne ($case -eq 'ok') -or $ui.started -ne ($case -eq 'ok')) { throw "wrong-native-validation-$case" }
+            if ($case -eq 'hardlink') { [IO.File]::Delete("$install-owner") }
+            $usable = $case -in 'ok','unchanged'
+            if (($native.previousDesktop.status -eq 'usable') -ne $usable -or $ui.started -ne $usable) { throw "wrong-native-validation-$case" }
+            if ($case -eq 'ok') {
+                if (!$native.previousDesktop.testFeedRestored -or (Get-GeaPreviousDigest) -ne $before) { throw 'wrong-restored-tree' }
+            } elseif ([IO.File]::ReadAllText($feed) -cne $atFailure) { throw "unexpected-test-feed-change-$case" }
+            if ($case -eq 'foreign-tree') { [IO.File]::Delete("$install/unrelated.txt") }
+            if ((ConvertTo-GeaPublicReceipt $report) -match 'example.invalid|127.0.0.1|49153') { throw 'test-feed-leaked' }
             if ($report.status -ne 'failed' -or $report.failure.reason -ne 'native-update-failed') { throw 'native-failure-overwritten' }
         }
     } finally { [IO.Directory]::Delete($install,$true) }

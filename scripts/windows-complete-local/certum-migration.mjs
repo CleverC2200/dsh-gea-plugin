@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID, X509Certificate } from "node:crypto";
+import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
   chmod,
@@ -402,6 +402,11 @@ async function bindFeed(expectedUrl, stagedUrl) {
 async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWorkspace) {
   const toVersion = targetBuild.plan.version;
   const config = await bindFeed(fromUrl, stagedUrl);
+  if (msi && result.hops.length === 0) {
+    const hash = (text) => createHash("sha256").update(text).digest("hex");
+    assert.equal(await digest(config.path), hash(config.staged));
+    result.firstFeed = { previous: hash(config.previous), staged: hash(config.staged) };
+  }
   const requestStart = requests.length;
   const journalStart = msi ? await records() : null;
   const workspace = await openWorkspace();
