@@ -87,3 +87,51 @@ foreach ($key in 'run','source','signed','timestampedSigner','recoverySha256','a
     try { Install-GeaPredecessor $row; throw 'missing-install' }
     catch { if ($_.Exception.Message -ne 'install-started' -or $report.stages[$stage].signatureAfterTrust -ne 'Valid') { throw } }
 }
+& {
+    $root = [IO.Directory]::CreateTempSubdirectory('gea-profile-').FullName
+    $priorApp = $env:APPDATA
+    $priorUser = $env:USERPROFILE
+    try {
+        $env:APPDATA = Join-Path $root 'Roaming'
+        $env:USERPROFILE = $root
+        $old = Join-Path $root '.dsh/profiles/desktop'
+        $current = Join-Path $env:APPDATA 'Synear GEA/DSH/profiles/desktop'
+        $report = @{stages=@{}}
+        $migrate = $true
+        function Save-GeaReport {}
+        $versions = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-predecessors.json') -Raw | ConvertFrom-Json).version
+        foreach ($version in $versions[0..6]) {
+            if ((Get-GeaProfileKind $version) -ne 'legacy') { throw 'legacy-profile-mismatch' }
+        }
+        foreach ($version in $versions[7..10]) {
+            if ((Get-GeaProfileKind $version) -ne 'company') { throw 'company-profile-mismatch' }
+        }
+        New-GeaPreservationFixture $versions[6]
+        if ($report.preservation.created -or (Test-Path $old) -or (Test-Path $current)) { throw 'fabricated-profile' }
+        $null = New-Item -Type Directory -Path "$old/gea/bootstrap" -Force
+        Set-Content "$old/cordis.patch.yml" '[]'
+        Set-Content "$old/package.json" '{}'
+        Set-Content "$old/gea/bootstrap/receipt.json" '{"status":"installed"}'
+        New-GeaPreservationFixture $versions[6]
+        if (!$report.preservation.created -or (Test-Path $current)) { throw 'legacy-draft-not-created-in-original-profile' }
+        Assert-GeaPreservationFixture 'after-overwrite'
+        try { Assert-GeaPreservationFixture 'after-reopen'; throw 'missing-migrated-draft-accepted' }
+        catch { if ($_.Exception.Message -ne 'synthetic-file-preservation-failed') { throw } }
+        $null = New-Item -Type Directory -Path (Split-Path $current) -Force
+        Copy-Item $old $current -Recurse
+        Assert-GeaPreservationFixture 'after-reopen'
+        if (!$report.preservation.checks['after-reopen'].migratedCopy) { throw 'migration-not-verified' }
+        [IO.File]::WriteAllText($script:geaPreservationPath,'changed')
+        try { Assert-GeaPreservationFixture 'after-reopen'; throw 'damaged-original-draft-accepted' }
+        catch { if ($_.Exception.Message -ne 'synthetic-file-preservation-failed') { throw } }
+        try { New-GeaPreservationFixture $versions[0]; throw 'existing-destination-accepted' }
+        catch { if ($_.Exception.Message -ne 'migration-destination-exists') { throw } }
+        New-GeaPreservationFixture $versions[7]
+        Assert-GeaPreservationFixture 'after-reopen'
+        if ($report.preservation.profile -ne 'company') { throw 'company-home-required' }
+    } finally {
+        $env:APPDATA = $priorApp
+        $env:USERPROFILE = $priorUser
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}

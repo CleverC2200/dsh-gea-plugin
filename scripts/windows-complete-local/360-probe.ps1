@@ -330,40 +330,6 @@ function Get-GeaProbeShortcutRecord([string]$Path) {
     return $record
 }
 
-function New-GeaPreservationFixture {
-    $directory = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $(if ($migrate) { 'Synear GEA\DSH\profiles\desktop' } else { 'GEA Desktop' })
-    $report.preservation = @{ status = 'partial'; scope = 'synthetic-file-only'; created = $false; checks = [ordered]@{}; workspaceDraft = 'not-verified'; workspaceHistory = 'not-verified' }
-    if (!(Test-Path -LiteralPath $directory -PathType Container)) {
-        $report.preservation.reason = 'application-data-directory-not-created'
-        Save-GeaReport
-        return
-    }
-    $script:geaPreservationPath = Join-Path $directory ('360-file-preservation-' + [Guid]::NewGuid().ToString('N') + '.json')
-    $script:geaPreservationContent = '{"fixture":"synthetic-file-only","purpose":"overwrite-and-reopen-preservation"}'
-    if ($migrate) {
-        $drafts = Join-Path $directory 'gea\approval-drafts'
-        $null = New-Item -ItemType Directory -Path $drafts -Force
-        $script:geaPreservationPath = Join-Path $drafts ('migration-' + [guid]::NewGuid().ToString('N') + '.json')
-        $script:geaPreservationContent = '{"draft":{"text":"GEA migration QA"},"storage":"host"}'
-        $report.preservation.scope = 'synthetic-approval-draft-file'
-    }
-    [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
-    $report.preservation.created = $true
-    Save-GeaReport
-}
-
-function Assert-GeaPreservationFixture([string]$Phase) {
-    if (!$report.preservation.created) {
-        $report.preservation.checks[$Phase] = @{ status = 'unknown'; reason = 'file-fixture-not-created' }
-        Save-GeaReport
-        return
-    }
-    $preserved = (Test-Path -LiteralPath $script:geaPreservationPath) -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
-    $report.preservation.checks[$Phase] = @{ status = if ($preserved) { 'passed' } else { 'failed' } }
-    Save-GeaReport
-    if (!$preserved) { throw 'synthetic-file-preservation-failed' }
-}
-
 function Get-GeaBootstrapObservation {
     $path = Join-Path $env:APPDATA 'Synear GEA\DSH\profiles\desktop\gea\bootstrap\receipt.json'
     try {

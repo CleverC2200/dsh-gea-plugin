@@ -2,16 +2,21 @@ import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const mode = process.argv[2];
+const [mode, profile, previousVersion] = process.argv.slice(2);
 if (
   process.platform !== "win32" ||
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
   process.env.GEA_MSI_MIGRATE !== "true" ||
+  !["legacy", "company"].includes(profile) ||
+  !previousVersion ||
   !["create", "rollback", "migrated"].includes(mode)
 )
   throw Error("ISOLATED_MIGRATION_REQUIRED");
 
-const home = join(process.env.APPDATA, "Synear GEA", "DSH");
+const legacy = profile === "legacy" && mode !== "migrated";
+const home = legacy
+  ? join(process.env.USERPROFILE, ".dsh")
+  : join(process.env.APPDATA, "Synear GEA", "DSH");
 const temp = process.env.RUNNER_TEMP;
 const parameters = join(temp, "gea-history.json");
 const snapshot = join(temp, "gea-history-before.json");
@@ -53,8 +58,15 @@ try {
   );
   if (
     create
-      ? proof.status !== "captured" || proof.sessions < 1 || proof.events < 3
-      : proof.status !== "passed" ||
+      ? proof.version !== previousVersion ||
+        proof.status !== "captured" ||
+        proof.sessions < 1 ||
+        proof.events < 3
+      : proof.fromVersion !== previousVersion ||
+        (mode === "migrated" &&
+          profile === "legacy" &&
+          !proof.configuration.onlyExpectedWorkspaceBindingsAndCoreProofChanged) ||
+        proof.status !== "passed" ||
         !proof.history.allOriginalHeadersAndEventsPreserved ||
         !proof.configuration.allUserPatchValuesPreserved
   )
@@ -63,6 +75,8 @@ try {
     JSON.stringify({
       status: "passed",
       history: seeded.status,
+      profile: legacy ? "legacy" : "company",
+      version: create ? proof.version : proof.toVersion,
       events: create ? proof.events : proof.history.historicalEvents,
       configuration: proof.configuration?.status,
     }),

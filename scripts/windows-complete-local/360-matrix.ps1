@@ -93,6 +93,69 @@ function Initialize-GeaBridgeTrust($Row) {
     & (Join-Path $build 'install-certificate.ps1') -CertificatePath $certificate -StoreLocation LocalMachine
 }
 
+function Get-GeaProfileKind([string]$Version) {
+    if ($Version -in '0.2.0-rc.2.20261125.1','0.2.0-rc.2.20261125.2','0.2.0-rc.2.20261125.4',
+        '0.2.0-rc.2.20261126.2','0.2.0-rc.2.20261127.1','0.2.0-rc.2.20261130.2','0.2.0-rc.2.20261202.1') { return 'legacy' }
+    return 'company'
+}
+
+function New-GeaPreservationFixture([string]$Version) {
+    $kind = if ($migrate) { Get-GeaProfileKind $Version } else { 'electron' }
+    $directory = switch ($kind) {
+        'legacy' {
+            if (Test-Path -LiteralPath (Join-Path $env:APPDATA 'Synear GEA/DSH')) { throw 'migration-destination-exists' }
+            Join-Path $env:USERPROFILE '.dsh/profiles/desktop'
+        }
+        'company' { Join-Path $env:APPDATA 'Synear GEA/DSH/profiles/desktop' }
+        'electron' { Join-Path $env:APPDATA 'GEA Desktop' }
+    }
+    $report.preservation = @{ status = 'partial'; profile = $kind; scope = 'synthetic-file-only'; created = $false; checks = [ordered]@{}; workspaceDraft = 'not-verified'; workspaceHistory = 'not-verified' }
+    if (!(Test-Path -LiteralPath $directory -PathType Container)) {
+        $report.preservation.reason = 'application-data-directory-not-created'
+        Save-GeaReport
+        return
+    }
+    if ($Version -and (!(Test-Path -LiteralPath (Join-Path $directory 'package.json') -PathType Leaf) -or
+        !(Test-Path -LiteralPath (Join-Path $directory 'cordis.patch.yml') -PathType Leaf) -or
+        (!(Test-Path -LiteralPath (Join-Path $directory 'gea/installation.json') -PathType Leaf) -and
+        !(Test-Path -LiteralPath (Join-Path $directory 'gea/bootstrap/receipt.json') -PathType Leaf)))) { throw 'old-profile-incomplete' }
+    $script:geaPreservationPath = Join-Path $directory ('360-file-preservation-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $script:geaPreservationContent = '{"fixture":"synthetic-file-only","purpose":"overwrite-and-reopen-preservation"}'
+    if ($migrate) {
+        $drafts = Join-Path $directory 'gea\approval-drafts'
+        $null = New-Item -ItemType Directory -Path $drafts -Force
+        $script:geaPreservationPath = Join-Path $drafts ('migration-' + [guid]::NewGuid().ToString('N') + '.json')
+        $script:geaPreservationContent = '{"draft":{"text":"GEA migration QA"},"storage":"host"}'
+        $report.preservation.scope = 'synthetic-approval-draft-file'
+    }
+    [IO.File]::WriteAllText($script:geaPreservationPath, $script:geaPreservationContent)
+    $report.preservation.created = $true
+    Save-GeaReport
+}
+
+function Assert-GeaPreservationFixture([string]$Phase) {
+    if (!$report.preservation.created) {
+        $report.preservation.checks[$Phase] = @{ status = 'unknown'; reason = 'file-fixture-not-created' }
+        Save-GeaReport
+        return
+    }
+    $preserved = (Test-Path -LiteralPath $script:geaPreservationPath) -and [IO.File]::ReadAllText($script:geaPreservationPath) -ceq $script:geaPreservationContent
+    $check = @{ original = $preserved }
+    if ($report.preservation.profile -eq 'legacy') {
+        $destinationHome = Join-Path $env:APPDATA 'Synear GEA/DSH'
+        if ($Phase -eq 'after-overwrite' -and (Test-Path -LiteralPath $destinationHome)) { throw 'migration-destination-exists' }
+        if ($Phase -in 'after-reopen','after-removal') {
+            $copy = Join-Path $destinationHome 'profiles/desktop/gea/approval-drafts' ([IO.Path]::GetFileName($script:geaPreservationPath))
+            $check.migratedCopy = (Test-Path -LiteralPath $copy -PathType Leaf) -and [IO.File]::ReadAllText($copy) -ceq $script:geaPreservationContent
+            $preserved = $preserved -and $check.migratedCopy
+        }
+    }
+    $check.status = if ($preserved) { 'passed' } else { 'failed' }
+    $report.preservation.checks[$Phase] = $check
+    Save-GeaReport
+    if (!$preserved) { throw 'synthetic-file-preservation-failed' }
+}
+
 function Install-GeaPredecessor($Row) {
     Set-GeaProbeStage 'download-old'
     $file = Join-Path $downloads 'baseline.exe'
@@ -121,8 +184,10 @@ function Install-GeaPredecessor($Row) {
     $report.originalShortcut = Get-GeaProbeShortcutRecord $shortcut
     $report.stages[$stage].status = 'passed'
     Invoke-GeaProbeDesktop 'old' $shortcut
-    New-GeaPreservationFixture
+    Set-GeaProbeStage 'profile-old'
+    New-GeaPreservationFixture $Row.version
     if (!$report.preservation.created) { throw 'profile-fixture-required' }
+    $report.stages[$stage].status = 'passed'
     Test-GeaHistory 'create'
 }
 

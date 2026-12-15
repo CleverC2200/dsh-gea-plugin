@@ -82,10 +82,12 @@ function Assert-GeaMigrated {
 function Test-GeaHistory([string]$Phase) {
     Set-GeaProbeStage "history-$Phase"
     if (Get-Gea360UiProcesses) { throw 'profile-still-in-use' }
-    $receipt = node (Join-Path $PSScriptRoot '360-history.mjs') $Phase
+    $receipt = node (Join-Path $PSScriptRoot '360-history.mjs') $Phase $report.preservation.profile $report.stages['verify-old'].version
     $report.stages[$stage] = $receipt | ConvertFrom-Json -AsHashtable
     if ($LASTEXITCODE -ne 0 -or $report.stages[$stage].status -ne 'passed') {
         $report.preservation.workspaceHistory = 'failed'
+        Save-GeaReport
+        throw 'history-check-failed'
     } elseif ($Phase -eq 'migrated' -and $report.preservation.workspaceHistory -ne 'failed') {
         $report.preservation.workspaceHistory = 'passed'
     }
