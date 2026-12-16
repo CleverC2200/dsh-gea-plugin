@@ -4,6 +4,7 @@
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
 | CHANGE-20261216-sap-scope-h | 基地库存与预警 | 待发布 | [兼容工作台 0.1.265 的库存查询](CHANGE-20261216-sap-scope-h.md) |
+| CHANGE-20261216-sap-daily-snapshot-h | 基地库存 | 待发布 | [增加周转产品日批清单接口](CHANGE-20261216-sap-daily-snapshot-h.md) |
 | CHANGE-20261216-sap-complete-list-h | 基地库存 | 待发布 | [兼容工作台 0.1.267](CHANGE-20261216-sap-complete-list-h.md) |
 | CHANGE-20261216-sap-auto-page-h | 基地库存 | 待发布 | [兼容工作台 0.1.266](CHANGE-20261216-sap-auto-page-h.md) |
 | CHANGE-20261216-inventory-h | 基地库存与预警 | 待发布 | [按实际库存候选授权访问 SAP 状态](CHANGE-20261216-inventory-h.md) |

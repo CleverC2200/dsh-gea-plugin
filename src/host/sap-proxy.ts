@@ -61,3 +61,31 @@ export async function sapRequest(
     return { kind: "failed" as const, plant };
   }
 }
+
+export async function requestSapDaily(
+  url: string,
+  auth: { token: string; tenantId?: string },
+  payload: Record<string, unknown>,
+  signal: AbortSignal,
+  request: typeof fetch,
+) {
+  if (url !== "https://gea.synear.cn:4443/gea-warning/client" || auth.tenantId !== "0")
+    throw Error("SAP 环境无效");
+  const response = await request(url, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(28000)]),
+    headers: {
+      "Content-Type": "application/json",
+      "X-Access-Token": auth.token,
+      "X-Tenant-Id": "0",
+      "X-GEA-Environment": "production",
+    },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json();
+  if (!response.ok || result?.ok !== true || !result.value)
+    throw Error("SAP 批次未确认，请刷新后核对");
+  signal.throwIfAborted();
+  return result.value;
+}
