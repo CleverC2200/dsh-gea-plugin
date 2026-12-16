@@ -41,7 +41,9 @@ const gatewayMethod = (name: string) =>
   name === "mcp__gea-gateway__weknora_list_knowledge_bases" ||
   name === "mcp__gea-gateway__weknora_ask";
 const businessMethod = (name: string) =>
-  (name.startsWith("gea_") && name !== "gea_runtime_diagnose") || gatewayMethod(name);
+  name === "plan_daily_report" ||
+  (name.startsWith("gea_") && name !== "gea_runtime_diagnose") ||
+  gatewayMethod(name);
 const businessSourceRecovery =
   "请选用已安装并启用的对应业务资源；使用个人 Agent 时，在其 MCP 配置中选择并启用 GEA Workbench。独立业务查询无需打开或绑定页面，服务端仍按当前 Consumer 校验权限。Skill、角色名称和页面可见不授予 Consumer 权限。";
 
