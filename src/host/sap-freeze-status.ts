@@ -115,10 +115,12 @@ export function createFreezeStatusScope(
     action: "freeze" | "unfreeze",
     signal: AbortSignal,
   ) => Promise<{ kind: "updated" | "unchanged"; plant: string; sku: string; code: string }>,
+  daily?: (payload: Record<string, unknown>, signal: AbortSignal) => Promise<any>,
 ) {
   const production = environment === "production";
   if (production) config = { mode: "turnover" };
   const admitted = new Map<string, string>();
+  const dailyItems = new Set<string>();
   const catalogMode = config?.mode === "catalog";
   const products = new Map<string, Product>();
   for (const entry of Array.isArray(config?.products) ? config.products : []) {
@@ -217,6 +219,7 @@ export function createFreezeStatusScope(
             mode: "turnover",
             ...(environment && { visible: true }),
             ...(production && { managed: true }),
+            ...(production && daily && { daily: true }),
           };
         return {
           mode: "catalog",
@@ -225,6 +228,55 @@ export function createFreezeStatusScope(
             .filter(([key]) => admitted.has(key))
             .map(([, product]) => product),
         };
+      }
+      if (production && daily) {
+        const args = input as { operation?: string; bases?: unknown; revision?: unknown };
+        if (
+          args?.operation !== "daily" ||
+          !Array.isArray(args.bases) ||
+          !args.bases.every((b) => typeof b === "string")
+        )
+          throw Error("请刷新库存清单");
+        const bases = [...new Set(args.bases.map(normalizedBase).filter((b) => p01Plants.has(b)))];
+        const result = await daily(
+          {
+            operation: "sap-daily-list",
+            bases,
+            revision: typeof args.revision === "string" ? args.revision : undefined,
+          },
+          signal,
+        );
+        if (result.kind === "ready") {
+          if (
+            !Array.isArray(result.rows) ||
+            !result.rows.every((r: Item) => bases.includes(r.base) && skuFormat.test(r.sku))
+          )
+            throw Error("清单超出授权范围");
+          dailyItems.clear();
+          for (const row of result.rows) {
+            for (const p of row.plants) {
+              if (
+                !plantsFor(row.base, row.category ?? "").includes(p.plant) ||
+                !["", "04"].includes(p.code)
+              )
+                throw Error("工厂范围无效");
+              if (p.canChange === true)
+                dailyItems.add(
+                  JSON.stringify([
+                    result.batchId,
+                    row.base,
+                    row.sku,
+                    p.plant,
+                    p.version,
+                    p.code === "" ? "freeze" : "unfreeze",
+                  ]),
+                );
+            }
+          }
+        } else if (!["updating", "same", "failed", "empty"].includes(result.kind))
+          throw Error("批次状态无效");
+        if (result.kind !== "ready" && result.kind !== "same") dailyItems.clear();
+        return result;
       }
       if (!Array.isArray(input) || input.length > 10) throw Error("SAP 状态查询范围无效");
       const rows = input.map((value: unknown) => {
@@ -288,6 +340,38 @@ export function createFreezeStatusScope(
       if (!input || typeof input !== "object" || !("action" in input) || !("item" in input))
         throw Error("SAP 参数无效");
       const { action, item } = input;
+      if (production && daily) {
+        if (
+          (action !== "freeze" && action !== "unfreeze") ||
+          !item ||
+          typeof item !== "object" ||
+          !(await canOperate(signal))
+        )
+          throw Error("SAP 操作无效");
+        const { plant, sku, base, batchId, version } = item as Record<string, unknown>;
+        if (
+          typeof batchId !== "string" ||
+          typeof version !== "string" ||
+          typeof sku !== "string" ||
+          !skuFormat.test(sku) ||
+          typeof base !== "string" ||
+          typeof plant !== "string" ||
+          !dailyItems.has(JSON.stringify([batchId, base, sku, plant, version, action]))
+        )
+          throw Error("请重新加载批次");
+        const receipt = await daily(
+          { operation: "sap-daily-change", plant, sku, base, batchId, version, action },
+          signal,
+        );
+        if (
+          receipt.kind !== "updated" ||
+          receipt.sku !== sku ||
+          receipt.plant !== plant ||
+          receipt.code !== (action === "freeze" ? "04" : "")
+        )
+          throw Error("状态已变化，请重新查询");
+        return receipt;
+      }
       if ((action !== "freeze" && action !== "unfreeze") || !item || typeof item !== "object")
         throw Error("SAP 参数无效");
       const { base, sku, plant } = item as Partial<Item & { plant: string }>;

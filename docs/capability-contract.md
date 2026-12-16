@@ -102,3 +102,7 @@ Manage 的当前安装与启用状态在模型步骤和工具派发前重新核�
 `aged-inventory` 使用登录账号通过 GEA MCP 网关发现 OpenBKN 工具。正式环境来源为 `2130245400285147137`，测试环境为 `2127630149952188417`。切换身份后重新发现，不回退到本地 MCP。
 
 普通问答通过 `gea_aged_openbkn` 调用授权范围内的对象查询工具。完整报告由插件内置脚本执行，需要 Python 3、对应业务资源及网关授权的 `bkn_start_interaction`、`run_cypher`、`bkn_finish_interaction`。取证脚本使用 `aged_product_handsmade`，问答工具不接受任意 Cypher。缺少报告工具时提示缺项，仍可使用已授权的问答工具。
+
+### 基地周转日批模式（待配套切换）
+
+正式库存页通过 sap-freeze-status 申请日批清单。Host 仅向当前已授权页面返回允许基地内的物料，保存本轮可操作工厂、产品、批次、行版本和操作方向。sap-freeze-change 必须命中本轮授权，服务再次核对权限与 SAP 状态。日批锁定时清除页面授权，不返回旧批次。其他来源的 04 只读。页面不能提交日批触发命令。此模式要求 Workbench 和预警代理同时支持日批，预警代理的 PostgreSQL 配置与 SAP 凭据不随客户端交付。

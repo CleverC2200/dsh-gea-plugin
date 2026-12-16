@@ -1,4 +1,4 @@
-import { sapRequest } from "./sap-proxy.ts";
+import { requestSapDaily, sapRequest } from "./sap-proxy.ts";
 import {
   querySapFreezeStatus,
   sapFreezeOperatePermission,
@@ -1978,6 +1978,23 @@ export class Business {
     }
   }
 
+  async sapDaily(payload: Record<string, unknown>, caller: AbortSignal) {
+    this.assertExecutionAllowed("base-safety-stock");
+    if (this.environment !== "production" || this.base !== "https://gea.synear.cn/gea-boot")
+      throw Error("SAP 服务环境无效");
+    const auth = this.authenticated();
+    const signal = AbortSignal.any([caller, this.identitySignal()]);
+    const value = await requestSapDaily(
+      this.transport.warningUrl(),
+      auth,
+      payload,
+      signal,
+      this.transport.fetch,
+    );
+    signal.throwIfAborted();
+    if (this.auth !== auth) throw Error("STALE_LOGIN");
+    return value;
+  }
   private async sapProxy(
     plant: string,
     sku: string,

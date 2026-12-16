@@ -429,6 +429,9 @@ export async function registerHtmlPlugins(
                         : undefined,
                       business.status().environment,
                       business.sapFreezeChange.bind(business),
+                      business.status().environment === "production"
+                        ? business.sapDaily.bind(business)
+                        : undefined,
                     )
                   : undefined;
               return {
