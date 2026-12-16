@@ -15,3 +15,12 @@ test("APS trusted policy enables exactly the approved four Skills without changi
   assert.equal(aps.consumerCode, "aps");
   assert.deepEqual(aps.crossConsumers, ["sales_forecast"]);
 });
+
+test("only APS profiles with the daily skill can use the daily tool", async () => {
+  const { allowedTools, PROFILES } = await import("../src/host/prompt-policy.ts");
+  const aps = PROFILES["gea-html-inventory-apsplan"];
+  const enabled = (profile) => allowedTools(profile).has("plan_daily_report");
+  assert.equal(enabled(aps), true);
+  assert.equal(enabled({ ...aps, skills: [] }), false);
+  assert.equal(enabled({ ...aps, consumerCode: "order" }), false);
+});

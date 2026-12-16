@@ -57,6 +57,8 @@ export const CORE_TOOLS = [
 ];
 export function allowedTools(profile: PromptProfile, pageTool?: string): Set<string> {
   const names = new Set(CORE_TOOLS);
+  if (profile.consumerCode === "aps" && profile.skills.includes("plan-operations-daily-report"))
+    names.add("plan_daily_report");
   if (profile.consumerCode === AGED_INVENTORY_AGENT_CODE) names.add(AGED_OPENBKN_TOOL);
   if (currentShortageResource(profile.consumerCode)) names.add("gea_current_shortage");
   if (profile.consumerCode === "base-safety-stock") names.add("gea_base_inventory");
