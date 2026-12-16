@@ -510,11 +510,14 @@ export async function registerHtmlPlugins(
                       );
                       if (
                         freezeStatus &&
-                        (parameters?.queryId === "snapshot.page.base-stock" ||
-                          parameters?.queryId === "snapshot.freeze-stock")
+                        (business.status().environment === "production"
+                          ? parameters?.queryId === "snapshot.turnover-stock"
+                          : parameters?.queryId === "snapshot.page.base-stock" ||
+                            parameters?.queryId === "snapshot.freeze-stock")
                       )
                         freezeStatus.observeStock(
                           result as Parameters<typeof freezeStatus.observeStock>[0],
+                          parameters.parameters?.offset === 0,
                         );
                       return result;
                     }

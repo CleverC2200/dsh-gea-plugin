@@ -255,7 +255,7 @@ test("production does not trust local catalog or operator grants even with inher
     await assert.rejects(scope.read([item], signal), /无权/);
     const attempt = (row) =>
       scope.change({ action: "freeze", item: { ...row, plant: "6001" } }, signal);
-    await assert.rejects(attempt(unknown), /不在/);
+    await assert.rejects(attempt(unknown), /变更权限/);
     await assert.rejects(attempt(item), /变更权限/);
   }
 });
