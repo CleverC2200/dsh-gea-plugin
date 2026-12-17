@@ -5,4 +5,5 @@
 |---|---|---|---|
 | CHANGE-20261217-warning-owner-all-h | 预警管理 | 待发布 | [兼容预警通知负责人选人更新](CHANGE-20261217-warning-owner-all-h.md) |
 | CHANGE-20261217-fc-chengdu-h | 分仓库存 | 待发布 | [兼容工作台成都分仓分类更新](CHANGE-20261217-fc-chengdu-h.md) |
+| CHANGE-20261217-aqkc-target-h | 基地库存 | 待发布 | [兼容基地库存周转展示更新](CHANGE-20261217-aqkc-target-h.md) |
 | CHANGE-20261217-aps-batch-close-h | 产销协同预警 | 待发布 | [兼容工作台预警批量关闭与失败记录删除](CHANGE-20261217-aps-batch-close-h.md) |
