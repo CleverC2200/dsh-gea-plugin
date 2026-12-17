@@ -3,4 +3,5 @@
 
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
+| CHANGE-20261217-fc-chengdu-h | 分仓库存 | 待发布 | [兼容工作台成都分仓分类更新](CHANGE-20261217-fc-chengdu-h.md) |
 | CHANGE-20261217-aps-batch-close-h | 产销协同预警 | 待发布 | [兼容工作台预警批量关闭与失败记录删除](CHANGE-20261217-aps-batch-close-h.md) |
