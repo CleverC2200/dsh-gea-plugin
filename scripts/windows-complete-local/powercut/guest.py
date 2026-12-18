@@ -106,6 +106,7 @@ def run(phase,scenario,image):
     windows=[]
     stages=[]
     capture_later=None
+    capture_verification=None
     warm=scenario=="owner-normal" and phase=="arm"
     try:
         while proc.poll() is None:
@@ -121,6 +122,8 @@ def run(phase,scenario,image):
                     if event["action"]=="window" and event["data"]["responding"]:
                         title=event["data"]["title"]
                         windows.append(title)
+                        if "Verifying application" in title:
+                            capture_verification=time.monotonic()+12
                         if "Copying application" in title:
                             capture_later=time.monotonic()+36
                         if len(windows)==1 or "Copying application" in title or "Preparing installation" in title or "Verifying application" in title or "Repairing an incomplete" in title:
@@ -149,6 +152,9 @@ def run(phase,scenario,image):
                     monitor.recv(8192)
                     monitor.sendall(b"sendkey spc\n")
                     time.sleep(.08)
+            if capture_verification and time.monotonic()>=capture_verification:
+                capture_verification=None
+                screen(scenario+"-"+phase+"-verify.png")
             if capture_later and time.monotonic()>=capture_later:
                 capture_later=None
                 screen(scenario+"-"+phase+"-copy.png")
