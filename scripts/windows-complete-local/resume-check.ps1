@@ -220,7 +220,13 @@ function TestCommitted {
         $file="$dest\version"
         $bytes=[IO.File]::ReadAllBytes($file)
         $bytes[0]=$bytes[0] -bxor 1
-        [IO.File]::WriteAllBytes($file,$bytes)
+        $attributes=[IO.File]::GetAttributes($file)
+        $stamp=[IO.File]::GetLastWriteTimeUtc($file)
+        try {
+            [IO.File]::SetAttributes($file,($attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            [IO.File]::WriteAllBytes($file,$bytes)
+            [IO.File]::SetLastWriteTimeUtc($file,$stamp)
+        } finally {[IO.File]::SetAttributes($file,$attributes)}
         Record damaged-marker @{bytes=$bytes.Length;changed=1}
     }
     ResumeAfterLogon
