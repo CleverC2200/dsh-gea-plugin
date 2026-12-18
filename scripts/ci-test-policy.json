@@ -969,7 +969,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|InstallationReadiness|ReadinessChannel|UpdateRecovery|UpdateInstallation|ManagedInstallation|RollbackFiles|WindowsCompiler)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|InstallationReadiness|ReadinessChannel|RebootContinuation|UpdateRecovery|UpdateInstallation|ManagedInstallation|RollbackFiles|WindowsCompiler)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/360-msi.test.mjs",
         "scripts/windows-complete-local/360-native.test.mjs",

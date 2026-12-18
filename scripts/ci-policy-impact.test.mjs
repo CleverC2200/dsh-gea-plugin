@@ -76,6 +76,10 @@ test("T4 readiness and fixture sources select their offline regressions", async 
       "scripts/windows-complete-local/windows-update.test.mjs",
     ],
     ["desktop/build/ReadinessChannel.cs", "scripts/windows-complete-local/windows-update.test.mjs"],
+    [
+      "desktop/build/RebootContinuation.cs",
+      "scripts/windows-complete-local/windows-update.test.mjs",
+    ],
   ])
     await t.test(source, (t) => {
       const fixture = resourceImpactFixture(t, [regression], {
