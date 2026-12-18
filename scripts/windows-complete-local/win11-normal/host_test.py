@@ -187,6 +187,25 @@ class Win11HostTest(unittest.TestCase):
                 self.assertEqual(evidence.data,b'firstsecond')
                 self.assertEqual(channel.summary()['connections'],2)
             finally:channel.close();server.close()
+    def test_launcher_source_lf_renders_exact_previous_media_bytes(self):
+        import hashlib
+        from unittest.mock import patch
+        source=(host.ROOT/'normal-launch.cmd').read_bytes()
+        self.assertNotIn(b'\r',source)
+        rendered=host.render_launcher()
+        self.assertEqual(len(rendered),4269)
+        self.assertEqual(hashlib.sha256(rendered).hexdigest(),'6d546663b22a74d0e7c251cf77b2ff1d38623997f3006b94c73ad01bbc0056eb')
+        self.assertEqual(rendered.count(b'\r\n'),9)
+        self.assertNotIn(b'\n',rendered.replace(b'\r\n',b''))
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder)
+            (root/'normal-launch.cmd').write_bytes(rendered)
+            with patch.object(host,'ROOT',root):self.assertEqual(host.render_launcher(),rendered)
+            (root/'normal-launch.cmd').write_bytes(source)
+            with patch.object(host,'ROOT',root):self.assertEqual(host.render_launcher(),rendered)
+        build=pathlib.Path(host.__file__).read_text()
+        self.assertIn("(media/'normal-launch.cmd').write_bytes(render_launcher())",build)
+        self.assertLess(build.index("(media/'normal-launch.cmd').write_bytes(render_launcher())"),build.index("for file in sorted(media.rglob('*'))"))
     def test_answer_context_and_diagnostic_backend_preserve_existing_boot_media(self):
         context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32,'mediaSha256':'c'*64}
         script=host.render_bootstrap(context)

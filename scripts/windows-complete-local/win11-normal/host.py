@@ -464,6 +464,10 @@ def render_bootstrap(manifest):
     return text.replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')
 
 
+def render_launcher():
+    return (ROOT/'normal-launch.cmd').read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+
+
 def build_media(tmp, work):
     assets = json.loads((ROOT/'assets.json').read_text())
     if digest(tmp/'windows.iso') != assets['iso']['sha256']:
@@ -489,7 +493,7 @@ def build_media(tmp, work):
             raise ValueError('portable-archive-path-invalid')
         archive.extractall(media/'pwsh')
     shutil.copyfile(ROOT/'normal-first.ps1', media/'normal-first.ps1')
-    shutil.copyfile(ROOT/'normal-launch.cmd', media/'normal-launch.cmd')
+    (media/'normal-launch.cmd').write_bytes(render_launcher())
     shutil.copyfile(ROOT.parent/'360-standard-user.ps1', media/'360-standard-user.ps1')
     manifest = dict(schema='gea-win11-normal/v1', head=os.environ['GITHUB_SHA'], productSource=PRODUCT, run=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'], nonce=secrets.token_hex(16), vmId=str(uuid.uuid4()), version=prepared['version'], bootstrapUser='GeaSetup', intent='normal-no-cut-no-reboot', repository=os.environ['GITHUB_REPOSITORY'], ref=os.environ['GITHUB_REF_NAME'], assets=assets, files=[])
     roles = {'normal-launch.cmd':'bootstrap', 'normal-first.ps1':'guest', '360-standard-user.ps1':'standard', 'candidate/replay.exe':'candidate', 'candidate/manifest.txt':'manifest', 'previous.exe':'baseline', 'prepared.json':'metadata', 'pwsh/pwsh.exe':'pwsh'}
