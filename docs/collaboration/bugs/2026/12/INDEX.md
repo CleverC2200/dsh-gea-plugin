@@ -5,3 +5,4 @@
 |---|---|---|---|---|---|---|---|
 | BUG-20261218-memory-sensitive-input | 2026-12-18 | 个人记忆 | 权限 | 原始遗漏 | P0 | 已验证待发布 | [无标签凭据可能进入记忆处理](BUG-20261218-memory-sensitive-input.md) |
 | BUG-20261218-memory-review-outage | 2026-12-18 | 个人记忆 | 功能逻辑 | 原始遗漏 | P1 | 已验证待发布 | [复核服务失败时丢失已核实的多项事实](BUG-20261218-memory-review-outage.md) |
+| BUG-20261218-memory-grounding | 2026-12-18 | 个人记忆 | 功能逻辑 | 原始遗漏 | P1 | 已验证待发布 | [抽取措辞和分段变化导致允许查询的个人记忆缺失](BUG-20261218-memory-grounding.md) |
