@@ -69,6 +69,16 @@ def verify_guest(receipt, manifest, require_success=True):
             raise ValueError('guest-normal-exit-required')
 
 
+def verify_policy(policy, manifest, require_safe=False):
+    if set(policy) != {'head', 'run', 'attempt', 'nonce', 'effective', 'policies', 'firstLogon'} or any(policy[key] != manifest[key] for key in ('head', 'run', 'attempt', 'nonce')) or policy['firstLogon'] is not True:
+        raise ValueError('policy-binding-invalid')
+    choices = {'Undefined', 'Default', 'Restricted', 'AllSigned', 'RemoteSigned', 'Unrestricted', 'Bypass'}
+    if policy['effective'] not in choices or set(policy['policies']) != {'MachinePolicy', 'UserPolicy', 'Process', 'CurrentUser', 'LocalMachine'} or any(value not in choices for value in policy['policies'].values()):
+        raise ValueError('policy-enum-invalid')
+    if require_safe and (policy['effective'] == 'Bypass' or policy['policies']['Process'] == 'Bypass'):
+        raise ValueError('policy-bypass-not-acceptable')
+
+
 def qemu_arguments(manifest):
     return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '4', '-m', '7680', '-display', 'none', '-vga', 'std', '-nic', 'none', '-rtc', 'base=localtime', '-monitor', 'unix:console,server=on,wait=off', '-serial', 'file:serial.log', '-smbios', 'type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid='+manifest['vmId']+',serial=GEA-WIN11-'+manifest['nonce'], '-drive', 'file=system.qcow2,if=ide,index=0,format=qcow2,cache=none', '-drive', 'file=media.iso,if=ide,index=1,media=cdrom,readonly=on,format=raw', '-drive', 'file=../windows.iso,if=ide,index=2,media=cdrom,readonly=on,format=raw', '-drive', 'file=answer.iso,if=ide,index=3,media=cdrom,readonly=on,format=raw', '-boot', 'order=c,once=d', '-global', 'driver=cfi.pflash01,property=secure,value=on', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd', '-drive', 'if=pflash,format=raw,unit=1,file=vars.fd', '-chardev', 'socket,id=chrtpm,path=tpm.sock', '-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
 
@@ -218,11 +228,7 @@ def run_guest(tmp):
             if line.startswith(b'GEA_WIN11_POLICY '):
                 try:
                     policy = json.loads(line[len(b'GEA_WIN11_POLICY '):])
-                    if set(policy) != {'head', 'run', 'attempt', 'nonce', 'effective', 'policies', 'firstLogon'} or any(policy[key] != manifest[key] for key in ('head', 'run', 'attempt', 'nonce')) or policy['firstLogon'] is not True:
-                        raise ValueError('policy-binding-invalid')
-                    choices = {'Undefined', 'Restricted', 'AllSigned', 'RemoteSigned', 'Unrestricted', 'Bypass'}
-                    if policy['effective'] not in choices or set(policy['policies']) != {'MachinePolicy', 'UserPolicy', 'Process', 'CurrentUser', 'LocalMachine'} or any(value not in choices for value in policy['policies'].values()):
-                        raise ValueError('policy-enum-invalid')
+                    verify_policy(policy, manifest)
                     result['guestPolicy'] = policy
                 except (ValueError, TypeError, KeyError):
                     invalid = True
@@ -257,6 +263,7 @@ def run_guest(tmp):
     if result['guest'] and result['guest']['status'] == 'passed':
         try:
             verify_guest(result['guest'], manifest)
+            verify_policy(result.get('guestPolicy', {}), manifest, require_safe=True)
         except (ValueError, TypeError, KeyError):
             invalid = True
     if proc.poll() == 0 and result.get('guestPolicy') and result['guest'] and result['guest']['status'] == 'passed' and result['guest']['evidence'].get('status') == 'passed' and result['guest']['retained'] is False and not invalid:

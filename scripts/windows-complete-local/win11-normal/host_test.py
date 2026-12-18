@@ -34,6 +34,14 @@ class Win11HostTest(unittest.TestCase):
         for changes in ({'head':'c'*40},{'attempt':'2'},{'osBuild':20348},{'status':'unknown'},{'evidence':{'status':'unknown'}}):
             with self.assertRaises(ValueError): host.verify_guest({**receipt,**changes},manifest)
         with self.assertRaises(ValueError): host.verify_guest({**receipt,'rawLogs':'secret'},manifest)
+    def test_execution_policy_observation_never_turns_bypass_into_acceptance(self):
+        manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        policy={**manifest,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
+        host.verify_policy(policy,manifest,require_safe=True)
+        for bypass in ({**policy,'effective':'Bypass'},{**policy,'policies':{**policy['policies'],'Process':'Bypass'}}):
+            host.verify_policy(bypass,manifest)
+            with self.assertRaisesRegex(ValueError,'bypass'): host.verify_policy(bypass,manifest,require_safe=True)
+        with self.assertRaises(ValueError): host.verify_policy({**policy,'nonce':'c'*32},manifest)
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)
