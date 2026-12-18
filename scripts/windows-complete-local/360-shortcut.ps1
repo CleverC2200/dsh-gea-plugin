@@ -30,8 +30,16 @@ function Confirm-GeaShortcutNotice($Process) {
     while (!$Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
         $owners=@($Process.Id)
         $helpers=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id) AND Name='GEA-Recovery.exe'")
+        $allowed=@($installerPath)
+        $pending=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate' -ErrorAction SilentlyContinue
+        if ($pending -and $pending.Source -eq $installerPath -and $pending.SourceDigest -match '^[a-f0-9]{64}$' -and
+            $pending.RecoverySource -and [IO.File]::Exists($pending.RecoverySource) -and
+            (Get-FileHash -LiteralPath $installerPath).Hash -eq $pending.SourceDigest -and
+            (Get-FileHash -LiteralPath $pending.RecoverySource).Hash -eq $pending.SourceDigest) {
+            $allowed+=@($pending.RecoverySource)
+        }
         foreach($helper in $helpers) {
-            $owners+=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($helper.ProcessId)" | Where-Object ExecutablePath -eq $installerPath | ForEach-Object ProcessId)
+            $owners+=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($helper.ProcessId)" | Where-Object ExecutablePath -in $allowed | ForEach-Object ProcessId)
         }
         $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
         foreach ($window in $windows) {

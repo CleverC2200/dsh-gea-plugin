@@ -81,3 +81,28 @@ export async function verifyRebootSystemFiles(directory, manifest) {
     await rm(folder, { recursive: true, force: true });
   }
 }
+
+export function recoverySourceIndex(args) {
+  const matches = args.flatMap((value, index) => {
+    if (typeof value !== "string" || /^\/[a-z]+:/i.test(value)) return [];
+    return value.replaceAll("\\", "/").split("/").at(-1) === "UpdateRecovery.cs" ? [index] : [];
+  });
+  if (matches.length !== 1) throw Error("FIXTURE_RECOVERY_SOURCE_MISSING_OR_AMBIGUOUS");
+  return matches[0];
+}
+
+export function controlledProgressSource(source, prefix) {
+  const point = "        static void Progress(RegistryKey pending, string phase) {";
+  if (source.split(point).length !== 2) throw Error("FIXTURE_PROGRESS_HOOK_DRIFT");
+  const path = prefix.replaceAll('"', '""');
+  return source.replace(
+    point,
+    `${point}
+            string trigger = @"${path}" + phase;
+            if (File.Exists(trigger)) {
+                File.Delete(trigger);
+                File.WriteAllText(trigger + ".ready", Process.GetCurrentProcess().Id.ToString());
+                Thread.Sleep(15000);
+            }`,
+  );
+}

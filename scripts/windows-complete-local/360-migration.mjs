@@ -115,7 +115,7 @@ export async function prepareMigration(
   project,
   obsolete,
   version,
-  { rollbackFixture = false, incoming = [], readyGate } = {},
+  { rollbackFixture = false, rebootFixture = false, incoming = [], readyGate } = {},
 ) {
   let xml = await readFile(project, "utf8");
   const insert = (anchor, body) => {
@@ -215,6 +215,11 @@ export async function prepareMigration(
       ${[...legacyInstallerFiles, ...source.files].map(removeFile).join("\n      ")}
     </Component>`;
   });
+  if (rebootFixture)
+    insert(
+      "</Product>",
+      '<InstallExecuteSequence><ScheduleReboot Before="InstallFinalize">NOT (REMOVE ~= "ALL")</ScheduleReboot></InstallExecuteSequence>',
+    );
   if (readyGate) {
     const source = readyGate
       .replaceAll("&", "&amp;")
@@ -227,7 +232,7 @@ export async function prepareMigration(
     <Property Id="GEA_READY_BROKER" Secure="yes"/>
     <Binary Id="GeaReadinessHelper" SourceFile="${source}"/>
     <CustomAction Id="GeaStopCandidate" BinaryKey="GeaReadinessHelper" ExeCommand='"[GEA_READY_BROKER]" "[APPLICATIONFOLDER]." "gate-stop"' Execute="rollback" Impersonate="yes" Return="check"/>
-    <CustomAction Id="GeaCheckCandidate" BinaryKey="GeaReadinessHelper" ExeCommand='"[GEA_READY_BROKER]" "[APPLICATIONFOLDER]." "gate"' Execute="deferred" Impersonate="yes" Return="check"/>
+    <CustomAction Id="GeaCheckCandidate" BinaryKey="GeaReadinessHelper" ExeCommand='"[GEA_READY_BROKER]" "[APPLICATIONFOLDER]." "gate" "[ReplacedInUseFiles]"' Execute="deferred" Impersonate="yes" Return="check"/>
     <InstallExecuteSequence>
       <Custom Action="GeaStopCandidate" After="RemoveExistingProducts">NOT (REMOVE ~= "ALL")</Custom>
       <Custom Action="GeaCheckCandidate" After="GeaStopCandidate">NOT (REMOVE ~= "ALL")</Custom>

@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Management;
 using System.Security.Cryptography;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -344,7 +346,16 @@ namespace GeaUpdate {
         }
 
         static int Apply(string installer, string dir, UpdateInstallation transaction, Action<string> persist, bool interactive) {
-            using (var broker = new InstallationReadiness.Broker(dir, Record, () => transaction.Remaining))
+            using (var broker = new InstallationReadiness.Broker(dir, Record, () => transaction.Remaining, () => {
+                using (var pending = Registry.CurrentUser.OpenSubKey(Pending, true)) {
+                    if (pending == null || pending.GetValue("Version") as string != Payload.Version || pending.GetValue("Target") as string != dir)
+                        throw new InvalidDataException();
+                    Restart(pending).Installed(3010);
+                    pending.SetValue("RebootReason", "msi-replaced-in-use");
+                    pending.Flush();
+                    Record("installed-pending-reboot msi-replaced-in-use retain-recovery");
+                }
+            }))
             return transaction.Apply(() => {
                 var start = new ProcessStartInfo(installer, (interactive ? "" : "/S ") + "--gea-apply /D=" + dir) {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
@@ -402,6 +413,153 @@ namespace GeaUpdate {
                 Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record);
         }
 
+        [DataContract]
+        sealed class StartupRecovery {
+            [DataMember] public string Target;
+            [DataMember] public string RecoverySource;
+            [DataMember] public string SourceDigest;
+            [DataMember] public string Phase;
+            [DataMember] public string Version;
+            [DataMember] public string PreviousVersion;
+            [DataMember] public string PreviousLegacyVersion;
+            [DataMember] public string PreviousExe;
+            [DataMember] public string PreviousArchive;
+            [DataMember] public string PreviousSource;
+            [DataMember] public string PreviousSourceDigest;
+            [DataMember] public string RebootReason;
+            [DataMember] public string RollbackBlockReason;
+            [DataMember] public string InstalledCompilerSource;
+            [DataMember] public string DesktopShortcut;
+            [DataMember] public string ProgramsShortcut;
+            [DataMember] public bool BackupActive;
+            [DataMember] public bool RestoreRequired;
+        }
+
+        static string StartupPath() {
+            string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!Local(root)) throw new InvalidDataException();
+            return Path.Combine(root, "Synear-GEA-pending-installation.json");
+        }
+
+        static StartupRecovery ReadStartup(string path) {
+            if (!File.Exists(path)) return null;
+            if (!Local(path)) throw new InvalidDataException();
+            using (var file = File.OpenRead(path)) {
+                if (file.Length > 16384) throw new InvalidDataException();
+                return (StartupRecovery)new DataContractJsonSerializer(typeof(StartupRecovery)).ReadObject(file);
+            }
+        }
+
+        static void PublishStartup(RegistryKey pending) {
+            var state = new StartupRecovery {
+                Target = pending.GetValue("Target") as string,
+                RecoverySource = pending.GetValue("RecoverySource") as string,
+                SourceDigest = pending.GetValue("SourceDigest") as string,
+                Phase = pending.GetValue("Phase") as string,
+                Version = pending.GetValue("Version") as string,
+                PreviousVersion = pending.GetValue("PreviousVersion") as string,
+                PreviousLegacyVersion = pending.GetValue("PreviousLegacyVersion") as string,
+                PreviousExe = pending.GetValue("PreviousExe") as string,
+                PreviousArchive = pending.GetValue("PreviousArchive") as string,
+                PreviousSource = pending.GetValue("PreviousSource") as string,
+                PreviousSourceDigest = pending.GetValue("PreviousSourceDigest") as string,
+                RebootReason = pending.GetValue("RebootReason") as string,
+                RollbackBlockReason = pending.GetValue("RollbackBlockReason") as string,
+                InstalledCompilerSource = Read(Install, "CompilerSource"),
+                DesktopShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Synear GEA.lnk"),
+                ProgramsShortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Synear GEA.lnk"),
+                BackupActive = Read(Rollback, "Active") != null,
+                RestoreRequired = Read(Rollback, "RestoreRequired") != null
+            };
+            if (String.IsNullOrEmpty(state.RecoverySource) || String.IsNullOrEmpty(state.SourceDigest)) return;
+            string path = StartupPath();
+            var prior = ReadStartup(path);
+            if (prior != null && (prior.Target != state.Target || prior.SourceDigest != state.SourceDigest)) throw new InvalidDataException();
+            string staged = path + "." + Guid.NewGuid().ToString("N") + ".pending";
+            using (var file = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                new DataContractJsonSerializer(typeof(StartupRecovery)).WriteObject(file, state);
+                file.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(staged, path, null);
+            else File.Move(staged, path);
+        }
+
+        static void ClearStartup(string dir, string digest) {
+            string path = StartupPath();
+            var state = ReadStartup(path);
+            if (state != null && state.Target == dir && state.SourceDigest == digest) File.Delete(path);
+        }
+
+        static void Progress(RegistryKey pending, string phase) {
+            pending.SetValue("Phase", phase);
+            pending.Flush();
+            PublishStartup(pending);
+            Record("phase-" + phase);
+        }
+
+        static bool RetainedSourceReferenced(string version) {
+            if (String.IsNullOrEmpty(version)) return true;
+            using (var key = Registry.CurrentUser.OpenSubKey(Rollback + @"\Retained")) {
+                if (key == null) return false;
+                foreach (string name in key.GetValueNames()) {
+                    try {
+                        var marker = RollbackMarker.Parse(key.GetValue(name) as string);
+                        if (marker.Version == version || marker.PreviousVersion == version || marker.LegacyVersion == version ||
+                            String.IsNullOrEmpty(marker.PreviousVersion) && String.IsNullOrEmpty(marker.LegacyVersion)) return true;
+                    } catch (Exception) { return true; }
+                }
+            }
+            return false;
+        }
+
+        static void RegisterSource(string source, string digest) {
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Synear GEA\InstallerSources\" + digest)) {
+                key.SetValue("Source", source);
+                key.SetValue("Version", Payload.Version);
+                key.Flush();
+            }
+        }
+
+        static void PruneSources(string current, string root) {
+            using (var catalog = Registry.CurrentUser.OpenSubKey(@"Software\Synear GEA\InstallerSources", true)) {
+                if (catalog == null) return;
+                foreach (string digest in catalog.GetSubKeyNames()) {
+                    if (digest == current) continue;
+                    try {
+                        string source, version;
+                        using (var key = catalog.OpenSubKey(digest)) {
+                            if (key == null || key.ValueCount != 2 || key.SubKeyCount != 0) continue;
+                            source = key.GetValue("Source") as string;
+                            version = key.GetValue("Version") as string;
+                        }
+                        if (!RetainedSourceReferenced(version) && InstallerSource.Release(source, root, digest)) {
+                            catalog.DeleteSubKey(digest, false);
+                            Record("unreferenced-source-released");
+                        }
+                    } catch (Exception ex) { Record("unreferenced-source-retained " + ex.GetType().Name); }
+                }
+            }
+        }
+
+        static int PostCommitBlocked(RegistryKey pending, int result) {
+            string previous = pending.GetValue("PreviousSource") as string;
+            string expected = pending.GetValue("PreviousSourceDigest") as string;
+            bool pinned = false;
+            try {
+                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Synear-GEA-install-sources");
+                pinned = !String.IsNullOrEmpty(previous) && !String.IsNullOrEmpty(expected) &&
+                    String.Equals(Path.GetDirectoryName(Path.GetDirectoryName(previous)), root, StringComparison.OrdinalIgnoreCase) &&
+                    Path.GetFileName(Path.GetDirectoryName(previous)) == expected && Hash(previous) == expected;
+            } catch (Exception) { }
+            pending.SetValue("PreviousSourceAvailability", pinned ? "digest-pinned" : "unavailable-or-unverified");
+            pending.SetValue("RollbackBlockReason", pinned ? "postcommit-reinstallation-protocol-unavailable" : "trusted-previous-source-unavailable");
+            pending.SetValue("ReadinessFailure", result);
+            pending.Flush();
+            Progress(pending, result == 1618 ? "readiness-unresolved" : "postcommit-recovery-blocked");
+            Record(pinned ? "postcommit-recovery-blocked previous-source-digest-pinned retain-recovery" : "postcommit-recovery-blocked previous-source-unavailable retain-recovery");
+            return result;
+        }
+
         static string BootIdentity() {
             using (var query = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem")) {
                 query.Options.Timeout = TimeSpan.FromSeconds(5);
@@ -418,10 +576,13 @@ namespace GeaUpdate {
                 pending.SetValue("Restart", value);
                 pending.SetValue("Phase", value.Split('|')[2]);
                 pending.Flush();
+                PublishStartup(pending);
             }, BootIdentity);
         }
 
         static int Run(string installer, string dir, bool resume, bool fresh, bool interactive) {
+            bool explicitResume = resume;
+            bool manualInvocation = fresh;
             string source = Read(Pending, "Source");
             if (source != null) {
                 string digest = Read(Pending, "SourceDigest");
@@ -429,7 +590,7 @@ namespace GeaUpdate {
                     Read(Pending, "Target") != dir || Read(Pending, "Version") != Payload.Version) return 1618;
                 resume = true;
                 fresh = Read(Pending, "Fresh") == "1";
-                using (var existing = Registry.CurrentUser.OpenSubKey(Pending))
+                if (explicitResume) using (var existing = Registry.CurrentUser.OpenSubKey(Pending))
                     interactive = existing.GetValue("Interactive") as int? == 1;
             }
             if (!Local(installer) || (!fresh && (!Local(dir) || !Registered(dir)))) return 1605;
@@ -445,6 +606,7 @@ namespace GeaUpdate {
             string command = null;
             string previousSource = Read(Pending, "PreviousSource");
             string previousSourceDigest = Read(Pending, "PreviousSourceDigest");
+            string previousSourceVersion = Read(Pending, "PreviousVersion") ?? Read(Pending, "PreviousLegacyVersion");
             string sourceRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Synear-GEA-install-sources");
             string exe = Path.Combine(dir, "GEA Desktop.exe");
             string archive = Path.Combine(dir, @"resources\app.asar");
@@ -463,6 +625,12 @@ namespace GeaUpdate {
                     return 1618;
                 }
                 if (!transaction.Settle(active as string, persist)) return 1618;
+                if (resume && !explicitResume) {
+                    pending.SetValue("Automatic", manualInvocation ? 0 : 1);
+                    pending.SetValue("Interactive", interactive ? 1 : 0);
+                    pending.Flush();
+                    Record(interactive ? "resumed-explicit-interactive" : manualInvocation ? "resumed-explicit-manual" : "resumed-explicit-automatic");
+                }
                 if (!resume) {
                     pending.SetValue("Source", installer);
                     pending.SetValue("Target", dir);
@@ -502,6 +670,8 @@ namespace GeaUpdate {
                     pending.SetValue("PreviousSourceDigest", Read(Install, "RecoverySourceDigest") ?? "");
                     previousSource = pending.GetValue("PreviousSource") as string;
                     previousSourceDigest = pending.GetValue("PreviousSourceDigest") as string;
+                    previousSourceVersion = pending.GetValue("PreviousVersion") as string;
+                    if (String.IsNullOrEmpty(previousSourceVersion)) previousSourceVersion = pending.GetValue("PreviousLegacyVersion") as string;
                     pending.SetValue("RecoverySource", retained);
                     pending.SetValue("SourceDigest", Hash(retained));
                     pending.Flush();
@@ -514,16 +684,31 @@ namespace GeaUpdate {
                 pending.SetValue("RecoverySource", retained);
                 pending.SetValue("SourceDigest", Hash(retained));
                 pending.Flush();
+                PublishStartup(pending);
+                RegisterSource(retained, pending.GetValue("SourceDigest") as string);
                 var restart = Restart(pending);
-                int reboot = restart.BeforeVerify();
+                int reboot = restart.BeforeVerify(() => {
+                    if (!Complete(dir)) return false;
+                    ManagedInstallation.Files(dir, Payload.Version, Read(Install, "CompilerSource") == "system", Record);
+                    pending.SetValue("InstallerResultObservation", "unobserved-before-boot-boundary");
+                    pending.Flush();
+                    Record("installer-result-unobserved installed-payload-verified retain-recovery");
+                    return true;
+                });
                 if (reboot != 0) {
-                    Record("installed-pending-reboot " + reboot + " retain-recovery");
+                    Record((reboot == 3010 || reboot == 1641 ? "installed-pending-reboot " : "installer-result-unresolved ") + reboot + " retain-recovery");
                     return reboot;
                 }
+                Progress(pending, "verifying-files");
                 bool updated = Complete(dir);
+                if (updated) {
+                    Progress(pending, "verifying-registration");
+                    ManagedInstallation.Files(dir, Payload.Version, Read(Install, "CompilerSource") == "system", Record);
+                }
                 if (updated && !InstallationReadiness.Confirmed(dir)) {
+                    Progress(pending, "verifying-readiness");
                     int ready = InstallationReadiness.Probe(dir, Payload.Version, true, Record, () => transaction.Remaining);
-                    if (ready != 0) return ready;
+                    if (ready != 0) return PostCommitBlocked(pending, ready);
                     int committed = InstallationReadiness.Finish(dir, true, Record, () => transaction.Remaining);
                     if (committed != 0) return committed;
                 }
@@ -543,7 +728,12 @@ namespace GeaUpdate {
                 if (updated && !InstallationReadiness.Confirmed(dir)) return 1603;
                 if (updated && code != 0) return 1603;
                 if (updated) ManagedInstallation.Files(dir, Payload.Version, Read(Install, "CompilerSource") == "system", Record);
-                if (updated && (!EnsureShortcuts() || InstallationReadiness.Finish(dir, true, Record) != 0)) return 1603;
+                if (updated) {
+                    Progress(pending, "repairing-shortcuts");
+                    if (!EnsureShortcuts()) return 1603;
+                    Progress(pending, "committing");
+                    if (InstallationReadiness.Finish(dir, true, Record) != 0) return 1603;
+                }
                 if (updated && Read(Rollback, "Active") != null &&
                     (code != 0 || Protect(dir, "settle") != 0 || !Complete(dir))) return 1603;
                 if (updated && Read(Rollback, "RestoreRequired") != null) return 1603;
@@ -607,13 +797,14 @@ namespace GeaUpdate {
                 if (login != null && ((string)login.GetValue(LoginName) == command ||
                     (string)login.GetValue(LoginName) == "\"" + source + "\" /S --gea-resume")) login.DeleteValue(LoginName, false);
             }
+            string completedDigest = Read(Pending, "SourceDigest");
             Registry.CurrentUser.DeleteSubKey(Pending, false);
-            if (code == 0 && Read(Rollback, "Active") == null && previousSource != Read(Install, "RecoverySource")) {
-                using (var retainedBackups = Registry.CurrentUser.OpenSubKey(Rollback + @"\Retained")) {
-                    if (retainedBackups == null || retainedBackups.ValueCount == 0) {
+            ClearStartup(dir, completedDigest);
+            if (code == 0 && Read(Rollback, "Active") == null) {
+                PruneSources(Read(Install, "RecoverySourceDigest"), sourceRoot);
+                if (previousSource != Read(Install, "RecoverySource") && File.Exists(previousSource) && !RetainedSourceReferenced(previousSourceVersion)) {
                         try { Record(InstallerSource.Release(previousSource, sourceRoot, previousSourceDigest) ? "previous-source-released" : "previous-source-retained"); }
                         catch (Exception ex) { Record("previous-source-retained " + ex.GetType().Name); }
-                    }
                 }
             }
             return code;
@@ -626,7 +817,7 @@ namespace GeaUpdate {
                 if (setSwitch == null) return 1603;
                 setSwitch.Invoke(null, new object[] { "Switch.System.IO.UseLegacyPathHandling", false });
                 setSwitch.Invoke(null, new object[] { "Switch.System.IO.BlockLongPaths", false });
-                if (args.Length != 3) return 87;
+                if (args.Length != 3 && !(args.Length == 4 && (args[2] == "gate" || args[2] == "resume-startup"))) return 87;
                 if (args[2] == "gate" || args[2] == "gate-stop" || args[2] == "gate-commit") {
                     string directory = Path.GetFullPath(args[1]).TrimEnd('\\');
                     if (!Local(directory)) return 1603;
@@ -634,6 +825,10 @@ namespace GeaUpdate {
                     if (args[2] == "gate-commit") {
                         ManagedInstallation.Files(directory, Payload.Version, Read(Install, "CompilerSource") == "system", Record);
                         return InstallationReadiness.Finish(directory, true, Record);
+                    }
+                    if (args.Length == 4 && args[3] != "") {
+                        if (args[3] != "1") return 1603;
+                        return InstallationReadiness.Request(args[0], false, true);
                     }
                     if (!Complete(directory)) return 1603;
                     int ready = InstallationReadiness.Request(args[0], false);
@@ -647,7 +842,7 @@ namespace GeaUpdate {
                         Restart(pending).Installed(result);
                         pending.SetValue("LastInstallerResult", result);
                         pending.Flush();
-                        if (result == 0) return 0;
+                        if (result == 0) return Restart(pending).BeforeVerify();
                         Record("installed-pending-reboot retain-recovery");
                         return InstallationReadiness.Finish(Path.GetFullPath(args[1]).TrimEnd('\\'), false, Record);
                     }
@@ -665,11 +860,19 @@ namespace GeaUpdate {
                         return EnsureShortcuts() ? 0 : 1603;
                     });
                 }
-                if (args[2] != "begin" && args[2] != "resume" && args[2] != "install" && args[2] != "install-ui") return 87;
+                if (args[2] == "resume-startup") {
+                    int origin;
+                    if (!Int32.TryParse(args[3], out origin) || origin <= 0) return 87;
+                    string target = Path.GetFullPath(args[1]).TrimEnd('\\');
+                    if (!Local(target) || Read(Pending, "Target") != target) return 1605;
+                    int stopped = InstallationReadiness.WaitOrigin(target, origin, Record);
+                    if (stopped != 0) return stopped;
+                }
+                if (args[2] != "resume-startup" && args[2] != "begin" && args[2] != "resume" && args[2] != "install" && args[2] != "install-ui") return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
                     try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
                     try {
-                        int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume", args[2] == "install" || args[2] == "install-ui", args[2] == "install-ui");
+                        int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume" || args[2] == "resume-startup", args[2] == "install" || args[2] == "install-ui", args[2] == "install-ui");
                         Record("finished " + result);
                         return result;
                     }

@@ -70,6 +70,15 @@ class Desktop {
             return;
         }
         var current=System.Diagnostics.Process.GetCurrentProcess();
+        if (Environment.GetEnvironmentVariable("GEA_INSTALL_READINESS") == null &&
+            System.IO.File.Exists(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Synear-GEA-pending-installation.json"))) {
+            var command = new System.Diagnostics.ProcessStartInfo(@"@NODE_PATH@", "\"" + @"@STARTUP_SCRIPT@" + "\" \"" + Application.ExecutablePath + "\" " + current.Id + " \"" + @"@READINESS_MODULE@" + "\"") { UseShellExecute = false };
+            using (var handoff = System.Diagnostics.Process.Start(command)) {
+                if (!handoff.WaitForExit(60000)) { Environment.Exit(1618); return; }
+                if (handoff.ExitCode != 0) Environment.Exit(handoff.ExitCode);
+            }
+            return;
+        }
         System.Diagnostics.Process host=null;
         if (@HOST_ENABLED@) host=System.Diagnostics.Process.Start(Application.ExecutablePath, "dsh-desktop-host/lib/index.js " + current.Id);
         var form = new Form { Text = String.Join(" ", args) + " Ready" };
@@ -108,6 +117,8 @@ class Desktop {
     }
 }
 '@ | Set-Content fixture.cs
+    $source=Get-Content fixture.cs -Raw
+    $source.Replace('@NODE_PATH@',((Get-Command node).Source.Replace('"','""'))).Replace('@STARTUP_SCRIPT@',((Join-Path $PWD 'startup-recovery-fixture.cjs').Replace('"','""'))).Replace('@READINESS_MODULE@',((Join-Path $PSScriptRoot '../../desktop/installation-readiness.cjs').Replace('"','""'))) | Set-Content fixture.cs
     (Get-Content fixture.cs -Raw).Replace('@HOST_ENABLED@','true').Replace('@PAGE_ENABLED@','true').Replace('@DESKTOP_VERSION@',$version) | Set-Content initial-fixture.cs
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe '/out:payload\GEA Desktop.exe' /r:System.Windows.Forms.dll initial-fixture.cs
     if ($LASTEXITCODE) { throw 'Window fixture' }
@@ -142,8 +153,8 @@ if ($Step -eq 'prepare') {
             }
         }
         if ($env:CASE -eq 'logon') {
-            foreach ($code in 3010,1641) {
-                node "$PSScriptRoot/resume-check.mjs" $old $new "reboot-$code"
+            foreach ($fixture in 'reboot-3010','reboot-1641','reboot-native') {
+                node "$PSScriptRoot/resume-check.mjs" $old $new $fixture
                 if ($LASTEXITCODE) { throw 'Controlled reboot package failed' }
             }
         }
@@ -487,8 +498,11 @@ function CheckInterruption {
 function TestRebootContinuation {
     $boot=Join-Path $env:LOCALAPPDATA 'GEA-controlled-boot.txt'
     if (Test-Path $boot) { throw 'Controlled boot input occupied' }
-    foreach ($kind in 'upgrade','fresh') {
-        foreach ($code in 3010,1641) {
+    $cases=@(@{kind='upgrade';code=3010},@{kind='upgrade';code=1641},@{kind='fresh';code=3010},@{kind='fresh';code=1641},@{kind='upgrade';code=3010;native=$true})
+    foreach ($case in $cases) {
+            $kind=$case.kind
+            $code=$case.code
+            $nativeReboot=[bool]$case.native
             if ($kind -eq 'fresh') {
                 $products=@(GetMsiProducts)
                 if ($products.Count -ne 1) { throw 'Expected one installed fixture before uninstall' }
@@ -499,13 +513,15 @@ function TestRebootContinuation {
             }
             $main=Join-Path $dest 'GEA Desktop.exe'
             $asar=Join-Path $dest 'resources/app.asar'
-            $package=Join-Path $PWD "reboot-$code/replay.exe"
-            $version=if ($code -eq 3010) {'0.2.0-rc.2.20261215.919'} else {'0.2.0-rc.2.20261215.920'}
+            $fixture=if ($nativeReboot) {'reboot-native'} else {"reboot-$code"}
+            $package=Join-Path $PWD "$fixture/replay.exe"
+            $version=if ($nativeReboot) {'0.2.0-rc.2.20261215.921'} elseif ($code -eq 3010) {'0.2.0-rc.2.20261215.919'} else {'0.2.0-rc.2.20261215.920'}
             $native=Join-Path $env:TEMP "Synear-GEA-$version.log"
             [IO.File]::WriteAllText($boot,"before-$kind-$code")
             $attempt=Start-Process $package -ArgumentList "/S /D=$dest" -PassThru
             if (!$attempt.WaitForExit(600000) -or $attempt.ExitCode -ne $code) { throw "Controlled reboot initial result $kind $code actual=$($attempt.ExitCode)" }
-            if (!(Select-String -Path $native -Pattern 'MainEngineThread is returning 0' -Quiet)) { throw 'Controlled source native MSI did not succeed' }
+            $nativeCode=if ($nativeReboot) {3010} else {0}
+            if (!(Select-String -Path $native -Pattern "MainEngineThread is returning $nativeCode" -Quiet)) { throw 'Controlled source native MSI did not succeed' }
             $saved=Get-ItemProperty $pending
             if ($saved.Phase -ne 'installed-pending-reboot' -or $saved.LastInstallerResult -ne $code -or
                 $saved.Target -ne $dest -or (State).launch -ne 0) { throw 'Reboot state or probe shutdown missing' }
@@ -520,30 +536,78 @@ function TestRebootContinuation {
             $same=Start-Process $retained -ArgumentList '/S --gea-resume' -PassThru
             if (!$same.WaitForExit(60000) -or $same.ExitCode -ne $code -or (State).launch -ne 0 -or
                 (Get-Item $native).LastWriteTimeUtc -ne $stamp -or (Get-ItemProperty $pending).Restart -ne $saved.Restart) { throw 'Same boot consumed or rewrote reboot transaction' }
-            Record reboot-pending @{kind=$kind;code=$code;phase=$saved.Phase;targetMatches=$true;backupRetained=[bool]$backup;evidenceKind='controlled-exit-and-boot-identity';nativeCode=0;realRestart=$false}
+            Record reboot-pending @{kind=$kind;code=$code;phase=$saved.Phase;targetMatches=$true;backupRetained=[bool]$backup;evidenceKind=if($nativeReboot){'native-msi-suppressed-reboot-and-controlled-boot-identity'}else{'controlled-exit-and-boot-identity'};nativeCode=$nativeCode;realRestart=$false}
             [IO.File]::WriteAllText($boot,"after-$kind-$code")
-            $resume=Start-Process $retained -ArgumentList '/S --gea-resume' -PassThru
-            if (!$resume.WaitForExit(600000) -or $resume.ExitCode -ne 0 -or (Test-Path $pending) -or (Command) -or
+            if ($nativeReboot) {
+                foreach ($phase in 'verifying-files','verifying-registration','verifying-readiness','repairing-shortcuts') {
+                    $trigger=Join-Path $env:LOCALAPPDATA "GEA-controlled-progress-$phase"
+                    if ((Test-Path $trigger) -or (Test-Path ($trigger+'.ready'))) { throw 'Progress interruption fixture occupied' }
+                    [IO.File]::WriteAllText($trigger,'interrupt once')
+                    $interrupted=Start-Process $retained -ArgumentList '/S --gea-resume' -PassThru
+                    $coordinator=WaitChild $interrupted 'GEA-Recovery.exe'
+                    Until 'controlled recovery progress' { (Test-Path ($trigger+'.ready')) -and [IO.File]::ReadAllText($trigger+'.ready') -eq [string]$coordinator.Id } 30
+                    if ((ChildOf $coordinator 'replay.exe') -or (Get-ItemProperty $pending).ActiveWorker -or $coordinator.HasExited) { throw 'Cannot safely interrupt recovery coordinator' }
+                    $coordinator.Kill()
+                    if (!$coordinator.WaitForExit(10000) -or !$interrupted.WaitForExit(30000) -or !(Test-Path $pending) -or
+                        (Get-Item $native).LastWriteTimeUtc -ne $stamp) { throw 'Second interruption lost transaction or rewrote MSI' }
+                    if ($backup -and (Get-ItemProperty 'HKCU:\Software\Synear GEA\InstallerRollback').Active -ne $backup) { throw 'Second interruption lost backup' }
+                    Record reboot-second-interruption @{phase=$phase;coordinatorExited=$true;pendingRetained=$true;backupRetained=[bool]$backup;msiReapplied=$false;realRestart=$false}
+                    Remove-Item ($trigger+'.ready')
+                }
+            }
+            $menu=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+            if ($nativeReboot) {
+                . (Join-Path $PSScriptRoot '360-recovery-log.ps1')
+                $phaseEvents=Join-Path $env:TEMP "Synear-GEA-$version-recovery.log"
+                $offset=Get-GeaRecoveryLogOffset $phaseEvents
+                $launch=[Diagnostics.ProcessStartInfo]::new($menu)
+                $launch.UseShellExecute=$true
+                $null=[Diagnostics.Process]::Start($launch)
+                Until 'original shortcut recovery completed' { (Get-GeaRecoveryAttempt $phaseEvents $offset).Completed } 600
+                $receipt=Get-GeaRecoveryAttempt $phaseEvents $offset
+                if (!$receipt.Succeeded) { throw 'Original shortcut recovery failed' }
+                $resultCode=$receipt.Code
+                Record reboot-shortcut-recovery @{code=$receipt.Code;source='original-shortcut';unsignedFixture=$true;realRestart=$false}
+            } else {
+                $resume=Start-Process $retained -ArgumentList '/S --gea-resume' -PassThru
+                if (!$resume.WaitForExit(600000)) { throw 'Controlled continuation timed out' }
+                $resultCode=$resume.ExitCode
+            }
+            if ($resultCode -ne 0 -or (Test-Path $pending) -or (Command) -or
                 (Get-Item $native).LastWriteTimeUtc -ne $stamp) { throw 'Controlled boot continuation reinstalled or failed' }
             if ((Get-ItemProperty $registry).Version -ne $version -or @(GetMsiProducts).Count -ne 1) { throw 'Continuation registration mismatch' }
             $windows=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
             if ($windows.Count -ne 1 -or $windows[0].MainWindowTitle -cne '--updated Ready') { throw 'Continuation window missing' }
-            if ($kind -eq 'fresh') {
+            if ((Get-ItemProperty $registry).CompilerSource -eq 'system') {
                 . (Join-Path $PSScriptRoot '360-source.ps1')
                 $compiler=Assert-GeaSystemCompiler $dest
                 Record reboot-system-compiler $compiler
-                node --input-type=module -e 'import {verifyRebootSystemFiles} from "./scripts/windows-complete-local/resume-fixture.mjs"; await verifyRebootSystemFiles(process.argv[1],process.argv[2]);' $dest (Join-Path $PWD "reboot-$code/manifest.txt")
+                node --input-type=module -e 'import {verifyRebootSystemFiles} from "./scripts/windows-complete-local/resume-fixture.mjs"; await verifyRebootSystemFiles(process.argv[1],process.argv[2]);' $dest (Join-Path $PWD "$fixture/manifest.txt")
             } else {
-            node --input-type=module -e 'import {verifyInstalledFiles} from "./scripts/windows-complete-local/360-msi.mjs"; await verifyInstalledFiles(process.argv[1],process.argv[2]);' $dest (Join-Path $PWD "reboot-$code/manifest.txt")
+            node --input-type=module -e 'import {verifyInstalledFiles} from "./scripts/windows-complete-local/360-msi.mjs"; await verifyInstalledFiles(process.argv[1],process.argv[2]);' $dest (Join-Path $PWD "$fixture/manifest.txt")
             }
             if ($LASTEXITCODE) { throw 'Reboot inventory mismatch' }
             $menu=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
             $shell=New-Object -ComObject WScript.Shell
             if ($shell.CreateShortcut($menu).TargetPath -ne $main) { throw 'Reboot original shortcut target mismatch' }
             Record reboot-resumed @{kind=$kind;code=$code;version=$version;pid=$windows[0].Id;realRestart=$false;msiReapplied=$false;ready=$true;registered=$true;removedOriginalSource=$true;retainedByteIdentity=$true}
+            $sources=@(Get-ChildItem 'HKCU:\Software\Synear GEA\InstallerSources')
+            if ($sources.Count -ne 1 -or (Get-ItemProperty $sources[0].PSPath).Source -ne $retained) { throw 'Completed transaction retained unreferenced installer sources' }
+            Record reboot-source-cache @{knownSources=$sources.Count;currentRetained=$true}
             Move-Item -LiteralPath $held -Destination $package
             CloseSample
-        }
+            if ($nativeReboot) {
+                if (Test-Path (Join-Path $env:LOCALAPPDATA 'Synear-GEA-pending-installation.json')) { throw 'Startup recovery projection not cleared' }
+                $priorPid=$windows[0].Id
+                $launch=[Diagnostics.ProcessStartInfo]::new($menu)
+                $launch.UseShellExecute=$true
+                $null=[Diagnostics.Process]::Start($launch)
+                Until 'original shortcut cold reopen' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0 -and $_.Id -ne $priorPid}).Count -eq 1 } 60
+                $reopened=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})[0]
+                AssertHost $reopened.Id
+                Record reboot-shortcut-cold-reopened @{pid=$reopened.Id;previousPid=$priorPid;host=$true;realRestart=$false}
+                CloseSample -Previous
+            }
     }
     Remove-Item $boot
 }

@@ -47,16 +47,21 @@ namespace GeaUpdate {
             if (code != 0 && code != 3010 && code != 1641) throw new ArgumentOutOfRangeException("code");
             var state = State();
             if (state == null) throw new InvalidOperationException("GEA_REBOOT_NOT_ARMED");
+            if (code == 0 && state[2] == "installed-pending-reboot") return;
             state[2] = code == 0 ? "verifying" : "installed-pending-reboot";
             state[3] = code.ToString(CultureInfo.InvariantCulture);
             Save(state);
         }
 
-        public int BeforeVerify() {
+        public int BeforeVerify(Func<bool> installed = null) {
             var state = State();
             if (state == null) return 0;
             string current = Boot();
-            if (state[2] == "applying") return current == state[1] ? 0 : 1618;
+            if (state[2] == "applying" && current != state[1]) {
+                if (installed == null || !installed()) return 1618;
+                state[2] = "verifying";
+                Save(state);
+            }
             if (state[2] == "installed-pending-reboot") {
                 if (current == state[1]) return Int32.Parse(state[3], CultureInfo.InvariantCulture);
                 state[2] = "verifying";

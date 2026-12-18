@@ -120,6 +120,8 @@ test("company launcher retains Electron settings and brands page titles without 
     process: { argv: ["/app/GEA"] },
     require: (name) => {
       if (name === "electron") return { app };
+      if (name === "./installation-readiness.cjs")
+        return { resumePendingInstallation: async () => false };
       if (name === "node:path") return { join };
       if (name === "node:fs")
         return {

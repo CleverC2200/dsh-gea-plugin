@@ -120,6 +120,7 @@ export async function packageMsi({
   legacy,
   update = false,
   rollbackFixture = false,
+  rebootFixture = false,
   prepareReadyGate,
 }) {
   if (update && !legacy?.length) throw Error("INVALID_LEGACY_SOURCES");
@@ -156,6 +157,7 @@ export async function packageMsi({
               msiProjectCreated: (project) =>
                 prepareMigration(project, obsolete, update ? version : undefined, {
                   rollbackFixture,
+                  rebootFixture,
                   incoming,
                   readyGate,
                 }),

@@ -288,3 +288,13 @@ test("MSI and recovery agree on immutable runtime bytes and reject template drif
   assert.doesNotMatch(await readFile(project, "utf8"), /NeverOverwrite|CompilerSource/);
   assert.match(rollbackInventory(newer, []), /^P\|/);
 });
+
+test("only the controlled native reboot fixture schedules a suppressed restart result", async (t) => {
+  const project = await createProject(t);
+  const version = "0.2.0-rc.2.20261215.921";
+  await prepareMigration(project, [], version, { rebootFixture: true });
+  assert.match(await readFile(project, "utf8"), /<ScheduleReboot Before="InstallFinalize">/);
+  const ordinary = await createProject(t);
+  await prepareMigration(ordinary, [], version);
+  assert.doesNotMatch(await readFile(ordinary, "utf8"), /ScheduleReboot|ForceReboot/);
+});

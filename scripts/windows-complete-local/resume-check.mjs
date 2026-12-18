@@ -10,6 +10,8 @@ import {
   verifyCoordinatorRetryFiles,
   prepareRebootWrapper,
   controlledBootSource,
+  controlledProgressSource,
+  recoverySourceIndex,
 } from "./resume-fixture.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
@@ -21,8 +23,10 @@ if (
   !["small", "committed", "rollback", "logon"].includes(process.env.CASE)
 )
   throw Error("Isolated Windows only");
-const reboot =
-  process.env.CASE === "logon" && ["reboot-3010", "reboot-1641"].includes(process.argv[4])
+const nativeReboot = process.env.CASE === "logon" && process.argv[4] === "reboot-native";
+const reboot = nativeReboot
+  ? 3010
+  : process.env.CASE === "logon" && ["reboot-3010", "reboot-1641"].includes(process.argv[4])
     ? Number(process.argv[4].slice(7))
     : undefined;
 const faults = {
@@ -36,15 +40,17 @@ const next =
 const rollbackNext = next && process.argv[4] === "rollback-next";
 const desktop = resolve("runtime"),
   folder = resolve(
-    reboot
-      ? "reboot-" + reboot
-      : fault
-        ? fault[0]
-        : rollbackNext
-          ? "successor-rollback"
-          : next
-            ? "successor"
-            : "candidate",
+    nativeReboot
+      ? "reboot-native"
+      : reboot
+        ? "reboot-" + reboot
+        : fault
+          ? fault[0]
+          : rollbackNext
+            ? "successor-rollback"
+            : next
+              ? "successor"
+              : "candidate",
   ),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
@@ -62,18 +68,29 @@ if (process.argv[2] === "snapshot") {
     await verifyCoordinatorRetryFiles("D:\\GEA", manifest),
   );
 } else {
-  const version = reboot
-    ? reboot === 3010
-      ? "0.2.0-rc.2.20261215.919"
-      : "0.2.0-rc.2.20261215.920"
-    : fault
-      ? fault[1]
-      : next
-        ? rollbackNext
-          ? "0.2.0-rc.2.20261215.915"
-          : "0.2.0-rc.2.20261215.914"
-        : (process.env.DSH_DESKTOP_BUILD_VERSION ??
-          JSON.parse(await readFile(join(desktop, "package.json"))).version);
+  const version = nativeReboot
+    ? "0.2.0-rc.2.20261215.921"
+    : reboot
+      ? reboot === 3010
+        ? "0.2.0-rc.2.20261215.919"
+        : "0.2.0-rc.2.20261215.920"
+      : fault
+        ? fault[1]
+        : next
+          ? rollbackNext
+            ? "0.2.0-rc.2.20261215.915"
+            : "0.2.0-rc.2.20261215.914"
+          : (process.env.DSH_DESKTOP_BUILD_VERSION ??
+            JSON.parse(await readFile(join(desktop, "package.json"))).version);
+  if (process.env.CASE === "logon")
+    await writeFile(
+      "startup-recovery-fixture.cjs",
+      `
+if (process.platform !== "win32" || process.env.CASE !== "logon" || process.env.GITHUB_REF_NAME !== "codex/gea-360-signed-1215") throw Error("ISOLATED_STARTUP_FIXTURE_REQUIRED");
+const {resumePendingInstallation}=require(process.argv[4]);
+resumePendingInstallation({exit:code=>{process.exitCode=code;}}, {execPath:process.argv[2],originPid:Number(process.argv[3]),verifySource:async(source,executable)=>{if(!source.endsWith("replay.exe") || !executable.endsWith("GEA Desktop.exe")) throw Error("UNSIGNED_FIXTURE_TARGET_INVALID");}}).then(result=>{if(!result)process.exitCode=1605;}).catch(error=>{console.error(error.message);process.exitCode=1603;});
+`,
+    );
   const fixture = await readFile("fixture.cs", "utf8");
   if (rollbackNext)
     await writeFile(join(application, "GEA Desktop.exe"), "invalid candidate executable");
@@ -115,19 +132,22 @@ if (process.argv[2] === "snapshot") {
     legacy,
     update: true,
     rollbackFixture: process.env.CASE === "rollback",
+    rebootFixture: nativeReboot,
     prepareReadyGate: async ({ incoming, obsolete }) => {
       const options = { folder, unpacked: application, version, incoming, obsolete };
       if (!reboot) return compileRecovery(options);
       const compiled = await recoveryCompilation(options);
-      const position = compiled.args.findIndex((path) => path.endsWith("/UpdateRecovery.cs"));
-      if (position < 0) throw Error("FIXTURE_RECOVERY_SOURCE_MISSING");
+      const position = recoverySourceIndex(compiled.args);
       const source = await readFile(compiled.args[position], "utf8");
       const path = resolve(folder, "ControlledRecovery.cs");
       await writeFile(
         path,
-        await controlledBootSource(
-          source,
-          join(process.env.LOCALAPPDATA, "GEA-controlled-boot.txt"),
+        controlledProgressSource(
+          await controlledBootSource(
+            source,
+            join(process.env.LOCALAPPDATA, "GEA-controlled-boot.txt"),
+          ),
+          join(process.env.LOCALAPPDATA, "GEA-controlled-progress-"),
         ),
       );
       compiled.args[position] = path;
@@ -149,7 +169,7 @@ if (process.argv[2] === "snapshot") {
     obsolete,
     readyGate,
   });
-  if (reboot) {
+  if (reboot && !nativeReboot) {
     const path = join(folder, "update.nsi");
     await prepareRebootWrapper(path, reboot);
     execFileSync(nsis.path, ["/WX", "/V2", path], {

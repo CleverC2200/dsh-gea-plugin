@@ -9,7 +9,7 @@ CRCCheck force
 VIProductVersion "@VERSION@.0"
 VIAddVersionKey "ProductName" "Synear GEA"
 VIAddVersionKey "CompanyName" "思念食品有限公司"
-VIAddVersionKey "FileDescription" "Synear GEA Windows Installer"
+VIAddVersionKey "FileDescription" "Synear GEA Windows Installer Recovery 1"
 VIAddVersionKey "FileVersion" "@DISPLAY@"
 VIAddVersionKey "LegalCopyright" "思念食品有限公司"
 !include "FileFunc.nsh"
@@ -22,6 +22,7 @@ Var options
 Var current
 Var msiUi
 Var busyRetries
+Var origin
 
 Function Refuse
   SetErrorLevel 1605
@@ -235,6 +236,12 @@ Section
   StrCpy $6 ""
   ${GetParameters} $4
   ClearErrors
+  ${GetOptions} $4 "--gea-resume-startup=" $5
+  ${IfNot} ${Errors}
+    StrCpy $6 "resume-startup"
+    StrCpy $origin $5
+  ${Else}
+  ClearErrors
   ${GetOptions} $4 "--gea-resume" $5
   ${IfNot} ${Errors}
     StrCpy $6 "resume"
@@ -248,6 +255,7 @@ Section
         StrCpy $6 "begin"
       ${EndIf}
     ${EndIf}
+  ${EndIf}
   ${EndIf}
   ${If} $6 == ""
     ClearErrors
@@ -264,7 +272,11 @@ Section
   ${If} $6 != ""
     Call ExtractRecovery
     ClearErrors
-    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$6"' $1
+    ${If} $6 == "resume-startup"
+      ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$6" "$origin"' $1
+    ${Else}
+      ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$6"' $1
+    ${EndIf}
     ${If} ${Errors}
       SetErrorLevel 1603
     ${Else}
@@ -345,7 +357,13 @@ Section
     ClearErrors
     ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$3"' $2
     ${If} ${Errors}
-    ${OrIf} $2 != 0
+      SetErrorLevel 1618
+      Quit
+    ${ElseIf} $2 == 3010
+      StrCpy $1 3010
+    ${ElseIf} $2 == 1641
+      StrCpy $1 1641
+    ${ElseIf} $2 != 0
       SetErrorLevel 1618
       Quit
     ${EndIf}

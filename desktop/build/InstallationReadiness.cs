@@ -96,7 +96,7 @@ namespace GeaUpdate {
             readonly Func<int> available;
             readonly Action<string> record;
             public readonly string Name = "SynearGEABroker-" + Guid.NewGuid().ToString("N");
-            public Broker(string dir, Action<string> record, Func<int> available) {
+            public Broker(string dir, Action<string> record, Func<int> available, Action defer = null) {
                 Interactive();
                 this.available = available;
                 this.record = record;
@@ -111,7 +111,9 @@ namespace GeaUpdate {
                                 var left = Budget(310000, available);
                                 string command = ReadinessChannel.Read(pipe, () => Math.Min(5000, left()), record);
                                 int code;
-                                try { code = command == "probe" ? Probe(dir, Payload.Version, true, record, available) : command == "stop" ? Finish(dir, false, record, available) : 87; }
+                                try {
+                                    if (command == "defer" && defer != null) { defer(); code = 0; }
+                                    else code = command == "probe" ? Probe(dir, Payload.Version, true, record, available) : command == "stop" ? Finish(dir, false, record, available) : 87; }
                                 catch (Exception ex) { record("readiness-request-failed " + ex.GetType().Name); code = 1618; }
                                 if (code == 1618) unresolved = true;
                                 ReadinessChannel.Send(pipe, code.ToString(), () => Math.Min(5000, left()), record);
@@ -136,7 +138,7 @@ namespace GeaUpdate {
             }
         }
 
-        public static int Request(string name, bool stop) {
+        public static int Request(string name, bool stop, bool defer = false) {
             if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^SynearGEABroker-[a-f0-9]{32}$")) return 1603;
             var left = Budget(stop ? 30000 : 300000);
             Action<string> record = stage => { };
@@ -146,7 +148,7 @@ namespace GeaUpdate {
                 uint peer;
                 if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) ||
                     !Timed(() => SameHelper(peer), left, record, "readiness-broker-owner")) return 1603;
-                int code = Int32.Parse(ReadinessChannel.Exchange(pipe, stop ? "stop" : "probe", left, record));
+                int code = Int32.Parse(ReadinessChannel.Exchange(pipe, stop ? "stop" : defer ? "defer" : "probe", left, record));
                 ReadinessChannel.Send(pipe, "ack", left, record);
                 return code;
             } finally { Close(pipe, left, record); }
@@ -189,6 +191,23 @@ namespace GeaUpdate {
                 }
             } finally { CloseHandle(token); }
             return process;
+        }
+
+        public static int WaitOrigin(string dir, int id, Action<string> record) {
+            Process origin;
+            try { origin = Process.GetProcessById(id); }
+            catch (ArgumentException) { return 0; }
+            using (origin) {
+                string[] state = { dir, Payload.Version, Guid.NewGuid().ToString("N"), id.ToString(), origin.StartTime.ToUniversalTime().Ticks.ToString(), "origin" };
+                using (var owner = Owner(state, dir)) {
+                    if (!owner.WaitForExit(30000)) {
+                        record("startup-origin-unresolved retain-recovery");
+                        return 1618;
+                    }
+                }
+            }
+            record("startup-origin-exited");
+            return 0;
         }
 
         static string Exchange(string[] state, string dir, string command, int timeout, Action<string> record = null) {

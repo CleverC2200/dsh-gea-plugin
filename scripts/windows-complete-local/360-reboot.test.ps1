@@ -11,6 +11,7 @@ try {
         $protocol=[GeaUpdate.RebootContinuation]::new($read,$write,$boot)
         $protocol.Arm()
         $protocol.Installed($code)
+        $protocol.Installed(0)
         $resumed=[GeaUpdate.RebootContinuation]::new($read,$write,$boot)
         if ($resumed.BeforeVerify() -ne $code) { throw 'Same boot accepted pending reboot as ready' }
         if (![IO.File]::ReadAllText($state).Contains('installed-pending-reboot')) { throw 'Pending result was discarded' }

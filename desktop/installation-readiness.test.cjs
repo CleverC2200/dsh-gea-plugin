@@ -92,3 +92,92 @@ test("losing the original coordinator before commit exits the candidate", async 
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(quit, 1);
 });
+
+test("normal desktop startup hands off only its exact retained recovery source", async (t) => {
+  const { mkdir, writeFile, realpath, symlink, rename } = require("node:fs/promises");
+  const { createHash } = require("node:crypto");
+  const { resumePendingInstallation } = require("./installation-readiness.cjs");
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "gea-startup-recovery-")));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const appRoot = join(folder, "installed");
+  const options = {
+    platform: "win32",
+    localAppData: folder,
+    execPath: join(appRoot, "GEA Desktop.exe"),
+    verifySource: async (source, executable) => {
+      if (!source.endsWith("installer.exe") || executable !== join(appRoot, "GEA Desktop.exe"))
+        throw Error("Unexpected signer probe target");
+    },
+  };
+  const app = {
+    exit: (code) => {
+      app.exited = code;
+    },
+  };
+  assert.equal(await resumePendingInstallation(app, options), false);
+  const payload = "trusted pending installer";
+  const digest = createHash("sha256").update(payload).digest("hex");
+  const cache = join(folder, "Synear-GEA-install-sources", digest);
+  await mkdir(cache, { recursive: true });
+  const source = join(cache, "installer.exe");
+  await writeFile(source, payload);
+  const state = {
+    Target: appRoot,
+    RecoverySource: source,
+    SourceDigest: digest,
+    Phase: "installed-pending-reboot",
+    Version: "0.2.0-rc.2.20261215.919",
+  };
+  const projection = join(folder, "Synear-GEA-pending-installation.json");
+  await writeFile(projection, JSON.stringify(state));
+  let launched;
+  options.spawn = (file, args, setup) => {
+    launched = { file, args, setup };
+    const child = new EventEmitter();
+    child.unref = () => {};
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  };
+  assert.equal(await resumePendingInstallation(app, options), true);
+  assert.equal(app.exited, 0);
+  assert.equal(launched.file, source);
+  assert.deepEqual(launched.args, ["/S", "--gea-resume-startup=" + process.pid]);
+  assert.equal(launched.setup.env.ELECTRON_RUN_AS_NODE, undefined);
+  await writeFile(projection, JSON.stringify({ ...state, Target: join(folder, "other") }));
+  assert.equal(await resumePendingInstallation(app, options), false);
+  await writeFile(projection, JSON.stringify(state));
+  const verifier = options.verifySource;
+  options.verifySource = async () => {
+    throw Error("GEA_INSTALL_RECOVERY_IDENTITY_UNVERIFIED");
+  };
+  launched = undefined;
+  app.exited = undefined;
+  await assert.rejects(
+    resumePendingInstallation(app, options),
+    /GEA_INSTALL_RECOVERY_IDENTITY_UNVERIFIED/,
+  );
+  assert.equal(launched, undefined);
+  assert.equal(app.exited, undefined);
+  options.verifySource = async () => {
+    await writeFile(source, "source changed while signer was checked");
+  };
+  await assert.rejects(
+    resumePendingInstallation(app, options),
+    /GEA_INSTALL_RECOVERY_SOURCE_CHANGED/,
+  );
+  assert.equal(launched, undefined);
+  await writeFile(source, payload);
+  options.verifySource = verifier;
+  await writeFile(source, "changed cached installer");
+  await assert.rejects(
+    resumePendingInstallation(app, options),
+    /GEA_INSTALL_RECOVERY_SOURCE_INVALID/,
+  );
+  await writeFile(source, payload);
+  await rename(source, source + ".original");
+  await symlink(source + ".original", source);
+  await assert.rejects(
+    resumePendingInstallation(app, options),
+    /GEA_INSTALL_RECOVERY_SOURCE_INVALID/,
+  );
+});

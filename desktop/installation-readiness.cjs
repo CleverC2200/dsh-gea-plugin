@@ -83,3 +83,124 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
 }
 
 module.exports = { installationReadiness };
+
+async function trustedRecoverySource(source, executable, version) {
+  const { execFile } = require("node:child_process");
+  const { join } = require("node:path");
+  if (!process.env.SystemRoot) throw Error("GEA_INSTALL_RECOVERY_IDENTITY_UNVERIFIED");
+  const script =
+    "$ErrorActionPreference='Stop'; $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($env:GEA_SIGNATURE_SOURCE); if($info.ProductName -ne 'Synear GEA' -or $info.FileDescription -ne 'Synear GEA Windows Installer Recovery 1' -or $info.FileVersion -ne $env:GEA_SIGNATURE_VERSION){exit 23}; $main=Get-AuthenticodeSignature -LiteralPath $env:GEA_SIGNATURE_MAIN; $source=Get-AuthenticodeSignature -LiteralPath $env:GEA_SIGNATURE_SOURCE; if($main.Status -ne 'Valid' -or $source.Status -ne 'Valid' -or !$main.TimeStamperCertificate -or !$source.TimeStamperCertificate -or !$main.SignerCertificate -or !$source.SignerCertificate -or $main.SignerCertificate.Thumbprint -ne $source.SignerCertificate.Thumbprint){exit 23}; [Console]::Out.Write('trusted')";
+  await new Promise((accept, reject) => {
+    execFile(
+      join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      {
+        windowsHide: true,
+        timeout: 20000,
+        maxBuffer: 4096,
+        env: {
+          ...process.env,
+          GEA_SIGNATURE_MAIN: executable,
+          GEA_SIGNATURE_SOURCE: source,
+          GEA_SIGNATURE_VERSION: version,
+        },
+      },
+      (error, output) =>
+        error || output !== "trusted"
+          ? reject(Error("GEA_INSTALL_RECOVERY_IDENTITY_UNVERIFIED"))
+          : accept(),
+    );
+  });
+}
+
+async function resumePendingInstallation(app, options = {}) {
+  if ((options.platform ?? process.platform) !== "win32" || process.env.GEA_INSTALL_READINESS)
+    return false;
+  const { join, resolve, dirname } = require("node:path");
+  const { readFileSync, realpathSync, lstatSync, createReadStream } = require("node:fs");
+  const { createHash } = require("node:crypto");
+  const { spawn } = require("node:child_process");
+  const local = options.localAppData ?? process.env.LOCALAPPDATA;
+  if (!local) throw Error("GEA_INSTALL_RECOVERY_HOME_UNCONFIRMED");
+  const projection = join(local, "Synear-GEA-pending-installation.json");
+  let state;
+  try {
+    const identity = lstatSync(projection);
+    if (identity.isSymbolicLink() || !identity.isFile() || identity.size > 16384)
+      throw Error("GEA_INSTALL_RECOVERY_PROJECTION_INVALID");
+    const bytes = readFileSync(projection);
+    if (bytes.length > 16384) throw Error("GEA_INSTALL_RECOVERY_PROJECTION_INVALID");
+    state = JSON.parse(bytes.toString("utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  }
+  const executable = options.execPath ?? process.execPath;
+  const ownTarget = resolve(dirname(executable));
+  if (
+    typeof state.Target !== "string" ||
+    resolve(state.Target).toLowerCase() !== ownTarget.toLowerCase()
+  )
+    return false;
+  if (
+    !/^[a-f0-9]{64}$/.test(state.SourceDigest) ||
+    typeof state.RecoverySource !== "string" ||
+    !/^0\.2\.0-rc\.2\.20\d{6}\.\d{1,3}$/.test(state.Version)
+  )
+    throw Error("GEA_INSTALL_RECOVERY_SOURCE_INVALID");
+  const root = resolve(local, "Synear-GEA-install-sources", state.SourceDigest);
+  const source = resolve(state.RecoverySource);
+  if (
+    dirname(source).toLowerCase() !== root.toLowerCase() ||
+    !source.toLowerCase().endsWith(".exe") ||
+    realpathSync(source).toLowerCase() !== source.toLowerCase() ||
+    !lstatSync(source).isFile()
+  )
+    throw Error("GEA_INSTALL_RECOVERY_SOURCE_INVALID");
+  const identity = lstatSync(source);
+  const digest = createHash("sha256");
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 30000);
+  try {
+    for await (const chunk of createReadStream(source, { signal: abort.signal }))
+      digest.update(chunk);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (digest.digest("hex") !== state.SourceDigest)
+    throw Error("GEA_INSTALL_RECOVERY_SOURCE_INVALID");
+  await (options.verifySource ?? trustedRecoverySource)(source, executable, state.Version);
+  const observed = lstatSync(source);
+  if (
+    observed.ino !== identity.ino ||
+    observed.size !== identity.size ||
+    observed.mtimeMs !== identity.mtimeMs ||
+    observed.ctimeMs !== identity.ctimeMs ||
+    realpathSync(source).toLowerCase() !== source.toLowerCase()
+  )
+    throw Error("GEA_INSTALL_RECOVERY_SOURCE_CHANGED");
+  const environment = { ...process.env };
+  delete environment.ELECTRON_RUN_AS_NODE;
+  delete environment.GEA_INSTALL_READINESS;
+  await new Promise((accept, reject) => {
+    const child = (options.spawn ?? spawn)(
+      source,
+      ["/S", "--gea-resume-startup=" + (options.originPid ?? process.pid)],
+      {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        env: environment,
+      },
+    );
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      accept();
+    });
+  });
+  app.exit(0);
+  return true;
+}
+
+module.exports.resumePendingInstallation = resumePendingInstallation;

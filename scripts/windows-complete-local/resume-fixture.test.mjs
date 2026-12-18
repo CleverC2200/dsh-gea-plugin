@@ -112,7 +112,7 @@ test("controlled reboot wrapper only substitutes successful native exits and ref
   t.after(() => rm(folder, { recursive: true, force: true }));
   const path = join(folder, "update.nsi");
   for (const code of [3010, 1641]) {
-    await writeFile(path, template);
+    await writeFile(path, code === 1641 ? template.replaceAll("\n", "\r\n") : template);
     await prepareRebootWrapper(path, code);
     const result = await readFile(path, "utf8");
     assert.ok(result.includes(`  \${If} $1 == 0\n    StrCpy $1 ${code}\n  \${EndIf}`));
@@ -150,4 +150,38 @@ test("system compiler reboot inventory keeps every other payload file strict", a
   await rm(join(app, "d3dcompiler_47.dll"));
   await writeFile(join(app, "GEA Desktop.exe"), "changed");
   await assert.rejects(verifyRebootSystemFiles(app, manifest), /PAYLOAD_MISMATCH/);
+});
+
+test("controlled recovery compilation selects exactly one Windows or POSIX source argument", async () => {
+  const { recoverySourceIndex } = await import("./resume-fixture.mjs");
+  assert.equal(
+    recoverySourceIndex([
+      "/out:C:\\build\\UpdateRecovery.cs",
+      "C:\\source with spaces\\desktop\\build\\UpdateRecovery.cs",
+    ]),
+    1,
+  );
+  assert.equal(recoverySourceIndex(["/Users/source/desktop/build/UpdateRecovery.cs"]), 0);
+  for (const args of [
+    ["C:\\source\\OtherUpdateRecovery.cs"],
+    [],
+    ["C:\\one\\UpdateRecovery.cs", "/two/UpdateRecovery.cs"],
+  ])
+    assert.throws(() => recoverySourceIndex(args), /FIXTURE_RECOVERY_SOURCE_MISSING_OR_AMBIGUOUS/);
+});
+
+test("controlled progress interruption only instruments the artifact source once", async () => {
+  const { controlledProgressSource } = await import("./resume-fixture.mjs");
+  const source = await readFile(
+    new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url),
+    "utf8",
+  );
+  for (const newline of ["\n", "\r\n"]) {
+    const fixture = controlledProgressSource(
+      source.replaceAll("\n", newline),
+      "C:\\temp with spaces\\progress-",
+    );
+    assert.ok(fixture.includes('string trigger = @"C:\\temp with spaces\\progress-" + phase;'));
+  }
+  assert.throws(() => controlledProgressSource("drift", "ignored"), /FIXTURE_PROGRESS_HOOK_DRIFT/);
 });
