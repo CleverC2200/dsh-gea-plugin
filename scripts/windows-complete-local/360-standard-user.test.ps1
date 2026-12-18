@@ -65,3 +65,17 @@ if(!(Get-GeaStandardCleanupDecision -Evidence @{} -ObserverLaunched $false -Obse
 $notStarted=@{installation=@{baseline='not-started';candidate='not-started';terminalVerified=$false}}
 if(!(Get-GeaStandardCleanupDecision -Evidence $notStarted -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true).remove) { throw 'Verified no-install receipt should permit cleanup' }
 Write-Output 'PASS synthetic cleanup retains unresolved wrappers, missing observations and active workers; only verified terminal or no-start permits cleanup'
+$environmentRoot=Join-Path ([IO.Path]::GetTempPath()) ('gea-clean-user-env-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -Type Directory $environmentRoot
+try {
+    $probe=Join-Path $environmentRoot 'probe.ps1'
+    [IO.File]::WriteAllText($probe,'[Console]::WriteLine(($env:USERPROFILE -eq "native-profile") -and ($env:LOCALAPPDATA -eq "native-local") -and ($env:TEMP -eq "native-temp") -and ($env:GITHUB_SHA -eq "case-sha") -and !$env:GITHUB_TOKEN -and !$env:UNRELATED_PARENT_VALUE)')
+    $native=@{USERPROFILE='native-profile';LOCALAPPDATA='native-local';TEMP='native-temp';TMP='native-temp';PATH=$env:PATH}
+    $polluted=@{USERPROFILE='runner-profile';LOCALAPPDATA='runner-local';TEMP='runner-temp';GITHUB_SHA='case-sha';GITHUB_TOKEN='secret';UNRELATED_PARENT_VALUE='secret'}
+    $plan=New-GeaStandardChildStartInfo -Executable $executable -Script $probe -Request 'probe-input' -WorkingDirectory $environmentRoot -UserEnvironment $native -ParentEnvironment $polluted
+    $worker=[Diagnostics.Process]::Start($plan)
+    $output=$worker.StandardOutput.ReadToEnd()
+    if(!$worker.WaitForExit(10000) -or $worker.ExitCode-ne 0 -or $output.Trim()-cne 'True') { throw 'Fresh user process inherited runner profile or unrelated credentials' }
+    $worker.Dispose()
+    Write-Output 'PASS actual fresh worker uses native-user environment and explicit case metadata, excluding polluted profile and credentials'
+} finally { Remove-Item -LiteralPath $environmentRoot -Recurse -Force }

@@ -1,4 +1,4 @@
-param([string]$ChildRequest)
+param([string]$ChildRequest,[switch]$UserEnvironmentReady)
 
 function New-GeaStandardResult {
     [ordered]@{ status='blocked'; reason='dedicated-unsigned-runner-required'; scope='synthetic-standard-user-wrapper-only'; installation=@{baseline='not-started';candidate='not-started';terminalVerified=$false}; user=$null; writeProbes=@(); oldHashes=@(); newTarget=$null; registration=$null; shortcuts=@(); windowHost=@{status='not-run'}; pending=$null; cleanup=@{account='not-created'} }
@@ -79,6 +79,29 @@ public static class GeaStandardToken {
         IntPtr value=Marshal.AllocHGlobal(length);
         if (!GetTokenInformation(token, kind, value, length, out length)) { int code=Marshal.GetLastWin32Error(); Marshal.FreeHGlobal(value); throw new Win32Exception(code); }
         return value;
+    }
+    [DllImport("userenv.dll", SetLastError=true)] static extern bool CreateEnvironmentBlock(out IntPtr block, IntPtr token, bool inherit);
+    [DllImport("userenv.dll")] static extern bool DestroyEnvironmentBlock(IntPtr block);
+    public static System.Collections.Generic.Dictionary<string,string> UserEnvironment() {
+        IntPtr process=OpenProcess(0x1000,false,System.Diagnostics.Process.GetCurrentProcess().Id), token=IntPtr.Zero, block=IntPtr.Zero;
+        try {
+            if(process==IntPtr.Zero || !OpenProcessToken(process,10,out token) || !CreateEnvironmentBlock(out block,token,false)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var result=new System.Collections.Generic.Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            int offset=0;
+            while(true) {
+                string row=Marshal.PtrToStringUni(IntPtr.Add(block,offset));
+                if(String.IsNullOrEmpty(row)) break;
+                offset=checked(offset+(row.Length+1)*2);
+                if(offset>2097152) throw new InvalidOperationException("Environment block limit");
+                int separator=row.IndexOf('=');
+                if(separator>0) result[row.Substring(0,separator)]=row.Substring(separator+1);
+            }
+            return result;
+        } finally {
+            if(block!=IntPtr.Zero) DestroyEnvironmentBlock(block);
+            if(token!=IntPtr.Zero) CloseHandle(token);
+            if(process!=IntPtr.Zero) CloseHandle(process);
+        }
     }
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
     public static bool Ready(string root, string version, int pid) {
@@ -188,10 +211,29 @@ function Get-GeaStandardSnapshot {
     @{ hashes=@($hashes);registration=(Get-GeaStandardRegistration);shortcuts=@((Get-GeaStandardShortcut $DesktopShortcut desktop),(Get-GeaStandardShortcut $ProgramsShortcut programs));pending=@{exists=($null-ne $pending);phase=$pending.Phase;state=$pending.State;activeWorker=$pending.ActiveWorker;runOncePresent=($null-ne $once.'!Synear GEA Update')} }
 }
 
+function New-GeaStandardChildStartInfo {
+    param([string]$Executable,[string]$Script,[string]$Request,[string]$WorkingDirectory,[Collections.IDictionary]$UserEnvironment,[Collections.IDictionary]$ParentEnvironment)
+    $plan=[Diagnostics.ProcessStartInfo]::new()
+    $plan.FileName=$Executable
+    $plan.WorkingDirectory=$WorkingDirectory
+    $plan.UseShellExecute=$false
+    $plan.RedirectStandardOutput=$true
+    $plan.RedirectStandardError=$true
+    $plan.Environment.Clear()
+    foreach($key in $UserEnvironment.Keys) {
+        if($key -and !$key.StartsWith('=') -and $null-ne $UserEnvironment[$key]) { $plan.Environment[[string]$key]=[string]$UserEnvironment[$key] }
+    }
+    foreach($key in @('RUNNER_ENVIRONMENT','RUNNER_TEMP','GITHUB_REPOSITORY','GITHUB_REF_NAME','GITHUB_EVENT_NAME','GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','GITHUB_SHA','GITHUB_WORKSPACE','CASE','GEA_WINDOWS_SIGNED')) {
+        if($null-ne $ParentEnvironment[$key]) { $plan.Environment[$key]=[string]$ParentEnvironment[$key] }
+    }
+    foreach($argument in @('-NoProfile','-File',$Script,'-ChildRequest',$Request,'-UserEnvironmentReady')) { $plan.ArgumentList.Add($argument) }
+    return $plan
+}
+
 function Read-GeaStandardBootEvidence {
     param([string]$OutputText,[string]$ErrorText,[int]$WorkerExit)
     $stages=@()
-    $allowed=@('entered','request-read','identity-verified','inputs-verified','profile-verified','environment-ready','case-running','case-finished','receipt-written')
+    $allowed=@('entered','request-read','identity-verified','inputs-verified','user-environment-built','user-environment-worker','profile-verified','environment-ready','case-running','case-finished','receipt-written')
     foreach($line in ($OutputText-split "`n")) {
         if(!$line.StartsWith('GEA_T6_BOOT ')) { continue }
         try {
@@ -200,7 +242,8 @@ function Read-GeaStandardBootEvidence {
             $entry=@{stage=[string]$row.stage;status=[string]$row.status}
             if($row.errorType-match '^[A-Za-z][A-Za-z0-9]{0,80}(Exception|Error)$') { $entry.errorType=[string]$row.errorType }
             if($null-ne $row.errorCode) { $entry.errorCode=[int]$row.errorCode }
-            foreach($name in @('sidMatches','fixtureAccount','runMatches','headMatches','registeredProfileAvailable','localProfileMatches')) {
+            if($null-ne $row.nativeErrorCode) { $entry.nativeErrorCode=[int]$row.nativeErrorCode }
+            foreach($name in @('sidMatches','fixtureAccount','runMatches','headMatches','registeredProfileAvailable','localProfileMatches','nativeProfileMatches','nativeLocalMatches','environmentProfileMatches','knownProfileMatches')) {
                 if($null-ne $row.facts.$name -and $row.facts.$name-is [bool]) { if(!$entry.facts){$entry.facts=@{}};$entry.facts[$name]=$row.facts.$name }
             }
             $stages+=$entry
@@ -214,7 +257,12 @@ function Write-GeaStandardBoot {
     param([string]$Stage,[string]$Status='passed',$ErrorRecord,[hashtable]$Facts)
     $value=@{stage=$Stage;status=$Status}
     if($Facts) { $value.facts=$Facts }
-    if($ErrorRecord) { $value.errorType=$ErrorRecord.Exception.GetType().Name;$value.errorCode=$ErrorRecord.Exception.HResult }
+    if($ErrorRecord) {
+        $exception=$ErrorRecord.Exception
+        for($depth=0;$depth-lt 8 -and $exception.InnerException;$depth++) { $exception=$exception.InnerException }
+        $value.errorType=$exception.GetType().Name;$value.errorCode=$exception.HResult
+        if($exception-is [ComponentModel.Win32Exception]) { $value.nativeErrorCode=$exception.NativeErrorCode }
+    }
     [Console]::Out.WriteLine('GEA_T6_BOOT '+($value | ConvertTo-Json -Compress))
     [Console]::Out.Flush()
 }
@@ -280,7 +328,7 @@ function Invoke-GeaStandardUserCase {
             $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$secret)
             $observerLaunchRequested=$true
             $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
-            if (!$child.WaitForExit((2*$TimeoutSeconds+45)*1000)) { $result.status='unknown';$result.reason='standard-worker-pending-retain-recovery'; return $result }
+            if (!$child.WaitForExit((2*$TimeoutSeconds+75)*1000)) { $result.status='unknown';$result.reason='standard-worker-pending-retain-recovery'; return $result }
             $boot=Read-GeaStandardBootEvidence -OutputText ([IO.File]::ReadAllText($stdout)) -ErrorText ([IO.File]::ReadAllText($stderr)) -WorkerExit $child.ExitCode
             $result.startup=$boot
             $result.workerExit=$child.ExitCode
@@ -473,19 +521,51 @@ if ($ChildRequest) {
         if ((Get-FileHash -LiteralPath $request.arguments.CandidateSource).Hash-ne $request.sourceHash -or (Get-FileHash -LiteralPath $request.arguments.Manifest).Hash-ne $request.manifestHash) { throw 'synthetic-child-input-mismatch' }
         if ($request.arguments.SeedBaselineSource -and (Get-FileHash -LiteralPath $request.arguments.SeedBaselineSource).Hash-ne $request.baselineHash) { throw 'synthetic-child-baseline-mismatch' }
         Write-GeaStandardBoot $stage
+        if(!$UserEnvironmentReady) {
+            $stage='user-environment-built'
+            $null=Get-GeaStandardToken
+            $native=[GeaStandardToken]::UserEnvironment()
+            $registered=(Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\"+$identity.User.Value)).ProfileImagePath
+            $expectedRoot=[IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($registered)).TrimEnd('\')
+            $facts=@{nativeProfileMatches=([bool]($native['USERPROFILE'] -and [IO.Path]::GetFullPath($native['USERPROFILE']).TrimEnd('\')-ieq $expectedRoot));nativeLocalMatches=([bool]($native['LOCALAPPDATA'] -and $native['LOCALAPPDATA'].StartsWith($expectedRoot+'\',[StringComparison]::OrdinalIgnoreCase)))}
+            if($facts.Values-contains $false) { throw 'native-user-environment-profile-unconfirmed' }
+            Write-GeaStandardBoot $stage -Facts $facts
+            $facts=@{}
+            $parent=@{}
+            foreach($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) { $parent[[string]$entry.Key]=[string]$entry.Value }
+            $plan=New-GeaStandardChildStartInfo -Executable (Join-Path $PSHOME 'pwsh.exe') -Script $PSCommandPath -Request $ChildRequest -WorkingDirectory $request.arguments.CaseRoot -UserEnvironment $native -ParentEnvironment $parent
+            $stage='user-environment-worker'
+            $fresh=[Diagnostics.Process]::Start($plan)
+            Write-GeaStandardBoot $stage
+            $output=$fresh.StandardOutput.ReadToEndAsync()
+            $errors=$fresh.StandardError.ReadToEndAsync()
+            if(!$fresh.WaitForExit((2*[int]$request.arguments.TimeoutSeconds+45)*1000)) { throw 'native-user-environment-worker-unresolved' }
+            if(!$output.Wait(5000) -or !$errors.Wait(5000)) { throw 'native-user-environment-output-unresolved' }
+            [Console]::Out.Write($output.GetAwaiter().GetResult())
+            [Console]::Error.Write($errors.GetAwaiter().GetResult())
+            $code=$fresh.ExitCode
+            $fresh.Dispose()
+            exit $code
+        }
         $stage='profile-verified'
         $registeredProfile=(Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\"+$identity.User.Value)).ProfileImagePath
         $facts=@{registeredProfileAvailable=![string]::IsNullOrEmpty($registeredProfile)}
         $profileRoot=[IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($registeredProfile)).TrimEnd('\')
-        $env:USERPROFILE=$profileRoot
-        $localRoot=[Environment]::GetFolderPath('LocalApplicationData')
+        $facts.environmentProfileMatches=($env:USERPROFILE.TrimEnd('\')-ieq $profileRoot)
+        if(!$facts.environmentProfileMatches) { throw 'fresh-worker-profile-environment-mismatch' }
+        $knownProfile=[Environment]::GetFolderPath('UserProfile')
+        $facts.knownProfileMatches=([bool]($knownProfile -and $knownProfile.TrimEnd('\')-ieq $profileRoot))
+        if(!$facts.knownProfileMatches) { throw 'fresh-worker-known-profile-mismatch' }
+        $localRoot=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData,[Environment+SpecialFolderOption]::Create)
         $facts.localProfileMatches=($profileRoot -and $localRoot -and $localRoot.StartsWith($profileRoot+'\',[StringComparison]::OrdinalIgnoreCase))
         if(!$facts.localProfileMatches) { throw 'synthetic-child-profile-unconfirmed' }
         Write-GeaStandardBoot $stage -Facts $facts
         $facts=@{}
         $stage='environment-ready'
         $env:LOCALAPPDATA=$localRoot
-        $env:APPDATA=[Environment]::GetFolderPath('ApplicationData')
+        $roamingRoot=[Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData,[Environment+SpecialFolderOption]::Create)
+        if(!$roamingRoot -or !$roamingRoot.StartsWith($profileRoot+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'fresh-worker-roaming-profile-mismatch' }
+        $env:APPDATA=$roamingRoot
         $env:TEMP=Join-Path $localRoot 'Temp'
         $env:TMP=$env:TEMP
         $null=New-Item -ItemType Directory -Path $env:TEMP -Force
