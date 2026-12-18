@@ -154,7 +154,19 @@ namespace GeaUpdate {
             } finally { Close(pipe, left, record); }
         }
 
-        static string[] State(string dir) {
+        enum ReadinessPhase { Origin, Starting, Ready, Committed }
+
+        sealed class ReadinessState {
+            public string Directory, Version, Nonce;
+            public int ProcessId;
+            public long Started;
+            public ReadinessPhase Phase;
+            public string Encode() {
+                return String.Join("|", Directory, Version, Nonce, ProcessId.ToString(), Started.ToString(), Phase.ToString().ToLowerInvariant());
+            }
+        }
+
+        static ReadinessState State(string dir) {
             using (var key = Registry.CurrentUser.OpenSubKey(Key(dir))) {
                 string value = key == null ? null : key.GetValue("Active") as string;
                 if (value == null) return null;
@@ -162,13 +174,16 @@ namespace GeaUpdate {
                 Guid nonce;
                 if (parts.Length != 6 || parts[0] != dir || String.IsNullOrEmpty(parts[1]) ||
                     !Guid.TryParseExact(parts[2], "N", out nonce)) throw new InvalidDataException();
-                return parts;
+                ReadinessPhase phase;
+                if (!Enum.TryParse(parts[5], true, out phase) || !Enum.IsDefined(typeof(ReadinessPhase), phase)) throw new InvalidDataException();
+                return new ReadinessState { Directory = parts[0], Version = parts[1], Nonce = parts[2],
+                    ProcessId = Int32.Parse(parts[3]), Started = Int64.Parse(parts[4]), Phase = phase };
             }
         }
 
-        static Process Owner(string[] state, string dir) {
-            int id = Int32.Parse(state[3]);
-            long ticks = Int64.Parse(state[4]);
+        static Process Owner(ReadinessState state, string dir) {
+            int id = state.ProcessId;
+            long ticks = state.Started;
             var process = Process.GetProcessById(id);
             using (var current = Process.GetCurrentProcess()) {
                 if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != ticks || process.SessionId != current.SessionId ||
@@ -198,7 +213,8 @@ namespace GeaUpdate {
             try { origin = Process.GetProcessById(id); }
             catch (ArgumentException) { return 0; }
             using (origin) {
-                string[] state = { dir, Payload.Version, Guid.NewGuid().ToString("N"), id.ToString(), origin.StartTime.ToUniversalTime().Ticks.ToString(), "origin" };
+                var state = new ReadinessState { Directory = dir, Version = Payload.Version, Nonce = Guid.NewGuid().ToString("N"),
+                    ProcessId = id, Started = origin.StartTime.ToUniversalTime().Ticks, Phase = ReadinessPhase.Origin };
                 using (var owner = Owner(state, dir)) {
                     if (!owner.WaitForExit(30000)) {
                         record("startup-origin-unresolved retain-recovery");
@@ -210,11 +226,11 @@ namespace GeaUpdate {
             return 0;
         }
 
-        static string Exchange(string[] state, string dir, string command, int timeout, Action<string> record = null) {
+        static string Exchange(ReadinessState state, string dir, string command, int timeout, Action<string> record = null) {
             if (record == null) record = stage => { };
             var left = Budget(timeout);
             using (var owner = Timed(() => Owner(state, dir), left, record, "readiness-owner")) {
-                var pipe = new NamedPipeClientStream(".", "SynearGEAReady-" + state[2], PipeDirection.InOut, PipeOptions.Asynchronous);
+                var pipe = new NamedPipeClientStream(".", "SynearGEAReady-" + state.Nonce, PipeDirection.InOut, PipeOptions.Asynchronous);
                 try {
                 record("readiness-connect");
                 if (left() == 0) throw new TimeoutException();
@@ -222,7 +238,7 @@ namespace GeaUpdate {
                 uint peer;
                 if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || peer != owner.Id)
                     throw new InvalidDataException();
-                    string response = ReadinessChannel.Exchange(pipe, command + "|" + state[2], left, record);
+                    string response = ReadinessChannel.Exchange(pipe, command + "|" + state.Nonce, left, record);
                     if (response.EndsWith("|ack", StringComparison.Ordinal)) {
                         ReadinessChannel.Send(pipe, "ack", left, record);
                         response = response.Substring(0, response.Length - 4);
@@ -237,7 +253,7 @@ namespace GeaUpdate {
         public static bool Confirmed(string dir, string version) {
             Interactive();
             var state = State(dir);
-            if (state == null || state[1] != version || state[5] != "ready" && state[5] != "committed") return false;
+            if (state == null || state.Version != version || state.Phase != ReadinessPhase.Ready && state.Phase != ReadinessPhase.Committed) return false;
             try { return Exchange(state, dir, "status", 3000) == "ready|" + version; }
             catch (ArgumentException) { return false; }
         }
@@ -264,7 +280,7 @@ namespace GeaUpdate {
             Interactive();
             if (!commit) {
                 bool gone = false;
-                try { using (var prior = Process.GetProcessById(Int32.Parse(state[3]))) gone = prior.HasExited || prior.StartTime.ToUniversalTime().Ticks != Int64.Parse(state[4]); }
+                try { using (var prior = Process.GetProcessById(state.ProcessId)) gone = prior.HasExited || prior.StartTime.ToUniversalTime().Ticks != state.Started; }
                 catch (ArgumentException) { gone = true; }
                 if (gone) {
                     using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) if (key != null) key.DeleteValue("Active", false);
@@ -290,9 +306,10 @@ namespace GeaUpdate {
                         }
                 }
             } finally { foreach (var child in children) child.Dispose(); }
+            if (left() <= 0) { record("readiness-commit-unconfirmed retain-recovery"); return 1618; }
             using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) {
                 if (key != null) {
-                    if (commit) { state[5] = "committed"; key.SetValue("Active", String.Join("|", state)); key.Flush(); }
+                    if (commit) { state.Phase = ReadinessPhase.Committed; key.SetValue("Active", state.Encode()); key.Flush(); }
                     else key.DeleteValue("Active", false);
                 }
             }

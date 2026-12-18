@@ -13,7 +13,15 @@ namespace GeaUpdate {
             this.boot = boot;
         }
 
-        string[] State() {
+        enum Phase { Applying, PendingReboot, Verifying }
+
+        sealed class RestartState {
+            public string Boot;
+            public Phase Phase;
+            public int Result;
+        }
+
+        RestartState State() {
             string value = read();
             if (value == null) return null;
             var parts = value.Split('|');
@@ -24,7 +32,8 @@ namespace GeaUpdate {
                 throw new InvalidOperationException("GEA_REBOOT_STATE_INVALID");
             if (parts[2] == "installed-pending-reboot" && code != 3010 && code != 1641)
                 throw new InvalidOperationException("GEA_REBOOT_RESULT_INVALID");
-            return parts;
+            return new RestartState { Boot = parts[1], Result = code,
+                Phase = parts[2] == "applying" ? Phase.Applying : parts[2] == "verifying" ? Phase.Verifying : Phase.PendingReboot };
         }
 
         string Boot() {
@@ -33,23 +42,24 @@ namespace GeaUpdate {
             return value;
         }
 
-        void Save(string[] state) {
-            string value = String.Join("|", state);
+        void Save(RestartState state) {
+            string phase = state.Phase == Phase.Applying ? "applying" : state.Phase == Phase.Verifying ? "verifying" : "installed-pending-reboot";
+            string value = String.Join("|", "1", state.Boot, phase, state.Result.ToString(CultureInfo.InvariantCulture));
             write(value);
             if (read() != value) throw new InvalidOperationException("GEA_REBOOT_STATE_UNCONFIRMED");
         }
 
         public void Arm() {
-            if (State() == null) Save(new[] { "1", Boot(), "applying", "0" });
+            if (State() == null) Save(new RestartState { Boot = Boot(), Phase = Phase.Applying });
         }
 
         public void Installed(int code) {
             if (code != 0 && code != 3010 && code != 1641) throw new ArgumentOutOfRangeException("code");
             var state = State();
             if (state == null) throw new InvalidOperationException("GEA_REBOOT_NOT_ARMED");
-            if (code == 0 && state[2] == "installed-pending-reboot") return;
-            state[2] = code == 0 ? "verifying" : "installed-pending-reboot";
-            state[3] = code.ToString(CultureInfo.InvariantCulture);
+            if (code == 0 && state.Phase == Phase.PendingReboot) return;
+            state.Phase = code == 0 ? Phase.Verifying : Phase.PendingReboot;
+            state.Result = code;
             Save(state);
         }
 
@@ -57,14 +67,14 @@ namespace GeaUpdate {
             var state = State();
             if (state == null) return 0;
             string current = Boot();
-            if (state[2] == "applying" && current != state[1]) {
+            if (state.Phase == Phase.Applying && current != state.Boot) {
                 if (installed == null || !installed()) return 1618;
-                state[2] = "verifying";
+                state.Phase = Phase.Verifying;
                 Save(state);
             }
-            if (state[2] == "installed-pending-reboot") {
-                if (current == state[1]) return Int32.Parse(state[3], CultureInfo.InvariantCulture);
-                state[2] = "verifying";
+            if (state.Phase == Phase.PendingReboot) {
+                if (current == state.Boot) return state.Result;
+                state.Phase = Phase.Verifying;
                 Save(state);
             }
             return 0;
