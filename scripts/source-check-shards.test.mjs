@@ -501,7 +501,14 @@ test("the source workflow admits workers only after successful or inapplicable p
       ),
       expected,
     );
-  assert.match(producer.if, /outputs.parallel == 'true'/);
+  assert.equal(
+    workflow.jobs["source-plan"].outputs["dependency-policy-required"],
+    "${{ steps.source-matrix.outputs.parallel }}",
+  );
+  assert.equal(
+    producer.if,
+    "needs.source-plan.outputs.validate == 'true' && needs.source-plan.outputs.engineering == 'true' && needs.source-plan.outputs.dependency-policy-required == 'true'",
+  );
   const upload = producer.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.equal(producer.outputs["artifact-id"], "${{ steps.upload.outputs.artifact-id }}");
