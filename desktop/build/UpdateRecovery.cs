@@ -101,6 +101,14 @@ namespace GeaUpdate {
                 Hash(Path.Combine(dir, @"resources\app.asar")) == Payload.Archive;
         }
 
+        static bool Verified(string dir, UpdateProgress view) {
+            if (!Registered(dir) || Read(Install, "Version") != Payload.Version) return false;
+            if (InstalledFiles.Verify(dir, view)) return true;
+            Record("payload-damaged");
+            view.Repairing = true;
+            return false;
+        }
+
         static bool HasDesktopHost(int pid) {
             string query = "SELECT CommandLine FROM Win32_Process WHERE ParentProcessId=" + pid;
             using (var search = new ManagementObjectSearcher(query)) {
@@ -234,7 +242,7 @@ namespace GeaUpdate {
                     } catch (UnauthorizedAccessException) { code = 5; }
                     catch (IOException) { code = 5; }
                 }
-                bool updated = Complete(dir);
+                bool updated = Verified(dir, view);
                 if (!updated && code == 0) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
@@ -242,10 +250,17 @@ namespace GeaUpdate {
                         Record("owner-mismatch");
                         code = 5;
                     } else {
+                        if (view.Repairing) Record("repair-start");
                         code = Apply(installer, dir, resume || relocate, view);
                     }
                     if (code == 1618 || code == 3010 || code == 1641) return code;
-                    updated = Complete(dir);
+                    bool repairing = view.Repairing;
+                    updated = Verified(dir, view);
+                    if (!updated && !repairing && view.Repairing && code == 0) {
+                        Record("repair-start");
+                        code = Apply(installer, dir, true, view);
+                        updated = Verified(dir, view);
+                    }
                 }
                 if (!updated && relocate) dir = original;
                 bool previous = !updated && code != 0 && Registered(dir) &&

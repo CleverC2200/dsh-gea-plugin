@@ -74,7 +74,16 @@ export async function loadPredecessors(directory) {
   return installers;
 }
 
-export async function buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign }) {
+export async function buildUpdateWrapper({
+  folder,
+  unpacked,
+  manifest,
+  version,
+  exe,
+  file,
+  makensis,
+  sign,
+}) {
   const helper = join(folder, "GEA-Recovery.exe");
   const config = join(folder, "Payload.cs");
   const executable = await identity(join(unpacked, "GEA Desktop.exe"));
@@ -95,11 +104,13 @@ export async function buildUpdateWrapper({ folder, unpacked, version, exe, file,
       "/reference:System.Windows.Forms.dll",
       "/reference:System.Drawing.dll",
       "/codepage:65001",
+      "/resource:" + manifest + ",GeaUpdate.Inventory",
       "/out:" + helper,
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/UpdateProgress.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/UserInstall.cs", import.meta.url)),
+      fileURLToPath(new URL("../../desktop/build/InstalledFiles.cs", import.meta.url)),
     ],
     { stdio: "inherit" },
   );
@@ -171,7 +182,7 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
       if (error.code !== "ENOENT" || filename === original) throw error;
     }
   }
-  await buildUpdateWrapper({ folder, unpacked, version, exe, file, makensis, sign });
+  await buildUpdateWrapper({ folder, unpacked, manifest, version, exe, file, makensis, sign });
   const { sha512, size } = await buildBlockMap(exe, "gzip", exe + ".blockmap");
   const bytes = await identity(exe);
   assert.equal(size, bytes.size);
