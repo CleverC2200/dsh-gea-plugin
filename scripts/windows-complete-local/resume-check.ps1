@@ -387,6 +387,32 @@ function TestManagedPredecessorRollback($Folder = 'successor-rollback', $Fault =
     $previousAsarHash=(Get-FileHash $asar).Hash
     $failedPackage=Join-Path $PWD "$Folder/replay.exe"
     $failedHelper=Join-Path $PWD "$Folder/GEA-Recovery.exe"
+    if ($BreakOldManaged) {
+        if (Get-ItemProperty 'HKCU:\Software\Synear GEA\InstallerRollback' -Name Active -ErrorAction SilentlyContinue) { throw 'Occupied tampering transaction' }
+        $original=[IO.File]::ReadAllBytes($oldOnly)
+        $metadata=Get-Item -LiteralPath $oldOnly
+        $attributes=$metadata.Attributes
+        $timestamp=$metadata.LastWriteTimeUtc
+        $changed=[byte[]]$original.Clone()
+        $changed[0]=$changed[0]-bxor 1
+        try {
+            [IO.File]::SetAttributes($oldOnly,($attributes-band (-bnot [IO.FileAttributes]::ReadOnly)))
+            [IO.File]::WriteAllBytes($oldOnly,$changed)
+            [IO.File]::SetLastWriteTimeUtc($oldOnly,$timestamp)
+            [IO.File]::SetAttributes($oldOnly,$attributes)
+            $denied=Start-Process $failedHelper -ArgumentList "`"$failedPackage`" `"$dest`" protect" -PassThru
+            if (!$denied.WaitForExit(180000) -or $denied.ExitCode -ne 1603) { throw 'Tampered old-only DLL was accepted for backup' }
+            if (Get-ItemProperty 'HKCU:\Software\Synear GEA\InstallerRollback' -Name Active -ErrorAction SilentlyContinue) { throw 'Tampered old-only DLL was registered as trusted backup' }
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($oldOnly)) -cne [Convert]::ToBase64String($changed) -or
+                [IO.File]::GetAttributes($oldOnly) -ne $attributes -or [IO.File]::GetLastWriteTimeUtc($oldOnly) -ne $timestamp -or
+                ($oldMsi | ConvertTo-Json -Compress) -ne (@(GetMsiProducts) | ConvertTo-Json -Compress)) { throw 'Rejected tampering changed original MSI facts' }
+            Record managed-predecessor-tampering-rejected @{sameLength=$true;sameTimestamp=$true;sameAttributes=$true;changedOneByte=$true;exitCode=$denied.ExitCode;backupAbsent=$true;nativeMsiUnchanged=$true}
+        } finally {
+            [IO.File]::SetAttributes($oldOnly,($attributes-band (-bnot [IO.FileAttributes]::ReadOnly)))
+            try { [IO.File]::WriteAllBytes($oldOnly,$original); [IO.File]::SetLastWriteTimeUtc($oldOnly,$timestamp) }
+            finally { [IO.File]::SetAttributes($oldOnly,$attributes) }
+        }
+    }
     $reserve=Start-Process $failedHelper -ArgumentList "`"$failedPackage`" `"$dest`" protect" -PassThru
     if (!$reserve.WaitForExit(180000) -or $reserve.ExitCode -ne 0) { throw 'Cannot protect old MSI managed files' }
     $interrupted=Join-Path $env:RUNNER_TEMP 'interrupted-old-managed-only.dll'
