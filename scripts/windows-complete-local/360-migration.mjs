@@ -167,9 +167,9 @@ export async function prepareMigration(project, obsolete, version) {
     <Property Id="GEA_INTERRUPTED_VERSION" Secure="yes">
       <RegistrySearch Id="FindInterruptedVersion" Root="HKCU" Key="Software\\Synear GEA\\PendingUpdate" Name="LegacyVersion" Type="raw" Win64="yes"/>
     </Property>` : ""}
-    <Property Id="APPLICATIONFOLDER" Secure="yes">
+    ${version ? '<Property Id="APPLICATIONFOLDER" Secure="yes"/>' : `<Property Id="APPLICATIONFOLDER" Secure="yes">
       <RegistrySearch Id="FindGeaLocation" Root="HKCU" Key="${install}" Name="InstallLocation" Type="raw" Win64="yes"/>
-    </Property>
+    </Property>`}
     <Property Id="GEA_OLD_VERSION" Secure="yes">
       <RegistrySearch Id="FindGeaVersion" Root="HKCU" Key="${uninstall}" Name="DisplayVersion" Type="raw" Win64="yes"/>
     </Property>

@@ -70,6 +70,8 @@ test("the MSI accepts fresh installs and reports a specific downgrade reason", a
   const project = await createProject(t);
   await prepareMigration(project, [], "0.2.0-rc.2.20261215.1");
   const xml = await readFile(project, "utf8");
+  assert.doesNotMatch(xml, /Id="FindGeaLocation"/);
+  assert.match(xml, /<Property Id="APPLICATIONFOLDER" Secure="yes"\/>/);
   assert.match(xml, /DowngradeErrorMessage="GEA_MSI_DOWNGRADE_BLOCKED"/);
   assert.match(xml, /GEA_FRESH = "1" AND NOT GEA_OLD_VERSION/);
   assert.doesNotMatch(xml, /D:\\GEA/);
