@@ -179,6 +179,8 @@ def run(phase,scenario,image):
                 raise RuntimeError("Progress window stopped unexpectedly")
             if not result["verified"]:
                 raise RuntimeError("Missing inventory verification before launch")
+            if scenario.startswith("owner") and not (stages.index("verified-files 15507") < stages.index("shortcuts-ready") < stages.index("launch-update")):
+                raise RuntimeError("Shortcut handoff outside verified window")
             if scenario=="owner-damage" and not result["repaired"]:
                 raise RuntimeError("Expected automatic repair")
             if scenario=="owner-after" and not result["repaired"]:
