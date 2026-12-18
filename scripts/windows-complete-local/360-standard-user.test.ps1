@@ -141,3 +141,72 @@ try {
     if((Read-GeaStandardLogBoundary $nativeLog $offset ([Text.Encoding]::Unicode)).state-ne 'truncated') { throw 'Truncated native evidence should remain unconfirmed' }
     Write-Output 'PASS actual UTF16 native log boundaries exclude prior attempts and reject truncation'
 } finally { Remove-Item -LiteralPath $boundaryRoot -Recurse -Force }
+try { $null=Get-GeaStandardToken } catch { if(!('GeaStandardToken'-as [type])) { throw } }
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.IO.Pipes;
+using System.Threading.Tasks;
+public static class StandardReadyContract {
+    public static bool Run(bool ack, Func<PipeStream,string,string,bool> confirm) {
+        string name="g"+Guid.NewGuid().ToString("N").Substring(0,8);
+        using(var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous)) {
+            var serving=Task.Run(()=> {
+                if(!server.WaitForConnectionAsync().Wait(3000)) return false;
+                using(var writer=new StreamWriter(server,new System.Text.UTF8Encoding(false),1024,true))
+                using(var reader=new StreamReader(server,System.Text.Encoding.UTF8,false,1024,true)) {
+                    writer.AutoFlush=true; writer.WriteLine("ready|fixture"+(ack?"|ack":""));
+                    if(!ack) return true;
+                    var line=reader.ReadLineAsync();
+                    return line.Wait(3000) && line.Result=="ack";
+                }
+            });
+            using(var client=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
+                client.Connect(3000);
+                using(var reader=new StreamReader(client,System.Text.Encoding.UTF8,false,1024,true)) {
+                    var line=reader.ReadLineAsync();
+                    if(!line.Wait(3000) || !confirm(client,line.Result,"fixture")) return false;
+                }
+            }
+            return serving.Wait(3000) && serving.Result;
+        }
+    }
+}
+'@
+$confirm=[Func[IO.Pipes.PipeStream,string,string,bool]]{param($pipe,$reply,$version) [GeaStandardToken]::ReadyResponse($pipe,$reply,$version)}
+if(![StandardReadyContract]::Run($true,$confirm) -or ![StandardReadyContract]::Run($false,$confirm)) { throw 'Ready observation must acknowledge fixture protocol and also retain exact no-ack production response support' }
+Write-Output 'PASS actual named-pipe readiness accepts exact version and acknowledges only the ack fixture protocol'
+$mediaTest=Join-Path $tempRoot ('gea-media-contract-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory $mediaTest
+try {
+    $files=@()
+    foreach($role in @('guest','standard','candidate','manifest','msi','baseline','pwsh')) {
+        $name=$role+'.bin';[IO.File]::WriteAllText((Join-Path $mediaTest $name),$role)
+        $files+=@{role=$role;path=$name;sha256=(Get-FileHash (Join-Path $mediaTest $name)).Hash.ToLowerInvariant()}
+    }
+    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='ebb4103ce028722079adf410207b26826b778cb9';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
+    $facts=@{productType=1;build=26100;caption='Windows 11 Enterprise';name='GEA-VM';manufacturer='QEMU';model='GEA-WIN11-NORMAL';vmId=$mediaCase.vmId;serial=('GEA-WIN11-'+$mediaCase.nonce);x64=$true}
+    $accepted=Test-GeaWin11MediaContract $mediaCase $mediaTest $facts
+    if($accepted.head-ne $mediaCase.head) {throw 'Dedicated media lost its source binding'}
+    foreach($name in @('serial','name','manufacturer','productType')) {
+        $bad=$facts.Clone();$bad[$name]=if($name-eq 'productType'){3}else{'other'}
+        $rejected=$false;try{$null=Test-GeaWin11MediaContract $mediaCase $mediaTest $bad}catch{$rejected=$true}
+        if(!$rejected){throw 'A non-dedicated computer was accepted as the Win11 guest'}
+    }
+    [IO.File]::WriteAllText((Join-Path $mediaTest 'candidate.bin'),'modified')
+    $rejected=$false;try{$null=Test-GeaWin11MediaContract $mediaCase $mediaTest $facts}catch{$rejected=$true}
+    if(!$rejected){throw 'Changed guest input escaped the media digest check'}
+    $guestBlocked=Invoke-GeaStandardUserCase -GuestMedia $mediaTest -CaseRoot $root -OldTarget $root -CandidateSource missing -ExpectedVersion fixture -Manifest missing -DesktopShortcut missing -ProgramsShortcut missing -SyntheticUser
+    if($guestBlocked.status-ne 'blocked' -or $guestBlocked.reason-ne 'dedicated-win11-media-unconfirmed') {throw 'An ordinary filesystem directory cannot authorize guest installation'}
+    Write-Output 'PASS dedicated guest metadata binds QEMU Win11 identity, nonce and all input hashes; ordinary local invocation remains blocked'
+} finally {Remove-Item $mediaTest -Recurse -Force}
+$win11Valid=@{status='passed';scope='unsigned-small-fixture-standard-user';user=@{isAdmin=$false;isElevated=$false;integrity=8192;elevationType=1};writeProbes=@(@{result='access-denied'},@{result='access-denied'},@{result='access-denied'});manifest=@{status='matched';expected=3;matched=3};windowHostStatus='version-and-owner-confirmed-ready';cleanup=@{account='removed';reason='verified-installer-terminal'};pending=@{exists=$false};installation=@{terminalVerified=$true};caseFacts=@{};installerEvidence=@{nativeMsiCode=0;innerWrapperMsiCode=0;coordinatorChildCode=0;coordinatorCode=0};coldReopen=@{normalExit=$true;originalShortcut=$true;sameUser=$true;host=$true;window=$true;versionFiles='matched';pid=2;priorPid=1;createdUtc='2026-12-18T00:00:00.0000000Z'}}
+foreach($name in @('oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {$win11Valid.caseFacts[$name]=$true}
+if(!(Assert-GeaWin11NormalSuccess $win11Valid)){throw 'Complete exact public evidence should pass guest final verification'}
+$win11Valid.installerEvidence.nativeMsiCode=1625
+$rejected=$false;try{$null=Assert-GeaWin11NormalSuccess $win11Valid}catch{$rejected=$true}
+if(!$rejected){throw 'Policy-blocked native MSI must never pass the guest final gate'}
+$win11Valid.installerEvidence.nativeMsiCode=0;$win11Valid.caseFacts.readyConfirmed=$false
+$rejected=$false;try{$null=Assert-GeaWin11NormalSuccess $win11Valid}catch{$rejected=$true}
+if(!$rejected){throw 'Missing real Ready confirmation must not pass final guest gate'}
+Write-Output 'PASS guest final gate requires real nonadmin facts, exact manifest, native success, Ready cold reopen and terminal cleanup'

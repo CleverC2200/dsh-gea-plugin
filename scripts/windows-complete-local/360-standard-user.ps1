@@ -104,6 +104,14 @@ public static class GeaStandardToken {
         }
     }
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
+    public static bool ReadyResponse(System.IO.Pipes.PipeStream pipe, string response, string version) {
+        if(response.EndsWith("|ack",StringComparison.Ordinal)) {
+            byte[] ack=Encoding.UTF8.GetBytes("ack\n");
+            if(!pipe.WriteAsync(ack,0,ack.Length).Wait(3000)) return false;
+            response=response.Substring(0,response.Length-4);
+        }
+        return response=="ready|"+version;
+    }
     public static bool Ready(string root, string version, int pid) {
         root=System.IO.Path.GetFullPath(root).TrimEnd(System.IO.Path.DirectorySeparatorChar);
         string digest;
@@ -128,7 +136,7 @@ public static class GeaStandardToken {
                 var read=pipe.ReadAsync(buffer,count,buffer.Length-count);
                 if(!read.Wait(3000) || read.Result==0) return false;
                 count+=read.Result;
-                if(Array.IndexOf(buffer,(byte)10,0,count)>=0) return Encoding.UTF8.GetString(buffer,0,count).Trim()=="ready|"+version;
+                if(Array.IndexOf(buffer,(byte)10,0,count)>=0) return ReadyResponse(pipe,Encoding.UTF8.GetString(buffer,0,count).Trim(),version);
             }
             return false;
         }
@@ -164,21 +172,21 @@ function Get-GeaStandardRegistration {
             $package=$database.ProductInfo($product,'LocalPackage')
             $installed=$database.OpenDatabase($package,0)
             $view=$installed.OpenView('SELECT `FileName`, `Component_` FROM `File`')
-            $view.Execute()
+            $null=$view.Execute()
             $mainPath=$null
             try {
                 while($row=$view.Fetch()) {
                     try {
                         if(($row.StringData(1)-split '\|')[-1]-eq 'GEA Desktop.exe') {
                             $componentView=$installed.OpenView("SELECT ``ComponentId`` FROM ``Component`` WHERE ``Component`` = '"+$row.StringData(2)+"'")
-                            $componentView.Execute()
+                            $null=$componentView.Execute()
                             $component=$componentView.Fetch()
                             try { $mainPath=$database.ComponentPath($product,$component.StringData(1)) }
-                            finally { if($component){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($component)};$componentView.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($componentView) }
+                            finally { if($component){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($component)};$null=$componentView.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($componentView) }
                         }
                     } finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($row) }
                 }
-            } finally { $view.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view);$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($installed) }
+            } finally { $null=$view.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view);$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($installed) }
             $msi += @{product=[string]$product;mainPath=$mainPath;location=$database.ProductInfo($product,'InstallLocation');version=$database.ProductInfo($product,'VersionString');packageHash=(Get-FileHash -LiteralPath $package).Hash}
         }
     } finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database) }
@@ -357,8 +365,8 @@ function Get-GeaStandardInstallEvidence {
             $result.package.limitedPrivileges=([bool]($word-band 8))
             foreach($name in @('ALLUSERS','MSIINSTALLPERUSER')) {
                 $view=$database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = '"+$name+"'")
-                try { $view.Execute();$row=$view.Fetch();$value=if($row){[string]$row.StringData(1)}else{''};$result.package[$name]=if($value-in @('','0','1','2')){$value}else{'invalid'} }
-                finally { if($row){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($row)};$view.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
+                try { $null=$view.Execute();$row=$view.Fetch();$value=if($row){[string]$row.StringData(1)}else{''};$result.package[$name]=if($value-in @('','0','1','2')){$value}else{'invalid'} }
+                finally { if($row){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($row)};$null=$view.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
             }
         } catch { $result.package.error=Get-GeaStandardCaseFailure 'package-summary' $_ }
         finally { foreach($item in @($summary,$database,$engine)){if($item){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($item)}} }
@@ -395,11 +403,95 @@ function Get-GeaStandardCaseFailure {
     return $value
 }
 
+function Test-GeaWin11MediaContract {
+    param([Collections.IDictionary]$Manifest,[string]$Root,[Collections.IDictionary]$Machine)
+    if($Manifest.schema-ne 'gea-win11-normal/v1' -or $Manifest.intent-ne 'normal-no-cut-no-reboot' -or
+        $Manifest.repository-ne 'CleverC2200/dsh-gea-plugin' -or $Manifest.ref-ne 'codex/gea-360-signed-1215' -or
+        $Manifest.bootstrapUser-ne 'GeaSetup' -or $Manifest.head-cnotmatch '^[a-f0-9]{40}$' -or
+        $Manifest.productSource-ne 'ebb4103ce028722079adf410207b26826b778cb9' -or
+        [string]$Manifest.run-notmatch '^[0-9]+$' -or [string]$Manifest.attempt-notmatch '^[0-9]+$' -or
+        $Manifest.nonce-cnotmatch '^[a-f0-9]{32}$' -or $Manifest.version-notmatch '^0\.2\.0-rc\.2\.[0-9]{8}\.[0-9]+$') { throw 'win11-media-contract-invalid' }
+    $uuid=[guid]::ParseExact($Manifest.vmId,'D')
+    if($Machine.x64-ne $true -or $Machine.productType-ne 1 -or [int]$Machine.build-lt 22000 -or $Machine.caption-notmatch 'Windows 11' -or
+        $Machine.name-ne 'GEA-VM' -or $Machine.manufacturer-ne 'QEMU' -or $Machine.model-ne 'GEA-WIN11-NORMAL' -or
+        [guid]$Machine.vmId-ne $uuid -or $Machine.serial-ne ('GEA-WIN11-'+$Manifest.nonce)) { throw 'win11-dedicated-guest-unconfirmed' }
+    $roles=@{}
+    $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach($row in $Manifest.files) {
+        if($row.role-notin @('guest','standard','candidate','manifest','msi','baseline','pwsh','pwsh-resource','metadata') -or
+            $row.sha256-cnotmatch '^[a-f0-9]{64}$' -or $row.path-match '[:\\]' -or [IO.Path]::IsPathRooted($row.path) -or
+            @($row.path-split '/' | Where-Object { !$_ -or $_-in @('.','..') }).Count -or !$names.Add($row.path)) { throw 'win11-media-file-invalid' }
+        $path=Join-Path $Root $row.path
+        if($null-ne $row.bytes -and (($row.bytes-isnot [int] -and $row.bytes-isnot [long]) -or $row.bytes-lt 0 -or [IO.FileInfo]::new($path).Length-ne $row.bytes)) { throw 'win11-media-length-mismatch' }
+        if(![IO.File]::Exists($path) -or (Get-Item -LiteralPath $path -Force).Attributes-band [IO.FileAttributes]::ReparsePoint -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash-ine $row.sha256) { throw 'win11-media-digest-mismatch' }
+        $null=Test-GeaStandardPhysicalTree (Split-Path $path)
+        if($row.role-ne 'pwsh-resource') {
+            if($roles.ContainsKey($row.role)) { throw 'win11-media-role-ambiguous' }
+            $roles[$row.role]=$path
+        } elseif(!$row.path.StartsWith('pwsh/',[StringComparison]::OrdinalIgnoreCase)) { throw 'win11-runtime-path-invalid' }
+    }
+    foreach($role in @('guest','standard','candidate','manifest','msi','baseline','pwsh')) { if(!$roles.ContainsKey($role)) { throw 'win11-media-role-missing' } }
+    if($roles.metadata -and [IO.Path]::GetFileName($roles.metadata)-ne 'prepared.json') { throw 'win11-metadata-name-invalid' }
+    foreach($file in Get-ChildItem -LiteralPath $Root -Recurse -File -Force) {
+        $relative=[IO.Path]::GetRelativePath($Root,$file.FullName).Replace('\','/')
+        if($relative-ne 'manifest.json' -and !$names.Contains($relative)) { throw 'win11-media-unbound-file' }
+    }
+    return @{head=$Manifest.head;run=[string]$Manifest.run;attempt=[string]$Manifest.attempt;nonce=$Manifest.nonce;version=$Manifest.version;roles=$roles;osBuild=[int]$Machine.build;caseRoot=('C:\GEA-Win11Cases\'+$Manifest.nonce)}
+}
+
+function Assert-GeaWin11NormalSuccess {
+    param($Evidence)
+    if($Evidence.status-ne 'passed' -or $Evidence.scope-ne 'unsigned-small-fixture-standard-user' -or
+        $Evidence.user.isAdmin-isnot [bool] -or $Evidence.user.isAdmin -or $Evidence.user.isElevated-isnot [bool] -or $Evidence.user.isElevated -or
+        $Evidence.user.integrity-ne 8192 -or $Evidence.user.elevationType-ne 1 -or
+        @($Evidence.writeProbes).Count-ne 3 -or @($Evidence.writeProbes | Where-Object result -ne 'access-denied').Count -or
+        $Evidence.manifest.status-ne 'matched' -or $Evidence.manifest.expected-le 0 -or $Evidence.manifest.matched-ne $Evidence.manifest.expected -or
+        $Evidence.windowHostStatus-ne 'version-and-owner-confirmed-ready' -or
+        $Evidence.cleanup.account-ne 'removed' -or $Evidence.cleanup.reason-ne 'verified-installer-terminal' -or
+        $Evidence.pending.exists-isnot [bool] -or $Evidence.pending.exists -or !$Evidence.installation.terminalVerified) { throw 'win11-success-evidence-incomplete' }
+    foreach($name in @('oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {
+        if($Evidence.caseFacts[$name]-isnot [bool] -or !$Evidence.caseFacts[$name]) { throw 'win11-success-fact-unconfirmed' }
+    }
+    foreach($name in @('nativeMsiCode','innerWrapperMsiCode','coordinatorChildCode','coordinatorCode')) {
+        $value=$Evidence.installerEvidence[$name]
+        if(($value-isnot [int] -and $value-isnot [long]) -or $value-ne 0) { throw 'win11-installer-code-unconfirmed' }
+    }
+    foreach($name in @('normalExit','originalShortcut','sameUser','host','window')) { if($Evidence.coldReopen[$name]-isnot [bool] -or !$Evidence.coldReopen[$name]) { throw 'win11-cold-reopen-unconfirmed' } }
+    $parsed=[datetime]::MinValue
+    if($Evidence.coldReopen.versionFiles-ne 'matched' -or $Evidence.coldReopen.pid-eq $Evidence.coldReopen.priorPid -or ![datetime]::TryParse($Evidence.coldReopen.createdUtc,[ref]$parsed)) { throw 'win11-cold-instance-unconfirmed' }
+    return $true
+}
+
+function Get-GeaWin11MediaAdmission {
+    param([string]$Media)
+    if(!$IsWindows) { throw 'win11-guest-only' }
+    $root=[IO.Path]::GetFullPath($Media)
+    $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
+    if($drive.DriveType-ne [IO.DriveType]::CDRom -or $drive.VolumeLabel-ne 'GEA_WIN11' -or $root.TrimEnd('\')-ine $drive.RootDirectory.FullName.TrimEnd('\')) { throw 'win11-readonly-media-required' }
+    $manifest=Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json -AsHashtable
+    $os=Get-CimInstance Win32_OperatingSystem
+    $computer=Get-CimInstance Win32_ComputerSystem
+    $product=Get-CimInstance Win32_ComputerSystemProduct
+    $admission=Test-GeaWin11MediaContract $manifest $root @{productType=$os.ProductType;build=$os.BuildNumber;caption=$os.Caption;name=$computer.Name;manufacturer=$computer.Manufacturer;model=$computer.Model;vmId=$product.UUID;serial=$product.IdentifyingNumber;x64=([Environment]::Is64BitOperatingSystem -and [Environment]::Is64BitProcess)}
+    if((Get-FileHash -LiteralPath $admission.roles.baseline).Hash-ine '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283' -or
+        (Get-FileHash -LiteralPath $PSCommandPath).Hash-ine (Get-FileHash -LiteralPath $admission.roles.standard).Hash) { throw 'win11-baseline-or-script-untrusted' }
+    return $admission
+}
+
 function Invoke-GeaStandardUserCase {
-    param([Parameter(Mandatory)][string]$CaseRoot,[Parameter(Mandatory)][string]$OldTarget,[Parameter(Mandatory)][string]$CandidateSource,[Parameter(Mandatory)][string]$ExpectedVersion,[Parameter(Mandatory)][string]$Manifest,[Parameter(Mandatory)][string]$DesktopShortcut,[Parameter(Mandatory)][string]$ProgramsShortcut,[switch]$SyntheticUser,[string]$SeedBaselineSource,[int]$TimeoutSeconds=240)
+    param([Parameter(Mandatory)][string]$CaseRoot,[Parameter(Mandatory)][string]$OldTarget,[Parameter(Mandatory)][string]$CandidateSource,[Parameter(Mandatory)][string]$ExpectedVersion,[Parameter(Mandatory)][string]$Manifest,[Parameter(Mandatory)][string]$DesktopShortcut,[Parameter(Mandatory)][string]$ProgramsShortcut,[switch]$SyntheticUser,[string]$SeedBaselineSource,[int]$TimeoutSeconds=240,[string]$GuestMedia)
     $ErrorActionPreference='Stop'
     $result=New-GeaStandardResult
+    $guest=$null
+    if($GuestMedia) {
+        try { $guest=Get-GeaWin11MediaAdmission $GuestMedia } catch { $result.reason='dedicated-win11-media-unconfirmed';return $result }
+        if($CandidateSource-ine $guest.roles.candidate -or $Manifest-ine $guest.roles.manifest -or $SeedBaselineSource-ine $guest.roles.baseline -or $ExpectedVersion-ne $guest.version) { $result.reason='win11-case-inputs-unbound';return $result }
+        if($SyntheticUser -and ([Security.Principal.WindowsIdentity]::GetCurrent().Name-notmatch '\\GeaSetup$' -or
+            ![Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { $result.reason='win11-bootstrap-identity-required';return $result }
+    } else {
     if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_REF_NAME -ne 'codex/gea-360-signed-1215' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_ACTOR -ne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR -ne 'CleverC2200' -or $env:CASE -ne 'committed' -or $env:GEA_WINDOWS_SIGNED -ne '0') { return $result }
+    }
     if ($TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 600) { throw 'invalid-standard-user-timeout' }
     if ($SyntheticUser) {
         $account=$null
@@ -408,7 +500,8 @@ function Invoke-GeaStandardUserCase {
         $receiptVerified=$false
         try {
             if (!(Get-Command New-LocalUser -ErrorAction SilentlyContinue)) { $result.reason='local-account-command-unavailable'; return $result }
-            $allowedRoot=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
+            $allowedRoot=if($guest){(Split-Path $guest.caseRoot)+'\'}else{[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'}
+            if($guest -and $CaseRoot-ine $guest.caseRoot) { $result.reason='win11-case-root-unbound';return $result }
             if (![IO.Path]::GetFullPath($CaseRoot).StartsWith($allowedRoot,[StringComparison]::OrdinalIgnoreCase)) { $result.reason='case-root-outside-runner-temp';return $result }
             for($item=(Split-Path $CaseRoot);$item;$item=Split-Path $item) {
                 if (!(Test-Path -LiteralPath $item) -or ((Get-Item -LiteralPath $item -Force).Attributes-band [IO.FileAttributes]::ReparsePoint)) { $result.reason='case-root-parent-not-physical';return $result }
@@ -426,8 +519,8 @@ function Invoke-GeaStandardUserCase {
             $request=Join-Path $CaseRoot 'request.json'
             $script=Join-Path $CaseRoot '360-standard-user.ps1'
             Copy-Item -LiteralPath $PSCommandPath -Destination $script
-            $arguments=@{CaseRoot=$CaseRoot;OldTarget=$OldTarget;CandidateSource=$CandidateSource;ExpectedVersion=$ExpectedVersion;Manifest=$Manifest;DesktopShortcut=$DesktopShortcut;ProgramsShortcut=$ProgramsShortcut;SeedBaselineSource=$SeedBaselineSource;TimeoutSeconds=$TimeoutSeconds}
-            @{sid=$account.SID.Value;arguments=$arguments;sourceHash=(Get-FileHash -LiteralPath $CandidateSource).Hash;manifestHash=(Get-FileHash -LiteralPath $Manifest).Hash;run=$env:GITHUB_RUN_ID;head=$env:GITHUB_SHA;baselineHash=if($SeedBaselineSource){(Get-FileHash -LiteralPath $SeedBaselineSource).Hash}} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $request
+            $arguments=@{CaseRoot=$CaseRoot;OldTarget=$OldTarget;CandidateSource=$CandidateSource;ExpectedVersion=$ExpectedVersion;Manifest=$Manifest;DesktopShortcut=$DesktopShortcut;ProgramsShortcut=$ProgramsShortcut;SeedBaselineSource=$SeedBaselineSource;TimeoutSeconds=$TimeoutSeconds;GuestMedia=$GuestMedia}
+            @{sid=$account.SID.Value;arguments=$arguments;sourceHash=(Get-FileHash -LiteralPath $CandidateSource).Hash;manifestHash=(Get-FileHash -LiteralPath $Manifest).Hash;run=if($guest){$guest.run}else{$env:GITHUB_RUN_ID};head=if($guest){$guest.head}else{$env:GITHUB_SHA};sourceKind=if($guest){'win11-normal'}else{'hosted'};baselineHash=if($SeedBaselineSource){(Get-FileHash -LiteralPath $SeedBaselineSource).Hash}} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $request
             $result.launch=@{executableExists=[IO.File]::Exists((Join-Path $PSHOME 'pwsh.exe'));scriptExists=[IO.File]::Exists($script);requestExists=[IO.File]::Exists($request);scriptHashMatches=((Get-FileHash $script).Hash-eq (Get-FileHash $PSCommandPath).Hash)}
             if(!$result.launch.executableExists -or !$result.launch.scriptExists -or !$result.launch.requestExists -or !$result.launch.scriptHashMatches) { throw 'synthetic-launch-inputs-unconfirmed' }
             $launchInfo=$result.launch
@@ -441,7 +534,8 @@ function Invoke-GeaStandardUserCase {
             $result.startup=$boot
             $result.workerExit=$child.ExitCode
             $profile=(Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.SID.Value)").ProfileImagePath
-            $receipt=Join-Path $profile "AppData\Local\GEA-T6env\$($env:GITHUB_RUN_ID)\result.json"
+            $receiptRun=if($guest){$guest.run}else{$env:GITHUB_RUN_ID}
+            $receipt=Join-Path $profile "AppData\Local\GEA-T6env\$receiptRun\result.json"
             if (![IO.File]::Exists($receipt)) { $result.reason='standard-worker-receipt-unavailable';return $result }
             $result=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
             $receiptVerified=$true
@@ -493,7 +587,8 @@ function Invoke-GeaStandardUserCase {
             if (![IO.File]::Exists($SeedBaselineSource)) { $result.reason='baseline-input-unreadable';return $result }
             $readProbe=[IO.File]::OpenRead($SeedBaselineSource)
             try { $result.caseFacts.baselineReadable=$readProbe.CanRead } finally { $readProbe.Dispose() }
-            $OldTarget=Join-Path $env:LOCALAPPDATA "GEA-T6env\$($env:GITHUB_RUN_ID)\predecessor"
+            $caseRun=if($guest){$guest.run}else{$env:GITHUB_RUN_ID}
+            $OldTarget=Join-Path $env:LOCALAPPDATA "GEA-T6env\$caseRun\predecessor"
             if (Test-Path -LiteralPath $OldTarget) { $result.reason='baseline-target-occupied';return $result }
             Set-GeaStandardCaseStage $result 'baseline-directory'
             $parent=Split-Path $OldTarget
@@ -594,7 +689,9 @@ function Invoke-GeaStandardUserCase {
         $result.wrapper.exited=$worker.HasExited
         if ($worker.HasExited) { $result.wrapper.exitCode=$worker.ExitCode;$result.caseFacts.candidateExitCode=$worker.ExitCode }
         Set-GeaStandardCaseStage $result 'installer-evidence'
-        $result.installerEvidence=Get-GeaStandardInstallEvidence $ExpectedVersion $Manifest $logOffsets
+        $installerObjects=@(Get-GeaStandardInstallEvidence $ExpectedVersion $Manifest $logOffsets)
+        if($installerObjects.Count-ne 1 -or $installerObjects[0]-isnot [Collections.IDictionary]) { throw 'installer-evidence-shape-invalid' }
+        $result.installerEvidence=$installerObjects[0]
         Set-GeaStandardCaseStage $result 'installed-snapshot'
         $after=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
         $result.registration.after=$after.registration
@@ -649,7 +746,7 @@ function Invoke-GeaStandardUserCase {
                                     $hostToken=Get-GeaStandardToken $hosts[0].ProcessId
                                     if($hostToken.sid-eq $token.sid -and !$hostToken.isElevated -and $hostToken.sessionId-eq $token.sessionId) {
                                         Set-GeaStandardCaseStage $result 'cold-manifest'
-                                        $result.coldReopen=@{normalExit=$true;originalShortcut=$true;priorPid=$prior.Id;pid=$roots[0].Id;sameUser=$true;host=$true;window=$true;versionFiles=(Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')).status}
+                                        $result.coldReopen=@{normalExit=$true;originalShortcut=$true;priorPid=$prior.Id;pid=$roots[0].Id;createdUtc=$roots[0].StartTime.ToUniversalTime().ToString('o');sameUser=$true;host=$true;window=$true;versionFiles=(Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')).status}
                                         if($result.coldReopen.versionFiles-eq 'matched') { $result.status='passed';$result.reason='synthetic-fixture-migration-and-cold-reopen';$result.scope='unsigned-small-fixture-standard-user';$result.installation.candidate='settled';$result.installation.terminalVerified=$true }
                                         break
                                     }
@@ -686,7 +783,10 @@ if ($ChildRequest) {
         Write-GeaStandardBoot $stage
         $stage='identity-verified'
         $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
-        $facts=@{sidMatches=($identity.User.Value-eq $request.sid);fixtureAccount=($identity.Name-match '\\GeaT6[a-f0-9]{12}$');runMatches=($request.run-eq $env:GITHUB_RUN_ID);headMatches=($request.head-eq $env:GITHUB_SHA)}
+        $sourceRun=$env:GITHUB_RUN_ID;$sourceHead=$env:GITHUB_SHA
+        if($request.sourceKind-eq 'win11-normal') { $bound=Get-GeaWin11MediaAdmission $request.arguments.GuestMedia;$sourceRun=$bound.run;$sourceHead=$bound.head }
+        elseif($request.arguments.GuestMedia) { throw 'win11-request-kind-mismatch' }
+        $facts=@{sidMatches=($identity.User.Value-eq $request.sid);fixtureAccount=($identity.Name-match '\\GeaT6[a-f0-9]{12}$');runMatches=($request.run-eq $sourceRun);headMatches=($request.head-eq $sourceHead)}
         if($facts.Values-contains $false) { throw 'synthetic-child-identity-mismatch' }
         Write-GeaStandardBoot $stage -Facts $facts
         $facts=@{}
