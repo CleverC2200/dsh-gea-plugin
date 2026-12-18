@@ -23,7 +23,10 @@ class Win11HostTest(unittest.TestCase):
     def test_normal_vm_is_offline_and_binds_real_hardware(self):
         manifest={'vmId':'530d7de1-a330-4b8c-b3f6-6eadb07b5f92','nonce':'a'*32}
         args=host.qemu_arguments(manifest)
-        self.assertIn('none', args)
+        self.assertEqual(args.count('-nic'),1)
+        self.assertEqual(args[args.index('-nic')+1],'none')
+        self.assertNotIn('-netdev',args)
+        self.assertNotIn('-net',args)
         self.assertIn('type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid=530d7de1-a330-4b8c-b3f6-6eadb07b5f92,serial=GEA-WIN11-'+'a'*32,args)
         self.assertEqual(args.count('qemu-system-x86_64'),1)
         self.assertNotIn('-no-reboot',args)
@@ -43,16 +46,58 @@ class Win11HostTest(unittest.TestCase):
         manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
         state=host.SerialEvidence(manifest)
         early={**manifest,'schema':'gea-win11-early/v1','phase':'identity','reason':'guest-preflight-failed','status':'failed','retained':True,'hardwareValidated':False,'errorType':'RuntimeException','errorCode':-2146233087}
-        raw=b'private text\nGEA_WIN11_RECEIPT '+json.dumps(early).encode()+b'\n'
+        policy={**manifest,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
+        launch={**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}
+        raw=b'private text\nGEA_WIN11_POLICY '+json.dumps(policy).encode()+b'\nGEA_WIN11_LAUNCH '+json.dumps(launch).encode()+b'\nGEA_WIN11_RECEIPT '+json.dumps(early).encode()+b'\n'
         state.feed(raw[:40]);state.feed(raw[40:])
-        self.assertEqual(state.summary()['completeLines'],2)
-        self.assertEqual(state.summary()['rejectedLines'],1)
+        self.assertEqual(state.summary()['completeLines'],4)
+        self.assertEqual(state.summary()['preProtocolNoiseLines'],1)
+        self.assertEqual(state.summary()['rejectedLines'],0)
         self.assertEqual(state.early,early)
         self.assertNotIn('private',str(state.summary()))
         self.assertEqual(state.stop_reason(),'guest-early-failure')
         wrong={**early,'nonce':'c'*32}
         state.feed(b'GEA_WIN11_RECEIPT '+json.dumps(wrong).encode()+b'\n')
-        self.assertEqual(state.summary()['rejectedLines'],2)
+        self.assertEqual(state.summary()['rejectedLines'],1)
+    def test_boot_tail_is_separated_before_protocol_without_erasing_counts(self):
+        import json
+        manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        policy={**manifest,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
+        state=host.SerialEvidence(manifest)
+        state.feed(b'F'*133)
+        self.assertEqual(state.summary()['incompleteBytes'],133)
+        self.assertFalse(state.summary()['protocolStarted'])
+        state.feed(b'\nGEA_WIN11_POLICY '+json.dumps(policy).encode()+b'\n')
+        summary=state.summary()
+        self.assertEqual(summary['preProtocolNoiseBytes'],134)
+        self.assertEqual(summary['preProtocolNoiseLines'],1)
+        self.assertEqual(summary['bytes'],len(b'F'*133+b'\nGEA_WIN11_POLICY '+json.dumps(policy).encode()+b'\n'))
+        self.assertEqual(summary['completeLines'],summary['recognizedLines']+summary['preProtocolNoiseLines'])
+        self.assertTrue(summary['protocolStarted'])
+        self.assertEqual(summary['rejectedLines'],0)
+        self.assertEqual(summary['incompleteBytes'],0)
+    def test_markers_mixed_lines_bad_binding_duplicates_and_order_are_never_noise(self):
+        import json
+        manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        policy={**manifest,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
+        good=b'GEA_WIN11_POLICY '+json.dumps(policy).encode()+b'\n'
+        bad=[b'F'*133+good,good.lower(),b'GEA_WIN11_POLICY '+json.dumps(policy)[:-1].encode()+b',"nonce":"'+b'a'*32+b'"}\n',b'GEA_WIN11_POL\n',b'G\n',b'GE\n',b'GEA\n',b'GEA_WIN11_POLICY invalid-json\n',b'GEA_WIN11_OTHER {}\n',b'GEA_WIN11_POLICY '+json.dumps({**policy,'nonce':'c'*32}).encode()+b'\n',b'GEA_WIN11_RECEIPT {"schema":"unknown"}\n',b'GEA_WIN11_LAUNCH '+json.dumps({**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}).encode()+b'\n']
+        for line in bad:
+            with self.subTest(line=line[:25]):
+                state=host.SerialEvidence(manifest);state.feed(line);state.feed(good)
+                self.assertTrue(state.summary()['protocolStarted'])
+                self.assertGreaterEqual(state.summary()['rejectedLines'],1)
+                self.assertEqual(state.summary()['preProtocolNoiseLines'],0)
+                self.assertEqual(state.stop_reason(),'serial-protocol-invalid')
+        launch=b'GEA_WIN11_LAUNCH '+json.dumps({**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}).encode()+b'\n'
+        for invalid in [b'GEA_WIN11_LAUNCH '+json.dumps({**manifest,'schema':'gea-win11-launch/v1','phase':'file-returned','exitCode':True}).encode()+b'\n',b'GEA_WIN11_RECEIPT {"schema":"unknown"}\n',b'GEA_WIN11_LAUNCH '+json.dumps({**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}).encode()+b'\n']:
+            state=host.SerialEvidence(manifest);state.feed(good+launch+invalid)
+            self.assertEqual(state.summary()['rejectedLines'],1)
+            self.assertEqual(state.stop_reason(),'serial-protocol-invalid')
+        for line in [good,b'nonprotocol after policy\n']:
+            state=host.SerialEvidence(manifest);state.feed(good);state.feed(line)
+            self.assertEqual(state.summary()['rejectedLines'],1)
+            self.assertEqual(state.summary()['preProtocolNoiseLines'],0)
     def test_receipt_requires_binding_client_os_and_terminal_success(self):
         manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32,'vmId':'530d7de1-a330-4b8c-b3f6-6eadb07b5f92','mediaSha256':'d'*64,'sourceTreeSha256':'e'*64}
         receipt={**manifest,'schema':'gea-win11-normal-receipt/v1','osBuild':26100,'osProductType':1,'architecture':'x64','hardwareValidated':True,'retained':False,'reason':'normal-guest-complete','coldClosed':{'pid':22,'createdUtc':'2026-12-19T00:00:00Z','normalExit':True,'absent':True,'imageMatched':True},'status':'passed','evidence':{'status':'passed'}}
@@ -90,12 +135,15 @@ class Win11HostTest(unittest.TestCase):
         self.assertIn('normal-launch.cmd',text)
         self.assertLessEqual(len(text),1024)
         launcher=(folder/'normal-launch.cmd').read_text()
+        self.assertIn("$s.Open();$s.WriteLine('');$s.WriteLine('GEA_WIN11_POLICY '",launcher)
         self.assertLess(launcher.index('Get-ExecutionPolicy -List'),launcher.index('-File'))
         self.assertLess(launcher.index('-File'),launcher.index('GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%'))
         self.assertNotRegex(launcher,r'(?i)(?:^|\s)-executionpolicy\b')
         self.assertNotIn('Invoke-Expression',launcher)
         self.assertNotIn('Set-ExecutionPolicy',launcher)
-        self.assertNotIn('ProtectYourPC',(folder/'answer.xml').read_text())
+        express=tree.findall('.//{urn:schemas-microsoft-com:unattend}settings[@pass="oobeSystem"]/{urn:schemas-microsoft-com:unattend}component[@name="Microsoft-Windows-Shell-Setup"]/{urn:schemas-microsoft-com:unattend}OOBE/{urn:schemas-microsoft-com:unattend}ProtectYourPC')
+        self.assertEqual([value.text for value in express],['1'])
+        self.assertEqual(len(tree.findall('.//{urn:schemas-microsoft-com:unattend}ProtectYourPC')),1)
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)

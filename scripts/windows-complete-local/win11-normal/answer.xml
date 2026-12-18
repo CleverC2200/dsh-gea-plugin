@@ -42,7 +42,7 @@
         <LocalAccounts><LocalAccount wcm:action="add"><Name>GeaSetup</Name><DisplayName>GeaSetup</DisplayName><Group>Administrators</Group><Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password></LocalAccount></LocalAccounts>
       </UserAccounts>
       <AutoLogon><Enabled>true</Enabled><Username>GeaSetup</Username><LogonCount>1</LogonCount><Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password></AutoLogon>
-      <OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE></OOBE>
+      <OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>1</ProtectYourPC></OOBE>
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add"><Order>1</Order><Description>GEA isolated normal session</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\normal-launch.cmd call %i:\normal-launch.cmd</CommandLine></SynchronousCommand>
       </FirstLogonCommands>

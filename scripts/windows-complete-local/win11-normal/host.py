@@ -80,6 +80,17 @@ def verify_policy(policy, manifest, require_safe=False):
         raise ValueError('policy-bypass-not-acceptable')
 
 
+def protocol_json(data):
+    def unique(items):
+        row = {}
+        for key, value in items:
+            if key in row:
+                raise ValueError('duplicate-protocol-key')
+            row[key] = value
+        return row
+    return json.loads(data, object_pairs_hook=unique)
+
+
 class SerialEvidence:
     def __init__(self, manifest):
         self.manifest = manifest
@@ -88,6 +99,9 @@ class SerialEvidence:
         self.lines = 0
         self.recognized = 0
         self.rejected = 0
+        self.pre_protocol_lines = 0
+        self.pre_protocol_bytes = 0
+        self.protocol_started = False
         self.policy = None
         self.guest = None
         self.early = None
@@ -102,26 +116,37 @@ class SerialEvidence:
         while b'\n' in self.buffer:
             line, self.buffer = self.buffer.split(b'\n', 1)
             self.lines += 1
+            upper = line.rstrip(b'\r').upper()
+            marker = b'GEA_' in upper or any(upper.endswith(part) for part in (b'G', b'GE', b'GEA'))
+            if not self.protocol_started and not marker:
+                self.pre_protocol_lines += 1
+                self.pre_protocol_bytes += len(line)+1
+                continue
+            self.protocol_started = True
             try:
                 if line.startswith(b'GEA_WIN11_POLICY '):
-                    value = json.loads(line[len(b'GEA_WIN11_POLICY '):])
+                    value = protocol_json(line[len(b'GEA_WIN11_POLICY '):])
                     verify_policy(value, self.manifest)
-                    if self.policy is not None:
+                    if self.policy is not None or self.launch or self.guest is not None or self.early is not None:
                         raise ValueError('duplicate-policy')
                     self.policy = value
                 elif line.startswith(b'GEA_WIN11_LAUNCH '):
-                    value = json.loads(line[len(b'GEA_WIN11_LAUNCH '):])
+                    value = protocol_json(line[len(b'GEA_WIN11_LAUNCH '):])
+                    if self.policy is None:
+                        raise ValueError('launch-before-policy')
                     if set(value) != {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'exitCode'} or value['schema'] != 'gea-win11-launch/v1' or any(value[key] != self.manifest[key] for key in ('head', 'run', 'attempt', 'nonce')):
                         raise ValueError('launch-binding-invalid')
                     if value['phase'] not in ('file-starting', 'file-returned') or value['phase'] in [item['phase'] for item in self.launch]:
                         raise ValueError('launch-phase-invalid')
-                    if value['phase'] == 'file-returned' and (not self.launch or not isinstance(value['exitCode'], int)):
+                    if value['phase'] == 'file-returned' and (not self.launch or type(value['exitCode']) is not int):
                         raise ValueError('launch-exit-invalid')
                     if value['phase'] == 'file-starting' and value['exitCode'] is not None:
                         raise ValueError('launch-start-invalid')
                     self.launch.append(value)
                 elif line.startswith(b'GEA_WIN11_RECEIPT '):
-                    value = json.loads(line[len(b'GEA_WIN11_RECEIPT '):])
+                    value = protocol_json(line[len(b'GEA_WIN11_RECEIPT '):])
+                    if self.policy is None or not self.launch or self.launch[-1]['phase'] != 'file-starting':
+                        raise ValueError('receipt-outside-file-entry')
                     if value.get('schema') == 'gea-win11-early/v1':
                         allowed = {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'status', 'reason', 'retained', 'hardwareValidated', 'errorType', 'errorCode'}
                         if set(value) != allowed or any(value[key] != self.manifest[key] for key in ('head', 'run', 'attempt', 'nonce')) or value['phase'] not in ('media', 'os', 'identity', 'script', 'admission', 'prepared') or value['status'] != 'failed' or value['reason'] != 'guest-preflight-failed' or value['retained'] is not True or value['hardwareValidated'] is not False or not re.fullmatch(r'[A-Za-z][A-Za-z0-9]{0,79}', value['errorType']) or not isinstance(value['errorCode'], int):
@@ -141,9 +166,11 @@ class SerialEvidence:
                 self.rejected += 1
 
     def summary(self):
-        return dict(bytes=self.bytes, completeLines=self.lines, recognizedLines=self.recognized, rejectedLines=self.rejected, incompleteBytes=len(self.buffer), firstLineObserved=self.lines > 0, policyReceived=self.policy is not None, receiptReceived=self.guest is not None, earlyReceived=self.early is not None, launchReceived=bool(self.launch))
+        return dict(bytes=self.bytes, completeLines=self.lines, recognizedLines=self.recognized, rejectedLines=self.rejected, preProtocolNoiseLines=self.pre_protocol_lines, preProtocolNoiseBytes=self.pre_protocol_bytes, protocolStarted=self.protocol_started, incompleteBytes=len(self.buffer), firstLineObserved=self.lines > 0, policyReceived=self.policy is not None, receiptReceived=self.guest is not None, earlyReceived=self.early is not None, launchReceived=bool(self.launch))
 
     def stop_reason(self):
+        if self.rejected:
+            return 'serial-protocol-invalid'
         if self.early is not None:
             return 'guest-early-failure'
         if self.guest is not None and self.guest['status'] != 'passed':
