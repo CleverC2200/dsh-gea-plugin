@@ -80,7 +80,11 @@
     "scripts/windows-complete-local/installer-recovery.test.mjs",
     "scripts/windows-complete-local/resume-fixture.test.mjs",
     "scripts/windows-complete-local/r9/runtime.test.mjs",
-    "scripts/windows-complete-local/r9/evidence.test.mjs"
+    "scripts/windows-complete-local/r9/evidence.test.mjs",
+    "scripts/windows-complete-local/win11-normal/workflow.test.mjs",
+    "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs",
+    "scripts/windows-complete-local/win11-normal/source-tree.test.mjs",
+    "scripts/windows-complete-local/win11-normal/host.test.mjs"
   ],
   "browserFixtures": [
     "scripts/quality-prepared-inputs.test.mjs",
@@ -198,6 +202,18 @@
     },
     "scripts/windows-complete-local/r9/evidence.test.mjs": {
       "dependencies": true
+    },
+    "scripts/windows-complete-local/win11-normal/workflow.test.mjs": {
+      "dependencies": true
+    },
+    "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/win11-normal/source-tree.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/win11-normal/host.test.mjs": {
+      "dependencies": false
     }
   },
   "rules": [
@@ -983,6 +999,16 @@
       "repo": "dsh-agent-workbench",
       "pattern": "^src/warning-people-request\\.ts$",
       "tests": ["tests/deployment-transport.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^(?:scripts/windows-complete-local/win11-normal/[^/]+|\\.github/workflows/(?:verify-win11-normal|delivery-fixtures)\\.yml)$",
+      "tests": [
+        "scripts/windows-complete-local/win11-normal/workflow.test.mjs",
+        "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs",
+        "scripts/windows-complete-local/win11-normal/source-tree.test.mjs",
+        "scripts/windows-complete-local/win11-normal/host.test.mjs"
+      ]
     },
     {
       "repo": "dsh-gea-plugin",

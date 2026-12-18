@@ -25,6 +25,9 @@ try {
     . $script
     $admission=Get-GeaWin11MediaAdmission $MediaRoot
     $receipt.head=$admission.head;$receipt.run=$admission.run;$receipt.attempt=$admission.attempt;$receipt.nonce=$admission.nonce
+    $prepared=Get-Content -LiteralPath $admission.roles.metadata -Raw | ConvertFrom-Json -AsHashtable
+    if($prepared.sourceTreeSha256-cnotmatch '^[a-f0-9]{64}$' -or $prepared.head-ne $admission.head -or [string]$prepared.run-ne $admission.run -or [string]$prepared.attempt-ne $admission.attempt) { throw 'prepared-source-binding-invalid' }
+    $receipt.sourceTreeSha256=$prepared.sourceTreeSha256
     $receipt.vmId=$inputManifest.vmId;$receipt.mediaSha256=(Get-FileHash $mediaManifest).Hash.ToLowerInvariant()
     $receipt.osBuild=$admission.osBuild;$receipt.osProductType=1;$receipt.architecture='x64';$receipt.hardwareValidated=$true
     $parent=Split-Path $admission.caseRoot

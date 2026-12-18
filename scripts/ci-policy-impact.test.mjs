@@ -60,6 +60,30 @@ test("Windows installer and manual acceptance changes select the corresponding o
   }
 });
 
+test("Win11 normal harness changes select only the corresponding offline guards", (t) => {
+  const fixture = resourceImpactFixture(t);
+  const regression = "scripts/windows-complete-local/win11-normal/workflow.test.mjs";
+  for (const file of [
+    ".github/workflows/verify-win11-normal.yml",
+    "scripts/windows-complete-local/win11-normal/host.py",
+    "scripts/windows-complete-local/win11-normal/prepare.ps1",
+    "scripts/windows-complete-local/win11-normal/normal-first.ps1",
+  ])
+    fixture.change(fixture.own, file);
+  for (const sourceOnly of [true, false]) {
+    const plan = fixture.plan({ sourceOnly });
+    for (const file of [
+      ".github/workflows/verify-win11-normal.yml",
+      "scripts/windows-complete-local/win11-normal/host.py",
+      "scripts/windows-complete-local/win11-normal/prepare.ps1",
+      "scripts/windows-complete-local/win11-normal/normal-first.ps1",
+    ])
+      assert.ok(plan.reasons[fixture.own.repo + "/" + file].includes(regression), file);
+    assert.equal(plan.browser, false);
+    assert.equal(plan.runtime, false);
+  }
+});
+
 test("T4 readiness and fixture sources select their offline regressions", async (t) => {
   for (const [source, regression] of [
     [

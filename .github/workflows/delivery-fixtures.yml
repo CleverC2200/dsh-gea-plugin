@@ -4,6 +4,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      windows_win11_only:
+        description: "Run one unsigned Win11 standard-user normal case; requires windows_signed=false and all other modes off"
+        default: false
+        required: false
+        type: boolean
       windows_guard_only:
         description: "Compare two isolated Windows runners with and without 360, without a GEA installation"
         default: false
@@ -14,6 +19,11 @@ on:
         default: false
         required: false
         type: boolean
+      windows_win11_evidence_run:
+        description: "Successful same-HEAD Win11-only run required before candidate signing"
+        default: ""
+        required: false
+        type: string
       windows_candidate_acceptance:
         description: "Run isolated Windows candidate signing and installation tests without delivery"
         default: false
@@ -105,8 +115,36 @@ permissions:
   contents: read
 
 jobs:
+  windows-win11-only:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/verify-win11-normal.yml
+
+  windows-candidate-preflight:
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Bind candidate signing to successful same-source Win11 verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEA_WIN11_EVIDENCE_RUN: ${{ inputs.windows_win11_evidence_run }}
+        run: node scripts/windows-complete-local/win11-normal/pre-sign.mjs
+
   windows-candidate:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only
+    needs: windows-candidate-preflight
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only)
     environment: windows-certum
     outputs:
       cases: ${{ steps.plan.outputs.cases }}
@@ -287,7 +325,7 @@ jobs:
           if-no-files-found: error
 
   signed-acceptance:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only)
     needs: windows-candidate
     uses: ./.github/workflows/windows-360-probe.yml
     with:
@@ -295,12 +333,8 @@ jobs:
     secrets:
       transfer_key: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
 
-  recovery-fixtures:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only
-    uses: ./.github/workflows/verify-msi-recovery.yml
-
   windows-guard-only:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && inputs.windows_guard_only
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && inputs.windows_guard_only)
     name: Guard control ${{ matrix.group }}
     strategy:
       max-parallel: 1
@@ -345,11 +379,11 @@ jobs:
           if-no-files-found: error
 
   windows-recovery-only:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && !inputs.windows_candidate_acceptance && inputs.windows_recovery_only && !inputs.windows_guard_only
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && !inputs.windows_candidate_acceptance && inputs.windows_recovery_only && !inputs.windows_guard_only)
     uses: ./.github/workflows/verify-msi-recovery.yml
 
   windows-diagnostics:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_diagnostics
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_diagnostics)
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -387,7 +421,7 @@ jobs:
             ${{ runner.temp }}/diagnostics-ui/*.zip
 
   windows-overwrite-recheck:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update)
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update))
     runs-on: windows-2025
     timeout-minutes: 20
     permissions:
@@ -518,7 +552,7 @@ jobs:
             ${{ runner.temp }}/native-artifact-recheck/*.json
             ${{ runner.temp }}/native-artifact-recheck/public/**
   windows-store-signature-probe:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_store_probe
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_store_probe)
     runs-on: windows-2025
     timeout-minutes: 10
     environment: windows-certum
@@ -544,7 +578,7 @@ jobs:
           if-no-files-found: error
 
   windows-certificate-fixture:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_certificate_test
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_certificate_test)
     runs-on: windows-2025
     timeout-minutes: 10
     defaults:
@@ -563,7 +597,7 @@ jobs:
           path: ${{ runner.temp }}/gea-certificate-result/result.json
           if-no-files-found: warn
   core-cache-fixtures:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '')
     strategy:
       fail-fast: false
       matrix:
@@ -580,13 +614,13 @@ jobs:
       - run: node --test scripts/windows-complete-local/core-cache.test.mjs
 
   mac-complete-package:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != '')
     uses: ./.github/workflows/mac-source-package.yml
     with:
       desktop_input: ${{ inputs.mac_complete_input }}
 
   delivery-fixtures:
-    if: (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    if: inputs.windows_win11_only != true && ((github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -810,7 +844,7 @@ jobs:
             candidate-group.json
 
   windows-complete-package:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != ''))
     permissions:
       contents: read
       actions: write
