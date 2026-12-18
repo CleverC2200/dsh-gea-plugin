@@ -4,4 +4,5 @@
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
 | CHANGE-20261218-mps-v9-g | MPS | 待发布 | [兼容 MPS 需求与产能更新](CHANGE-20261218-mps-v9-g.md) |
+| CHANGE-20261218-memory-safety | 个人记忆 | 待发布 | [保护敏感输入并恢复复核故障时的可用证据](CHANGE-20261218-memory-safety.md) |
 | CHANGE-20261218-memory-release | 个人记忆 | 待发布 | [改进个人记忆的提取、连续追问和写入恢复](CHANGE-20261218-memory-release.md) |

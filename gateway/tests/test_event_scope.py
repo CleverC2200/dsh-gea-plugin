@@ -254,6 +254,46 @@ class OrdinaryEventTests(test_recall.RecallHTTPFixture):
         text = '我每周四下午两点参加' + title + '，在会上同步出库清单。会前核对单据。'
         self.save([candidate(key, 'habit', title, text)])
 
+    def test_review_outage_keeps_only_locally_proven_events_before_deadline(self):
+        self.save([candidate('pier', 'habit', '柳渡码头录制路线',
+                             '每周二清晨五点四十我到柳渡码头录第一班船的汽笛。开录前我会套上防风罩，收工后先标潮位。')])
+        self.save([candidate('market', 'habit', '槐巷夜市录制路线',
+                             '我每周六晚上八点一刻到槐巷夜市录摊主的叫卖声。开录前先试左右声道，收工后第一件事是备份到蓝盘。')])
+        query = '当前会话最近明确的用户主题：说错了，我想对的是我每周去采声的两趟外景。\n当前追问：那两趟我分别什么时候到，开录前各做什么？'
+        local = self.recall(query)
+        self.assertEqual({item['title'] for item in local['memories']}, {'柳渡码头录制路线', '槐巷夜市录制路线'})
+        calls = []
+        def outage(payload, **kwargs):
+            calls.append(payload)
+            raise ConnectionRefusedError()
+        self.gateway.recall_reviewer = outage
+        status, response = self.request('recall', {'query': query}, protocol=2)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(status, 200)
+        self.assertEqual(response['result']['memories'], local['memories'])
+        self.assertTrue(response['result']['partial'])
+        self.gateway.recall_reviewer = lambda *args, **kwargs: {'selected': []}
+        self.assertEqual(self.recall(query)['memories'], [])
+
+    def test_review_outage_does_not_discard_meetings_from_a_work_card(self):
+        self.save([candidate('role', 'background', '岗位', '我担任采购经理。')])
+        self.save([candidate('check', 'habit', '图像质检碰头会',
+                             '每个工作日上午九点半，我在图像质检碰头会上汇报反光重拍数。开会前我会逐张检查前一天入库照片的色卡，会议结束后先给重拍工单标优先级。')])
+        self.save([candidate('plan', 'habit', '修复排期会',
+                             '我每周四下午三点参加修复排期会，在会上同步待扫描藏品清单。我习惯提前一天按材质整理这份清单。')])
+        query = '替我做一张个人工作卡：岗位、两场例会的时间和各自汇报内容。'
+        local = self.recall(query)
+        self.assertEqual({m['title'] for m in local['memories']}, {'岗位', '图像质检碰头会', '修复排期会'})
+        calls = []
+        def outage(payload, **kwargs):
+            calls.append(payload)
+            raise TimeoutError()
+        self.gateway.recall_reviewer = outage
+        reply = self.recall(query)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(reply['partial'])
+        self.assertEqual(reply['memories'], local['memories'])
+
     def test_role_and_counted_events_are_preserved_together(self):
         self.save([candidate('role', 'background', '岗位', '我担任采购经理。')])
         self.meeting('dispatch', '配送例会')
