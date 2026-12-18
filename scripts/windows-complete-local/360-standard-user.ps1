@@ -287,6 +287,88 @@ function Get-GeaStandardCleanupDecision {
     return @{remove=$false;reason='installer-outcome-unverified'}
 }
 
+function Convert-GeaStandardInstallLogs {
+    param([string]$MsiText,[string]$RecoveryText)
+    $result=@{nativeMsiCode=$null;innerWrapperMsiCode=$null;coordinatorChildCode=$null;coordinatorCode=$null;effectiveDisableMsi=$null;blockReason='unconfirmed';actualContext='unknown';phase='unknown';progressResult=$null;progressError=$null}
+    foreach($line in ($MsiText-split "`n")) {
+        if($line-match 'MainEngineThread is returning ([0-9]{1,5})') { $result.nativeMsiCode=[int]$Matches[1] }
+        if($line-match "Machine policy value 'DisableMsi' is ([012])") { $result.effectiveDisableMsi=[int]$Matches[1] }
+        if($line-match 'Property\(S\): ALLUSERS =\s*([12]?)\s*$') { $result.actualContext=if($Matches[1]-eq ''){'per-user'}elseif($Matches[1]-eq '1'){'per-machine'}else{'unresolved'} }
+    }
+    foreach($line in ($RecoveryText-split "`n")) {
+        if($line-match '^native-msi-result ([0-9]{1,5}) pid-([0-9]+)') { $result.innerWrapperMsiCode=[int]$Matches[1] }
+        if($line-match '^\S+ install-exit ([0-9]{1,5})\s*$') { $result.coordinatorChildCode=[int]$Matches[1] }
+        if($line-match '^\S+ finished ([0-9]{1,5})\s*$') { $result.coordinatorCode=[int]$Matches[1] }
+        if($line-match '^\S+ progress-terminal ([0-9]{1,5})\s*$') { $result.progressResult=[int]$Matches[1] }
+        if($line-match '^\S+ progress-error ([A-Za-z0-9]{1,80}Exception)\s*$') { $result.progressError=$Matches[1] }
+        if($line-match '^\S+ phase-(applying|verifying-files|verifying-registration|verifying-readiness|repairing-shortcuts|committing|postcommit-recovery-blocked|readiness-unresolved)\s*$') { $result.phase=$Matches[1] }
+    }
+    if($result.nativeMsiCode-eq 1625) {
+        $result.blockReason=if($result.effectiveDisableMsi-eq 1){'unmanaged-policy-restriction'}elseif($result.effectiveDisableMsi-eq 2){'all-msi-policy-restriction'}else{'native-policy-rejection-unattributed'}
+    }
+    return $result
+}
+
+function Read-GeaStandardLogBoundary {
+    param([string]$Path,[long]$Offset,[Text.Encoding]$Encoding)
+    if(![IO.File]::Exists($Path)) { return @{state='missing';text=''} }
+    $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        if($Offset-lt 0 -or $stream.Length-lt $Offset) { return @{state='truncated';text=''} }
+        $start=[Math]::Max($Offset,$stream.Length-4194304)
+        if($Encoding.CodePage-eq 1200 -and $start%2){$start++}
+        $stream.Position=$start
+        $reader=[IO.StreamReader]::new($stream,$Encoding,($start-eq 0))
+        try { return @{state='observed';text=$reader.ReadToEnd()} } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Get-GeaStandardInstallEvidence {
+    param([string]$Version,[string]$Manifest,[hashtable]$Offsets)
+    $msiLog=Join-Path $env:TEMP "Synear-GEA-$Version.log"
+    $recoveryLog=Join-Path $env:TEMP "Synear-GEA-$Version-recovery.log"
+    $native=Read-GeaStandardLogBoundary $msiLog $Offsets.msi ([Text.Encoding]::Unicode)
+    $coordinator=Read-GeaStandardLogBoundary $recoveryLog $Offsets.recovery ([Text.Encoding]::UTF8)
+    $result=Convert-GeaStandardInstallLogs $native.text $coordinator.text
+    $result.logBoundary=@{native=$native.state;coordinator=$coordinator.state}
+    $result.msiLogPresent=[IO.File]::Exists($msiLog)
+    $result.recoveryLogPresent=[IO.File]::Exists($recoveryLog)
+    $result.policy=@{}
+    foreach($scope in @('HKLM','HKCU')) {
+        foreach($name in @('DisableMSI','DisableUserInstalls','AlwaysInstallElevated')) {
+            try {
+                $key=Get-ItemProperty -LiteralPath ($scope+':\Software\Policies\Microsoft\Windows\Installer') -ErrorAction Stop
+                $value=$key.$name
+                $result.policy[$scope+'-'+$name]=if($null-eq $value){@{state='absent'}}elseif($value-is [int]){@{state='present';value=$value}}else{@{state='invalid-type'}}
+            } catch [Management.Automation.ItemNotFoundException] { $result.policy[$scope+'-'+$name]=@{state='absent'} }
+            catch { $result.policy[$scope+'-'+$name]=@{state='unreadable';error=(Get-GeaStandardCaseFailure 'installer-policy' $_)} }
+        }
+    }
+    $package=Join-Path (Split-Path $Manifest) "Synear-GEA-$Version.msi"
+    $result.package=@{exists=[IO.File]::Exists($package)}
+    if($result.package.exists) {
+        $engine=$null;$database=$null;$summary=$null
+        try {
+            $engine=New-Object -ComObject WindowsInstaller.Installer
+            $database=$engine.OpenDatabase($package,0)
+            $summary=$database.SummaryInformation(0)
+            $word=[int]$summary.Property(15)
+            $result.package.summaryWordCount=$word
+            $result.package.limitedPrivileges=([bool]($word-band 8))
+            foreach($name in @('ALLUSERS','MSIINSTALLPERUSER')) {
+                $view=$database.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = '"+$name+"'")
+                try { $view.Execute();$row=$view.Fetch();$value=if($row){[string]$row.StringData(1)}else{''};$result.package[$name]=if($value-in @('','0','1','2')){$value}else{'invalid'} }
+                finally { if($row){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($row)};$view.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view) }
+            }
+        } catch { $result.package.error=Get-GeaStandardCaseFailure 'package-summary' $_ }
+        finally { foreach($item in @($summary,$database,$engine)){if($item){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($item)}} }
+    }
+    $pending=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate' -ErrorAction SilentlyContinue
+    $destination=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop'
+    $result.migration=@{selected=![string]::IsNullOrEmpty($pending.MigrationTarget);targetMatchesUserDestination=($pending.MigrationTarget-ieq $destination);originPresent=![string]::IsNullOrEmpty($pending.MigrationOrigin);prepared=($pending.MigrationPrepared-eq '1');activeWorkerPresent=![string]::IsNullOrEmpty($pending.ActiveWorker)}
+    return $result
+}
+
 function Test-GeaStandardPhysicalTree {
     param([Parameter(Mandatory)][string]$Path)
     for($item=[IO.Path]::GetFullPath($Path);$item;$item=Split-Path $item) {
@@ -474,6 +556,12 @@ function Invoke-GeaStandardUserCase {
         $result.windowHost=@{status='not-run';interactive=[Environment]::UserInteractive;session=$token.sessionId;desktop=@{station=$desktop[0];name=$desktop[1];inputAccess=$desktop[2];errorCode=$desktop[3]};processes=@()}
         $started=[datetime]::UtcNow
         Set-GeaStandardCaseStage $result 'candidate-start'
+        $logOffsets=@{}
+        foreach($entry in @(@{key='msi';name="Synear-GEA-$ExpectedVersion.log"},@{key='recovery';name="Synear-GEA-$ExpectedVersion-recovery.log"})) {
+            $logPath=Join-Path $env:TEMP $entry.name
+            $logOffsets[$entry.key]=if([IO.File]::Exists($logPath)){[IO.FileInfo]::new($logPath).Length}else{0L}
+        }
+        $result.caseFacts.logBoundaryCaptured=$true
         $result.installation.candidate='starting'
         $worker=Start-Process -FilePath $CandidateSource -ArgumentList '--updated /S --force-run' -PassThru
         $result.wrapper=@{pid=$worker.Id;createdUtc=$worker.StartTime.ToUniversalTime().ToString('o');sha256=(Get-FileHash -LiteralPath $CandidateSource).Hash;exited=$false}
@@ -505,6 +593,8 @@ function Invoke-GeaStandardUserCase {
         }
         $result.wrapper.exited=$worker.HasExited
         if ($worker.HasExited) { $result.wrapper.exitCode=$worker.ExitCode;$result.caseFacts.candidateExitCode=$worker.ExitCode }
+        Set-GeaStandardCaseStage $result 'installer-evidence'
+        $result.installerEvidence=Get-GeaStandardInstallEvidence $ExpectedVersion $Manifest $logOffsets
         Set-GeaStandardCaseStage $result 'installed-snapshot'
         $after=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
         $result.registration.after=$after.registration
@@ -672,5 +762,5 @@ if ($ChildRequest) {
 
 function Get-GeaStandardPublicEvidence {
     param($Evidence)
-    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;caseStage=$Evidence.caseStage;caseStages=$Evidence.caseStages;caseFacts=$Evidence.caseFacts;caseError=$Evidence.caseError;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result;error=$_.error} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole;error=$_.error} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
+    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;installerEvidence=$Evidence.installerEvidence;caseStage=$Evidence.caseStage;caseStages=$Evidence.caseStages;caseFacts=$Evidence.caseFacts;caseError=$Evidence.caseError;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result;error=$_.error} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole;error=$_.error} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
 }

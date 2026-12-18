@@ -136,6 +136,7 @@ async function createProject(t) {
   await writeFile(
     project,
     `<Product Id="*" Version="0.2.0">
+    <Package Compressed="yes" InstallerVersion="500"/>
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage='newer version installed'/>
     <Directory Id="TARGETDIR" Name="SourceDir"></Directory>
     <ComponentGroup Id="ProductComponents" Directory="APPLICATIONFOLDER"></ComponentGroup>
@@ -331,4 +332,14 @@ test("MSI stores a 15000-file Unicode inventory in one Binary stream", async (t)
   const lines = (await readFile(project + ".managed.txt", "utf8")).split("\n");
   assert.equal(lines.length, 15001);
   assert.equal(lines[15000], `${"a".repeat(64)}|resources\\部门\\file-14999.dll`);
+});
+
+test("per-user MSI explicitly declares limited installation privileges", async (t) => {
+  const project = await createProject(t);
+  await prepareMigration(project, [], "0.2.0-rc.2.20261215.913");
+  const xml = await readFile(project, "utf8");
+  assert.match(
+    xml,
+    /<Package Compressed="yes" InstallerVersion="500" InstallPrivileges="limited"\/>/,
+  );
 });

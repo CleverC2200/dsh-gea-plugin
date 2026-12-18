@@ -111,3 +111,33 @@ foreach($sample in @(
     if($classification.kind-ne $sample.kind -or ($classification | ConvertTo-Json)-match 'private profile|private component|private timeout') { throw 'A native, COM, timeout or path failure lost classification or privacy' }
 }
 Write-Output 'PASS case error classifier distinguishes native COM path and timeout failures without private messages'
+$installEvidence=Convert-GeaStandardInstallLogs -MsiText @'
+private C:\Users\secret and token=secret
+MSI (s) (10:20) [12:00:00]: Machine policy value 'DisableMsi' is 1
+MSI (c) (10:20) [12:00:01]: MainEngineThread is returning 1625
+'@ -RecoveryText @'
+2026-12-18T00:00:00Z phase-applying
+native-msi-result 1625 pid-123
+2026-12-18T00:00:01Z install-exit 1625
+2026-12-18T00:00:02Z user-install-incomplete retain-original retain-recovery
+2026-12-18T00:00:03Z progress-terminal 1625
+2026-12-18T00:00:04Z finished 1625
+'@
+if($installEvidence.nativeMsiCode-ne 1625 -or $installEvidence.innerWrapperMsiCode-ne 1625 -or $installEvidence.coordinatorChildCode-ne 1625 -or $installEvidence.coordinatorCode-ne 1625 -or $installEvidence.effectiveDisableMsi-ne 1 -or $installEvidence.blockReason-ne 'unmanaged-policy-restriction' -or ($installEvidence|ConvertTo-Json)-match 'secret|C:\\Users') { throw 'Install evidence lost distinct result layers or leaked raw logs' }
+$wrapperOnly=Convert-GeaStandardInstallLogs -MsiText '' -RecoveryText '2026-12-18T00:00:00Z finished 1625'
+if($null-ne $wrapperOnly.nativeMsiCode -or $wrapperOnly.blockReason-ne 'unconfirmed') { throw 'Wrapper result was incorrectly promoted to native policy evidence' }
+Write-Output 'PASS installer evidence separates native inner coordinator codes and fixed policy reasons without raw logs'
+$boundaryRoot=Join-Path $tempRoot ('gea-msi-boundary-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory $boundaryRoot
+try {
+    $nativeLog=Join-Path $boundaryRoot 'native.log'
+    [IO.File]::WriteAllText($nativeLog,"MainEngineThread is returning 1625`r`n",[Text.Encoding]::Unicode)
+    $offset=[IO.FileInfo]::new($nativeLog).Length
+    [IO.File]::AppendAllText($nativeLog,"MainEngineThread is returning 0`r`n",[Text.Encoding]::Unicode)
+    $slice=Read-GeaStandardLogBoundary $nativeLog $offset ([Text.Encoding]::Unicode)
+    $fresh=Convert-GeaStandardInstallLogs $slice.text ''
+    if($slice.state-ne 'observed' -or $fresh.nativeMsiCode-ne 0 -or $slice.text-match '1625') { throw 'Prior native attempt was mixed into the current boundary' }
+    [IO.File]::WriteAllText($nativeLog,'short',[Text.Encoding]::Unicode)
+    if((Read-GeaStandardLogBoundary $nativeLog $offset ([Text.Encoding]::Unicode)).state-ne 'truncated') { throw 'Truncated native evidence should remain unconfirmed' }
+    Write-Output 'PASS actual UTF16 native log boundaries exclude prior attempts and reject truncation'
+} finally { Remove-Item -LiteralPath $boundaryRoot -Recurse -Force }

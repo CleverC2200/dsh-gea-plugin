@@ -118,6 +118,12 @@ export async function prepareMigration(
   { rollbackFixture = false, rebootFixture = false, incoming = [], readyGate } = {},
 ) {
   let xml = await readFile(project, "utf8");
+  const packageDeclaration = '<Package Compressed="yes" InstallerVersion="500"/>';
+  if (xml.split(packageDeclaration).length !== 2) throw Error("MSI_PACKAGE_PRIVILEGES_DRIFT");
+  xml = xml.replace(
+    packageDeclaration,
+    '<Package Compressed="yes" InstallerVersion="500" InstallPrivileges="limited"/>',
+  );
   const insert = (anchor, body) => {
     if (xml.split(anchor).length !== 2) throw Error("MSI_TEMPLATE_DRIFT");
     xml = xml.replace(anchor, () => body + "\n" + anchor);

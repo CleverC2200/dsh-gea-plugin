@@ -357,6 +357,14 @@ Section
     ${If} ${Errors}
       StrCpy $1 1619
     ${EndIf}
+    ClearErrors
+    FileOpen $0 "$TEMP\Synear-GEA-@DISPLAY@-recovery.log" a
+    ${IfNot} ${Errors}
+      FileSeek $0 0 END
+      System::Call 'kernel32::GetCurrentProcessId() i.r2'
+      FileWrite $0 "native-msi-result $1 pid-$2$\r$\n"
+      FileClose $0
+    ${EndIf}
     ${If} $1 != 1618
     ${OrIf} $busyRetries >= 2
       ${ExitDo}
