@@ -123,7 +123,8 @@ try {
 }
 $script:inventoryPhase='clean'
 & $driver clean $target $receipt.version $receipt.count $receipt.inventoryBytes $receipt.inventorySha256 *> (Join-Path $root 'clean.driver.log')
-if ($LASTEXITCODE -or (Test-Path $installer) -or (Test-Path (Join-Path $target 'GEA Desktop.exe')) -or
+$remainingFiles=if (Test-Path $target) { @(Get-ChildItem -LiteralPath $target -File -Recurse).Count } else { 0 }
+if ($LASTEXITCODE -or $remainingFiles -ne 0 -or (Test-Path $installer) -or (Test-Path (Join-Path $target 'GEA Desktop.exe')) -or
     (Test-Path (Join-Path $target 'old-managed-only.dll'))) { StopInventoryFixture uninstall-not-clean $LASTEXITCODE }
 foreach($path in @($protectedKeys)+@($protectedLinks)) { if (Test-Path $path) { StopInventoryFixture user-state-not-clean } }
 $script:inventoryCode=0
