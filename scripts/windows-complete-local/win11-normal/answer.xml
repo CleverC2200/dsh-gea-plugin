@@ -44,8 +44,7 @@
       <AutoLogon><Enabled>true</Enabled><Username>GeaSetup</Username><LogonCount>1</LogonCount><Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password></AutoLogon>
       <OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE></OOBE>
       <FirstLogonCommands>
-        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>Observe execution policy</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\normal-first.ps1 %i:\pwsh\pwsh.exe -NoProfile -NonInteractive -Command "$m=Get-Content -LiteralPath '%i:\manifest.json' -Raw|ConvertFrom-Json;$p=@{};Get-ExecutionPolicy -List|ForEach-Object{$p[[string]$_.Scope]=[string]$_.ExecutionPolicy};$s=[IO.Ports.SerialPort]::new('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One);$s.Open();$s.WriteLine('GEA_WIN11_POLICY '+(@{head=$m.head;run=[string]$m.run;attempt=[string]$m.attempt;nonce=$m.nonce;effective=[string](Get-ExecutionPolicy);policies=$p;firstLogon=$true}|ConvertTo-Json -Compress));$s.BaseStream.Flush();$s.Dispose()"</CommandLine></SynchronousCommand>
-        <SynchronousCommand wcm:action="add"><Order>2</Order><Description>GEA isolated test</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\normal-first.ps1 %i:\pwsh\pwsh.exe -NoProfile -NonInteractive -File %i:\normal-first.ps1 -MediaRoot %i:\</CommandLine></SynchronousCommand>
+        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>GEA isolated normal session</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\normal-launch.cmd call %i:\normal-launch.cmd</CommandLine></SynchronousCommand>
       </FirstLogonCommands>
     </component>
   </settings>

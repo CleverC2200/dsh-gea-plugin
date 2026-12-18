@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import tarfile
 import time
 import uuid
@@ -79,8 +80,120 @@ def verify_policy(policy, manifest, require_safe=False):
         raise ValueError('policy-bypass-not-acceptable')
 
 
+class SerialEvidence:
+    def __init__(self, manifest):
+        self.manifest = manifest
+        self.buffer = b''
+        self.bytes = 0
+        self.lines = 0
+        self.recognized = 0
+        self.rejected = 0
+        self.policy = None
+        self.guest = None
+        self.early = None
+        self.launch = []
+
+    def feed(self, data):
+        self.bytes += len(data)
+        self.buffer += data
+        if len(self.buffer) > 262144 and b'\n' not in self.buffer:
+            self.rejected += 1
+            self.buffer = b''
+        while b'\n' in self.buffer:
+            line, self.buffer = self.buffer.split(b'\n', 1)
+            self.lines += 1
+            try:
+                if line.startswith(b'GEA_WIN11_POLICY '):
+                    value = json.loads(line[len(b'GEA_WIN11_POLICY '):])
+                    verify_policy(value, self.manifest)
+                    if self.policy is not None:
+                        raise ValueError('duplicate-policy')
+                    self.policy = value
+                elif line.startswith(b'GEA_WIN11_LAUNCH '):
+                    value = json.loads(line[len(b'GEA_WIN11_LAUNCH '):])
+                    if set(value) != {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'exitCode'} or value['schema'] != 'gea-win11-launch/v1' or any(value[key] != self.manifest[key] for key in ('head', 'run', 'attempt', 'nonce')):
+                        raise ValueError('launch-binding-invalid')
+                    if value['phase'] not in ('file-starting', 'file-returned') or value['phase'] in [item['phase'] for item in self.launch]:
+                        raise ValueError('launch-phase-invalid')
+                    if value['phase'] == 'file-returned' and (not self.launch or not isinstance(value['exitCode'], int)):
+                        raise ValueError('launch-exit-invalid')
+                    if value['phase'] == 'file-starting' and value['exitCode'] is not None:
+                        raise ValueError('launch-start-invalid')
+                    self.launch.append(value)
+                elif line.startswith(b'GEA_WIN11_RECEIPT '):
+                    value = json.loads(line[len(b'GEA_WIN11_RECEIPT '):])
+                    if value.get('schema') == 'gea-win11-early/v1':
+                        allowed = {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'status', 'reason', 'retained', 'hardwareValidated', 'errorType', 'errorCode'}
+                        if set(value) != allowed or any(value[key] != self.manifest[key] for key in ('head', 'run', 'attempt', 'nonce')) or value['phase'] not in ('media', 'os', 'identity', 'script', 'admission', 'prepared') or value['status'] != 'failed' or value['reason'] != 'guest-preflight-failed' or value['retained'] is not True or value['hardwareValidated'] is not False or not re.fullmatch(r'[A-Za-z][A-Za-z0-9]{0,79}', value['errorType']) or not isinstance(value['errorCode'], int):
+                            raise ValueError('early-binding-invalid')
+                        if self.early is not None or self.guest is not None:
+                            raise ValueError('duplicate-guest')
+                        self.early = value
+                    else:
+                        verify_guest(value, self.manifest, require_success=False)
+                        if self.guest is not None or self.early is not None:
+                            raise ValueError('duplicate-guest')
+                        self.guest = value
+                else:
+                    raise ValueError('unrecognized-line')
+                self.recognized += 1
+            except (ValueError, TypeError, KeyError):
+                self.rejected += 1
+
+    def summary(self):
+        return dict(bytes=self.bytes, completeLines=self.lines, recognizedLines=self.recognized, rejectedLines=self.rejected, incompleteBytes=len(self.buffer), firstLineObserved=self.lines > 0, policyReceived=self.policy is not None, receiptReceived=self.guest is not None, earlyReceived=self.early is not None, launchReceived=bool(self.launch))
+
+    def stop_reason(self):
+        if self.early is not None:
+            return 'guest-early-failure'
+        if self.guest is not None and self.guest['status'] != 'passed':
+            return 'guest-case-failure'
+        if self.launch and self.launch[-1]['phase'] == 'file-returned' and self.guest is None and self.early is None:
+            if self.policy and self.policy['effective'] in ('Restricted', 'AllSigned') and self.launch[-1]['exitCode'] != 0:
+                return 'script-policy-rejected'
+            return 'file-returned-without-receipt'
+        return None
+
+
+def screen_state(text):
+    value = ' '.join(text.lower().split())
+    for needles, state in [
+        (('press any key to boot',), 'boot-prompt'),
+        (('getting files ready', 'installing windows', 'copying windows files'), 'setup-installing'),
+        (('windows setup', 'install now'), 'setup-language'),
+        (('choose privacy settings',), 'oobe-privacy'),
+        (("connect you to a network", "connect to a network"), 'oobe-network'),
+        (('country or region', 'right country'), 'oobe-region'),
+        (('keyboard layout',), 'oobe-keyboard'),
+        (('sign in with microsoft', 'who will use this device'), 'oobe-account'),
+        (('welcome', 'sign-in options'), 'login'),
+    ]:
+        if any(needle in value for needle in needles):
+            return state
+    return 'unknown'
+
+
+def observe_screen():
+    if not pathlib.Path('/dev/shm').is_dir():
+        return 'unavailable'
+    try:
+        with tempfile.TemporaryFile(dir='/dev/shm') as frame:
+            monitor('screendump /proc/'+str(os.getpid())+'/fd/'+str(frame.fileno()))
+            size = os.fstat(frame.fileno()).st_size
+            if size <= 0 or size > 8388608:
+                return 'unavailable'
+            frame.seek(0)
+            result = subprocess.run(['tesseract', 'stdin', 'stdout'], input=frame.read(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8)
+        if result.returncode != 0:
+            return 'unavailable'
+        return screen_state(result.stdout.decode('utf-8', 'replace'))
+    except (OSError, subprocess.SubprocessError):
+        return 'unavailable'
+
+
+
 def qemu_arguments(manifest):
-    return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '4', '-m', '7680', '-display', 'none', '-vga', 'std', '-nic', 'none', '-rtc', 'base=localtime', '-monitor', 'unix:console,server=on,wait=off', '-serial', 'file:serial.log', '-smbios', 'type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid='+manifest['vmId']+',serial=GEA-WIN11-'+manifest['nonce'], '-drive', 'file=system.qcow2,if=ide,index=0,format=qcow2,cache=none', '-drive', 'file=media.iso,if=ide,index=1,media=cdrom,readonly=on,format=raw', '-drive', 'file=../windows.iso,if=ide,index=2,media=cdrom,readonly=on,format=raw', '-drive', 'file=answer.iso,if=ide,index=3,media=cdrom,readonly=on,format=raw', '-boot', 'order=c,once=d', '-global', 'driver=cfi.pflash01,property=secure,value=on', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd', '-drive', 'if=pflash,format=raw,unit=1,file=vars.fd', '-chardev', 'socket,id=chrtpm,path=tpm.sock', '-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
+    return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '4', '-m', '7680', '-display', 'none', '-vga', 'std', '-nic', 'none', '-rtc', 'base=localtime', '-monitor', 'unix:console,server=on,wait=off', '-chardev', 'socket,id=serial0,path=serial.sock,server=on,wait=off', '-serial', 'chardev:serial0', '-smbios', 'type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid='+manifest['vmId']+',serial=GEA-WIN11-'+manifest['nonce'], '-drive', 'file=system.qcow2,if=ide,index=0,format=qcow2,cache=none', '-drive', 'file=../windows.iso,if=ide,index=1,media=cdrom,readonly=on,format=raw', '-drive', 'file=answer.iso,if=ide,index=2,media=cdrom,readonly=on,format=raw', '-drive', 'file=media.iso,if=ide,index=3,media=cdrom,readonly=on,format=raw', '-boot', 'order=c,once=d', '-global', 'driver=cfi.pflash01,property=secure,value=on', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd', '-drive', 'if=pflash,format=raw,unit=1,file=vars.fd', '-chardev', 'socket,id=chrtpm,path=tpm.sock', '-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
 
 
 def api(suffix):
@@ -158,9 +271,10 @@ def build_media(tmp, work):
             raise ValueError('portable-archive-path-invalid')
         archive.extractall(media/'pwsh')
     shutil.copyfile(ROOT/'normal-first.ps1', media/'normal-first.ps1')
+    shutil.copyfile(ROOT/'normal-launch.cmd', media/'normal-launch.cmd')
     shutil.copyfile(ROOT.parent/'360-standard-user.ps1', media/'360-standard-user.ps1')
     manifest = dict(schema='gea-win11-normal/v1', head=os.environ['GITHUB_SHA'], productSource=PRODUCT, run=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'], nonce=secrets.token_hex(16), vmId=str(uuid.uuid4()), version=prepared['version'], bootstrapUser='GeaSetup', intent='normal-no-cut-no-reboot', repository=os.environ['GITHUB_REPOSITORY'], ref=os.environ['GITHUB_REF_NAME'], assets=assets, files=[])
-    roles = {'normal-first.ps1':'guest', '360-standard-user.ps1':'standard', 'candidate/replay.exe':'candidate', 'candidate/manifest.txt':'manifest', 'previous.exe':'baseline', 'prepared.json':'metadata', 'pwsh/pwsh.exe':'pwsh'}
+    roles = {'normal-launch.cmd':'bootstrap', 'normal-first.ps1':'guest', '360-standard-user.ps1':'standard', 'candidate/replay.exe':'candidate', 'candidate/manifest.txt':'manifest', 'previous.exe':'baseline', 'prepared.json':'metadata', 'pwsh/pwsh.exe':'pwsh'}
     for file in sorted(media.rglob('*')):
         if file.is_file():
             name = str(file.relative_to(media))
@@ -208,72 +322,124 @@ def run_guest(tmp):
         if emulator.poll() is not None:
             raise ValueError('tpm-start-failed')
         time.sleep(.05)
-    proc = subprocess.Popen(qemu_arguments(manifest), stdout=subprocess.DEVNULL, stderr=open('qemu.private.log', 'xb'))
-    result = dict(schema='gea-win11-host/v1', head=manifest['head'], run=manifest['run'], attempt=manifest['attempt'], nonce=manifest['nonce'], vmId=manifest['vmId'], productSource=PRODUCT, status='unknown', host=dict(offline=True, qemuStarts=1, normalShutdown=False, setupRestartsPossible=True, forcedStop=False, freeMiBBefore=free, freeMiBMinimum=free, pid=proc.pid, logicalDiskGiB=84), inputs=prepared, mediaSha256=manifest['mediaSha256'], files=manifest['files'], guest=None)
+    proc = subprocess.Popen(qemu_arguments(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = dict(schema='gea-win11-host/v1', head=manifest['head'], run=manifest['run'], attempt=manifest['attempt'], nonce=manifest['nonce'], vmId=manifest['vmId'], productSource=PRODUCT, status='unknown', host=dict(offline=True, qemuStarts=1, normalShutdown=False, setupRestartsPossible=True, forcedStop=False, freeMiBBefore=free, freeMiBMinimum=free, pid=proc.pid, logicalDiskGiB=84, qemuExitCode=None, currentPhase='vm-starting', phases=[], screenState='unknown', monitorState='unknown'), inputs=prepared, mediaSha256=manifest['mediaSha256'], files=manifest['files'], guest=None, guestPolicy=None, guestEarly=None)
     receipt_path = tmp/'receipt.json'
-    receipt_path.write_text(json.dumps(result))
+    evidence = SerialEvidence(manifest)
+    serial = None
     start = time.monotonic()
     pressed = 0
-    count = 0
-    last_storage = 0
-    serial = pathlib.Path('serial.log')
-    invalid = False
-    def consume():
-        nonlocal count, invalid
-        if not serial.exists():
-            return
-        lines = serial.read_bytes().split(b'\n')[:-1]
-        for line in lines[count:]:
-            count += 1
-            if line.startswith(b'GEA_WIN11_POLICY '):
-                try:
-                    policy = json.loads(line[len(b'GEA_WIN11_POLICY '):])
-                    verify_policy(policy, manifest)
-                    result['guestPolicy'] = policy
-                except (ValueError, TypeError, KeyError):
-                    invalid = True
-                continue
-            if not line.startswith(b'GEA_WIN11_RECEIPT '):
-                continue
-            if result['guest'] is not None:
-                invalid = True
-                continue
-            try:
-                value = json.loads(line[len(b'GEA_WIN11_RECEIPT '):])
-                verify_guest(value, manifest, require_success=False)
-                result['guest'] = value
-            except (ValueError, TypeError, KeyError):
-                invalid = True
+    last_observation = -60
+    stop = None
+    oobe_since = None
+    first_logon_at = None
+
+    def save(phase, heartbeat=False):
+        result['host']['currentPhase'] = phase
+        result['host']['qemuExitCode'] = proc.poll()
+        result['host']['serial'] = evidence.summary()
+        result['host']['freeMiBMinimum'] = min(result['host']['freeMiBMinimum'], shutil.disk_usage(work).free//1048576)
+        result['host']['diskAllocatedMiB'] = pathlib.Path('system.qcow2').stat().st_blocks*512//1048576
+        result['guest'] = evidence.guest
+        result['guestPolicy'] = evidence.policy
+        result['guestEarly'] = evidence.early
+        if heartbeat:
+            event = dict(phase=phase, elapsedSeconds=int(time.monotonic()-start), screenState=result['host']['screenState'], monitorState=result['host']['monitorState'], serialBytes=evidence.bytes, serialLines=evidence.lines, diskAllocatedMiB=result['host']['diskAllocatedMiB'])
+            result['host']['phases'].append(event)
+            result['host']['phases'] = result['host']['phases'][-120:]
+            print('GEA_WIN11_HEARTBEAT '+json.dumps(event), flush=True)
         receipt_path.write_text(json.dumps(result))
-    while proc.poll() is None and time.monotonic()-start < 6300:
+
+    def consume():
+        nonlocal serial
+        if serial is None and pathlib.Path('serial.sock').exists():
+            candidate = socket.socket(socket.AF_UNIX)
+            try:
+                candidate.connect('serial.sock')
+                candidate.setblocking(False)
+                serial = candidate
+            except OSError:
+                candidate.close()
+        if serial is not None:
+            for _ in range(16):
+                try:
+                    data = serial.recv(65536)
+                    if not data:
+                        break
+                    evidence.feed(data)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+
+    save('vm-starting', heartbeat=True)
+    while proc.poll() is None:
         elapsed = time.monotonic()-start
+        consume()
+        if evidence.policy is not None and first_logon_at is None:
+            first_logon_at = elapsed
+        stop = evidence.stop_reason()
+        if stop:
+            break
+        if serial is None and elapsed > 30:
+            stop = 'serial-channel-unavailable'
+            break
         if 2 < elapsed < 32 and int(elapsed) > pressed:
             pressed = int(elapsed)
             try:
                 monitor('sendkey spc')
             except OSError:
                 pass
-        if elapsed-last_storage > 60:
-            last_storage = elapsed
-            result['host']['freeMiBMinimum'] = min(result['host']['freeMiBMinimum'], shutil.disk_usage(work).free//1048576)
-            receipt_path.write_text(json.dumps(result))
-        consume()
+        if elapsed-last_observation >= 60:
+            last_observation = elapsed
+            try:
+                state = monitor('info status').decode('ascii', 'ignore')
+                result['host']['monitorState'] = next((name for name in ('running', 'paused', 'shutdown', 'suspended') if 'VM status: '+name in state), 'unknown')
+            except OSError:
+                result['host']['monitorState'] = 'unavailable'
+            result['host']['screenState'] = observe_screen()
+            screen = result['host']['screenState']
+            if screen.startswith('oobe-'):
+                if oobe_since is None:
+                    oobe_since = elapsed
+            else:
+                oobe_since = None
+            phase = 'guest-case-running' if evidence.launch else 'first-logon-policy' if evidence.policy else screen if screen != 'unknown' else 'setup-observing'
+            save(phase, heartbeat=True)
+        if oobe_since is not None and elapsed-oobe_since > 300:
+            stop = 'oobe-input-required'
+            break
+        if first_logon_at is not None and elapsed-first_logon_at > 1200:
+            stop = 'guest-receipt-timeout'
+            break
+        if first_logon_at is None and elapsed > 5400:
+            stop = 'setup-first-logon-timeout'
+            break
+        if result['host']['freeMiBMinimum'] < 4096:
+            stop = 'storage-margin-exhausted'
+            break
         time.sleep(.25)
     consume()
-    if result['guest'] and result['guest']['status'] == 'passed':
+    valid = evidence.guest is not None and evidence.guest['status'] == 'passed'
+    if valid:
         try:
-            verify_guest(result['guest'], manifest)
-            verify_policy(result.get('guestPolicy', {}), manifest, require_safe=True)
+            verify_guest(evidence.guest, manifest)
+            verify_policy(evidence.policy or {}, manifest, require_safe=True)
+            valid = evidence.rejected == 0 and not evidence.buffer and evidence.early is None
         except (ValueError, TypeError, KeyError):
-            invalid = True
-    if proc.poll() == 0 and result.get('guestPolicy') and result['guest'] and result['guest']['status'] == 'passed' and result['guest']['evidence'].get('status') == 'passed' and result['guest']['retained'] is False and not invalid:
+            valid = False
+    if proc.poll() == 0 and valid:
         result['host']['normalShutdown'] = True
         result['status'] = 'passed'
+        stop = 'normal-complete'
     else:
-        result['status'] = 'failed' if proc.poll() is not None or invalid else 'unknown'
+        result['status'] = 'failed' if proc.poll() is not None or evidence.early or evidence.guest or stop in ('script-policy-rejected', 'file-returned-without-receipt') else 'unknown'
         result['host']['retainedRunningVm'] = proc.poll() is None
-    result['host']['diskAllocatedMiB'] = pathlib.Path('system.qcow2').stat().st_blocks*512//1048576
-    receipt_path.write_text(json.dumps(result))
+        stop = stop or 'vm-exited-without-verified-guest'
+    result['host']['stopReason'] = stop
+    save(stop, heartbeat=True)
+    if serial is not None:
+        serial.close()
     if proc.poll() is not None and emulator.poll() is None:
         emulator.terminate()
         emulator.wait(timeout=10)

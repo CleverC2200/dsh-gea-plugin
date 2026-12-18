@@ -27,6 +27,32 @@ class Win11HostTest(unittest.TestCase):
         self.assertIn('type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid=530d7de1-a330-4b8c-b3f6-6eadb07b5f92,serial=GEA-WIN11-'+'a'*32,args)
         self.assertEqual(args.count('qemu-system-x86_64'),1)
         self.assertNotIn('-no-reboot',args)
+    def test_only_windows_installation_cd_is_the_first_bootable_optical_drive(self):
+        args=host.qemu_arguments({'vmId':'530d7de1-a330-4b8c-b3f6-6eadb07b5f92','nonce':'a'*32})
+        drives=[args[i+1] for i,value in enumerate(args) if value=='-drive' and 'media=cdrom' in args[i+1]]
+        self.assertIn('file=../windows.iso',next(value for value in drives if 'index=1' in value))
+        self.assertIn('file=answer.iso',next(value for value in drives if 'index=2' in value))
+        self.assertIn('file=media.iso',next(value for value in drives if 'index=3' in value))
+        self.assertIn('order=c,once=d',args)
+    def test_safe_screen_classification_omits_unrecognised_text(self):
+        self.assertEqual(host.screen_state('Choose privacy settings for your device'),'oobe-privacy')
+        self.assertEqual(host.screen_state('Installing Windows Getting files ready for installation'),'setup-installing')
+        self.assertEqual(host.screen_state('personal account and private content'),'unknown')
+    def test_serial_observation_keeps_bound_early_failure_and_no_raw_line(self):
+        import json
+        manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        state=host.SerialEvidence(manifest)
+        early={**manifest,'schema':'gea-win11-early/v1','phase':'identity','reason':'guest-preflight-failed','status':'failed','retained':True,'hardwareValidated':False,'errorType':'RuntimeException','errorCode':-2146233087}
+        raw=b'private text\nGEA_WIN11_RECEIPT '+json.dumps(early).encode()+b'\n'
+        state.feed(raw[:40]);state.feed(raw[40:])
+        self.assertEqual(state.summary()['completeLines'],2)
+        self.assertEqual(state.summary()['rejectedLines'],1)
+        self.assertEqual(state.early,early)
+        self.assertNotIn('private',str(state.summary()))
+        self.assertEqual(state.stop_reason(),'guest-early-failure')
+        wrong={**early,'nonce':'c'*32}
+        state.feed(b'GEA_WIN11_RECEIPT '+json.dumps(wrong).encode()+b'\n')
+        self.assertEqual(state.summary()['rejectedLines'],2)
     def test_receipt_requires_binding_client_os_and_terminal_success(self):
         manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32,'vmId':'530d7de1-a330-4b8c-b3f6-6eadb07b5f92','mediaSha256':'d'*64,'sourceTreeSha256':'e'*64}
         receipt={**manifest,'schema':'gea-win11-normal-receipt/v1','osBuild':26100,'osProductType':1,'architecture':'x64','hardwareValidated':True,'retained':False,'reason':'normal-guest-complete','coldClosed':{'pid':22,'createdUtc':'2026-12-19T00:00:00Z','normalExit':True,'absent':True,'imageMatched':True},'status':'passed','evidence':{'status':'passed'}}
@@ -42,6 +68,34 @@ class Win11HostTest(unittest.TestCase):
             host.verify_policy(bypass,manifest)
             with self.assertRaisesRegex(ValueError,'bypass'): host.verify_policy(bypass,manifest,require_safe=True)
         with self.assertRaises(ValueError): host.verify_policy({**policy,'nonce':'c'*32},manifest)
+    def test_policy_limited_file_exit_is_immediate_failure_not_guest_success(self):
+        import json
+        manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        state=host.SerialEvidence(manifest)
+        policy={**manifest,'effective':'Restricted','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='Undefined'),'firstLogon':True}
+        for prefix,body in [('GEA_WIN11_POLICY ',policy),('GEA_WIN11_LAUNCH ',{**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}),('GEA_WIN11_LAUNCH ',{**manifest,'schema':'gea-win11-launch/v1','phase':'file-returned','exitCode':1})]:
+            state.feed((prefix+json.dumps(body)+'\n').encode())
+        self.assertEqual(state.stop_reason(),'script-policy-rejected')
+        self.assertIsNone(state.guest)
+        self.assertIsNone(state.early)
+        self.assertEqual(state.summary()['recognizedLines'],3)
+        self.assertEqual(state.summary()['rejectedLines'],0)
+    def test_normal_launcher_keeps_one_first_logon_and_supported_file_entry(self):
+        import xml.etree.ElementTree as ET
+        folder=pathlib.Path(__file__).parent
+        tree=ET.parse(folder/'answer.xml')
+        commands=tree.findall('.//{urn:schemas-microsoft-com:unattend}FirstLogonCommands/{urn:schemas-microsoft-com:unattend}SynchronousCommand')
+        self.assertEqual(len(commands),1)
+        text=commands[0].find('{urn:schemas-microsoft-com:unattend}CommandLine').text
+        self.assertIn('normal-launch.cmd',text)
+        self.assertLessEqual(len(text),1024)
+        launcher=(folder/'normal-launch.cmd').read_text()
+        self.assertLess(launcher.index('Get-ExecutionPolicy -List'),launcher.index('-File'))
+        self.assertLess(launcher.index('-File'),launcher.index('GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%'))
+        self.assertNotRegex(launcher,r'(?i)(?:^|\s)-executionpolicy\b')
+        self.assertNotIn('Invoke-Expression',launcher)
+        self.assertNotIn('Set-ExecutionPolicy',launcher)
+        self.assertNotIn('ProtectYourPC',(folder/'answer.xml').read_text())
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)
