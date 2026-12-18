@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { requirePowerShell, processSummary } from "./runtime-process.mjs";
+import {
+  requirePowerShell,
+  processSummary,
+  extractPowerShellCommand,
+  parserSummary,
+  deploymentSummary,
+} from "./runtime-process.mjs";
 const file = new URL("./normal-launch.cmd", import.meta.url);
 test("native launcher captures zero and signed failure codes without normalizing", async () => {
   const source = await readFile(file, "utf8");
@@ -82,4 +88,53 @@ test("normal ZIP deployment uses one verified protected-directory runtime withou
   assert.ok(source.includes("[IO.Directory]::Exists($target)"));
   assert.ok(source.includes("GEA_WIN11_DEPLOY "));
   for (const line of source.split(/\r?\n/)) assert.ok(line.length + 520 < 8191);
+});
+
+test("native command extraction is byte-equivalent for LF and Windows CRLF checkouts", () => {
+  const body = "$x=1;[Console]::Out.WriteLine('ready')";
+  for (const end of ["\n", "\r\n"]) {
+    const source = "@echo off" + end + '"pwsh.exe" -NoProfile -Command "' + body + '"' + end;
+    assert.equal(extractPowerShellCommand(source, " -Command "), body);
+  }
+  assert.throws(
+    () => extractPowerShellCommand('"pwsh.exe" -Command "PRIVATE_PATH\r\n', " -Command "),
+    /PWSH_COMMAND_BOUNDARY_REQUIRED/,
+  );
+});
+
+test("parser and deployment failures project only bounded anonymous diagnostic fields", () => {
+  const process = { status: 1, signal: null, stderr: "PRIVATE_MESSAGE" };
+  const parser = {
+    count: 1,
+    kind: "TerminatorExpectedAtEndOfString",
+    startLine: 1,
+    startColumn: 7,
+    endLine: 1,
+    endColumn: 7,
+  };
+  const summary = parserSummary({ ...process, stdout: "GEA_PARSER " + JSON.stringify(parser) });
+  assert.deepEqual(JSON.parse(summary).parser, parser);
+  assert.ok(!summary.includes("PRIVATE"));
+  assert.equal(
+    JSON.parse(parserSummary({ ...process, stdout: 'GEA_PARSER {"message":"PRIVATE_PATH"}' }))
+      .parser,
+    null,
+  );
+  const deployed = deploymentSummary(
+    "passed",
+    {
+      status: "blocked",
+      reason: "copy-blocked",
+      filesCount: 4,
+      sourceVerified: true,
+      destinationVerified: false,
+      readOnlyPreserved: false,
+      sourceMarkersPreserved: false,
+      signatures: { exe: "PRIVATE_PATH" },
+    },
+    process,
+  );
+  assert.ok(!deployed.includes("PRIVATE"));
+  assert.equal(JSON.parse(deployed).reason, "copy-blocked");
+  assert.equal(JSON.parse(deployed).case, "passed");
 });

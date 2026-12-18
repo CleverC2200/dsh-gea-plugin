@@ -139,9 +139,11 @@ test("real PowerShell contracts are a mandatory Windows preparation prerequisite
   );
   assert.ok(index >= 0);
   const step = job.steps[index];
-  assert.equal(step.shell, "pwsh");
+  assert.equal(step.shell, "powershell");
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);
+  assert.match(step.run, /PSVersionTable\.PSEdition -ne 'Desktop'/);
+  assert.match(step.run, /PSVersionTable\.PSVersion\.Major -ne 5/);
   assert.match(step.run, /GEA_TEST_PWSH_REQUIRED='true'/);
   assert.match(step.run, /Get-Command pwsh -CommandType Application/);
   assert.match(step.run, /node --test --test-concurrency=1/);

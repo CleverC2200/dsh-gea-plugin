@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { requirePowerShell, processSummary } from "./runtime-process.mjs";
+import {
+  requirePowerShell,
+  processSummary,
+  extractPowerShellCommand,
+  parserCommand,
+  parserSummary,
+} from "./runtime-process.mjs";
 const file = new URL("./answer-bootstrap.cmd", import.meta.url);
 
 test("native observer streams only fixed first-command data and preserves the process exit", async () => {
@@ -13,21 +19,17 @@ test("native observer streams only fixed first-command data and preserves the pr
   const root = await mkdtemp(join(tmpdir(), "gea-native-observer-"));
   try {
     const source = await readFile(file, "utf8");
-    const script = source
-      .split("\n")
-      .find((line) => line.includes(" -Command "))
-      .split(' -Command "')[1]
-      .slice(0, -1);
-    const ast = spawnSync(
-      pwsh,
-      [
-        "-NoProfile",
-        "-Command",
-        "$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors);if($errors.Count){exit 1}",
-      ],
-      { input: script, timeout: 15000 },
-    );
-    assert.equal(ast.status, 0, processSummary(ast));
+    const script = extractPowerShellCommand(source, "function Sig(");
+    for (const sample of [source.replace(/\r\n/g, "\n"), source.replace(/\r?\n/g, "\r\n")]) {
+      const extracted = extractPowerShellCommand(sample, "function Sig(");
+      assert.equal(extracted, script);
+      const ast = spawnSync(pwsh, ["-NoProfile", "-NonInteractive", "-Command", parserCommand()], {
+        input: extracted,
+        encoding: "utf8",
+        timeout: 15000,
+      });
+      assert.equal(ast.status, 0, parserSummary(ast));
+    }
     const start = script.indexOf("function Sig(");
     const end = script.indexOf(";if(!(Emit 'launcher-returned'", start);
     let fragment = script.slice(start, end);

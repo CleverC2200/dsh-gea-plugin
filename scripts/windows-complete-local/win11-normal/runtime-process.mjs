@@ -55,3 +55,115 @@ export function requirePowerShell(
   );
   return env.GEA_TEST_PWSH;
 }
+
+export function extractPowerShellCommand(source, marker) {
+  const lines = source.split(/\r?\n/).filter((line) => line.includes(marker));
+  assert.equal(lines.length, 1, "PWSH_COMMAND_BOUNDARY_REQUIRED");
+  const line = lines[0],
+    start = line.indexOf(' -Command "');
+  assert.ok(start >= 0 && line.endsWith('"'), "PWSH_COMMAND_BOUNDARY_REQUIRED");
+  return line.slice(start + 11, -1);
+}
+export function parserCommand() {
+  return "$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors);$r=[ordered]@{count=[int]$errors.Count;kind='none';startLine=0;startColumn=0;endLine=0;endColumn=0};if($errors.Count){$e=$errors[0];$r.kind='other';if($e.ErrorId-in @('TerminatorExpectedAtEndOfString','UnexpectedToken','MissingEndCurlyBrace','MissingEndParenthesisInExpression','MissingEndSquareBracket','InvalidVariableReferenceWithDrive')){$r.kind=$e.ErrorId};$r.startLine=[int]$e.Extent.StartLineNumber;$r.startColumn=[int]$e.Extent.StartColumnNumber;$r.endLine=[int]$e.Extent.EndLineNumber;$r.endColumn=[int]$e.Extent.EndColumnNumber};[Console]::Out.WriteLine('GEA_PARSER '+($r|ConvertTo-Json -Compress));if($errors.Count){exit 1}";
+}
+export function parserSummary(result) {
+  let parser = null;
+  try {
+    const line = String(result.stdout ?? "").trim();
+    if (line.startsWith("GEA_PARSER ")) {
+      const value = JSON.parse(line.slice(11));
+      if (
+        Object.keys(value).sort().join(",") ===
+          "count,endColumn,endLine,kind,startColumn,startLine" &&
+        [
+          "none",
+          "other",
+          "TerminatorExpectedAtEndOfString",
+          "UnexpectedToken",
+          "MissingEndCurlyBrace",
+          "MissingEndParenthesisInExpression",
+          "MissingEndSquareBracket",
+          "InvalidVariableReferenceWithDrive",
+        ].includes(value.kind) &&
+        ["count", "startLine", "startColumn", "endLine", "endColumn"].every(
+          (k) =>
+            Number.isInteger(value[k]) &&
+            value[k] >= 0 &&
+            value[k] <= (k === "count" ? 128 : 32768),
+        )
+      )
+        parser = value;
+    }
+  } catch {}
+  return JSON.stringify({ process: JSON.parse(processSummary(result)), parser });
+}
+export function deploymentSummary(mode, receipt, result) {
+  const reasons = [
+    "context-invalid",
+    "target-exists",
+    "source-invalid",
+    "copy-blocked",
+    "integrity-mismatch",
+    "metadata-mismatch",
+    "signature-unconfirmed",
+    "deployed",
+  ];
+  const signatures = [
+    "Valid",
+    "UnknownError",
+    "NotSigned",
+    "HashMismatch",
+    "NotTrusted",
+    "NotSupportedFileFormat",
+    "Incompatible",
+  ];
+  const summary = {
+    case: [
+      "passed",
+      "readonly",
+      "unicode",
+      "existing",
+      "tampered",
+      "signature",
+      "denied",
+      "marker",
+    ].includes(mode)
+      ? mode
+      : "other",
+    status: ["passed", "blocked"].includes(receipt.status) ? receipt.status : "other",
+    reason: reasons.includes(receipt.reason) ? receipt.reason : "other",
+    stage:
+      {
+        "context-invalid": "preflight",
+        "target-exists": "target",
+        "source-invalid": "source",
+        "copy-blocked": "copy",
+        "integrity-mismatch": "integrity",
+        "metadata-mismatch": "metadata",
+        "signature-unconfirmed": "signature",
+        deployed: "complete",
+      }[receipt.reason] ?? "other",
+    filesCount:
+      Number.isInteger(receipt.filesCount) &&
+      receipt.filesCount >= 0 &&
+      receipt.filesCount <= 100000
+        ? receipt.filesCount
+        : null,
+    process: JSON.parse(processSummary(result)),
+  };
+  for (const key of [
+    "sourceVerified",
+    "destinationVerified",
+    "readOnlyPreserved",
+    "sourceMarkersPreserved",
+  ])
+    summary[key] = typeof receipt[key] === "boolean" ? receipt[key] : null;
+  summary.signatures = Object.fromEntries(
+    ["exe", "manifest", "assembly", "types"].map((key) => [
+      key,
+      signatures.includes(receipt.signatures?.[key]) ? receipt.signatures[key] : "other",
+    ]),
+  );
+  return JSON.stringify(summary);
+}

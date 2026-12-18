@@ -72,9 +72,10 @@ jobs:
         with:
           node-version: "24.14.1"
       - name: Verify owned PowerShell runtime contracts
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'windows-powershell-parent-required' }
           $env:GEA_TEST_PWSH=(Get-Command pwsh -CommandType Application).Source
           $env:GEA_TEST_PWSH_REQUIRED='true'
           node --test --test-concurrency=1 ./gea/scripts/windows-complete-local/win11-normal/first-command.runtime.mjs ./gea/scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs

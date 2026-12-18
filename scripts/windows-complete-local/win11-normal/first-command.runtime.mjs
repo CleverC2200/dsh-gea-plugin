@@ -6,7 +6,14 @@ import { join } from "node:path";
 import test from "node:test";
 
 const file = new URL("./normal-launch.cmd", import.meta.url);
-import { requirePowerShell, processSummary } from "./runtime-process.mjs";
+import {
+  requirePowerShell,
+  processSummary,
+  extractPowerShellCommand,
+  parserCommand,
+  parserSummary,
+  deploymentSummary,
+} from "./runtime-process.mjs";
 const pwsh = requirePowerShell();
 const shim = `Add-Type 'public class GeaFirstPort:System.IDisposable { public static int Mode; public static int Attempts; public int WriteTimeout {get;set;} public GeaFirstPort BaseStream {get{return this;}} public void Open(){Attempts++;System.Console.WriteLine("TEST_OPEN");if(Mode==1 && Attempts<3 || Mode==3)throw new GeaFirstIOException(32);if(Mode==2)throw new GeaFirstIOException(5);} public void WriteLine(string line){if(Mode==4)throw new GeaFirstIOException(5);System.Console.WriteLine(line);} public void Flush(){} public void Dispose(){System.Console.WriteLine("TEST_DISPOSED");}} public class GeaFirstIOException:System.IO.IOException {public GeaFirstIOException(int code):base("PRIVATE_PATH_AND_MESSAGE"){HResult=unchecked((int)0x80070000)|code;}}';`;
 async function run({
@@ -29,12 +36,7 @@ async function run({
         JSON.stringify({ head: "a".repeat(40), run: "123", attempt: "1", nonce: "b".repeat(32) }),
       );
     const source = await readFile(file, "utf8");
-    const line = source
-      .split(/\r?\n/)
-      .find(
-        (value) => value.startsWith('"%GEA_WIN11_RUNTIME_EXE%"') && value.includes(" -Command "),
-      );
-    let code = line.slice(line.indexOf(" -Command ") + 11, -1);
+    let code = extractPowerShellCommand(source, "gea-win11-first-command/v1");
     code = code.replaceAll("%~dp0", `${root.replaceAll("\\", "/")}/`);
     assert.equal(
       code.split(
@@ -334,13 +336,16 @@ test("normal ZIP deployment verifies identical files and refuses existing, alter
   for (const mode of [
     "passed",
     "readonly",
+    "unicode",
     "existing",
     "tampered",
     "signature",
     "denied",
     "marker",
   ]) {
-    const root = await mkdtemp(join(tmpdir(), "gea-runtime-deploy-"));
+    const root = await mkdtemp(
+      join(tmpdir(), mode === "unicode" ? "gea-runtime-deploy-中文-" : "gea-runtime-deploy-"),
+    );
     try {
       const media = join(root, "media"),
         target = join(root, "installed");
@@ -365,7 +370,15 @@ test("normal ZIP deployment verifies identical files and refuses existing, alter
       const context = { head: "a".repeat(40), run: "123", attempt: "1", nonce: "b".repeat(32) };
       await writeFile(
         join(media, "manifest.json"),
-        JSON.stringify({ schema: "gea-win11-normal/v1", ...context, files: rows }),
+        JSON.stringify({
+          schema: "gea-win11-normal/v1",
+          ...context,
+          files: rows,
+          label: mode === "unicode" ? "中文" : "fixture",
+        }).replace(
+          /[\u0080-\uffff]/g,
+          (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"),
+        ),
       );
       if (mode === "readonly")
         for (const path of paths) await chmod(join(media, "pwsh", path), 0o444);
@@ -377,8 +390,7 @@ test("normal ZIP deployment verifies identical files and refuses existing, alter
           "[ZoneTransfer]\r\nZoneId=3\r\n",
         );
       const source = await readFile(file, "utf8");
-      const line = source.split(/\r?\n/).find((line) => line.includes("GEA_WIN11_DEPLOY "));
-      let code = line.slice(line.indexOf(" -Command ") + 11, -1);
+      let code = extractPowerShellCommand(source, "GEA_WIN11_DEPLOY ");
       const deployShell =
         process.platform === "win32"
           ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -386,15 +398,10 @@ test("normal ZIP deployment verifies identical files and refuses existing, alter
       if (mode === "passed") {
         const ast = spawnSync(
           deployShell,
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors);if($errors.Count){exit 1}",
-          ],
+          ["-NoProfile", "-NonInteractive", "-Command", parserCommand()],
           { input: code, encoding: "utf8", timeout: 15000 },
         );
-        assert.equal(ast.status, 0, processSummary(ast));
+        assert.equal(ast.status, 0, parserSummary(ast));
       }
 
       const a = code.indexOf("$id=[Security.Principal.WindowsIdentity]"),
@@ -455,16 +462,21 @@ test("normal ZIP deployment verifies identical files and refuses existing, alter
       assert.equal(lines.length, 1, processSummary(result));
       assert.ok(lines[0].startsWith("GEA_WIN11_DEPLOY "), processSummary(result));
       const receipt = JSON.parse(lines[0].slice(17));
-      assert.equal(receipt.status, ["passed", "readonly"].includes(mode) ? "passed" : "blocked");
+      const summary = deploymentSummary(mode, receipt, result);
+      assert.equal(
+        receipt.status,
+        ["passed", "readonly", "unicode"].includes(mode) ? "passed" : "blocked",
+        summary,
+      );
       assert.equal(
         result.status,
-        ["passed", "readonly"].includes(mode) ? 0 : 12,
+        ["passed", "readonly", "unicode"].includes(mode) ? 0 : 12,
         processSummary(result),
       );
       assert.equal(receipt.policyChanged, false);
       assert.equal(receipt.modulePathChanged, false);
       assert.equal(receipt.permissionsChanged, false);
-      if (["passed", "readonly"].includes(mode)) {
+      if (["passed", "readonly", "unicode"].includes(mode)) {
         const canonical = rows.map((row) => ({
           path: row.path.slice(5),
           sha256: row.sha256,
