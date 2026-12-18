@@ -8,6 +8,7 @@ import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
 import {
   pauseCommittedWrapper,
   verifyCoordinatorRetryFiles,
+  verifyDamageRetryFiles,
   prepareRebootWrapper,
   controlledBootSource,
   controlledProgressSource,
@@ -61,6 +62,12 @@ if (process.argv[2] === "snapshot") {
   console.log("Verified previous files", await verifyInstalledFiles("D:\\GEA", snapshot));
 } else if (process.argv[2] === "verify") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
+} else if (process.argv[2] === "verify-damage") {
+  if (process.env.CASE !== "committed") throw Error("DAMAGE_FIXTURE_CASE_REQUIRED");
+  console.log(
+    "Verified repaired payload and exact preserved damage-test draft",
+    await verifyDamageRetryFiles("D:\\GEA", manifest),
+  );
 } else if (process.argv[2] === "verify-coordinator") {
   if (process.env.CASE !== "committed") throw Error("COORDINATOR_FIXTURE_CASE_REQUIRED");
   console.log(

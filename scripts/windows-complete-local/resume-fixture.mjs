@@ -5,17 +5,33 @@ import { join } from "node:path";
 import { parseInventory, verifyInstalledFiles } from "./360-msi.mjs";
 
 export async function verifyCoordinatorRetryFiles(directory, manifest) {
+  return verifyDraftFiles(
+    directory,
+    manifest,
+    "coordinator-loss-draft.txt",
+    createHash("sha256").update("original coordinator draft").digest("hex"),
+  );
+}
+
+export async function verifyDamageRetryFiles(directory, manifest) {
+  return verifyDraftFiles(
+    directory,
+    manifest,
+    "t6-damage-preserved-draft.txt",
+    "499769ee4e2312cc8d34b670b0e513e5755cd2663660bef023301d4bfbe7ef43",
+  );
+}
+
+async function verifyDraftFiles(directory, manifest, name, hash) {
   const bytes = await readFile(manifest);
   parseInventory(bytes);
   const lines = bytes.toString("utf16le").split("\r\n");
-  const name = "coordinator-loss-draft.txt";
   let position = lines.length - 2;
   for (let i = 1; i < lines.length - 2; i += 2) {
     const root = lines[i + 1].split("\\")[0];
     if (root.toLowerCase() === name) throw Error("FIXTURE_DRAFT_ALREADY_MANAGED");
     if (position === lines.length - 2 && root > name) position = i;
   }
-  const hash = createHash("sha256").update("original coordinator draft").digest("hex");
   lines.splice(position, 0, "F" + hash, name);
   const temp = await mkdtemp(join(tmpdir(), "gea-coordinator-inventory-"));
   try {

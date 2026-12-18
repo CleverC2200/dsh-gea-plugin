@@ -192,3 +192,35 @@ test("controlled progress interruption only instruments the artifact source once
   }
   assert.throws(() => controlledProgressSource("drift", "ignored"), /FIXTURE_PROGRESS_HOOK_DRIFT/);
 });
+
+test("single-byte repair accepts only its own exact preserved draft and keeps the strict payload", async (t) => {
+  const { verifyDamageRetryFiles } = await import("./resume-fixture.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "gea-damage-inventory-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const app = join(directory, "app");
+  await mkdir(app);
+  await writeFile(join(app, "GEA Desktop.exe"), "original executable");
+  const marker = join(app, "version");
+  await writeFile(marker, "marker");
+  const manifest = join(directory, "manifest.txt");
+  await writeApplicationManifest(app, manifest);
+  const originalManifest = await readFile(manifest);
+  const draft = join(app, "t6-damage-preserved-draft.txt");
+  await writeFile(draft, "preserved during single-byte interrupted repair");
+  await assert.rejects(verifyInstalledFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  assert.equal(await verifyDamageRetryFiles(app, manifest), 3);
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await writeFile(draft, "preserved during single-byte interrupted repaiR");
+  await assert.rejects(verifyDamageRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await writeFile(draft, "preserved during single-byte interrupted repair");
+  const other = join(app, "coordinator-loss-draft.txt");
+  await writeFile(other, "original coordinator draft");
+  await assert.rejects(verifyDamageRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await rm(other);
+  await writeFile(marker, "Marker");
+  await assert.rejects(verifyDamageRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await writeFile(marker, "marker");
+  await rm(draft);
+  await assert.rejects(verifyDamageRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  assert.deepEqual(await readFile(manifest), originalManifest);
+});

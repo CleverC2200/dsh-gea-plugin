@@ -224,6 +224,7 @@ function ResumeAfterLogon {
     Record recovery-attempt @{offset=$offset;resumed=$attempt.Resumed;completed=$attempt.Completed;code=$attempt.Code;failure=$attempt.Failure}
     if (!$attempt.Resumed -or !$attempt.Completed -or !$attempt.Succeeded) {throw 'Recovery failed'}
     Until 'Windows consumed login entry' { !(Command) } 90
+    if(!$dispatcher.WaitForExit(30000)) { throw 'Windows startup dispatcher is unresolved; do not dispatch another recovery' }
     Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
 }
 function AssertHost([int]$ExpectedPid) {
@@ -647,6 +648,8 @@ function TestCommitted {
 }
 function TestSameLengthDamageRecovery {
     . "$PSScriptRoot/360-standard-user.ps1"
+    if((Test-Path $pending) -or (Command) -or (State).launch) { throw 'Previous committed scenario left an active transaction or client' }
+    if(Test-Path -LiteralPath (Join-Path $dest 'coordinator-loss-draft.txt')) { throw 'Previous coordinator draft still present' }
     $target=Join-Path $dest 'version'
     $intact=(Get-FileHash -LiteralPath $target).Hash
     $metadata=Get-Item -LiteralPath $target
@@ -685,7 +688,7 @@ function TestSameLengthDamageRecovery {
     ResumeAfterLogon
     Until 'repaired candidate visible' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path-eq $main -and $_.MainWindowHandle-ne 0}).Count-eq 1 } 120
     AssertHost
-    node "$PSScriptRoot/resume-check.mjs" verify
+    node "$PSScriptRoot/resume-check.mjs" verify-damage
     if($LASTEXITCODE -or (Get-FileHash -LiteralPath $target).Hash-ne $intact -or (Get-FileHash -LiteralPath $draft).Hash-ne $draftHash -or (Get-FileHash -LiteralPath $shortcut).Hash-ne $shortcutHash -or (Test-Path $pending) -or (Command)) { throw 'Native repair did not restore exact files, data and original entry' }
     $after=Get-GeaStandardRegistration
     if($after.hkcu.location.TrimEnd('\')-ine $dest -or $after.hkcu.version-ne $version -or
@@ -700,6 +703,8 @@ function TestSameLengthDamageRecovery {
     Record t6-damage-recovered @{realMsiRepair=$true;fullManifest=$true;exactPath=$true;nativeRegistration=$true;oldEntryPreserved=$true;userDataPreserved=$true;originalShortcutColdReopened=$true;realRestart=$false}
     CloseSample -Previous
     Remove-Item -LiteralPath $draft
+    node "$PSScriptRoot/resume-check.mjs" verify
+    if($LASTEXITCODE -or (Test-Path $pending) -or (Command) -or (State).launch) { throw 'Damage fixture did not restore its clean terminal state' }
 }
 function TestPreCommitCoordinatorLoss {
     $mainHash=(Get-FileHash $main).Hash
