@@ -11,3 +11,4 @@
 | CHANGE-20261218-memory-release | 个人记忆 | 待发布 | [改进个人记忆的提取、连续追问和写入恢复](CHANGE-20261218-memory-release.md) |
 | CHANGE-20261218-memory-grounding | 个人记忆 | 待发布 | [稳定个人记忆的原文归属与回答依据](CHANGE-20261218-memory-grounding.md) |
 | CHANGE-20261218-aqkc-outbound-h | 基地库存 | 待发布 | [兼容工作台日均出库周转预测](CHANGE-20261218-aqkc-outbound-h.md) |
+| CHANGE-20261218-alerts-sap-h | 产销协同 | 待发布 | [兼容预警归档和 SAP 冻结条件更新](CHANGE-20261218-alerts-sap-h.md) |
