@@ -107,6 +107,7 @@ def run(phase,scenario,image):
     stages=[]
     capture_later=None
     capture_verification=None
+    last_signal=start
     warm=scenario=="owner-normal" and phase=="arm"
     try:
         while proc.poll() is None:
@@ -116,6 +117,7 @@ def run(phase,scenario,image):
                     processed+=1
                     if not line.startswith(b"GEA "): continue
                     event=json.loads(line[4:])
+                    last_signal=time.monotonic()
                     record(event["action"],event)
                     if event["action"]=="recovery": stages.append(event["data"]["stage"].split(" ",1)[1])
                     if event["action"]=="consent": raise RuntimeError("Unexpected consent process")
@@ -160,10 +162,13 @@ def run(phase,scenario,image):
                 screen(scenario+"-"+phase+"-copy.png")
             if elapsed>checkpoint:
                 storage()
+                if phase=="cold": record("serial-gap",dict(seconds=round(time.monotonic()-last_signal,1)))
                 checkpoint+=100
                 screen()
             if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
             if phase=="arm" and elapsed>320 and boot is None: raise TimeoutError('startup')
+            if phase=="cold" and boot and not result and time.monotonic()-last_signal>840:
+                raise TimeoutError("Windows observer stopped reporting")
             if phase=="cold" and elapsed>2950: raise TimeoutError('startup')
             if elapsed>3150: raise TimeoutError(phase)
             time.sleep(.1)
