@@ -21,15 +21,18 @@ new Function("require", "module", "exports", outputFiles[0].text)(
 const signal = () => new AbortController().signal;
 const image = "data:image/jpg;base64,c3ludGhldGlj";
 const user = { id: "user-1", username: "employee", realname: "测试用户", loginTenantId: 7 };
-function fixture(t, override = () => undefined) {
-  const business = new module.exports.Business({
-    runtimeDir: tmpdir(),
-    geaEnvironments: {
-      production: "https://production.example/gea-boot",
-      test: "https://test.example/gea-boot",
+function fixture(t, override = () => undefined, store) {
+  const business = new module.exports.Business(
+    {
+      runtimeDir: tmpdir(),
+      geaEnvironments: {
+        production: "https://production.example/gea-boot",
+        test: "https://test.example/gea-boot",
+      },
+      requestTimeoutMs: 1000,
     },
-    requestTimeoutMs: 1000,
-  });
+    store,
+  );
   t.after(() => business.dispose());
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -232,4 +235,108 @@ test("password login rejects incomplete identity and accepts tenant zero without
     }
     t.mock.restoreAll();
   }
+});
+
+function loginStore() {
+  const entries = new Map();
+  return {
+    entries,
+    read: async (scope) => entries.get(scope) ?? null,
+    write: async (scope, value) => {
+      if (value) entries.set(scope, value);
+      else entries.delete(scope);
+    },
+  };
+}
+test("desktop remembers only an opted-in successful login and keeps secrets out of the challenge", async (t) => {
+  const store = loginStore();
+  const f = fixture(t, undefined, store);
+  await f.login();
+  assert.equal(store.entries.size, 0);
+  const input = f.input(await f.prepare());
+  await f.business.passwordLogin({ ...input, remember: "password" }, signal());
+  assert.equal(store.entries.size, 1);
+  await f.business.logout({});
+  const other = await f.business.passwordLoginPrepare(signal(), { environment: "test" });
+  assert.equal(other.remembered.username, undefined);
+  const challenge = await f.prepare();
+  assert.deepEqual(challenge.remembered, { username: "employee", hasPassword: true });
+  assert.ok(!JSON.stringify(challenge).includes(input.password));
+  const saved = {
+    username: "employee",
+    captcha: "a1B2",
+    useSavedPassword: true,
+    challengeId: challenge.challengeId,
+    remember: "account",
+  };
+  const count = f.calls.length;
+  await assert.rejects(
+    f.business.passwordLogin({ ...saved, username: "other" }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  await assert.rejects(
+    f.business.passwordLogin({ ...saved, password: "other" }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  await assert.rejects(
+    f.business.passwordLogin({ ...saved, captcha: "" }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  assert.equal(f.calls.length, count);
+  await f.business.passwordLogin(saved, signal());
+  assert.deepEqual(JSON.parse(f.calls[count].init.body), {
+    username: "employee",
+    captcha: "a1B2",
+    password: input.password,
+    checkKey: saved.challengeId,
+  });
+  assert.ok(!JSON.stringify(f.business.desktopLoginSnapshot()).includes(input.password));
+  const account = await f.prepare();
+  assert.deepEqual(account.remembered, { username: "employee", hasPassword: false });
+  await f.business.passwordLogin({ ...f.input(account), remember: "none" }, signal());
+  assert.equal(store.entries.size, 0);
+});
+
+test("authentication failure never saves or replaces a password", async (t) => {
+  const store = loginStore();
+  let reject = false;
+  const f = fixture(
+    t,
+    ({ url }) =>
+      reject && url.pathname.endsWith("/sys/login") && Response.json({ success: false, code: 500 }),
+    store,
+  );
+  await f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "account" }, signal());
+  reject = true;
+  await assert.rejects(
+    f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "password" }, signal()),
+    /GEA_LOGIN_REJECTED/,
+  );
+  assert.deepEqual([...store.entries.values()], [{ username: "employee" }]);
+});
+
+test("missing or inaccessible storage keeps manual login available without disclosing errors", async (t) => {
+  const store = loginStore();
+  store.read = async () => {
+    throw Error("fixture-private-detail");
+  };
+  const f = fixture(t, undefined, store);
+  const challenge = await f.prepare();
+  assert.equal(challenge.remembered, undefined);
+  await assert.rejects(
+    f.business.passwordLogin({ ...f.input(challenge), remember: "password" }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  await f.business.passwordLogin(f.input(challenge), signal());
+  assert.equal(f.business.status().authenticated, true);
+  store.read = async () => null;
+  store.write = async () => {
+    throw Error("fixture-private-detail");
+  };
+  await assert.rejects(
+    f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "password" }, signal()),
+    { message: "GEA_LOGIN_STORAGE_UNAVAILABLE" },
+  );
+  assert.equal(f.business.status().authenticated, false);
+  assert.equal(store.entries.size, 0);
 });
