@@ -424,7 +424,9 @@ namespace GeaUpdate {
         static int Run(string installer, string dir, bool resume, bool fresh, bool interactive) {
             string source = Read(Pending, "Source");
             if (source != null) {
-                if (source != installer || Read(Pending, "Target") != dir || Read(Pending, "Version") != Payload.Version) return 1618;
+                string digest = Read(Pending, "SourceDigest");
+                if ((digest == null ? source != installer : Hash(installer) != digest) ||
+                    Read(Pending, "Target") != dir || Read(Pending, "Version") != Payload.Version) return 1618;
                 resume = true;
                 fresh = Read(Pending, "Fresh") == "1";
                 using (var existing = Registry.CurrentUser.OpenSubKey(Pending))
@@ -440,8 +442,10 @@ namespace GeaUpdate {
                 } catch (AbandonedMutexException) { }
                 worker.ReleaseMutex();
             }
-            string command = "\"" + installer + "\" /S --gea-resume";
-            if (command.Length > 260) return 206;
+            string command = null;
+            string previousSource = Read(Pending, "PreviousSource");
+            string previousSourceDigest = Read(Pending, "PreviousSourceDigest");
+            string sourceRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Synear-GEA-install-sources");
             string exe = Path.Combine(dir, "GEA Desktop.exe");
             string archive = Path.Combine(dir, @"resources\app.asar");
             int code = 0;
@@ -459,9 +463,29 @@ namespace GeaUpdate {
                     return 1618;
                 }
                 if (!transaction.Settle(active as string, persist)) return 1618;
+                if (!resume) {
+                    pending.SetValue("Source", installer);
+                    pending.SetValue("Target", dir);
+                    pending.SetValue("Version", Payload.Version);
+                    pending.SetValue("Fresh", fresh ? "1" : "0");
+                    pending.SetValue("Automatic", fresh ? 0 : 1);
+                    pending.SetValue("Interactive", interactive ? 1 : 0);
+                    pending.SetValue("Phase", "retaining-source");
+                    pending.Flush();
+                }
+                string retained = Read(Pending, "RecoverySource");
+                if (!Local(Path.GetDirectoryName(sourceRoot))) return 1605;
+                var retaining = Stopwatch.StartNew();
+                string actual = InstallerSource.Retain(installer, sourceRoot);
+                Record("installer-source-retained bytes-" + new FileInfo(actual).Length + " elapsed-" + retaining.ElapsedMilliseconds);
+                if (transaction.Remaining == 0) return 1618;
+                if (retained != null && (retained != actual || Hash(retained) != Read(Pending, "SourceDigest"))) return 1603;
+                retained = actual;
+                command = "\"" + retained + "\" /S --gea-resume";
+                if (command.Length > 260) return 206;
                 if (resume) {
                     if ((string)pending.GetValue("Version") != Payload.Version || (string)pending.GetValue("Target") != dir ||
-                        (string)pending.GetValue("Source") != installer) return 1605;
+                        ((string)pending.GetValue("SourceDigest") == null && (string)pending.GetValue("Source") != installer)) return 1605;
                     Record("resume");
                 } else {
                     pending.SetValue("Fresh", fresh ? "1" : "0");
@@ -473,6 +497,13 @@ namespace GeaUpdate {
                     pending.SetValue("PreviousExe", Hash(exe) ?? "");
                     pending.SetValue("PreviousArchive", Hash(archive) ?? "");
                     pending.SetValue("PreviousVersion", Read(Install, "Version") ?? "");
+                    pending.SetValue("PreviousLegacyVersion", Read(Uninstall, "DisplayVersion") ?? "");
+                    pending.SetValue("PreviousSource", Read(Install, "RecoverySource") ?? "");
+                    pending.SetValue("PreviousSourceDigest", Read(Install, "RecoverySourceDigest") ?? "");
+                    previousSource = pending.GetValue("PreviousSource") as string;
+                    previousSourceDigest = pending.GetValue("PreviousSourceDigest") as string;
+                    pending.SetValue("RecoverySource", retained);
+                    pending.SetValue("SourceDigest", Hash(retained));
                     pending.Flush();
                     using (var login = Registry.CurrentUser.CreateSubKey(Login)) {
                         login.SetValue(LoginName, command);
@@ -480,6 +511,9 @@ namespace GeaUpdate {
                     }
                     Record("armed");
                 }
+                pending.SetValue("RecoverySource", retained);
+                pending.SetValue("SourceDigest", Hash(retained));
+                pending.Flush();
                 var restart = Restart(pending);
                 int reboot = restart.BeforeVerify();
                 if (reboot != 0) {
@@ -497,7 +531,7 @@ namespace GeaUpdate {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
                     restart.Arm();
-                    code = Apply(installer, dir, transaction, persist, interactive);
+                    code = Apply(retained, dir, transaction, persist, interactive);
                     if (code == 3010 || code == 1641) {
                         restart.Installed(code);
                         Record("installed-pending-reboot " + code + " retain-recovery");
@@ -562,12 +596,26 @@ namespace GeaUpdate {
                     Record("window-or-host-not-ready");
                     return 1603;
                 }
+                if (updated) using (var installed = Registry.CurrentUser.OpenSubKey(Install, true)) {
+                    installed.SetValue("RecoverySource", retained);
+                    installed.SetValue("RecoverySourceDigest", Hash(retained));
+                    installed.Flush();
+                }
                 Record(updated ? "update-window" : "previous-window");
             }
             using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
-                if (login != null && (string)login.GetValue(LoginName) == command) login.DeleteValue(LoginName, false);
+                if (login != null && ((string)login.GetValue(LoginName) == command ||
+                    (string)login.GetValue(LoginName) == "\"" + source + "\" /S --gea-resume")) login.DeleteValue(LoginName, false);
             }
             Registry.CurrentUser.DeleteSubKey(Pending, false);
+            if (code == 0 && Read(Rollback, "Active") == null && previousSource != Read(Install, "RecoverySource")) {
+                using (var retainedBackups = Registry.CurrentUser.OpenSubKey(Rollback + @"\Retained")) {
+                    if (retainedBackups == null || retainedBackups.ValueCount == 0) {
+                        try { Record(InstallerSource.Release(previousSource, sourceRoot, previousSourceDigest) ? "previous-source-released" : "previous-source-retained"); }
+                        catch (Exception ex) { Record("previous-source-retained " + ex.GetType().Name); }
+                    }
+                }
+            }
             return code;
         }
 
@@ -630,6 +678,13 @@ namespace GeaUpdate {
             } catch (TimeoutException) {
                 Record("readiness-unresolved TimeoutException retain-recovery");
                 return 1618;
+            } catch (IOException ex) {
+                if ((ex.HResult & 0xffff) == 112 || ex.Message == "GEA_INSTALL_SOURCE_SPACE") {
+                    Record("installer-source-insufficient-space retain-recovery");
+                    return 112;
+                }
+                Record("error IOException retain-recovery");
+                return 1603;
             } catch (Exception ex) {
                 Record("error " + ex.GetType().Name);
                 return 1603;

@@ -191,12 +191,19 @@ function StartUpdate {
 }
 function WaitArmed {
     . (Join-Path $PSScriptRoot '360-update.ps1')
-    Until 'startup entry and recovery log' { Test-GeaRecoveryArmed (Command) ('"'+$setup+'" /S --gea-resume') $events } 40
+    Until 'startup entry and recovery log' {
+        $state=Get-ItemProperty -LiteralPath $pending -ErrorAction SilentlyContinue
+        if (!$state -or !$state.RecoverySource -or $state.Source -ne $setup) { return $false }
+        if ((Get-FileHash $state.RecoverySource).Hash -ne (Get-FileHash $setup).Hash) { throw 'Retained startup source changed' }
+        Test-GeaRecoveryArmed (Command) ('"'+$state.RecoverySource+'" /S --gea-resume') $events
+    } 40
 }
 function ResumeAfterLogon {
     . (Join-Path $PSScriptRoot '360-recovery-log.ps1')
     $cmd=Command
-    if ($cmd -ne ('"'+$setup+'" /S --gea-resume')) {throw 'unexpected logon command'}
+    $state=Get-ItemProperty $pending
+    if ($cmd -ne ('"'+$state.RecoverySource+'" /S --gea-resume') -or
+        (Get-FileHash $state.RecoverySource).Hash -ne (Get-FileHash $setup).Hash) {throw 'unexpected logon command'}
     $offset=Get-GeaRecoveryLogOffset $events
     Record logon-command @{action='windows-startup';sourcePresent=(Test-Path $setup);recoveryLogOffset=$offset}
     $dispatcher=Start-Process -FilePath "$env:SystemRoot\System32\runonce.exe" -ArgumentList '/AlternateShellStartup' -PassThru
@@ -505,12 +512,17 @@ function TestRebootContinuation {
             $backup=if (Test-Path 'HKCU:\Software\Synear GEA\InstallerRollback') { (Get-ItemProperty 'HKCU:\Software\Synear GEA\InstallerRollback').Active }
             if ($kind -eq 'upgrade' -and !$backup) { throw 'Upgrade lost recovery backup' }
             $stamp=(Get-Item $native).LastWriteTimeUtc
-            $same=Start-Process $package -ArgumentList '/S --gea-resume' -PassThru
+            $retained=$saved.RecoverySource
+            if (!$retained -or (Get-FileHash $retained).Hash -ne (Get-FileHash $package).Hash) { throw 'Durable reboot source mismatch' }
+            $held=$package+'.saved'
+            if (Test-Path $held) { throw 'Source retention test occupied' }
+            Move-Item -LiteralPath $package -Destination $held
+            $same=Start-Process $retained -ArgumentList '/S --gea-resume' -PassThru
             if (!$same.WaitForExit(60000) -or $same.ExitCode -ne $code -or (State).launch -ne 0 -or
                 (Get-Item $native).LastWriteTimeUtc -ne $stamp -or (Get-ItemProperty $pending).Restart -ne $saved.Restart) { throw 'Same boot consumed or rewrote reboot transaction' }
             Record reboot-pending @{kind=$kind;code=$code;phase=$saved.Phase;targetMatches=$true;backupRetained=[bool]$backup;evidenceKind='controlled-exit-and-boot-identity';nativeCode=0;realRestart=$false}
             [IO.File]::WriteAllText($boot,"after-$kind-$code")
-            $resume=Start-Process $package -ArgumentList '/S --gea-resume' -PassThru
+            $resume=Start-Process $retained -ArgumentList '/S --gea-resume' -PassThru
             if (!$resume.WaitForExit(600000) -or $resume.ExitCode -ne 0 -or (Test-Path $pending) -or (Command) -or
                 (Get-Item $native).LastWriteTimeUtc -ne $stamp) { throw 'Controlled boot continuation reinstalled or failed' }
             if ((Get-ItemProperty $registry).Version -ne $version -or @(GetMsiProducts).Count -ne 1) { throw 'Continuation registration mismatch' }
@@ -528,7 +540,8 @@ function TestRebootContinuation {
             $menu=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
             $shell=New-Object -ComObject WScript.Shell
             if ($shell.CreateShortcut($menu).TargetPath -ne $main) { throw 'Reboot original shortcut target mismatch' }
-            Record reboot-resumed @{kind=$kind;code=$code;version=$version;pid=$windows[0].Id;realRestart=$false;msiReapplied=$false;ready=$true;registered=$true}
+            Record reboot-resumed @{kind=$kind;code=$code;version=$version;pid=$windows[0].Id;realRestart=$false;msiReapplied=$false;ready=$true;registered=$true;removedOriginalSource=$true;retainedByteIdentity=$true}
+            Move-Item -LiteralPath $held -Destination $package
             CloseSample
         }
     }
