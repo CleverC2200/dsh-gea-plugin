@@ -117,6 +117,7 @@ function Seed {
         Copy-Item 'C:\GEA\resources\app.asar' "$dir\resources\app.asar"
         if ($i -eq 2) {Copy-Item 'C:\GEA\7zip-installer-LICENSE.txt' $dir}
     }
+    [IO.File]::WriteAllText('C:\GEA\local-user-note.test','keep-me')
     if (Test-Path 'C:\GeaTest\protected') {
         & icacls.exe 'C:\GEA' /deny 'GeaTest:(OI)(CI)(WD,AD,DC,DE,WA,WEA)' | Out-Null
         if ($LASTEXITCODE) {throw 'old-access'}

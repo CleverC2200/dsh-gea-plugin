@@ -86,6 +86,7 @@ try {
     }
     $state.verified=[bool](HasLog ' verified-files 15507$')
     $state.repaired=(HasLog ' payload-damaged$') -and (HasLog ' repair-start$')
+    $state.retained=[IO.File]::ReadAllText('C:\GEA\local-user-note.test') -eq 'keep-me'
     Send result $state
     if ($state.ready) {Set-Content $receipt (Get-FileHash $events).Hash}
     $wire.Close()
