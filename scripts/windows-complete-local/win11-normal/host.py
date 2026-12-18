@@ -117,7 +117,7 @@ class SerialEvidence:
             line, self.buffer = self.buffer.split(b'\n', 1)
             self.lines += 1
             upper = line.rstrip(b'\r').upper()
-            marker = b'GEA_' in upper or any(upper.endswith(part) for part in (b'G', b'GE', b'GEA'))
+            marker = b'GEA_' in upper or re.search(rb'GEA[- _]?WIN11', upper) is not None or any(upper.endswith(part) for part in (b'G', b'GE', b'GEA'))
             if not self.protocol_started and not marker:
                 self.pre_protocol_lines += 1
                 self.pre_protocol_bytes += len(line)+1

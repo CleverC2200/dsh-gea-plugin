@@ -81,7 +81,7 @@ class Win11HostTest(unittest.TestCase):
         manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
         policy={**manifest,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
         good=b'GEA_WIN11_POLICY '+json.dumps(policy).encode()+b'\n'
-        bad=[b'F'*133+good,good.lower(),b'GEA_WIN11_POLICY '+json.dumps(policy)[:-1].encode()+b',"nonce":"'+b'a'*32+b'"}\n',b'GEA_WIN11_POL\n',b'G\n',b'GE\n',b'GEA\n',b'GEA_WIN11_POLICY invalid-json\n',b'GEA_WIN11_OTHER {}\n',b'GEA_WIN11_POLICY '+json.dumps({**policy,'nonce':'c'*32}).encode()+b'\n',b'GEA_WIN11_RECEIPT {"schema":"unknown"}\n',b'GEA_WIN11_LAUNCH '+json.dumps({**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}).encode()+b'\n']
+        bad=[b'F'*133+good,good.lower(),good.replace(b'GEA_WIN11_POLICY',b'GEA-WIN11_POLICY'),good.replace(b'GEA_WIN11_POLICY',b'GEAWIN11_POLICY'),b'GEA_WIN11_POLICY '+json.dumps(policy)[:-1].encode()+b',"nonce":"'+b'a'*32+b'"}\n',b'GEA_WIN11_POL\n',b'G\n',b'GE\n',b'GEA\n',b'GEA_WIN11_POLICY invalid-json\n',b'GEA_WIN11_OTHER {}\n',b'GEA_WIN11_POLICY '+json.dumps({**policy,'nonce':'c'*32}).encode()+b'\n',b'GEA_WIN11_RECEIPT {"schema":"unknown"}\n',b'GEA_WIN11_LAUNCH '+json.dumps({**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}).encode()+b'\n']
         for line in bad:
             with self.subTest(line=line[:25]):
                 state=host.SerialEvidence(manifest);state.feed(line);state.feed(good)
