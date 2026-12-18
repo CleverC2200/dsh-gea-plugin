@@ -173,11 +173,21 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_store_probe",
     "windows_store_signing",
     "windows_update_acceptance",
+    "windows_win11_evidence_run",
+    "windows_win11_only",
   ]);
+  assert.equal(Object.keys(inputs).length, 22);
+  assert.deepEqual(inputs.windows_win11_evidence_run, {
+    description: "Successful same-HEAD Win11-only run required before candidate signing",
+    default: "",
+    required: false,
+    type: "string",
+  });
   for (const [name, input] of Object.entries(inputs)) {
     if (
       [
         "windows_signed",
+        "windows_win11_only",
         "windows_candidate_acceptance",
         "windows_recovery_only",
         "windows_guard_only",
@@ -236,7 +246,7 @@ test("macOS complete delivery uses the main-only signed reusable workflow", () =
   const job = workflow.jobs["mac-complete-package"];
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
+    "inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != '')",
   );
   assert.equal(job.uses, "./.github/workflows/mac-source-package.yml");
   assert.deepEqual(job.with, { desktop_input: "${{ inputs.mac_complete_input }}" });
@@ -349,7 +359,7 @@ test("Windows delivery selects checkout and build metadata from the required Cor
 test("Windows complete packaging uses its own input or Native bundle without selecting macOS", () => {
   assert.equal(
     workflow.jobs["windows-complete-package"].if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
+    "inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != ''))",
   );
 });
 
@@ -358,7 +368,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
+    "inputs.windows_win11_only != true && ((github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))",
   );
   assert.deepEqual(
     steps
@@ -501,7 +511,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
+    "inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '')",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);
@@ -764,7 +774,7 @@ test("signed and recovery-only dispatch isolate the protected branch from delive
     Object.keys(workflow.jobs).filter((id) =>
       Function("github", "inputs", `return (${workflow.jobs[id].if})`)(github, inputs),
     );
-  const candidateJobs = ["windows-candidate", "signed-acceptance", "recovery-fixtures"];
+  const candidateJobs = ["windows-candidate-preflight", "windows-candidate", "signed-acceptance"];
   assert.deepEqual(selected(event), candidateJobs);
   for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
     assert.deepEqual(selected({ ...event, [key]: "other" }), []);
@@ -803,6 +813,87 @@ test("signed and recovery-only dispatch isolate the protected branch from delive
     selected(event).filter((id) => candidateJobs.includes(id) || id === "windows-recovery-only"),
     [],
   );
+});
+
+test("Win11 normal dispatch isolates one unsigned case and its sealed inputs without repeating Server", () => {
+  const defaults = Object.fromEntries(
+    Object.entries(workflow.on.workflow_dispatch.inputs).map(([name, input]) => [
+      name,
+      input.default ?? "",
+    ]),
+  );
+  const event = {
+    event_name: "workflow_dispatch",
+    ref: "refs/heads/codex/gea-360-signed-1215",
+    actor: "CleverC2200",
+    triggering_actor: "CleverC2200",
+    repository: "CleverC2200/dsh-gea-plugin",
+  };
+  const selected = (inputs, github = event) =>
+    Object.keys(workflow.jobs).filter((id) =>
+      Function(
+        "github",
+        "inputs",
+        `return (${workflow.jobs[id].if})`,
+      )(github, { ...defaults, ...inputs }),
+    );
+  const inputs = { windows_win11_only: true, windows_signed: false };
+  assert.deepEqual(selected(inputs), ["windows-win11-only"]);
+  assert.deepEqual(selected({ ...inputs, windows_signed: true }), []);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"])
+    assert.deepEqual(selected(inputs, { ...event, [key]: "other" }), []);
+  for (const [name, value] of Object.entries(defaults)) {
+    if (
+      name === "windows_win11_only" ||
+      name === "windows_signed" ||
+      name === "reuse_prepared_inputs"
+    )
+      continue;
+    assert.deepEqual(
+      selected({ ...inputs, [name]: typeof value === "boolean" ? true : "other" }),
+      [],
+      name,
+    );
+  }
+  const caller = workflow.jobs["windows-win11-only"];
+  assert.deepEqual(Object.keys(caller).sort(), ["if", "permissions", "uses"]);
+  assert.deepEqual(caller.permissions, { contents: "read", actions: "read" });
+  assert.equal(caller.uses, "./.github/workflows/verify-win11-normal.yml");
+  const child = parse(readFileSync(caller.uses, "utf8"));
+  assert.deepEqual(Object.keys(child.on), ["workflow_call"]);
+  assert.deepEqual(child.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(Object.keys(child.jobs), ["receiver", "prepare"]);
+  assert.equal(child.jobs.receiver["runs-on"], "ubuntu-24.04");
+  assert.equal(child.jobs.prepare["runs-on"], "windows-2025");
+  assert.equal(child.jobs.prepare.env.GEA_WINDOWS_SIGNED, "0");
+  assert.doesNotMatch(
+    JSON.stringify(child),
+    /"environment"|"secrets"|secrets\s*(?:\.|\[)|windows-certum|resume-check\.ps1|exercise|self-hosted/,
+  );
+  for (const job of Object.values(child.jobs)) {
+    assert.equal(job.strategy, undefined);
+    assert.equal(job.needs, undefined);
+  }
+  assert.deepEqual(
+    Object.values(child.jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+      .map((step) => step.with.path),
+    [
+      "${{ runner.temp }}/public.pem",
+      "${{ runner.temp }}/receipt.json",
+      "${{ runner.temp }}/gea-updates.enc\n${{ runner.temp }}/key.bin\n",
+    ],
+  );
+  const normal = child.jobs.receiver.steps.find(
+    (step) => step.name === "Verify one first-desktop standard-user normal session",
+  );
+  assert.equal(normal.run, "python3 scripts/windows-complete-local/win11-normal/host.py run");
+  const prepare = child.jobs.prepare.steps.find(
+    (step) =>
+      step.name === "Build one unsigned comparable candidate without exercising Server cases",
+  );
+  assert.equal(prepare.run, "./gea/scripts/windows-complete-local/win11-normal/prepare.ps1");
 });
 
 test("recovery-only dispatch runs the unsigned Windows preflight and all four interruption cases", () => {
@@ -847,9 +938,24 @@ test("only the direct candidate job signs and only the isolated probe receives t
   assert.equal(probe.uses, "./.github/workflows/windows-360-probe.yml");
   assert.deepEqual(probe.with, { cases: "${{ needs.windows-candidate.outputs.cases }}" });
   assert.deepEqual(probe.secrets, { transfer_key: transfer });
-  const recovery = workflow.jobs["recovery-fixtures"];
-  assert.equal(recovery.uses, "./.github/workflows/verify-msi-recovery.yml");
-  assert.equal(recovery.secrets, undefined);
+  assert.equal(workflow.jobs["recovery-fixtures"], undefined);
+  assert.equal(signer.needs, "windows-candidate-preflight");
+  const preflight = workflow.jobs["windows-candidate-preflight"];
+  assert.equal(preflight.environment, undefined);
+  assert.equal(preflight.secrets, undefined);
+  assert.deepEqual(preflight.permissions, { contents: "read", actions: "read" });
+  assert.doesNotMatch(
+    JSON.stringify(preflight),
+    /secrets\s*(?:\.|\[)|windows-certum|upload-artifact|download-artifact/,
+  );
+  const bind = preflight.steps.find(
+    (step) => step.name === "Bind candidate signing to successful same-source Win11 verification",
+  );
+  assert.deepEqual(bind.env, {
+    GH_TOKEN: "${{ github.token }}",
+    GEA_WIN11_EVIDENCE_RUN: "${{ inputs.windows_win11_evidence_run }}",
+  });
+  assert.equal(bind.run, "node scripts/windows-complete-local/win11-normal/pre-sign.mjs");
 });
 
 test("qualification bounds Windows concurrency and saves input evidence before running the case", () => {
