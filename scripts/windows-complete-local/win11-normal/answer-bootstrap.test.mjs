@@ -24,3 +24,19 @@ test("answer bootstrap has a bounded native diagnostic contract and leaves scrip
   assert.match(source, /normal-launch\.cmd/);
   assert.ok(source.split("\r\n").every((line) => line.length < 8191));
 });
+test("native bootstrap uses real Windows account and executable path separators", async () => {
+  const source = await readFile(file, "utf8");
+  const suffix = source.match(/\[Environment\]::MachineName\+'([^']+)'/)?.[1];
+  assert.equal(suffix, "\\GeaSetup");
+  for (const [name, accepted] of [
+    ["GEA-VM\\GeaSetup", true],
+    ["gea-vm\\geasetup", true],
+    ["GEA-VMGeaSetup", false],
+    ["OTHER\\GeaSetup", false],
+    ["GEA-VM\\Other", false],
+  ]) {
+    assert.equal(name.toLowerCase() === `GEA-VM${suffix}`.toLowerCase(), accepted);
+  }
+  assert.ok(source.includes("Join-Path $media 'pwsh\\pwsh.exe'"));
+  assert.ok(source.includes("Join-Path $env:SystemRoot 'System32\\cmd.exe'"));
+});
