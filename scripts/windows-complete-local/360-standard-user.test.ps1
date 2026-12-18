@@ -101,3 +101,13 @@ Set-GeaStandardCaseStage $caseResult 'baseline-directory'
 try { throw [UnauthorizedAccessException]::new('private C:\Users\secret') } catch { $caseError=Get-GeaStandardCaseFailure 'baseline-directory' $_ }
 if($caseError.stage-ne 'baseline-directory' -or $caseError.errorType-ne 'UnauthorizedAccessException' -or $caseError.line-le 0 -or ($caseError | ConvertTo-Json)-match 'secret|C:\\Users') { throw 'Case error classification leaked message or lost stage/type/line' }
 Write-Output 'PASS case-stage exception type/code/line diagnostics omit raw error text and paths'
+foreach($sample in @(
+    @{exception=[IO.DirectoryNotFoundException]::new('private profile');kind='path-not-found'},
+    @{exception=[TimeoutException]::new('private timeout');kind='timeout'},
+    @{exception=[Runtime.InteropServices.COMException]::new('private component');kind='com'},
+    @{exception=[ComponentModel.Win32Exception]::new(5);kind='native'}
+)) {
+    try { throw $sample.exception } catch { $classification=Get-GeaStandardCaseFailure 'baseline-snapshot' $_ }
+    if($classification.kind-ne $sample.kind -or ($classification | ConvertTo-Json)-match 'private profile|private component|private timeout') { throw 'A native, COM, timeout or path failure lost classification or privacy' }
+}
+Write-Output 'PASS case error classifier distinguishes native COM path and timeout failures without private messages'
