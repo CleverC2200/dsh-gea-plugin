@@ -27,3 +27,6 @@ try {
     } finally { Remove-Item -LiteralPath $alias -Force }
     Write-Host 'PASS full manifest detects same-length corruption and rejects escaping paths'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
+$projection=Get-GeaStandardPublicEvidence @{status='unknown';windowHost=@{processes=@(@{path='C:\Users\secret\GEA.exe';pid=42})};registration=@{private='secret'};baseline=@{target='C:\Users\secret\GEA'};newTarget='C:\Users\secret\new'}
+if (($projection | ConvertTo-Json -Depth 10) -match 'secret|C:\\Users') { throw 'Private path leaked into public projection' }
+Write-Output 'PASS standard-user public evidence omits profile and private paths'

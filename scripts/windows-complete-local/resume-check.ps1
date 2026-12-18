@@ -768,7 +768,7 @@ try {
         TestPreCommitCoordinatorLoss
         . "$PSScriptRoot/360-standard-user.ps1"
         $standard=Invoke-GeaStandardUserCase -SyntheticUser -CaseRoot (Join-Path $env:RUNNER_TEMP ('gea-t6-standard-'+[guid]::NewGuid().ToString('N'))) -OldTarget $dest -CandidateSource $setup -ExpectedVersion $version -Manifest (Join-Path $PWD 'candidate/manifest.txt') -DesktopShortcut (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk') -ProgramsShortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk') -SeedBaselineSource (Package '0.2.0-rc.2.20261211.2') -TimeoutSeconds 240
-        Record t6-standard-user $standard
+        Record t6-standard-user (Get-GeaStandardPublicEvidence $standard)
         if ($standard.status -ne 'passed') { throw ('Standard user fixture unconfirmed: '+$standard.reason) }
         return
     }

@@ -391,3 +391,8 @@ if ($ChildRequest) {
     $null=New-Item -ItemType Directory -Path $folder -Force
     $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder 'result.json')
 }
+
+function Get-GeaStandardPublicEvidence {
+    param($Evidence)
+    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
+}
