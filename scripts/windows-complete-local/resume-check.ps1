@@ -215,9 +215,24 @@ function TestCommitted {
     if ((Get-FileHash $asar).Hash -ne $expected -or (State).launch -ne 0) {throw 'Expected committed payload without restart'}
     $commit=(Get-Item $journal).LastWriteTimeUtc
     Record committed-no-start (State)
+    $repair=$env:CASE -eq 'payload-repair'
+    if ($repair) {
+        $file="$dest\version"
+        $bytes=[IO.File]::ReadAllBytes($file)
+        $bytes[0]=$bytes[0] -bxor 1
+        [IO.File]::WriteAllBytes($file,$bytes)
+        Record damaged-marker @{bytes=$bytes.Length;changed=1}
+    }
     ResumeAfterLogon
     AssertApp 'resumed-after-commit'
-    if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
+    if ($repair) {
+        $actions=@(Get-Content $events | ForEach-Object {($_ -split ' ',2)[1]})
+        $damaged=$actions.IndexOf('payload-damaged')
+        $fixed=$actions.IndexOf('repair-start')
+        $verified=$actions.IndexOf('verified-files 3')
+        if ($damaged -lt 0 -or $fixed -le $damaged -or $verified -le $fixed -or $actions.IndexOf('launch-update') -lt $verified) {throw 'Repair and verification required before launch'}
+        Record repair-confirmed @{verified=$true}
+    } elseif ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
     CloseSample
 }
 function TestRejectedUpdate {
@@ -232,7 +247,7 @@ function TestRejectedUpdate {
 }
 try {
     if ($env:CASE -eq 'rollback') { TestRejectedUpdate; return }
-    if ($env:CASE -eq 'committed') { TestCommitted; return }
+    if ($env:CASE -in @('committed','payload-repair')) { TestCommitted; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
     $gate=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker')
     try {
