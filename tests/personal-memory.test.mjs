@@ -94,7 +94,12 @@ test("Host negotiates recall status and preserves only an optional boolean skipp
   const { gateway } = await fixture(t, (req) => {
     assert.equal(req.headers["x-gea-memory-protocol"], "2");
     assert.equal(req.headers["x-gea-memory-recall-status"], "1");
-    return { body: { success: true, result: { scope, memories: [], candidateCount: 0, partial: false, skipped } } };
+    return {
+      body: {
+        success: true,
+        result: { scope, memories: [], candidateCount: 0, partial: false, skipped },
+      },
+    };
   });
   const signal = new AbortController().signal;
   assert.equal((await gateway.recall("不要用个人记忆", signal)).skipped, true);
