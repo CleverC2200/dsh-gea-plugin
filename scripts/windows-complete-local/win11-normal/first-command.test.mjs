@@ -15,6 +15,11 @@ async function run({
   missing = false,
   boundaryFailure = null,
   invalidContext = false,
+  listFailure = false,
+  policyFailureId = null,
+  realPolicy = false,
+  moduleFailure = false,
+  policyMapInvalid = false,
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "gea-first-command-"));
   try {
@@ -32,16 +37,24 @@ async function run({
       boundaryFailure === "serial-type" ? "[GeaAbsentPort]::new()" : "[GeaFirstPort]::new()",
     );
     const mockPolicy =
-      boundaryFailure === "policy"
+      boundaryFailure === "policy-effective"
         ? "function Get-ExecutionPolicy {throw [IO.IOException]::new('PRIVATE_PATH_AND_MESSAGE')};"
-        : `function Get-ExecutionPolicy {param([switch]$List) if($List){[pscustomobject]@{Scope='LocalMachine';ExecutionPolicy='${policy}'}}else{'${policy}'}};`;
+        : `function Get-ExecutionPolicy {param([switch]$List) if($List){if(${listFailure ? "$true" : "$false"}){throw [IO.IOException]::new('PRIVATE_PATH_AND_MESSAGE')};[pscustomobject]@{Scope='${policyMapInvalid ? "PRIVATE_PATH_AND_MESSAGE" : "LocalMachine"}';ExecutionPolicy='${policy}'}}else{'${policy}'}};`;
+    const policyPrefix = realPolicy
+      ? ""
+      : policyFailureId
+        ? `function Get-ExecutionPolicy {throw [Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('PRIVATE_PATH_AND_MESSAGE'),'${policyFailureId}',[Management.Automation.ErrorCategory]::${policyFailureId === "PSSecurityException" ? "SecurityError" : "ResourceUnavailable"},$null)};`
+        : mockPolicy;
+    const modulePrefix = moduleFailure
+      ? "function Get-Module {throw [IO.IOException]::new('PRIVATE_PATH_AND_MESSAGE')};"
+      : "";
     const result = spawnSync(
       pwsh,
       [
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `${shim}[GeaFirstPort]::Mode=${mode};${mockPolicy}${code}`,
+        `${shim}[GeaFirstPort]::Mode=${mode};${policyPrefix}${modulePrefix}${code}`,
       ],
       {
         encoding: "utf8",
@@ -76,9 +89,19 @@ async function run({
         "errorCode",
         "nativeErrorCode",
         "effectivePolicy",
+        "errorId",
+        "errorCategory",
+        "module",
       ].sort(),
     );
     assert.equal(receipt.schema, "gea-win11-first-command/v1");
+    assert.deepEqual(
+      Object.keys(receipt.module).sort(),
+      ["status", "count", "firstFromHome", "loadedFromHome"].sort(),
+    );
+    assert.ok(["found", "not-found", "failed"].includes(receipt.module.status));
+    for (const key of ["firstFromHome", "loadedFromHome"])
+      assert.ok(receipt.module[key] === null || typeof receipt.module[key] === "boolean");
     assert.equal(result.status, receipt.exitCode);
     assert.equal(result.stderr, "");
     assert.equal(lines.at(-1), receipts[0]);
@@ -108,9 +131,9 @@ test(
   "Restricted policy blocks before serial and preserves its policy evidence",
   { skip: !available },
   async () => {
-    const { receipt, lines } = await run({ policy: "Restricted" });
+    const { receipt, lines } = await run({ policy: "Restricted", listFailure: true });
     assert.equal(receipt.status, "blocked");
-    assert.equal(receipt.stage, "policy");
+    assert.equal(receipt.stage, "policy-validate");
     assert.equal(receipt.exitCode, 11);
     assert.equal(receipt.effectivePolicy, "Restricted");
     assert.equal(receipt.errorType, null);
@@ -131,6 +154,109 @@ test("missing manifest reports a bound safe manifest error", { skip: !available 
 });
 
 test(
+  "effective policy remains observed when the later list fails",
+  { skip: !available },
+  async () => {
+    const { receipt, lines } = await run({ listFailure: true });
+    assert.equal(receipt.status, "failed");
+    assert.equal(receipt.stage, "policy-list");
+    assert.equal(receipt.effectivePolicy, "RemoteSigned");
+    assert.equal(receipt.errorId, "other");
+    assert.equal(receipt.errorType, "IOException");
+    assert.equal(lines.length, 1);
+  },
+);
+
+test(
+  "an invalid effective policy is rejected without raw projection",
+  { skip: !available },
+  async () => {
+    const { receipt } = await run({ policy: "PRIVATE_PATH_AND_MESSAGE" });
+    assert.equal(receipt.stage, "policy-validate");
+    assert.equal(receipt.status, "failed");
+    assert.equal(receipt.effectivePolicy, null);
+  },
+);
+
+test(
+  "invalid scope records report policy-map without hiding effective policy",
+  { skip: !available },
+  async () => {
+    const { receipt } = await run({ policyMapInvalid: true });
+    assert.equal(receipt.stage, "policy-map");
+    assert.equal(receipt.status, "failed");
+    assert.equal(receipt.effectivePolicy, "RemoteSigned");
+    assert.equal(receipt.errorType, "InvalidDataException");
+  },
+);
+
+test(
+  "module observation failure does not replace a Restricted policy decision",
+  { skip: !available },
+  async () => {
+    const { receipt } = await run({ policy: "Restricted", moduleFailure: true, listFailure: true });
+    assert.equal(receipt.status, "blocked");
+    assert.equal(receipt.exitCode, 11);
+    assert.deepEqual(receipt.module, {
+      status: "failed",
+      count: null,
+      firstFromHome: null,
+      loadedFromHome: null,
+    });
+    assert.equal(receipt.errorType, null);
+  },
+);
+
+test(
+  "real unmocked policy cmdlet completes effective policy observation",
+  { skip: !available },
+  async () => {
+    const { receipt } = await run({ realPolicy: true });
+    assert.ok(
+      [
+        "Restricted",
+        "AllSigned",
+        "RemoteSigned",
+        "Unrestricted",
+        "Bypass",
+        "Undefined",
+        "Default",
+      ].includes(receipt.effectivePolicy),
+    );
+    assert.equal(receipt.status, receipt.effectivePolicy === "Restricted" ? "blocked" : "passed");
+    assert.equal(receipt.module.status, "found");
+    assert.equal(receipt.module.firstFromHome, true);
+    assert.equal(receipt.module.loadedFromHome, true);
+  },
+);
+
+test(
+  "policy ErrorRecord identifiers are classified without exposing their raw values",
+  { skip: !available },
+  async () => {
+    for (const [policyFailureId, expected] of [
+      ["CouldNotAutoloadMatchingModule", "module-autoload"],
+      ["Modules_ModuleNotFound", "module-not-found"],
+      ["ErrorsUpdatingTypes", "module-types"],
+      ["PSSecurityException", "execution-policy"],
+      ["UnauthorizedAccess", "permission-denied"],
+      ["CommandNotFoundException", "command-not-found"],
+      ["UnknownPrivateIdentifier", "other"],
+    ]) {
+      const { receipt } = await run({ policyFailureId });
+      assert.equal(receipt.stage, "policy-effective");
+      assert.equal(receipt.errorId, expected);
+      assert.equal(
+        receipt.errorCategory,
+        policyFailureId === "PSSecurityException" ? "SecurityError" : "ResourceUnavailable",
+      );
+      assert.equal(receipt.errorType, "InvalidOperationException");
+      assert.ok(!JSON.stringify(receipt).includes(policyFailureId));
+    }
+  },
+);
+
+test(
   "invalid caller context is rejected without projecting its raw content",
   { skip: !available },
   async () => {
@@ -147,7 +273,7 @@ test(
   "policy and serial type failures are classified before any port open",
   { skip: !available },
   async () => {
-    for (const boundaryFailure of ["policy", "serial-type"]) {
+    for (const boundaryFailure of ["policy-effective", "serial-type"]) {
       const { receipt, lines } = await run({ boundaryFailure });
       assert.equal(receipt.stage, boundaryFailure);
       assert.equal(receipt.status, "failed");

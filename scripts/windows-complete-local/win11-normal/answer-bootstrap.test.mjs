@@ -68,7 +68,7 @@ test("native observer streams only fixed first-command data and preserves the pr
       { input: script },
     );
     assert.equal(ast.status, 0);
-    const start = script.indexOf("$signature='UnknownError'");
+    const start = script.indexOf("function Sig(");
     const end = script.indexOf(";if(!(Emit 'launcher-returned'", start);
     let fragment = script.slice(start, end);
     const child = join(root, "child.ps1");
@@ -90,7 +90,7 @@ test("native observer streams only fixed first-command data and preserves the pr
       nativeErrorCode: null,
       effectivePolicy: "RemoteSigned",
     };
-    const prelude = `$ErrorActionPreference='Stop';$r='${JSON.stringify({ ...context, pwshExitCode: null })}'|ConvertFrom-Json;$exe='unused';function Get-ExecutionPolicy {'Restricted'};function Get-AuthenticodeSignature {[pscustomobject]@{Status='Valid'}};function Send($prefix,$json){[Console]::Out.WriteLine($prefix+$json)};`;
+    const prelude = `$ErrorActionPreference='Stop';$r='${JSON.stringify({ ...context, pwshExitCode: null })}'|ConvertFrom-Json;$exe='unused';$media='${root.replaceAll("'", "''")}';function Get-ExecutionPolicy {'Restricted'};function Get-AuthenticodeSignature {[pscustomobject]@{Status='Valid'}};function Send($prefix,$json){[Console]::Out.WriteLine($prefix+$json)};`;
     for (const [childSource, count, classification] of [
       [
         `[Console]::Out.WriteLine('GEA_WIN11_FIRST ${JSON.stringify(first)}');Start-Sleep -Milliseconds 100;exit 17`,
@@ -115,6 +115,11 @@ test("native observer streams only fixed first-command data and preserves the pr
       assert.equal(frames.at(-1).exitCode, 17);
       assert.equal(frames.at(-1).stderrClass, classification);
       assert.equal(frames.at(-1).observerPolicy, "Restricted");
+      assert.deepEqual(frames.at(-1).moduleSignatures, {
+        manifest: "Valid",
+        assembly: "Valid",
+        types: "Valid",
+      });
       if (count === 2) {
         assert.equal(frames[0].phase, "first-command");
         assert.equal(frames[0].exitCode, null);

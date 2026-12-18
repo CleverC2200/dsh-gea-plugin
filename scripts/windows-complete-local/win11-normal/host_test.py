@@ -187,15 +187,13 @@ class Win11HostTest(unittest.TestCase):
                 self.assertEqual(evidence.data,b'firstsecond')
                 self.assertEqual(channel.summary()['connections'],2)
             finally:channel.close();server.close()
-    def test_launcher_source_lf_renders_exact_previous_media_bytes(self):
-        import hashlib
+    def test_launcher_source_lf_renders_only_crlf_media_bytes(self):
         from unittest.mock import patch
         source=(host.ROOT/'normal-launch.cmd').read_bytes()
         self.assertNotIn(b'\r',source)
         rendered=host.render_launcher()
-        self.assertEqual(len(rendered),4269)
-        self.assertEqual(hashlib.sha256(rendered).hexdigest(),'6d546663b22a74d0e7c251cf77b2ff1d38623997f3006b94c73ad01bbc0056eb')
-        self.assertEqual(rendered.count(b'\r\n'),9)
+        self.assertEqual(rendered,source.replace(b'\n',b'\r\n'))
+        self.assertEqual(rendered.count(b'\r\n'),source.count(b'\n'))
         self.assertNotIn(b'\n',rendered.replace(b'\r\n',b''))
         with tempfile.TemporaryDirectory() as folder:
             root=pathlib.Path(folder)
@@ -220,8 +218,8 @@ class Win11HostTest(unittest.TestCase):
     def test_first_command_diagnostics_are_bound_without_accepting_missing_guest(self):
         import json
         context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
-        first={**context,'schema':'gea-win11-first-command/v1','stage':'policy','status':'blocked','exitCode':11,'errorType':None,'errorCode':None,'nativeErrorCode':None,'effectivePolicy':'Restricted'}
-        record={**context,'schema':'gea-win11-startup/v1','phase':'first-command','observerPolicy':'Restricted','signatureStatus':'Valid','first':first,'exitCode':None,'errorType':None,'errorCode':None,'nativeErrorCode':None,'stderrClass':'none'}
+        first={**context,'schema':'gea-win11-first-command/v1','stage':'policy-validate','status':'blocked','exitCode':11,'errorType':None,'errorCode':None,'nativeErrorCode':None,'effectivePolicy':'Restricted','errorId':None,'errorCategory':None,'module':{'status':'found','count':1,'firstFromHome':True,'loadedFromHome':True}}
+        record={**context,'schema':'gea-win11-startup/v1','phase':'first-command','observerPolicy':'Restricted','signatureStatus':'Valid','moduleSignatures':dict(manifest='Valid',assembly='Valid',types='Valid'),'first':first,'exitCode':None,'errorType':None,'errorCode':None,'nativeErrorCode':None,'stderrClass':'none'}
         state=host.SerialEvidence(context)
         for phase in ('diag-ready','media-wait','media-verified','launcher-starting'):
             boot={**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':phase,'code':0,'pwshExitCode':None}
@@ -235,6 +233,13 @@ class Win11HostTest(unittest.TestCase):
         self.assertIsNone(state.guest)
         for change in ({'nonce':'c'*32},{'exitCode':True},{'stderrClass':'PRIVATE_PATH'},{'first':{**first,'errorType':'PRIVATE_PATH'}},{'first':{**first,'status':'passed'}}):
             with self.assertRaises(ValueError):host.verify_startup({**returned,**change},context)
+        failed={**first,'stage':'policy-list','status':'failed','exitCode':1,'effectivePolicy':'RemoteSigned','errorId':'module-autoload','errorCategory':'ObjectNotFound','errorType':'RuntimeException','errorCode':-2146233087}
+        host.verify_startup({**returned,'first':failed,'exitCode':1},context)
+        unknown={**failed,'stage':'policy-effective','effectivePolicy':None}
+        host.verify_startup({**returned,'first':unknown,'exitCode':1},context)
+        for patch in ({'errorId':'PRIVATE_PATH'}, {'errorCategory':'PRIVATE_ACCOUNT'}, {'module':{**first['module'],'firstFromHome':'PRIVATE_PATH'}}, {'stage':'policy'}):
+            with self.assertRaises(ValueError):host.verify_startup({**returned,'first':{**failed,**patch},'exitCode':1},context)
+        with self.assertRaises(ValueError):host.verify_startup({**returned,'moduleSignatures':dict(manifest='PRIVATE_PATH',assembly='Valid',types='Valid')},context)
         native={**returned,'first':None,'exitCode':-1073741515,'stderrClass':'runtime-loader'}
         host.verify_startup(native,context)
         self.assertEqual(native['exitCode'],-1073741515)

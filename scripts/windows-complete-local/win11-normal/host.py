@@ -119,15 +119,20 @@ def verify_bootstrap(value, manifest):
 
 
 POLICIES = {'Undefined', 'Default', 'Restricted', 'AllSigned', 'RemoteSigned', 'Unrestricted', 'Bypass'}
+SIGNATURES = {'Valid', 'UnknownError', 'NotSigned', 'HashMismatch', 'NotTrusted', 'NotSupportedFileFormat', 'Incompatible'}
+ERROR_IDS = {'module-autoload', 'module-not-found', 'module-types', 'execution-policy', 'permission-denied', 'command-not-found', 'other'}
+ERROR_CATEGORIES = {'NotSpecified', 'OpenError', 'CloseError', 'DeviceError', 'DeadlockDetected', 'InvalidArgument', 'InvalidData', 'InvalidOperation', 'InvalidResult', 'InvalidType', 'MetadataError', 'NotImplemented', 'NotInstalled', 'ObjectNotFound', 'OperationStopped', 'OperationTimeout', 'SyntaxError', 'ParserError', 'PermissionDenied', 'ResourceBusy', 'ResourceExists', 'ResourceUnavailable', 'ReadError', 'WriteError', 'FromStdErr', 'SecurityError', 'ProtocolError', 'ConnectionError', 'AuthenticationError', 'LimitsExceeded', 'QuotaExceeded', 'NotEnabled'}
 ERROR_TYPES = {'IOException', 'UnauthorizedAccessException', 'Win32Exception', 'FileNotFoundException', 'DirectoryNotFoundException', 'FileLoadException', 'BadImageFormatException', 'DllNotFoundException', 'MissingMethodException', 'PlatformNotSupportedException', 'TypeInitializationException', 'TypeLoadException', 'RuntimeException', 'CommandNotFoundException', 'PSInvalidOperationException', 'InvalidOperationException', 'ObjectDisposedException', 'SecurityException', 'JsonException', 'InvalidDataException', 'OtherException'}
 
 
 def verify_startup(value, manifest):
-    keys = {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'observerPolicy', 'signatureStatus', 'first', 'exitCode', 'errorType', 'errorCode', 'nativeErrorCode', 'stderrClass'}
+    keys = {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'observerPolicy', 'signatureStatus', 'moduleSignatures', 'first', 'exitCode', 'errorType', 'errorCode', 'nativeErrorCode', 'stderrClass'}
     if set(value) != keys or value['schema'] != 'gea-win11-startup/v1' or any(value[k] != manifest[k] for k in ('head', 'run', 'attempt', 'nonce')):
         raise ValueError('startup-binding-invalid')
-    if value['observerPolicy'] not in POLICIES or value['signatureStatus'] not in {'Valid', 'UnknownError', 'NotSigned', 'HashMismatch', 'NotTrusted', 'NotSupportedFileFormat', 'Incompatible'} or value['stderrClass'] not in {'none', 'runtime-loader', 'execution-policy', 'application-control', 'other'}:
+    if value['observerPolicy'] not in POLICIES or value['signatureStatus'] not in SIGNATURES or value['stderrClass'] not in {'none', 'runtime-loader', 'execution-policy', 'application-control', 'other'}:
         raise ValueError('startup-enum-invalid')
+    if set(value['moduleSignatures']) != {'manifest', 'assembly', 'types'} or any(item not in SIGNATURES for item in value['moduleSignatures'].values()):
+        raise ValueError('startup-signatures-invalid')
     if value['phase'] not in ('first-command', 'launcher-returned', 'invocation-failed'):
         raise ValueError('startup-phase-invalid')
     for key in ('exitCode', 'errorCode', 'nativeErrorCode'):
@@ -144,22 +149,32 @@ def verify_startup(value, manifest):
     first = value['first']
     if first is None:
         return
-    if set(first) != {'schema', 'head', 'run', 'attempt', 'nonce', 'stage', 'status', 'exitCode', 'errorType', 'errorCode', 'nativeErrorCode', 'effectivePolicy'} or first['schema'] != 'gea-win11-first-command/v1':
+    if set(first) != {'schema', 'head', 'run', 'attempt', 'nonce', 'stage', 'status', 'exitCode', 'errorType', 'errorCode', 'nativeErrorCode', 'effectivePolicy', 'errorId', 'errorCategory', 'module'} or first['schema'] != 'gea-win11-first-command/v1':
         raise ValueError('first-schema-invalid')
     if any(first[k] != manifest[k] for k in ('head', 'run', 'attempt', 'nonce')):
         raise ValueError('first-binding-invalid')
-    if first['stage'] not in ('manifest', 'policy', 'serial-type', 'serial-open', 'serial-write', 'complete') or first['status'] not in ('passed', 'blocked', 'failed') or first['effectivePolicy'] not in POLICIES | {None} or first['errorType'] not in ERROR_TYPES | {None}:
+    if first['stage'] not in ('manifest', 'policy-effective', 'policy-validate', 'policy-list', 'policy-map', 'serial-type', 'serial-open', 'serial-write', 'complete') or first['status'] not in ('passed', 'blocked', 'failed') or first['effectivePolicy'] not in POLICIES | {None} or first['errorType'] not in ERROR_TYPES | {None}:
         raise ValueError('first-enum-invalid')
+    if first['errorId'] not in ERROR_IDS | {None} or first['errorCategory'] not in ERROR_CATEGORIES | {None}:
+        raise ValueError('first-error-id-invalid')
+    module = first['module']
+    if set(module) != {'status', 'count', 'firstFromHome', 'loadedFromHome'} or module['status'] not in ('found', 'not-found', 'failed') or any(module[k] is not None and type(module[k]) is not bool for k in ('firstFromHome', 'loadedFromHome')):
+        raise ValueError('first-module-invalid')
+    if module['status'] == 'failed':
+        if any(module[k] is not None for k in ('count', 'firstFromHome', 'loadedFromHome')):
+            raise ValueError('first-module-failure-invalid')
+    elif type(module['count']) is not int or not 0 <= module['count'] <= 99 or (module['status'] == 'found') != (module['count'] > 0) or (module['count'] == 0) != (module['firstFromHome'] is None):
+        raise ValueError('first-module-count-invalid')
     for key in ('exitCode', 'errorCode', 'nativeErrorCode'):
         if first[key] is not None and (type(first[key]) is not int or not -2147483648 <= first[key] <= 2147483647):
             raise ValueError('first-code-invalid')
     if first['status'] == 'passed':
-        if first['stage'] != 'complete' or first['exitCode'] != 0 or first['effectivePolicy'] in (None, 'Restricted') or any(first[k] is not None for k in ('errorType', 'errorCode', 'nativeErrorCode')):
+        if first['stage'] != 'complete' or first['exitCode'] != 0 or first['effectivePolicy'] in (None, 'Restricted') or any(first[k] is not None for k in ('errorType', 'errorCode', 'nativeErrorCode', 'errorId', 'errorCategory')):
             raise ValueError('first-success-invalid')
     elif first['status'] == 'blocked':
-        if first['stage'] != 'policy' or first['effectivePolicy'] != 'Restricted' or first['exitCode'] != 11 or any(first[k] is not None for k in ('errorType', 'errorCode', 'nativeErrorCode')):
+        if first['stage'] != 'policy-validate' or first['effectivePolicy'] != 'Restricted' or first['exitCode'] != 11 or any(first[k] is not None for k in ('errorType', 'errorCode', 'nativeErrorCode', 'errorId', 'errorCategory')):
             raise ValueError('first-block-invalid')
-    elif first['exitCode'] != 1 or first['errorType'] is None or type(first['errorCode']) is not int:
+    elif first['exitCode'] != 1 or first['errorType'] is None or type(first['errorCode']) is not int or first['errorId'] is None or first['errorCategory'] is None:
         raise ValueError('first-failure-invalid')
     if value['phase'] == 'launcher-returned' and first['status'] != 'passed' and value['exitCode'] != first['exitCode']:
         raise ValueError('first-process-exit-mismatch')
