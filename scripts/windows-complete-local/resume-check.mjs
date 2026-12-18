@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { readFile, mkdir } from "node:fs/promises";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { buildUpdateWrapper } from "./windows-update.mjs";
@@ -62,4 +63,24 @@ if (process.argv[2] === "snapshot") {
     incoming,
     obsolete,
   });
+  if (process.env.CASE === "logon") {
+    const path = join(folder, "update.nsi");
+    const source = await readFile(path, "utf8");
+    const point = "  File /oname=Synear-GEA.msi ";
+    if (source.split(point).length !== 2) throw Error("FIXTURE_PREENGINE_HOOK_DRIFT");
+    const delay = [
+      "  System::Call 'kernel32::GetCurrentProcessId() i.r2'",
+      "  System::Call 'kernel32::GetTickCount() i.r3'",
+      `  FileOpen $0 "$TEMP\\Synear-GEA-${version}-preengine-$2.ready" w`,
+      '  FileWrite $0 "$3"',
+      "  FileClose $0",
+      "  Sleep 15000",
+      "",
+    ].join("\n");
+    await writeFile(path, source.replace(point, delay + point));
+    execFileSync(nsis.path, ["/WX", "/V2", path], {
+      env: { ...process.env, ...nsis.env },
+      stdio: "inherit",
+    });
+  }
 }

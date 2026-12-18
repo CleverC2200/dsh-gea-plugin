@@ -138,17 +138,8 @@ function ChildOf($owner,$name) {
     Get-CimInstance Win32_Process -Filter "Name='$name' AND ParentProcessId=$($owner.Id)" | Select-Object -First 1
 }
 function WaitChild($owner,$name) {
-    $end=(Get-Date).AddSeconds(150)
-    while (!$owner.HasExited -and (Get-Date) -lt $end) {
-        $row=ChildOf $owner $name
-        if ($row) {
-            $child=[Diagnostics.Process]::GetProcessById($row.ProcessId)
-            $null=$child.Handle
-            return $child
-        }
-        Start-Sleep -Milliseconds 60
-    }
-    throw "No $name under $($owner.Id)"
+    . (Join-Path $PSScriptRoot '360-recovery-process.ps1')
+    Wait-GeaRecoveryChild $owner $name { param($parent,$childName) ChildOf $parent $childName }
 }
 function StartUpdate {
     if ($SignedCandidate) { return Start-GeaResumeInstaller $setup $Interruption }
@@ -443,34 +434,78 @@ try {
     if ($env:CASE -eq 'rollback') { TestFailedMigration; return }
     if ($env:CASE -eq 'committed') { TestCommitted; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
+    function RecoverySnapshot {
+        $values = foreach ($path in @($pending, $login, 'HKCU:\Software\Synear GEA\InstallerRollback', $registry)) {
+            if (!(Test-Path -LiteralPath $path)) { "$path|absent"; continue }
+            $item = Get-Item -LiteralPath $path
+            try {
+                foreach ($name in @($item.GetValueNames() | Sort-Object)) { "$path|$name|$($item.GetValue($name))" }
+            } finally { $item.Close() }
+        }
+        $backups = @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Filter 'Synear-GEA-rollback-*' -File |
+            Sort-Object Name | ForEach-Object { "$($_.Name)|$((Get-FileHash -LiteralPath $_.FullName).Hash)" })
+        $state = State
+        [ordered]@{ registry = @($values); backups = $backups; state = [ordered]@{hash=$state.hash;launch=$state.launch;dirs=$state.dirs} } | ConvertTo-Json -Depth 8 -Compress
+    }
+    $beforeBusy = RecoverySnapshot
     $gate=[Threading.Mutex]::new($true,'Local\SynearGEAInstallWorker')
     try {
-        $p=StartUpdate
-        $helper=WaitChild $p 'GEA-Recovery.exe'
-        WaitArmed
-        if ($SignedCandidate) {
-            $identity=Get-AuthenticodeSignature -LiteralPath $helper.Path
-            $digest=(Get-FileHash -LiteralPath $helper.Path).Hash
-            if ($identity.Status -ne 'Valid' -or !$identity.TimeStamperCertificate -or $identity.SignerCertificate.Thumbprint -ne $SignedCandidate.timestampedSigner -or $digest -ne $SignedCandidate.recoverySha256) { throw 'Recovery helper identity mismatch' }
-            Record recovery-identity @{sha256=$digest;signer=$identity.SignerCertificate.Thumbprint;timestamped=$true}
+        foreach ($arguments in @('/S', '--updated /S --force-run')) {
+            $busy = Start-Process $setup -ArgumentList $arguments -PassThru
+            if (!$busy.WaitForExit(30000) -or $busy.ExitCode -ne 1618) { throw 'Busy installation was not refused' }
+            if ((RecoverySnapshot) -cne $beforeBusy) { throw 'Busy installation changed recovery state, backup or payload' }
+            Record busy-refused @{code=$busy.ExitCode;manual=($arguments -eq '/S');recoveryUnchanged=$true;backupUnchanged=$true;payloadUnchanged=$true}
         }
-        Until 'busy installer' { Select-String -Path $events -Pattern ' install-exit 1618$' -Quiet } 45
-        if ($SignedCandidate) { $Interruption.requested=$true }
-        $p.Kill()
-        $p.WaitForExit()
-        if ($SignedCandidate) { $Interruption.outerStopped=$true }
-        $helper.Kill()
-        $helper.WaitForExit()
-        if ($SignedCandidate) { $Interruption.triggered=$true }
-        Record 'outer-stopped' @{helper=$helper.Id;armed=[bool](Command)}
     } finally {
         $gate.ReleaseMutex()
         $gate.Dispose()
     }
-    if ((Test-Path $journal) -or (Get-FileHash $asar).Hash -ne $baseline) { throw 'missed pre-engine interval' }
-    Record 'all-stopped' (State)
+    $p=StartUpdate
+    $helper=WaitChild $p 'GEA-Recovery.exe'
+    WaitArmed
+    $inner=WaitChild $helper ([IO.Path]::GetFileName($setup))
+    Until 'persisted worker identity' {
+        $active = (Get-ItemProperty -LiteralPath $pending).ActiveWorker
+        $active -eq "$($inner.Id)|$($inner.StartTime.ToUniversalTime().Ticks)"
+    } 20
+    if ($SignedCandidate) {
+        $identity=Get-AuthenticodeSignature -LiteralPath $helper.Path
+        $digest=(Get-FileHash -LiteralPath $helper.Path).Hash
+        if ($identity.Status -ne 'Valid' -or !$identity.TimeStamperCertificate -or $identity.SignerCertificate.Thumbprint -ne $SignedCandidate.timestampedSigner -or $digest -ne $SignedCandidate.recoverySha256) { throw 'Recovery helper identity mismatch' }
+        Record recovery-identity @{sha256=$digest;signer=$identity.SignerCertificate.Thumbprint;timestamped=$true}
+        $engine=WaitChild $inner 'msiexec.exe'
+        $window='signed-msi-running'
+        Record interruption-window @{kind=$window;worker=$inner.Id;started=$inner.StartTime.ToUniversalTime().ToString('o');engine=$engine.Id;engineStarted=$engine.StartTime.ToUniversalTime().ToString('o');activeWorkerVerified=$true}
+    } else {
+        $ready=Join-Path $env:TEMP "Synear-GEA-$version-preengine-$($inner.Id).ready"
+        Until 'fixture pre-engine delay' { Test-Path -LiteralPath $ready } 30
+        $tick=[uint32][IO.File]::ReadAllText($ready)
+        $age=([Environment]::TickCount64 - $tick) -band 0xffffffffL
+        if ($age -ge 5000 -or (Get-Item -LiteralPath $ready).CreationTimeUtc -lt $inner.StartTime.ToUniversalTime() -or
+            (ChildOf $inner 'msiexec.exe') -or (Test-Path $journal)) { throw 'Missed controlled pre-engine interval' }
+        $window='fixture-before-msi'
+        Record interruption-window @{kind=$window;worker=$inner.Id;started=$inner.StartTime.ToUniversalTime().ToString('o');activeWorkerVerified=$true;delayMilliseconds=15000;elapsedMilliseconds=$age;msiJournalAbsent=$true;engineAbsent=$true}
+    }
+    if ($SignedCandidate) { $Interruption.requested=$true }
+    $p.Kill()
+    $p.WaitForExit()
+    if ($SignedCandidate) { $Interruption.outerStopped=$true }
+    $helper.Kill()
+    $helper.WaitForExit()
+    if ($SignedCandidate) {
+        if (!$inner.WaitForExit(720000) -or !$engine.HasExited) { throw 'Interrupted signed MSI did not settle naturally' }
+        $Interruption.triggered=$true
+    } else {
+        $age=([Environment]::TickCount64 - $tick) -band 0xffffffffL
+        if ($age -ge 10000 -or (ChildOf $inner 'msiexec.exe') -or (Test-Path $journal)) { throw 'Pre-engine interval expired before interruption' }
+        $inner.Kill()
+        $inner.WaitForExit()
+        if ((Test-Path $journal) -or (Get-FileHash $asar).Hash -ne $baseline) { throw 'Pre-engine interruption changed installed payload' }
+    }
+    Record outer-stopped @{helper=$helper.Id;worker=$inner.Id;armed=[bool](Command);window=$window}
+    Record all-stopped (State)
     ResumeAfterLogon
-    AssertApp 'resumed-before-msi'
+    AssertApp $(if ($SignedCandidate) { 'resumed-after-signed-msi-interruption' } else { 'resumed-before-msi' })
 } finally {
     $clients=@(Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" | Where-Object ExecutablePath -eq $main)
     foreach($client in $clients) {
