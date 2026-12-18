@@ -179,6 +179,21 @@ Section
     StrCpy $INSTDIR "$0"
     ${If} $1 == "@DISPLAY@"
       StrCpy $options "REINSTALL=ALL REINSTALLMODE=vamus"
+      ClearErrors
+      ${GetOptions} $4 "--gea-replay" $5
+      ${IfNot} ${Errors}
+        ReadRegStr $8 HKCU "Software\Synear GEA\PendingUpdate" "UserInstall"
+        ${If} $8 == ""
+          ReadRegStr $8 HKCU "Software\Synear GEA\PendingUpdate" "Target"
+        ${ElseIf} $8 != "$LOCALAPPDATA\GEA-Desktop"
+          Call Refuse
+        ${EndIf}
+        ${If} $8 != $INSTDIR
+        ${AndIf} "$8\" != $INSTDIR
+          Call Refuse
+        ${EndIf}
+        StrCpy $options "GEA_RECOVER=1 REINSTALLMODE=vamus"
+      ${EndIf}
     ${EndIf}
   ${ElseIf} $1 != ""
     Call Refuse
