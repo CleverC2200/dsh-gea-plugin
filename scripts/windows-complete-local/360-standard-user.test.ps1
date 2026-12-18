@@ -51,10 +51,11 @@ if($decision.remove) { throw 'Exited observer incorrectly permits removing an un
 $observerFailure.wrapper.exited=$true
 $observerFailure.wrapper.exitCode=0
 if((Get-GeaStandardCleanupDecision -Evidence $observerFailure -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true).remove) { throw 'Wrapper exit alone cannot replace missing installer terminal verification' }
-$confirmed=@{status='passed';wrapper=@{exited=$true;exitCode=0};pending=@{exists=$false;activeWorker=$null};installation=@{baseline='settled';candidate='settled';terminalVerified=$true}}
+$confirmed=@{status='passed';wrapper=@{exited=$true;exitCode=0};pending=@{exists=$false;activeWorker=$null;runOncePresent=$false};installation=@{baseline='settled';candidate='settled';terminalVerified=$true}}
 if(!(Get-GeaStandardCleanupDecision -Evidence $confirmed -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true).remove) { throw 'Verified normal terminal state should permit synthetic-account removal' }
-foreach($change in @('missing-receipt','pending','missing-phase','active-worker','observer-pending')) {
-    $case=@{status='passed';wrapper=@{exited=$true;exitCode=0};pending=@{exists=$false;activeWorker=$null};installation=@{baseline='settled';candidate='settled';terminalVerified=$true}}
+foreach($change in @('missing-receipt','pending','missing-phase','active-worker','observer-pending','runonce-pending')) {
+    $case=@{status='passed';wrapper=@{exited=$true;exitCode=0};pending=@{exists=$false;activeWorker=$null;runOncePresent=$false};installation=@{baseline='settled';candidate='settled';terminalVerified=$true}}
+    if($change-eq 'runonce-pending'){$case.pending.runOncePresent=$true}
     if($change-eq 'pending'){$case.pending.exists=$true}
     if($change-eq 'missing-phase'){$case.Remove('installation')}
     if($change-eq 'active-worker'){$case.pending.activeWorker='42|123'}

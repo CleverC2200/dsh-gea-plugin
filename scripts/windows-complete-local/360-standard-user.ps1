@@ -224,7 +224,7 @@ function Get-GeaStandardCleanupDecision {
     if(!$ObserverLaunched) { return @{remove=$true;reason='observer-not-launched'} }
     if(!$ObserverExited) { return @{remove=$false;reason='observer-unresolved'} }
     if(!$ReceiptVerified) { return @{remove=$false;reason='receipt-unverified'} }
-    if($Evidence.pending.exists -or ![string]::IsNullOrEmpty($Evidence.pending.activeWorker)) { return @{remove=$false;reason='installer-transaction-unresolved'} }
+    if($Evidence.pending.exists -or $Evidence.pending.runOncePresent -or ![string]::IsNullOrEmpty($Evidence.pending.activeWorker)) { return @{remove=$false;reason='installer-transaction-unresolved'} }
     $phase=$Evidence.installation
     if(!$phase) { return @{remove=$false;reason='installer-lifecycle-unverified'} }
     if($phase.baseline-eq 'not-started' -and $phase.candidate-eq 'not-started' -and !$Evidence.wrapper.pid) {
@@ -233,7 +233,7 @@ function Get-GeaStandardCleanupDecision {
     if($Evidence.status-eq 'passed' -and $phase.baseline-in @('not-started','settled') -and $phase.candidate-eq 'settled' -and
         $phase.terminalVerified-is [bool] -and $phase.terminalVerified -and
         $Evidence.wrapper.exited-is [bool] -and $Evidence.wrapper.exited -and $null-ne $Evidence.wrapper.exitCode -and $Evidence.wrapper.exitCode-eq 0 -and
-        $Evidence.pending.exists-is [bool] -and !$Evidence.pending.exists) {
+        $Evidence.pending.exists-is [bool] -and !$Evidence.pending.exists -and $Evidence.pending.runOncePresent-is [bool] -and !$Evidence.pending.runOncePresent) {
         return @{remove=$true;reason='verified-installer-terminal'}
     }
     return @{remove=$false;reason='installer-outcome-unverified'}
