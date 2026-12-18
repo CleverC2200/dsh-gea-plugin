@@ -63,6 +63,10 @@ test("Windows installer and manual acceptance changes select the corresponding o
 test("T4 readiness and fixture sources select their offline regressions", async (t) => {
   for (const [source, regression] of [
     [
+      "scripts/windows-complete-local/360-managed-inventory.mjs",
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+    ],
+    [
       "scripts/windows-complete-local/resume-fixture.mjs",
       "scripts/windows-complete-local/resume-fixture.test.mjs",
     ],

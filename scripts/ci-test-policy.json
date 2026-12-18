@@ -217,6 +217,11 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/windows-complete-local/360-managed-inventory\\.mjs$",
+      "tests": ["scripts/windows-complete-local/resume-fixture.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^desktop/installation-readiness(?:\\.test)?\\.cjs$",
       "tests": ["desktop/installation-readiness.test.cjs"]
     },
