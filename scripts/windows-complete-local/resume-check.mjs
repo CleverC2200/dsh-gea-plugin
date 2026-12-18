@@ -14,9 +14,10 @@ if (
   !["small", "committed", "rollback", "logon"].includes(process.env.CASE)
 )
   throw Error("Isolated Windows only");
-const next = process.env.CASE === "small" && process.argv[4] === "next";
+const next = process.env.CASE === "small" && ["next", "rollback-next"].includes(process.argv[4]);
+const rollbackNext = next && process.argv[4] === "rollback-next";
 const desktop = resolve("runtime"),
-  folder = resolve(next ? "successor" : "candidate"),
+  folder = resolve(rollbackNext ? "successor-rollback" : next ? "successor" : "candidate"),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
 const snapshot = join(folder, "previous.txt");
@@ -28,7 +29,9 @@ if (process.argv[2] === "snapshot") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
 } else {
   const version = next
-    ? "0.2.0-rc.2.20261215.914"
+    ? rollbackNext
+      ? "0.2.0-rc.2.20261215.915"
+      : "0.2.0-rc.2.20261215.914"
     : (process.env.DSH_DESKTOP_BUILD_VERSION ??
       JSON.parse(await readFile(join(desktop, "package.json"))).version);
   const legacy = JSON.parse(await readFile(new URL("./windows-predecessors.json", import.meta.url)))
@@ -44,7 +47,7 @@ if (process.argv[2] === "snapshot") {
     manifest,
     legacy,
     update: true,
-    rollbackFixture: process.env.CASE === "rollback",
+    rollbackFixture: process.env.CASE === "rollback" || rollbackNext,
   });
   const require = createRequire(join(desktop, "package.json"));
   require("app-builder-lib");

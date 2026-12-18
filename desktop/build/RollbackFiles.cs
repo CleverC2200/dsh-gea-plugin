@@ -167,17 +167,16 @@ namespace GeaUpdate {
         }
 
         public static void VerifyPriorCommit(string[] marker, string root, string location, string version, string archive) {
-            if (marker.Length != 8 || String.IsNullOrEmpty(version) || version != marker[0] ||
-                !String.Equals(root, marker[1], StringComparison.OrdinalIgnoreCase) ||
+            VerifyPriorCommit(RollbackMarker.Parse(String.Join("|", marker)), root, location, version, archive);
+        }
+
+        public static void VerifyPriorCommit(RollbackMarker marker, string root, string location, string version, string archive) {
+            if (marker.IncomingFiles == null || String.IsNullOrEmpty(version) || version != marker.Version ||
+                !String.Equals(root, marker.Directory, StringComparison.OrdinalIgnoreCase) ||
                 !String.Equals(root, location, StringComparison.OrdinalIgnoreCase) || !Exists(archive, false))
                 throw new InvalidDataException();
-            using (var stream = File.OpenRead(archive)) if (Digest(stream) != marker[5]) throw new InvalidDataException();
-            var targets = new [] { "GEA Desktop.exe", Path.Combine("resources", "app.asar") };
-            for (int i = 0; i < targets.Length; i++) {
-                var file = Resolve(root, targets[i], false);
-                if (!Exists(file, false)) throw new InvalidDataException();
-                using (var stream = File.OpenRead(file)) if (Digest(stream) != marker[6 + i]) throw new InvalidDataException();
-            }
+            using (var stream = File.OpenRead(archive)) if (Digest(stream) != marker.SnapshotDigest) throw new InvalidDataException();
+            if (!Matches(root, marker.IncomingFiles)) throw new InvalidDataException();
         }
 
         sealed class ConflictException : IOException { }
@@ -362,6 +361,123 @@ namespace GeaUpdate {
                 throw;
             }
             if (failure != null) throw failure;
+        }
+    }
+}
+
+namespace GeaUpdate {
+    public sealed class RollbackMarker {
+        public string Version, Directory, PreviousVersion, LegacyVersion, SnapshotDigest, ExecutableDigest, ArchiveDigest;
+        public Guid SnapshotId;
+        public string ManifestDigest;
+        public Dictionary<string, string> IncomingFiles, PreviousFiles;
+
+        static bool Digest(string value) {
+            return value != null && value.Length == 64 && value.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        }
+
+        public static void ValidatePath(string name) {
+            if (String.IsNullOrEmpty(name) || name.IndexOfAny(new [] { '/', ':', '|', '\r', '\n', '<', '>', '"', '*', '?', '\0' }) >= 0)
+                throw new InvalidDataException();
+            foreach (string part in name.Split('\\')) {
+                string stem = part.Split('.')[0].ToUpperInvariant();
+                if (part.Length == 0 || part.EndsWith(".") || part.EndsWith(" ") || stem == "CON" || stem == "PRN" ||
+                    stem == "AUX" || stem == "NUL" || (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) &&
+                    stem[3] >= '1' && stem[3] <= '9')) throw new InvalidDataException();
+            }
+        }
+
+        static string Pack(IDictionary<string, string> files) {
+            if (files == null) throw new InvalidDataException();
+            var lines = new List<string>();
+            foreach (var pair in files) {
+                string name = pair.Key.Replace(Path.DirectorySeparatorChar, '\\');
+                ValidatePath(name);
+                if (!Digest(pair.Value)) throw new InvalidDataException();
+                lines.Add(pair.Value + "|" + name);
+            }
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(String.Join("\n", lines)));
+        }
+
+        static Dictionary<string, string> Unpack(string value, bool required = true) {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (value.Length == 0 && !required) return result;
+            foreach (string line in Encoding.UTF8.GetString(Convert.FromBase64String(value)).Split('\n')) {
+                int split = line.IndexOf('|');
+                if (split != 64 || !Digest(line.Substring(0, split))) throw new InvalidDataException();
+                string name = line.Substring(split + 1);
+                ValidatePath(name);
+                result.Add(name.Replace('\\', Path.DirectorySeparatorChar), line.Substring(0, split));
+            }
+            if (required && (!result.ContainsKey("GEA Desktop.exe") || !result.ContainsKey(Path.Combine("resources", "app.asar"))))
+                throw new InvalidDataException();
+            return result;
+        }
+
+        public static RollbackMarker Create(string version, string directory, string previousVersion, string legacyVersion,
+            Guid id, string digest, IDictionary<string, string> incoming, IDictionary<string, string> previous) {
+            return new RollbackMarker { Version = version, Directory = directory, PreviousVersion = previousVersion,
+                LegacyVersion = legacyVersion, SnapshotId = id, SnapshotDigest = digest,
+                ExecutableDigest = incoming["GEA Desktop.exe"], ArchiveDigest = incoming[Path.Combine("resources", "app.asar")],
+                IncomingFiles = Unpack(Pack(incoming)), PreviousFiles = Unpack(Pack(previous), false) };
+        }
+
+        static string Hash(byte[] bytes) {
+            using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+
+        public void SaveManifest(string path) {
+            byte[] bytes = Encoding.UTF8.GetBytes(Pack(IncomingFiles) + "\n" + Pack(PreviousFiles));
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                stream.Write(bytes, 0, bytes.Length); stream.Flush(true);
+            }
+            ManifestDigest = Hash(bytes);
+            LoadManifest(path);
+        }
+
+        public void LoadManifest(string path) {
+            if (ManifestDigest == null) return;
+            var info = new FileInfo(path);
+            if (info.Length > 33554432 || (info.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
+            byte[] bytes = File.ReadAllBytes(path);
+            if (Hash(bytes) != ManifestDigest) throw new InvalidDataException();
+            string[] parts = Encoding.UTF8.GetString(bytes).Split('\n');
+            if (parts.Length != 2) throw new InvalidDataException();
+            IncomingFiles = Unpack(parts[0]); PreviousFiles = Unpack(parts[1], false);
+            if (IncomingFiles["GEA Desktop.exe"] != ExecutableDigest ||
+                IncomingFiles[Path.Combine("resources", "app.asar")] != ArchiveDigest) throw new InvalidDataException();
+        }
+
+        public static RollbackMarker Parse(string value) {
+            string[] parts = value.Split('|');
+            if ((parts.Length != 6 && parts.Length != 8 && parts.Length != 10) || String.IsNullOrEmpty(parts[0]) ||
+                String.IsNullOrEmpty(parts[1]) || !Digest(parts[5])) throw new InvalidDataException();
+            var result = new RollbackMarker { Version = parts[0], Directory = parts[1], PreviousVersion = parts[2],
+                LegacyVersion = parts[3], SnapshotId = Guid.ParseExact(parts[4], "N"), SnapshotDigest = parts[5] };
+            if (parts.Length >= 8) {
+                if (!Digest(parts[6]) || !Digest(parts[7])) throw new InvalidDataException();
+                result.ExecutableDigest = parts[6]; result.ArchiveDigest = parts[7];
+            }
+            if (parts.Length == 10) {
+                if (parts[8] != "M1" || !Digest(parts[9])) throw new InvalidDataException();
+                result.ManifestDigest = parts[9];
+            }
+            return result;
+        }
+
+        public string Encode() {
+            string value = String.Join("|", Version, Directory, PreviousVersion, LegacyVersion,
+                SnapshotId.ToString("N"), SnapshotDigest) + (ExecutableDigest == null ? "" : "|" + ExecutableDigest + "|" + ArchiveDigest);
+            if (ManifestDigest != null) value += "|M1|" + ManifestDigest;
+            else if (IncomingFiles != null) throw new InvalidDataException();
+            return value;
+        }
+
+        public Dictionary<string, string> RestoreScope() {
+            if (IncomingFiles == null || PreviousFiles == null) throw new InvalidDataException();
+            var files = new Dictionary<string, string>(IncomingFiles, StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in PreviousFiles) if (!files.ContainsKey(pair.Key)) files.Add(pair.Key, "");
+            return files;
         }
     }
 }

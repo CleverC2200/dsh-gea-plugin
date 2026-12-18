@@ -101,6 +101,15 @@ namespace GeaUpdate {
                     else core[relative] = original;
                 } else if (repair) core.Remove(relative);
             }
+            if (legacy == "" && check && Read(Install, "Version") != Payload.Version) {
+                var previous = ManagedInstallation.Files(dir, Read(Install, "Version"));
+                foreach (string relative in files.Keys)
+                    if (!previous.ContainsKey(relative) && RollbackFiles.Original(dir, relative) != null) throw new InvalidDataException();
+                foreach (var pair in previous) {
+                    if (!files.ContainsKey(pair.Key)) files.Add(pair.Key, "");
+                    core[pair.Key] = pair.Value;
+                }
+            }
             return files;
         }
 
@@ -116,26 +125,27 @@ namespace GeaUpdate {
             bool required = RollbackFiles.RequiresRestore(marker, Read(Rollback, "RestoreRequired"));
             if (marker == null && action == "protect") return false;
             if (marker == null) throw new InvalidDataException();
-            string[] parts = marker.Split('|');
-            if ((parts.Length != 6 && parts.Length != 8) || !String.Equals(parts[1], dir, StringComparison.OrdinalIgnoreCase))
+            var saved = RollbackMarker.Parse(marker);
+            if (!String.Equals(saved.Directory, dir, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
             phase = "archive";
-            string file = Snapshot(Guid.ParseExact(parts[4], "N"));
+            string file = Snapshot(saved.SnapshotId);
             if (!Local(file)) throw new InvalidDataException();
-            if (parts[0] != Payload.Version) {
+            saved.LoadManifest(file + ".manifest");
+            if (saved.Version != Payload.Version) {
                 if (required || action != "protect" || Read(Legacy, "InstallLocation") != null || Read(Uninstall, "DisplayVersion") != null)
                     throw new InvalidDataException();
                 string location = (Read(Install, "InstallLocation") ?? "").TrimEnd('\\');
-                RollbackFiles.VerifyPriorCommit(parts, dir, location, Read(Install, "Version"), file);
+                RollbackFiles.VerifyPriorCommit(saved, dir, location, Read(Install, "Version"), file);
                 Record("legacy-backup-committed");
             } else if (!required && action != "failed" && Complete(dir)) {
-                if (Hash(file) != parts[5]) throw new InvalidDataException();
+                if (Hash(file) != saved.SnapshotDigest) throw new InvalidDataException();
                 Record("legacy-backup-committed");
-            } else if (!required && parts.Length == 8 && parts[2] != Payload.Version &&
+            } else if (!required && saved.ExecutableDigest != null && saved.PreviousVersion != Payload.Version &&
                 Read(Install, "Version") == Payload.Version && Read(Legacy, "InstallLocation") == null &&
                 Read(Uninstall, "DisplayVersion") == null) {
-                if (action != "protect" || parts[6] != Payload.Exe || parts[7] != Payload.Archive ||
-                    Hash(file) != parts[5]) throw new InvalidDataException();
+                if (action != "protect" || saved.ExecutableDigest != Payload.Exe || saved.ArchiveDigest != Payload.Archive ||
+                    Hash(file) != saved.SnapshotDigest) throw new InvalidDataException();
                 Scope(dir, "", true);
                 Record("legacy-backup-retained");
                 return true;
@@ -147,14 +157,18 @@ namespace GeaUpdate {
                     key.Flush();
                 }
                 phase = "registration";
-                VerifyRegistration(dir, parts);
+                VerifyRegistration(dir, saved);
                 phase = "scope";
                 var core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                var files = Scope(dir, parts[3], false, core);
+                var files = Scope(dir, saved.LegacyVersion, false, core);
+                if (saved.PreviousFiles != null) {
+                    files = saved.RestoreScope();
+                    core = saved.PreviousFiles;
+                }
                 phase = null;
-                RollbackFiles.Restore(dir, file, parts[5], files, core, Record);
+                RollbackFiles.Restore(dir, file, saved.SnapshotDigest, files, core, Record);
                 phase = "registration";
-                VerifyRegistration(dir, parts);
+                VerifyRegistration(dir, saved);
                 Record("legacy-restore-verified");
             }
             phase = "cleanup";
@@ -165,15 +179,15 @@ namespace GeaUpdate {
                 key.DeleteValue("Active");
                 key.Flush();
             }
-            try { File.Delete(file); }
+            try { File.Delete(file); File.Delete(file + ".manifest"); }
             catch (IOException) { Record("legacy-backup-retained"); }
             catch (UnauthorizedAccessException) { Record("legacy-backup-retained"); }
             return false;
         }
 
-        static void VerifyRegistration(string dir, string[] parts) {
-            if (!Registered(dir) || (Read(Install, "Version") ?? "") != parts[2] ||
-                (Read(Uninstall, "DisplayVersion") ?? "") != parts[3]) throw new InvalidDataException();
+        static void VerifyRegistration(string dir, RollbackMarker saved) {
+            if (!Registered(dir) || (Read(Install, "Version") ?? "") != saved.PreviousVersion ||
+                (Read(Uninstall, "DisplayVersion") ?? "") != saved.LegacyVersion) throw new InvalidDataException();
         }
 
         static int Protect(string dir, string action) {
@@ -197,14 +211,23 @@ namespace GeaUpdate {
                 Record("legacy-backup-stage scope");
                 var core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var files = Scope(dir, legacy, true, core);
+                var previous = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string relative in files.Keys) {
+                    string hash;
+                    if (!core.TryGetValue(relative, out hash) || hash == null) hash = RollbackFiles.Original(dir, relative);
+                    if (hash != null) previous.Add(relative, hash);
+                }
                 Record("legacy-backup-stage snapshot");
                 var id = Guid.NewGuid();
                 string file = Snapshot(id);
                 string digest = RollbackFiles.Save(dir, file, files, new DriveInfo(Path.GetPathRoot(file)).AvailableFreeSpace,
-                    stage => Record("legacy-backup-stage " + stage), core);
+                    stage => Record("legacy-backup-stage " + stage), previous);
                 Record("legacy-backup-stage register");
                 using (var key = Registry.CurrentUser.CreateSubKey(Rollback)) {
-                    key.SetValue("Active", String.Join("|", Payload.Version, dir, version, legacy, id.ToString("N"), digest, Payload.Exe, Payload.Archive));
+                    var incoming = Scope(dir, "", false);
+                    var saved = RollbackMarker.Create(Payload.Version, dir, version, legacy, id, digest, incoming, previous);
+                    saved.SaveManifest(file + ".manifest");
+                    key.SetValue("Active", saved.Encode());
                     key.Flush();
                 }
                 Record("legacy-backup-verified");
