@@ -1,0 +1,303 @@
+param([string]$ChildRequest)
+
+function New-GeaStandardResult {
+    [ordered]@{ status='blocked'; reason='dedicated-unsigned-runner-required'; scope='synthetic-standard-user-wrapper-only'; user=$null; writeProbes=@(); oldHashes=@(); newTarget=$null; registration=$null; shortcuts=@(); windowHost=@{status='not-run'}; pending=$null; cleanup=@{account='not-created'} }
+}
+
+function Measure-GeaStandardManifest {
+    param([string]$Target,[string]$Manifest)
+    $result=@{status='invalid';expected=0;matched=0;missing=0;changed=0}
+    try {
+        $lines=[IO.File]::ReadAllText($Manifest,[Text.Encoding]::Unicode).Split(@("`r`n"),[StringSplitOptions]::None)
+        if ($lines[0]-ne 'GEA_APPLICATION_MANIFEST_V1' -or $lines.Length-lt 5 -or $lines.Length%2-ne 1 -or $lines[-2]-ne 'END' -or $lines[-1]-ne '') { return $result }
+        $root=[IO.Path]::GetFullPath($Target).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
+        for($item=$root.TrimEnd([IO.Path]::DirectorySeparatorChar);$item;$item=Split-Path $item) {
+            if (!(Test-Path -LiteralPath $item) -or ((Get-Item -LiteralPath $item -Force).Attributes-band [IO.FileAttributes]::ReparsePoint)) { return $result }
+        }
+        $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        for($i=1;$i-lt $lines.Length-2;$i+=2) {
+            $relative=$lines[$i+1].Replace('\',[IO.Path]::DirectorySeparatorChar)
+            if (!$relative -or [IO.Path]::IsPathRooted($relative)) { return $result }
+            $path=[IO.Path]::GetFullPath((Join-Path $root $relative))
+            if (!$path.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -or !$seen.Add($path)) { return $result }
+            if ($lines[$i]-eq 'D') { continue }
+            if ($lines[$i]-cnotmatch '^F[a-f0-9]{64}$') { return $result }
+            for($item=$path;$item -and $item.Length-ge $root.Length;$item=Split-Path $item) {
+                if ((Test-Path -LiteralPath $item) -and ((Get-Item -LiteralPath $item -Force).Attributes-band [IO.FileAttributes]::ReparsePoint)) { return $result }
+            }
+            $result.expected++
+            if (![IO.File]::Exists($path)) { $result.missing++ }
+            elseif ((Get-FileHash -LiteralPath $path).Hash-ine $lines[$i].Substring(1)) { $result.changed++ }
+            else { $result.matched++ }
+        }
+        if (!$result.expected) { return $result }
+        $result.status=if($result.missing -or $result.changed){'mismatch'}else{'matched'}
+    } catch { $result.status='invalid' }
+    $result
+}
+
+function Get-GeaStandardToken {
+    param([int]$ProcessId = $PID)
+    if (!('GeaStandardToken' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+public static class GeaStandardToken {
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr value);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int size, out int needed);
+    [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool GetUserObjectInformation(IntPtr handle, int kind, StringBuilder data, int length, out int needed);
+    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    static string Name(IntPtr handle) {
+        int needed; var value=new StringBuilder(512);
+        if(handle==IntPtr.Zero || !GetUserObjectInformation(handle,2,value,1024,out needed)) return "unavailable";
+        return value.ToString();
+    }
+    public static object[] Desktop() {
+        IntPtr input=OpenInputDesktop(0,false,1); int code=input==IntPtr.Zero?Marshal.GetLastWin32Error():0;
+        try { return new object[]{Name(GetProcessWindowStation()),Name(GetThreadDesktop(GetCurrentThreadId())),input!=IntPtr.Zero,code}; }
+        finally { if(input!=IntPtr.Zero) CloseDesktop(input); }
+    }
+    static IntPtr Info(IntPtr token, int kind) {
+        int length; GetTokenInformation(token, kind, IntPtr.Zero, 0, out length);
+        if (length < 1) throw new Win32Exception(Marshal.GetLastWin32Error());
+        IntPtr value=Marshal.AllocHGlobal(length);
+        if (!GetTokenInformation(token, kind, value, length, out length)) { int code=Marshal.GetLastWin32Error(); Marshal.FreeHGlobal(value); throw new Win32Exception(code); }
+        return value;
+    }
+    public static object[] Read(int pid) {
+        IntPtr process=OpenProcess(0x1000, false, pid), token=IntPtr.Zero;
+        if (process==IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            if (!OpenProcessToken(process,8,out token)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            int[] values=new int[3]; int[] kinds={20,18,12};
+            for(int i=0;i<3;i++) { IntPtr data=Info(token,kinds[i]); try { values[i]=Marshal.ReadInt32(data); } finally { Marshal.FreeHGlobal(data); } }
+            string sid; int integrity;
+            IntPtr user=Info(token,1); try { sid=new SecurityIdentifier(Marshal.ReadIntPtr(user)).Value; } finally { Marshal.FreeHGlobal(user); }
+            IntPtr label=Info(token,25); try { string value=new SecurityIdentifier(Marshal.ReadIntPtr(label)).Value; integrity=Int32.Parse(value.Substring(value.LastIndexOf('-')+1)); } finally { Marshal.FreeHGlobal(label); }
+            return new object[]{sid,values[0]!=0,values[1],values[2],integrity};
+        } finally { if(token!=IntPtr.Zero) CloseHandle(token); CloseHandle(process); }
+    }
+}
+'@
+    }
+    $v = [GeaStandardToken]::Read($ProcessId)
+    [pscustomobject]@{ sid=$v[0]; isElevated=$v[1]; elevationType=$v[2]; sessionId=$v[3]; integrity=$v[4] }
+}
+
+function Get-GeaStandardRegistration {
+    $installer = Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\Installer' -ErrorAction SilentlyContinue
+    $uninstall = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\6a6743eb-e8a2-51c1-bd58-37428caebe5c' -ErrorAction SilentlyContinue
+    $legacy = Get-ItemProperty -LiteralPath 'HKCU:\Software\6a6743eb-e8a2-51c1-bd58-37428caebe5c' -ErrorAction SilentlyContinue
+    $msi = @()
+    $database = New-Object -ComObject WindowsInstaller.Installer
+    try {
+        foreach ($product in $database.RelatedProducts('{7E98AC80-167F-59F5-BF5A-36E69C34FFED}')) {
+            $msi += @{product=[string]$product;location=$database.ProductInfo($product,'InstallLocation');version=$database.ProductInfo($product,'VersionString')}
+        }
+    } finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database) }
+    @{ hkcu=@{location=$installer.InstallLocation;version=$installer.Version;legacyLocation=$legacy.InstallLocation;legacyVersion=$uninstall.DisplayVersion}; msi=$msi }
+}
+
+function Get-GeaStandardShortcut {
+    param([string]$Path,[string]$Role)
+    $row = @{ role=$Role; exists=[IO.File]::Exists($Path); target=$null; argumentsPresent=$null }
+    if ($row.exists) {
+        $shell = New-Object -ComObject WScript.Shell
+        try {
+            $link = $shell.CreateShortcut($Path)
+            try { $row.target=$link.TargetPath; $row.argumentsPresent=![string]::IsNullOrEmpty($link.Arguments) }
+            finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
+        } finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
+    }
+    $row
+}
+
+function Get-GeaStandardSnapshot {
+    param([string]$OldTarget,[string]$DesktopShortcut,[string]$ProgramsShortcut)
+    $files=@('GEA Desktop.exe','resources\app.asar','Uninstall GEA Desktop.exe')
+    $hashes=foreach($relative in $files) {
+        $path=Join-Path $OldTarget $relative
+        @{file=$relative;exists=[IO.File]::Exists($path);sha256=if([IO.File]::Exists($path)){(Get-FileHash -LiteralPath $path).Hash}}
+    }
+    $pending=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate' -ErrorAction SilentlyContinue
+    $once=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue
+    @{ hashes=@($hashes);registration=(Get-GeaStandardRegistration);shortcuts=@((Get-GeaStandardShortcut $DesktopShortcut desktop),(Get-GeaStandardShortcut $ProgramsShortcut programs));pending=@{exists=($null-ne $pending);phase=$pending.Phase;state=$pending.State;activeWorker=$pending.ActiveWorker;runOncePresent=($null-ne $once.'!Synear GEA Update')} }
+}
+
+function Invoke-GeaStandardUserCase {
+    param([Parameter(Mandatory)][string]$CaseRoot,[Parameter(Mandatory)][string]$OldTarget,[Parameter(Mandatory)][string]$CandidateSource,[Parameter(Mandatory)][string]$ExpectedVersion,[Parameter(Mandatory)][string]$Manifest,[Parameter(Mandatory)][string]$DesktopShortcut,[Parameter(Mandatory)][string]$ProgramsShortcut,[switch]$SyntheticUser,[string]$SeedBaselineSource,[int]$TimeoutSeconds=240)
+    $ErrorActionPreference='Stop'
+    $result=New-GeaStandardResult
+    if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_REF_NAME -ne 'codex/gea-360-signed-1215' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_ACTOR -ne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR -ne 'CleverC2200' -or $env:CASE -ne 'committed' -or $env:GEA_WINDOWS_SIGNED -ne '0') { return $result }
+    if ($TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 600) { throw 'invalid-standard-user-timeout' }
+    if ($SyntheticUser) {
+        $account=$null
+        $secret=$null
+        try {
+            if (!(Get-Command New-LocalUser -ErrorAction SilentlyContinue)) { $result.reason='local-account-command-unavailable'; return $result }
+            $allowedRoot=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
+            if (![IO.Path]::GetFullPath($CaseRoot).StartsWith($allowedRoot,[StringComparison]::OrdinalIgnoreCase)) { $result.reason='case-root-outside-runner-temp';return $result }
+            for($item=(Split-Path $CaseRoot);$item;$item=Split-Path $item) {
+                if (!(Test-Path -LiteralPath $item) -or ((Get-Item -LiteralPath $item -Force).Attributes-band [IO.FileAttributes]::ReparsePoint)) { $result.reason='case-root-parent-not-physical';return $result }
+            }
+            if (Test-Path -LiteralPath $CaseRoot) { $result.reason='case-root-occupied'; return $result }
+            $null=New-Item -ItemType Directory -Path $CaseRoot
+            $name='GeaT6'+[guid]::NewGuid().ToString('N').Substring(0,12)
+            $secret=[Security.SecureString]::new()
+            foreach($c in ('G!a9'+[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))).ToCharArray()) { $secret.AppendChar($c) }
+            $secret.MakeReadOnly()
+            $account=New-LocalUser -Name $name -Password $secret -Description "GEA isolated unsigned $($env:GITHUB_RUN_ID)/$($env:GITHUB_RUN_ATTEMPT)" -AccountExpires ([datetime]::Now.AddHours(1))
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+            $request=Join-Path $CaseRoot 'request.json'
+            $script=Join-Path $CaseRoot '360-standard-user.ps1'
+            Copy-Item -LiteralPath $PSCommandPath -Destination $script
+            $arguments=@{CaseRoot=$CaseRoot;OldTarget=$OldTarget;CandidateSource=$CandidateSource;ExpectedVersion=$ExpectedVersion;Manifest=$Manifest;DesktopShortcut=$DesktopShortcut;ProgramsShortcut=$ProgramsShortcut;SeedBaselineSource=$SeedBaselineSource;TimeoutSeconds=$TimeoutSeconds}
+            @{sid=$account.SID.Value;arguments=$arguments;sourceHash=(Get-FileHash -LiteralPath $CandidateSource).Hash;manifestHash=(Get-FileHash -LiteralPath $Manifest).Hash;run=$env:GITHUB_RUN_ID;head=$env:GITHUB_SHA;baselineHash=if($SeedBaselineSource){(Get-FileHash -LiteralPath $SeedBaselineSource).Hash}} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $request
+            $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$secret)
+            $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -PassThru
+            if (!$child.WaitForExit((2*$TimeoutSeconds+45)*1000)) { $result.status='unknown';$result.reason='standard-worker-pending-retain-recovery'; return $result }
+            $profile=(Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.SID.Value)").ProfileImagePath
+            $receipt=Join-Path $profile "AppData\Local\GEA-T6env\$($env:GITHUB_RUN_ID)\result.json"
+            if (![IO.File]::Exists($receipt)) { $result.reason='standard-worker-receipt-unavailable';return $result }
+            $result=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
+            $result.workerExit=$child.ExitCode
+            return $result
+        } catch {
+            $result.status='failed';$result.reason='synthetic-standard-worker-failed';$result.errorCode=$_.Exception.HResult
+            return $result
+        } finally {
+            if ($account) {
+                try { Remove-LocalUser -SID $account.SID;$result.cleanup=@{account='removed';profile='retained'} }
+                catch { $result.cleanup=@{account='failed';profile='retained'};$result.status='failed';$result.reason='synthetic-account-cleanup-failed' }
+            }
+            if ($secret) { $secret.Dispose() }
+        }
+    }
+    try {
+        $token=Get-GeaStandardToken
+        $admin=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $result.user=@{sid='current-case-user';isAdmin=$admin;isElevated=$token.isElevated;sessionId=$token.sessionId;integrity=$token.integrity;elevationType=$token.elevationType}
+        if ($admin -or $token.isElevated -or $token.integrity -ne 8192 -or $token.elevationType -ne 1) { $result.reason='genuine-standard-user-required';return $result }
+        if (![IO.File]::Exists($CandidateSource) -or ![IO.File]::Exists($Manifest)) { $result.reason='candidate-input-unreadable';return $result }
+        if ($SeedBaselineSource) {
+            if ([Security.Principal.WindowsIdentity]::GetCurrent().Name-notmatch '\\GeaT6[a-f0-9]{12}$') { $result.reason='owned-synthetic-fixture-required';return $result }
+            if (![IO.File]::Exists($SeedBaselineSource)) { $result.reason='baseline-input-unreadable';return $result }
+            $OldTarget=Join-Path $env:LOCALAPPDATA "GEA-T6env\$($env:GITHUB_RUN_ID)\predecessor"
+            if (Test-Path -LiteralPath $OldTarget) { $result.reason='baseline-target-occupied';return $result }
+            $parent=Split-Path $OldTarget
+            $null=New-Item -ItemType Directory -Path $parent -Force
+            for($item=$parent;$item;$item=Split-Path $item) {
+                if ((Get-Item -LiteralPath $item).Attributes-band [IO.FileAttributes]::ReparsePoint) { throw 'fixture-reparse-point' }
+            }
+            $baseline=Start-Process -FilePath $SeedBaselineSource -ArgumentList ('/S /D='+$OldTarget) -PassThru
+            if (!$baseline.WaitForExit($TimeoutSeconds*1000)) { $result.status='unknown';$result.reason='baseline-installer-pending';return $result }
+            if ($baseline.ExitCode-ne 0) { $result.reason='baseline-install-failed';return $result }
+            $DesktopShortcut=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+            $ProgramsShortcut=Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
+            $seed=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
+            $result.baseline=@{version=$seed.registration.hkcu.version;type=if($seed.registration.msi.Count){'msi'}else{'legacy-nsis'};sha256=(Get-FileHash -LiteralPath $SeedBaselineSource).Hash;target=$OldTarget;permissionModel='same-standard-account-owned-fixture-write-denied'}
+            $location=$seed.registration.hkcu.location
+            if (!$location) { $location=$seed.registration.hkcu.legacyLocation }
+            if ($location.TrimEnd('\')-ine $OldTarget.TrimEnd('\') -or @($seed.hashes | Where-Object { !$_.exists }).Count -or @($seed.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $OldTarget 'GEA Desktop.exe') }).Count) { $result.reason='baseline-entry-or-registration-mismatch';return $result }
+            $sentinel=Join-Path $OldTarget 'gea-synthetic-user-data.txt'
+            [IO.File]::WriteAllText($sentinel,'GEA T6 synthetic preserved user data')
+            $result.baseline.userDataHash=(Get-FileHash -LiteralPath $sentinel).Hash
+            $result.baseline.version=if($seed.registration.hkcu.version){$seed.registration.hkcu.version}else{$seed.registration.hkcu.legacyVersion}
+            $items=@(Get-Item -LiteralPath $OldTarget)+@(Get-ChildItem -LiteralPath $OldTarget -Recurse -Force)
+            if (@($items | Where-Object { $_.Attributes-band [IO.FileAttributes]::ReparsePoint }).Count) { throw 'fixture-reparse-point' }
+            $permission=[Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
+            foreach($item in $items) {
+                $acl=Get-Acl -LiteralPath $item.FullName
+                $rule=[Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($token.sid),$permission,[Security.AccessControl.AccessControlType]::Deny)
+                $acl.AddAccessRule($rule)
+                Set-Acl -LiteralPath $item.FullName -AclObject $acl
+            }
+        }
+        $before=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
+        $result.oldHashes=$before.hashes
+        $result.registration=@{before=$before.registration;after=$null}
+        $result.shortcuts=@{before=$before.shortcuts;after=$null}
+        $result.writeProbes=@(foreach($row in $before.hashes) {
+            $outcome='missing'
+            if ($row.exists) {
+                try { $stream=[IO.File]::Open((Join-Path $OldTarget $row.file),[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite);$stream.Dispose();$outcome='writable' }
+                catch [UnauthorizedAccessException] { $outcome='access-denied' }
+                catch { $outcome='unknown' }
+            }
+            @{file=$row.file;result=$outcome}
+        })
+        if (@($result.writeProbes | Where-Object result -ne 'access-denied').Count) { $result.reason='old-target-not-proven-unwritable';return $result }
+        $desktop=[GeaStandardToken]::Desktop()
+        $result.windowHost=@{status='not-run';interactive=[Environment]::UserInteractive;session=$token.sessionId;desktop=@{station=$desktop[0];name=$desktop[1];inputAccess=$desktop[2];errorCode=$desktop[3]};processes=@()}
+        $started=[datetime]::UtcNow
+        $worker=Start-Process -FilePath $CandidateSource -ArgumentList '--updated /S --force-run' -PassThru
+        $result.wrapper=@{pid=$worker.Id;createdUtc=$worker.StartTime.ToUniversalTime().ToString('o');sha256=(Get-FileHash -LiteralPath $CandidateSource).Hash;exited=$false}
+        try {
+            $identity=Get-GeaStandardToken $worker.Id
+            $result.wrapper.token=@{sameUser=($identity.sid-eq $token.sid);sameSession=($identity.sessionId-eq $token.sessionId);isElevated=$identity.isElevated;integrity=$identity.integrity}
+        } catch { $result.wrapper.token=@{status='query-unavailable'} }
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $observed=@{}
+        $settledAt=$null
+        while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+            foreach($process in @(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object StartTime -ge $started)) {
+                if (!$observed.ContainsKey($process.Id)) {
+                    try {
+                        $identity=Get-GeaStandardToken $process.Id
+                        if ($identity.sid-ne $token.sid) { continue }
+                        $detail=Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
+                        $observed[$process.Id]=@{parentPid=$detail.ParentProcessId;hostRole=($detail.CommandLine-match 'dsh-desktop-host[\\/]lib[\\/]index.js');pid=$process.Id;createdUtc=$process.StartTime.ToUniversalTime().ToString('o');sameUser=($identity.sid-eq $token.sid);sameSession=($identity.sessionId-eq $token.sessionId);isElevated=$identity.isElevated;integrity=$identity.integrity;visible=($process.MainWindowHandle-ne 0);path=$process.Path}
+                    } catch { $observed[$process.Id]=@{pid=$process.Id;status='token-query-failed'} }
+                } elseif($process.MainWindowHandle-ne 0) { $observed[$process.Id].visible=$true }
+            }
+            Start-Sleep -Milliseconds 200
+            $worker.Refresh()
+            if ($worker.HasExited) {
+                if ($null-eq $settledAt) { $settledAt=$timer.Elapsed.TotalSeconds }
+                if ($timer.Elapsed.TotalSeconds-$settledAt-ge 5) { break }
+            }
+        }
+        $result.wrapper.exited=$worker.HasExited
+        if ($worker.HasExited) { $result.wrapper.exitCode=$worker.ExitCode }
+        $after=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
+        $result.registration.after=$after.registration
+        $result.shortcuts.after=$after.shortcuts
+        $result.pending=$after.pending
+        $result.newTarget=$after.registration.hkcu.location
+        $result.expectedVersion=$ExpectedVersion
+        $result.registeredVersionMatches=($after.registration.hkcu.version-eq $ExpectedVersion)
+        $result.manifest=if($result.newTarget){Measure-GeaStandardManifest $result.newTarget $Manifest}else{@{status='not-run'}}
+        if ($SeedBaselineSource) { $result.userDataPreserved=([IO.File]::Exists($sentinel) -and (Get-FileHash -LiteralPath $sentinel).Hash-eq $result.baseline.userDataHash) }
+        $result.oldPreserved=(@(Compare-Object ($before.hashes | ConvertTo-Json -Compress) ($after.hashes | ConvertTo-Json -Compress)).Count-eq 0)
+        $result.windowHost.processes=@($observed.Values)
+        $result.windowHost.status='unverified-host-readiness'
+        $result.status='unknown';$result.reason='retained-evidence-requires-readiness-verification'
+        if (!$worker.HasExited) { $result.reason='installer-pending-retain-recovery' }
+        elseif (!$result.oldPreserved) { $result.status='failed';$result.reason='unwritable-predecessor-changed' }
+        elseif (!$before.registration.hkcu.location -and !$before.registration.hkcu.legacyLocation -and !$after.registration.hkcu.location -and !$after.pending.exists -and $worker.ExitCode-ne 0) { $result.status='observed-safe-rejection';$result.reason='unregistered-standard-user-rejected';$result.windowHost.status='not-applicable-safe-rejection' }
+        return $result
+    } catch { $result.status='failed';$result.reason='standard-user-observation-failed';$result.errorCode=$_.Exception.HResult;return $result }
+}
+
+if ($ChildRequest) {
+    $ErrorActionPreference='Stop'
+    $request=Get-Content -LiteralPath $ChildRequest -Raw | ConvertFrom-Json -AsHashtable
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($identity.User.Value-ne $request.sid -or $identity.Name -notmatch '\\GeaT6[a-f0-9]{12}$' -or $request.run-ne $env:GITHUB_RUN_ID -or $request.head-ne $env:GITHUB_SHA) { throw 'synthetic-child-identity-mismatch' }
+    if ((Get-FileHash -LiteralPath $request.arguments.CandidateSource).Hash-ne $request.sourceHash -or (Get-FileHash -LiteralPath $request.arguments.Manifest).Hash-ne $request.manifestHash) { throw 'synthetic-child-input-mismatch' }
+    $childArguments=$request.arguments
+    if ($request.arguments.SeedBaselineSource -and (Get-FileHash -LiteralPath $request.arguments.SeedBaselineSource).Hash-ne $request.baselineHash) { throw 'synthetic-child-baseline-mismatch' }
+    $report=Invoke-GeaStandardUserCase @childArguments
+    $folder=Join-Path $env:LOCALAPPDATA "GEA-T6env\$($request.run)"
+    $null=New-Item -ItemType Directory -Path $folder -Force
+    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder 'result.json')
+}
