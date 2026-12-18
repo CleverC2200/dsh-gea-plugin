@@ -99,7 +99,33 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
     const reply = envelope.safeParse(raw);
     if (!reply.success)
       return fail("WARNING_SQL_REQUEST_FAILED", "预警白名单请求失败，未回退数据库直连");
-    return reply.data.result;
+    const data = reply.data.result;
+    if (
+      data.failure ||
+      data.dataStatus === "partial" ||
+      (Array.isArray(data.rejectedColumns) && data.rejectedColumns.length)
+    )
+      return fail("WARNING_SQL_REQUEST_FAILED", "预警请求失败或返回字段不完整，请核对授权及数据源");
+    return data;
+  }
+  async function* pages(statement: string, parameters: Record<string, unknown>) {
+    let offset = 0;
+    while (offset < 10000) {
+      const limit = Math.min(200, 10000 - offset);
+      const page = await sql(statement, {
+        ...parameters,
+        gea_p199: limit,
+        gea_p200: offset,
+      });
+      const rows = z.array(z.unknown()).parse(page.records ?? page.rows);
+      const more = z.boolean().optional().parse(page.hasMore);
+      if (rows.length > limit || (more && !rows.length) || (page.truncated && !more))
+        fail("WARNING_PAGE_INVALID", "预警分页响应异常，请刷新后重试");
+      yield rows;
+      offset += rows.length;
+      if (!more && rows.length < limit) return;
+    }
+    fail("WARNING_READ_LIMIT", "预警记录超过本次读取上限");
   }
   async function read(
     table: string,
@@ -108,12 +134,11 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
     parameters: Record<string, unknown> = {},
   ) {
     const result: Record<string, unknown>[] = [];
-    for (let offset = 0; offset < 10000; offset += 200) {
-      const page = await sql(
-        `SELECT t.id AS id, CAST(t.payload AS TEXT) AS payload FROM ${table} AS t${where} ORDER BY ${order} LIMIT :gea_p199 OFFSET :gea_p200`,
-        { ...parameters, gea_p199: 200, gea_p200: offset },
-      );
-      const rows = z.array(sqlRow).parse(page.records ?? page.rows);
+    for await (const page of pages(
+      `SELECT t.id AS id, CAST(t.payload AS TEXT) AS payload FROM ${table} AS t${where} ORDER BY ${order} LIMIT :gea_p199 OFFSET :gea_p200`,
+      parameters,
+    )) {
+      const rows = z.array(sqlRow).parse(page);
       result.push(
         ...rows.map((item) => {
           const payload = parsePayload(item.payload);
@@ -121,9 +146,8 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
           return payload;
         }),
       );
-      if (rows.length < 200) return result;
     }
-    return fail("WARNING_READ_LIMIT", "预警记录超过本次读取上限");
+    return result;
   }
   if (request.operation === "directory-load" || request.operation === "directory-save") {
     const id = directoryPrefix + hash(owner.key).slice(0, 48);
@@ -186,14 +210,13 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
     const within = Object.keys(parameters)
       .map((name) => ":" + name)
       .join(", ");
-    for (let pageOffset = 0; pageOffset < 10000; pageOffset += 200) {
-      const result = await sql(
-        `SELECT o.event_id AS event_id, o.run_id AS run_id, CAST(o.payload AS TEXT) AS payload FROM warning_observations AS o WHERE o.event_id IN (${within}) ORDER BY o.event_id, o.run_id LIMIT :gea_p199 OFFSET :gea_p200`,
-        { ...parameters, gea_p199: 200, gea_p200: pageOffset },
-      );
+    for await (const page of pages(
+      `SELECT o.event_id AS event_id, o.run_id AS run_id, CAST(o.payload AS TEXT) AS payload FROM warning_observations AS o WHERE o.event_id IN (${within}) ORDER BY o.event_id, o.run_id LIMIT :gea_p199 OFFSET :gea_p200`,
+      parameters,
+    )) {
       const rows = z
         .array(z.object({ event_id: text, run_id: text, payload: z.string() }))
-        .parse(result.records ?? result.rows);
+        .parse(page);
       for (const row of rows) {
         const observation = parsePayload(row.payload);
         if (observation.runId !== row.run_id)
@@ -205,8 +228,6 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
         if (!history.some((item) => item.runId === row.run_id))
           event.history = [...history, observation];
       }
-      if (rows.length < 200) break;
-      if (pageOffset === 9800) fail("WARNING_READ_LIMIT", "预警观测超过本次读取上限");
     }
   }
   async function saveObservations(items: Record<string, unknown>[]) {
