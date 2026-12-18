@@ -24,6 +24,16 @@ try {
     [IO.File]::WriteAllText($unknown,'preserve')
     if ([GeaUpdate.InstallerSource]::Release($saved,$cache,$hash)) { throw 'Unknown cache files removed' }
     Remove-Item $unknown
-    if (![GeaUpdate.InstallerSource]::Release($saved,$cache,$hash) -or (Test-Path $saved)) { throw 'Known unreferenced retained source not released' }
-    Write-Host 'PASS durable source retention, removed download, repeat reentry, digest conflict preserved'
+    $script:cleanupBudget=100
+    $remaining=[Func[int]]{ $value=$script:cleanupBudget; $script:cleanupBudget=0; $value }
+    if ([GeaUpdate.InstallerSource]::Release($saved,$cache,$hash,$remaining) -or !(Test-Path $saved)) { throw 'Expired integrity check deleted retained source' }
+    if (![GeaUpdate.InstallerSource]::Release($saved,$cache,$hash,[Func[int]]{1000}) -or (Test-Path $saved)) { throw 'Deferred source cleanup could not reenter' }
+    if (![GeaUpdate.InstallerSource]::Release($saved,$cache,$hash,[Func[int]]{1000})) { throw 'Released source catalog could not be cleared on reentry' }
+    $saved=[GeaUpdate.InstallerSource]::Retain($original,$cache)
+    $untilRemoved=[Func[int]]{ if ([IO.File]::Exists($saved)) { 1000 } else { 0 } }
+    if ([GeaUpdate.InstallerSource]::Release($saved,$cache,$hash,$untilRemoved) -or (Test-Path $saved) -or !(Test-Path (Split-Path $saved))) { throw 'Expired directory cleanup did not remain resumable' }
+    if (![GeaUpdate.InstallerSource]::Release($saved,$cache,$hash,[Func[int]]{1000}) -or (Test-Path (Split-Path $saved))) { throw 'Empty cache remainder could not complete on reentry' }
+    $saved=[GeaUpdate.InstallerSource]::Retain($original,$cache)
+    if ([GeaUpdate.InstallerSource]::Release($saved,$cache,$hash,[Func[int]]{0}) -or !(Test-Path $saved)) { throw 'Next source cleanup started after exhausted budget' }
+    Write-Host 'PASS source cleanup expiry after hash, between deletes, no next source deletion and reentry'
 } finally { Remove-Item $folder -Recurse -Force }
