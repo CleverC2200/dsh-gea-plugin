@@ -79,3 +79,25 @@ try {
     $worker.Dispose()
     Write-Output 'PASS actual fresh worker uses native-user environment and explicit case metadata, excluding polluted profile and credentials'
 } finally { Remove-Item -LiteralPath $environmentRoot -Recurse -Force }
+$hiddenRoot=Join-Path $tempRoot ('gea-hidden-profile-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory -Path (Join-Path $hiddenRoot '.AppData/Local/fixture') -Force
+try {
+    $hidden=Join-Path $hiddenRoot '.AppData'
+    if($IsWindows) { [IO.File]::SetAttributes($hidden,[IO.FileAttributes]::Hidden) }
+    $legacyLookupFailed=$false
+    try { $null=Get-Item -LiteralPath $hidden -ErrorAction Stop } catch { $legacyLookupFailed=$true }
+    if(!(Test-GeaStandardPhysicalTree (Join-Path $hidden 'Local/fixture'))) { throw 'A real hidden profile ancestor is not a link and must remain traversable' }
+    $link=$hiddenRoot+'-alias'
+    $null=New-Item -ItemType SymbolicLink -Path $link -Target $hiddenRoot
+    try {
+        $rejected=$false
+        try { $null=Test-GeaStandardPhysicalTree (Join-Path $link '.AppData/Local/fixture') } catch { $rejected=$true }
+        if(!$rejected) { throw 'Hidden-directory handling must not weaken link rejection' }
+    } finally { Remove-Item -LiteralPath $link -Force }
+    Write-Output "PASS actual hidden profile directories are readable while linked ancestors remain rejected; original no-Force lookup failed=$legacyLookupFailed"
+} finally { Remove-Item -LiteralPath $hiddenRoot -Force -Recurse }
+$caseResult=@{caseStages=@();caseFacts=@{}}
+Set-GeaStandardCaseStage $caseResult 'baseline-directory'
+try { throw [UnauthorizedAccessException]::new('private C:\Users\secret') } catch { $caseError=Get-GeaStandardCaseFailure 'baseline-directory' $_ }
+if($caseError.stage-ne 'baseline-directory' -or $caseError.errorType-ne 'UnauthorizedAccessException' -or $caseError.line-le 0 -or ($caseError | ConvertTo-Json)-match 'secret|C:\\Users') { throw 'Case error classification leaked message or lost stage/type/line' }
+Write-Output 'PASS case-stage exception type/code/line diagnostics omit raw error text and paths'

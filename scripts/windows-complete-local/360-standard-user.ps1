@@ -1,7 +1,7 @@
 param([string]$ChildRequest,[switch]$UserEnvironmentReady)
 
 function New-GeaStandardResult {
-    [ordered]@{ status='blocked'; reason='dedicated-unsigned-runner-required'; scope='synthetic-standard-user-wrapper-only'; installation=@{baseline='not-started';candidate='not-started';terminalVerified=$false}; user=$null; writeProbes=@(); oldHashes=@(); newTarget=$null; registration=$null; shortcuts=@(); windowHost=@{status='not-run'}; pending=$null; cleanup=@{account='not-created'} }
+    [ordered]@{ status='blocked'; reason='dedicated-unsigned-runner-required'; scope='synthetic-standard-user-wrapper-only'; installation=@{baseline='not-started';candidate='not-started';terminalVerified=$false}; caseStage=$null;caseStages=@();caseFacts=@{};user=$null; writeProbes=@(); oldHashes=@(); newTarget=$null; registration=$null; shortcuts=@(); windowHost=@{status='not-run'}; pending=$null; cleanup=@{account='not-created'} }
 }
 
 function Measure-GeaStandardManifest {
@@ -39,7 +39,7 @@ function Measure-GeaStandardManifest {
         }
         if (!$result.expected) { return $result }
         $result.status=if($result.missing -or $result.changed){'mismatch'}else{'matched'}
-    } catch { $result.status='invalid' }
+    } catch { $result.status='invalid';$result.error=Get-GeaStandardCaseFailure 'installed-manifest' $_ }
     $result
 }
 
@@ -287,6 +287,32 @@ function Get-GeaStandardCleanupDecision {
     return @{remove=$false;reason='installer-outcome-unverified'}
 }
 
+function Test-GeaStandardPhysicalTree {
+    param([Parameter(Mandatory)][string]$Path)
+    for($item=[IO.Path]::GetFullPath($Path);$item;$item=Split-Path $item) {
+        $entry=Get-Item -LiteralPath $item -Force -ErrorAction Stop
+        if(!$entry.PSIsContainer -or ($entry.Attributes-band [IO.FileAttributes]::ReparsePoint)) { throw 'fixture-directory-not-physical' }
+    }
+    return $true
+}
+
+function Set-GeaStandardCaseStage {
+    param($Result,[string]$Stage)
+    if($Result.caseStages.Count -and $Result.caseStages[-1].status-eq 'entered') { $Result.caseStages[-1].status='completed' }
+    $Result.caseStage=$Stage
+    $Result.caseStages+=@{stage=$Stage;status='entered'}
+}
+
+function Get-GeaStandardCaseFailure {
+    param([string]$Stage,$ErrorRecord)
+    $exception=$ErrorRecord.Exception
+    for($depth=0;$depth-lt 8 -and $exception.InnerException;$depth++) { $exception=$exception.InnerException }
+    $value=@{stage=$Stage;errorType=$exception.GetType().Name;errorCode=$exception.HResult;line=[int]$ErrorRecord.InvocationInfo.ScriptLineNumber;category=[string]$ErrorRecord.CategoryInfo.Category}
+    if($exception-is [ComponentModel.Win32Exception]) { $value.nativeErrorCode=$exception.NativeErrorCode }
+    $value.kind=if($exception-is [UnauthorizedAccessException]){'access-denied'}elseif($exception-is [IO.FileNotFoundException] -or $exception-is [IO.DirectoryNotFoundException] -or $exception-is [Management.Automation.ItemNotFoundException]){'path-not-found'}elseif($exception-is [TimeoutException]){'timeout'}elseif($exception-is [Runtime.InteropServices.COMException]){'com'}elseif($exception-is [ComponentModel.Win32Exception]){'native'}else{'observation'}
+    return $value
+}
+
 function Invoke-GeaStandardUserCase {
     param([Parameter(Mandatory)][string]$CaseRoot,[Parameter(Mandatory)][string]$OldTarget,[Parameter(Mandatory)][string]$CandidateSource,[Parameter(Mandatory)][string]$ExpectedVersion,[Parameter(Mandatory)][string]$Manifest,[Parameter(Mandatory)][string]$DesktopShortcut,[Parameter(Mandatory)][string]$ProgramsShortcut,[switch]$SyntheticUser,[string]$SeedBaselineSource,[int]$TimeoutSeconds=240)
     $ErrorActionPreference='Stop'
@@ -359,71 +385,103 @@ function Invoke-GeaStandardUserCase {
         }
     }
     try {
+        Set-GeaStandardCaseStage $result 'identity-token'
         $token=Get-GeaStandardToken
         $admin=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
         $result.user=@{sid='current-case-user';isAdmin=$admin;isElevated=$token.isElevated;sessionId=$token.sessionId;integrity=$token.integrity;elevationType=$token.elevationType}
         if ($admin -or $token.isElevated -or $token.integrity -ne 8192 -or $token.elevationType -ne 1) { $result.reason='genuine-standard-user-required';return $result }
+        Set-GeaStandardCaseStage $result 'input-readability'
         if (![IO.File]::Exists($CandidateSource) -or ![IO.File]::Exists($Manifest)) { $result.reason='candidate-input-unreadable';return $result }
+        foreach($entry in @(@{file=$CandidateSource;fact='candidateReadable'},@{file=$Manifest;fact='manifestReadable'},@{file=$PSCommandPath;fact='scriptReadable'})) {
+            $readProbe=[IO.File]::OpenRead($entry.file)
+            try { $result.caseFacts[$entry.fact]=$readProbe.CanRead } finally { $readProbe.Dispose() }
+        }
+        $result.caseFacts.requiredCommandsAvailable=(@('Get-CimInstance','Get-Acl','Set-Acl','Start-Process','Get-Item') | Where-Object { !(Get-Command $_ -ErrorAction SilentlyContinue) }).Count-eq 0
+        if(!$result.caseFacts.requiredCommandsAvailable) { throw 'standard-worker-command-unavailable' }
+        Set-GeaStandardCaseStage $result 'temporary-directory'
+        $result.caseFacts.tempPhysical=Test-GeaStandardPhysicalTree $env:TEMP
+        $probe=Join-Path $env:TEMP ('gea-write-probe-'+[guid]::NewGuid().ToString('N'))
+        try {
+            $stream=[IO.File]::Open($probe,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            try { $stream.WriteByte(1);$stream.Flush();$result.caseFacts.tempWritable=$stream.CanWrite } finally { $stream.Dispose() }
+        } finally { if([IO.File]::Exists($probe)) { [IO.File]::Delete($probe) } }
         if ($SeedBaselineSource) {
+            Set-GeaStandardCaseStage $result 'baseline-input'
             if ([Security.Principal.WindowsIdentity]::GetCurrent().Name-notmatch '\\GeaT6[a-f0-9]{12}$') { $result.reason='owned-synthetic-fixture-required';return $result }
             if (![IO.File]::Exists($SeedBaselineSource)) { $result.reason='baseline-input-unreadable';return $result }
+            $readProbe=[IO.File]::OpenRead($SeedBaselineSource)
+            try { $result.caseFacts.baselineReadable=$readProbe.CanRead } finally { $readProbe.Dispose() }
             $OldTarget=Join-Path $env:LOCALAPPDATA "GEA-T6env\$($env:GITHUB_RUN_ID)\predecessor"
             if (Test-Path -LiteralPath $OldTarget) { $result.reason='baseline-target-occupied';return $result }
+            Set-GeaStandardCaseStage $result 'baseline-directory'
             $parent=Split-Path $OldTarget
             $null=New-Item -ItemType Directory -Path $parent -Force
-            for($item=$parent;$item;$item=Split-Path $item) {
-                if ((Get-Item -LiteralPath $item).Attributes-band [IO.FileAttributes]::ReparsePoint) { throw 'fixture-reparse-point' }
-            }
+            $result.caseFacts.profileTreePhysical=Test-GeaStandardPhysicalTree $parent
+            Set-GeaStandardCaseStage $result 'baseline-start'
             $result.installation.baseline='starting'
             $baseline=Start-Process -FilePath $SeedBaselineSource -ArgumentList ('/S /D='+$OldTarget) -PassThru
+            Set-GeaStandardCaseStage $result 'baseline-wait'
             if (!$baseline.WaitForExit($TimeoutSeconds*1000)) { $result.status='unknown';$result.reason='baseline-installer-pending';return $result }
+            $result.caseFacts.baselineExitCode=$baseline.ExitCode
             if ($baseline.ExitCode-ne 0) { $result.reason='baseline-install-failed';return $result }
             $DesktopShortcut=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
             $ProgramsShortcut=Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
+            Set-GeaStandardCaseStage $result 'baseline-snapshot'
             $seed=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
             $result.baseline=@{version=$seed.registration.hkcu.version;type=if($seed.registration.msi.Count){'msi'}else{'legacy-nsis'};sha256=(Get-FileHash -LiteralPath $SeedBaselineSource).Hash;target=$OldTarget;permissionModel='same-standard-account-owned-fixture-write-denied'}
             $location=$seed.registration.hkcu.location
             if (!$location) { $location=$seed.registration.hkcu.legacyLocation }
             if ($location.TrimEnd('\')-ine $OldTarget.TrimEnd('\') -or @($seed.hashes | Where-Object { !$_.exists }).Count -or @($seed.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $OldTarget 'GEA Desktop.exe') }).Count) { $result.reason='baseline-entry-or-registration-mismatch';return $result }
             $result.installation.baseline='settled'
+            Set-GeaStandardCaseStage $result 'baseline-user-data'
             $sentinel=Join-Path $OldTarget 'gea-synthetic-user-data.txt'
             [IO.File]::WriteAllText($sentinel,'GEA T6 synthetic preserved user data')
             $result.baseline.userDataHash=(Get-FileHash -LiteralPath $sentinel).Hash
             $result.baseline.version=if($seed.registration.hkcu.version){$seed.registration.hkcu.version}else{$seed.registration.hkcu.legacyVersion}
-            $items=@(Get-Item -LiteralPath $OldTarget)+@(Get-ChildItem -LiteralPath $OldTarget -Recurse -Force)
+            Set-GeaStandardCaseStage $result 'baseline-acl'
+            $items=@(Get-Item -LiteralPath $OldTarget -Force)+@(Get-ChildItem -LiteralPath $OldTarget -Recurse -Force)
             if (@($items | Where-Object { $_.Attributes-band [IO.FileAttributes]::ReparsePoint }).Count) { throw 'fixture-reparse-point' }
             $permission=[Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
+            $result.caseFacts.aclTotal=$items.Count
+            $result.caseFacts.aclApplied=0
             foreach($item in $items) {
                 $acl=Get-Acl -LiteralPath $item.FullName
                 $rule=[Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($token.sid),$permission,[Security.AccessControl.AccessControlType]::Deny)
                 $acl.AddAccessRule($rule)
                 Set-Acl -LiteralPath $item.FullName -AclObject $acl
+                $result.caseFacts.aclApplied++
             }
         }
+        Set-GeaStandardCaseStage $result 'preinstall-snapshot'
         $before=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
         $result.oldHashes=$before.hashes
         $result.registration=@{before=$before.registration;after=$null}
         $result.shortcuts=@{before=$before.shortcuts;after=$null}
+        Set-GeaStandardCaseStage $result 'actual-write-probes'
         $result.writeProbes=@(foreach($row in $before.hashes) {
             $outcome='missing'
+            $probeError=$null
             if ($row.exists) {
                 try { $stream=[IO.File]::Open((Join-Path $OldTarget $row.file),[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite);$stream.Dispose();$outcome='writable' }
-                catch [UnauthorizedAccessException] { $outcome='access-denied' }
-                catch { $outcome='unknown' }
+                catch [UnauthorizedAccessException] { $outcome='access-denied';$probeError=Get-GeaStandardCaseFailure 'actual-write-probes' $_ }
+                catch { $outcome='unknown';$probeError=Get-GeaStandardCaseFailure 'actual-write-probes' $_ }
             }
-            @{file=$row.file;result=$outcome}
+            @{file=$row.file;result=$outcome;error=$probeError}
         })
         if (@($result.writeProbes | Where-Object result -ne 'access-denied').Count) { $result.reason='old-target-not-proven-unwritable';return $result }
+        Set-GeaStandardCaseStage $result 'interactive-desktop'
         $desktop=[GeaStandardToken]::Desktop()
         $result.windowHost=@{status='not-run';interactive=[Environment]::UserInteractive;session=$token.sessionId;desktop=@{station=$desktop[0];name=$desktop[1];inputAccess=$desktop[2];errorCode=$desktop[3]};processes=@()}
         $started=[datetime]::UtcNow
+        Set-GeaStandardCaseStage $result 'candidate-start'
         $result.installation.candidate='starting'
         $worker=Start-Process -FilePath $CandidateSource -ArgumentList '--updated /S --force-run' -PassThru
         $result.wrapper=@{pid=$worker.Id;createdUtc=$worker.StartTime.ToUniversalTime().ToString('o');sha256=(Get-FileHash -LiteralPath $CandidateSource).Hash;exited=$false}
         try {
             $identity=Get-GeaStandardToken $worker.Id
             $result.wrapper.token=@{sameUser=($identity.sid-eq $token.sid);sameSession=($identity.sessionId-eq $token.sessionId);isElevated=$identity.isElevated;integrity=$identity.integrity}
-        } catch { $result.wrapper.token=@{status='query-unavailable'} }
+        } catch { $result.wrapper.token=@{status='query-unavailable'};$result.caseFacts.wrapperTokenError=Get-GeaStandardCaseFailure 'candidate-token' $_ }
+        Set-GeaStandardCaseStage $result 'candidate-observation'
         $timer=[Diagnostics.Stopwatch]::StartNew()
         $observed=@{}
         $settledAt=$null
@@ -435,7 +493,7 @@ function Invoke-GeaStandardUserCase {
                         if ($identity.sid-ne $token.sid) { continue }
                         $detail=Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)"
                         $observed[$process.Id]=@{parentPid=$detail.ParentProcessId;hostRole=($detail.CommandLine-match 'dsh-desktop-host[\\/]lib[\\/]index.js');pid=$process.Id;createdUtc=$process.StartTime.ToUniversalTime().ToString('o');sameUser=($identity.sid-eq $token.sid);sameSession=($identity.sessionId-eq $token.sessionId);isElevated=$identity.isElevated;integrity=$identity.integrity;visible=($process.MainWindowHandle-ne 0);path=$process.Path}
-                    } catch { $observed[$process.Id]=@{pid=$process.Id;status='token-query-failed'} }
+                    } catch { $observed[$process.Id]=@{pid=$process.Id;status='token-query-failed';error=(Get-GeaStandardCaseFailure 'candidate-observation' $_)} }
                 } elseif($process.MainWindowHandle-ne 0) { $observed[$process.Id].visible=$true }
             }
             Start-Sleep -Milliseconds 200
@@ -446,7 +504,8 @@ function Invoke-GeaStandardUserCase {
             }
         }
         $result.wrapper.exited=$worker.HasExited
-        if ($worker.HasExited) { $result.wrapper.exitCode=$worker.ExitCode }
+        if ($worker.HasExited) { $result.wrapper.exitCode=$worker.ExitCode;$result.caseFacts.candidateExitCode=$worker.ExitCode }
+        Set-GeaStandardCaseStage $result 'installed-snapshot'
         $after=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
         $result.registration.after=$after.registration
         $result.shortcuts.after=$after.shortcuts
@@ -454,26 +513,42 @@ function Invoke-GeaStandardUserCase {
         $result.newTarget=if($after.registration.hkcu.location){[IO.Path]::GetFullPath($after.registration.hkcu.location).TrimEnd([IO.Path]::DirectorySeparatorChar)}else{$null}
         $result.expectedVersion=$ExpectedVersion
         $result.registeredVersionMatches=($after.registration.hkcu.version-eq $ExpectedVersion)
+        Set-GeaStandardCaseStage $result 'installed-manifest'
         $result.manifest=if($result.newTarget){Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')}else{@{status='not-run'}}
+        Set-GeaStandardCaseStage $result 'preservation-checks'
         if ($SeedBaselineSource) { $result.userDataPreserved=([IO.File]::Exists($sentinel) -and (Get-FileHash -LiteralPath $sentinel).Hash-eq $result.baseline.userDataHash) }
         $result.oldPreserved=(@(Compare-Object ($before.hashes | ConvertTo-Json -Compress) ($after.hashes | ConvertTo-Json -Compress)).Count-eq 0)
         $result.windowHost.processes=@($observed.Values)
         $result.windowHost.status='unverified-host-readiness'
         $result.status='unknown';$result.reason='retained-evidence-requires-readiness-verification'
+        $result.caseFacts.oldPreserved=$result.oldPreserved
+        $result.caseFacts.userDataPreserved=$result.userDataPreserved
+        $result.caseFacts.registeredVersionMatches=$result.registeredVersionMatches
+        $result.caseFacts.actualTargetMatches=($result.newTarget-ieq (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop'))
+        $result.caseFacts.msiMainTargetMatches=([bool]$result.newTarget -and @($after.registration.msi | Where-Object { $_.mainPath-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 1)
+        $result.caseFacts.originalEntriesMatch=([bool]$result.newTarget -and @($after.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 0)
+        $result.caseFacts.fullManifestStatus=$result.manifest.status
+        Set-GeaStandardCaseStage $result 'readiness-check'
         if ($worker.HasExited -and $worker.ExitCode-eq 0 -and $result.oldPreserved -and $result.registeredVersionMatches -and
             $result.manifest.status-eq 'matched' -and !$after.pending.exists -and $result.userDataPreserved -and
             $result.newTarget-ieq (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop') -and
             @($after.registration.msi | Where-Object { $_.mainPath-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 1 -and
             @($after.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 0) {
             $candidate=@($observed.Values | Where-Object { $_.visible -and $_.sameUser -and $_.sameSession -and !$_.isElevated -and $_.path-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') })
-            if ($candidate.Count-eq 1 -and [GeaStandardToken]::Ready($result.newTarget,$ExpectedVersion,$candidate[0].pid)) {
+            $result.caseFacts.uniqueCandidateWindow=($candidate.Count-eq 1)
+            $result.caseFacts.readyConfirmed=($candidate.Count-eq 1 -and [GeaStandardToken]::Ready($result.newTarget,$ExpectedVersion,$candidate[0].pid))
+            if ($result.caseFacts.readyConfirmed) {
                 $result.windowHost.status='version-and-owner-confirmed-ready'
                 $prior=[Diagnostics.Process]::GetProcessById($candidate[0].pid)
                 try {
+                    Set-GeaStandardCaseStage $result 'normal-exit'
                     $normal=$prior.CloseMainWindow()
-                    if ($normal -and $prior.WaitForExit(15000)) {
+                    $result.caseFacts.normalExitConfirmed=($normal -and $prior.WaitForExit(15000))
+                    if ($result.caseFacts.normalExitConfirmed) {
+                        Set-GeaStandardCaseStage $result 'shortcut-cold-start'
                         $coldStart=[datetime]::UtcNow
                         Start-Process -FilePath $DesktopShortcut
+                        Set-GeaStandardCaseStage $result 'cold-observation'
                         $cold=[Diagnostics.Stopwatch]::StartNew()
                         while($cold.Elapsed.TotalSeconds-lt 45) {
                             $roots=@(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.StartTime-ge $coldStart -and $_.Path-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') -and $_.MainWindowHandle-ne 0 })
@@ -483,6 +558,7 @@ function Invoke-GeaStandardUserCase {
                                 if($roots[0].Id-ne $prior.Id -and $identity.sid-eq $token.sid -and $identity.sessionId-eq $token.sessionId -and !$identity.isElevated -and $hosts.Count-eq 1) {
                                     $hostToken=Get-GeaStandardToken $hosts[0].ProcessId
                                     if($hostToken.sid-eq $token.sid -and !$hostToken.isElevated -and $hostToken.sessionId-eq $token.sessionId) {
+                                        Set-GeaStandardCaseStage $result 'cold-manifest'
                                         $result.coldReopen=@{normalExit=$true;originalShortcut=$true;priorPid=$prior.Id;pid=$roots[0].Id;sameUser=$true;host=$true;window=$true;versionFiles=(Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')).status}
                                         if($result.coldReopen.versionFiles-eq 'matched') { $result.status='passed';$result.reason='synthetic-fixture-migration-and-cold-reopen';$result.scope='unsigned-small-fixture-standard-user';$result.installation.candidate='settled';$result.installation.terminalVerified=$true }
                                         break
@@ -495,11 +571,18 @@ function Invoke-GeaStandardUserCase {
                 } finally { $prior.Dispose() }
             }
         }
+        Set-GeaStandardCaseStage $result 'outcome-evaluation'
         if (!$worker.HasExited) { $result.reason='installer-pending-retain-recovery' }
         elseif (!$result.oldPreserved) { $result.status='failed';$result.reason='unwritable-predecessor-changed' }
         elseif (!$before.registration.hkcu.location -and !$before.registration.hkcu.legacyLocation -and !$after.registration.hkcu.location -and !$after.pending.exists -and $worker.ExitCode-ne 0) { $result.status='observed-safe-rejection';$result.reason='unregistered-standard-user-rejected';$result.windowHost.status='not-applicable-safe-rejection' }
+        if($result.caseStages.Count) { $result.caseStages[-1].status=if($result.status-eq 'passed'){'passed'}else{'unconfirmed'} }
         return $result
-    } catch { $result.status='failed';$result.reason='standard-user-observation-failed';$result.errorCode=$_.Exception.HResult;return $result }
+    } catch {
+        $result.status='failed';$result.reason='standard-user-observation-failed'
+        $result.caseError=Get-GeaStandardCaseFailure $result.caseStage $_
+        if($result.caseStages.Count) { $result.caseStages[-1].status='failed' }
+        return $result
+    }
 }
 
 if ($ChildRequest) {
@@ -589,5 +672,5 @@ if ($ChildRequest) {
 
 function Get-GeaStandardPublicEvidence {
     param($Evidence)
-    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
+    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;caseStage=$Evidence.caseStage;caseStages=$Evidence.caseStages;caseFacts=$Evidence.caseFacts;caseError=$Evidence.caseError;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result;error=$_.error} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole;error=$_.error} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
 }
