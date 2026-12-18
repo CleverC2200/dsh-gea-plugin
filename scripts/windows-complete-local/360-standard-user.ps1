@@ -5,7 +5,7 @@ function New-GeaStandardResult {
 }
 
 function Measure-GeaStandardManifest {
-    param([string]$Target,[string]$Manifest)
+    param([string]$Target,[string]$Manifest,[switch]$SystemCompiler)
     $result=@{status='invalid';expected=0;matched=0;missing=0;changed=0}
     try {
         $lines=[IO.File]::ReadAllText($Manifest,[Text.Encoding]::Unicode).Split(@("`r`n"),[StringSplitOptions]::None)
@@ -24,6 +24,13 @@ function Measure-GeaStandardManifest {
             if ($lines[$i]-cnotmatch '^F[a-f0-9]{64}$') { return $result }
             for($item=$path;$item -and $item.Length-ge $root.Length;$item=Split-Path $item) {
                 if ((Test-Path -LiteralPath $item) -and ((Get-Item -LiteralPath $item -Force).Attributes-band [IO.FileAttributes]::ReparsePoint)) { return $result }
+            }
+            if ($SystemCompiler -and $relative-eq 'd3dcompiler_47.dll' -and ![IO.File]::Exists($path) -and $lines[$i]-eq 'Fa05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb') {
+                $systemFile=Join-Path ([Environment]::GetFolderPath('System')) 'd3dcompiler_47.dll'
+                $signature=Get-AuthenticodeSignature -LiteralPath $systemFile
+                if($signature.Status-ne 'Valid' -or $signature.SignerCertificate.Subject-notmatch 'Microsoft') { return $result }
+                $result.systemCompiler=@{signature='Valid';sha256=(Get-FileHash -LiteralPath $systemFile).Hash}
+                continue
             }
             $result.expected++
             if (![IO.File]::Exists($path)) { $result.missing++ }
@@ -73,6 +80,35 @@ public static class GeaStandardToken {
         if (!GetTokenInformation(token, kind, value, length, out length)) { int code=Marshal.GetLastWin32Error(); Marshal.FreeHGlobal(value); throw new Win32Exception(code); }
         return value;
     }
+    [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
+    public static bool Ready(string root, string version, int pid) {
+        string digest;
+        using(var sha=System.Security.Cryptography.SHA256.Create()) digest=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(root.ToUpperInvariant()))).Replace("-", "");
+        string value;
+        using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Synear GEA\InstallationReadiness\"+version+@"\"+digest)) value=key==null?null:key.GetValue("Active") as string;
+        if(value==null) return false;
+        string[] state=value.Split('|');
+        if(state.Length!=6 || state[0]!=root || state[1]!=version || state[3]!=pid.ToString() || (state[5]!="ready" && state[5]!="committed")) return false;
+        using(var process=System.Diagnostics.Process.GetProcessById(pid)) {
+            if(process.StartTime.ToUniversalTime().Ticks.ToString()!=state[4]) return false;
+        }
+        using(var pipe=new System.IO.Pipes.NamedPipeClientStream(".", "SynearGEAReady-"+state[2],System.IO.Pipes.PipeDirection.InOut,System.IO.Pipes.PipeOptions.Asynchronous)) {
+            pipe.Connect(3000);
+            uint peer;
+            if(!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(),out peer) || peer!=pid) return false;
+            byte[] request=Encoding.UTF8.GetBytes("status|"+state[2]+"\n");
+            var write=pipe.WriteAsync(request,0,request.Length);
+            if(!write.Wait(3000)) return false;
+            var buffer=new byte[256]; int count=0;
+            while(count<buffer.Length) {
+                var read=pipe.ReadAsync(buffer,count,buffer.Length-count);
+                if(!read.Wait(3000) || read.Result==0) return false;
+                count+=read.Result;
+                if(Array.IndexOf(buffer,(byte)10,0,count)>=0) return Encoding.UTF8.GetString(buffer,0,count).Trim()=="ready|"+version;
+            }
+            return false;
+        }
+    }
     public static object[] Read(int pid) {
         IntPtr process=OpenProcess(0x1000, false, pid), token=IntPtr.Zero;
         if (process==IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -104,7 +140,7 @@ function Get-GeaStandardRegistration {
             $msi += @{product=[string]$product;location=$database.ProductInfo($product,'InstallLocation');version=$database.ProductInfo($product,'VersionString')}
         }
     } finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database) }
-    @{ hkcu=@{location=$installer.InstallLocation;version=$installer.Version;legacyLocation=$legacy.InstallLocation;legacyVersion=$uninstall.DisplayVersion}; msi=$msi }
+    @{ hkcu=@{location=$installer.InstallLocation;version=$installer.Version;compilerSource=$installer.CompilerSource;legacyLocation=$legacy.InstallLocation;legacyVersion=$uninstall.DisplayVersion}; msi=$msi }
 }
 
 function Get-GeaStandardShortcut {
@@ -175,7 +211,9 @@ function Invoke-GeaStandardUserCase {
             $result.status='failed';$result.reason='synthetic-standard-worker-failed';$result.errorCode=$_.Exception.HResult
             return $result
         } finally {
-            if ($account) {
+            if ($account -and (($child -and !$child.HasExited) -or $result.pending.exists -or $result.reason-in @('installer-pending-retain-recovery','baseline-installer-pending','standard-worker-pending-retain-recovery'))) {
+                $result.cleanup=@{account='retained-unresolved';profile='retained'}
+            } elseif ($account) {
                 try { Remove-LocalUser -SID $account.SID;$result.cleanup=@{account='removed';profile='retained'} }
                 catch { $result.cleanup=@{account='failed';profile='retained'};$result.status='failed';$result.reason='synthetic-account-cleanup-failed' }
             }
@@ -275,12 +313,44 @@ function Invoke-GeaStandardUserCase {
         $result.newTarget=$after.registration.hkcu.location
         $result.expectedVersion=$ExpectedVersion
         $result.registeredVersionMatches=($after.registration.hkcu.version-eq $ExpectedVersion)
-        $result.manifest=if($result.newTarget){Measure-GeaStandardManifest $result.newTarget $Manifest}else{@{status='not-run'}}
+        $result.manifest=if($result.newTarget){Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')}else{@{status='not-run'}}
         if ($SeedBaselineSource) { $result.userDataPreserved=([IO.File]::Exists($sentinel) -and (Get-FileHash -LiteralPath $sentinel).Hash-eq $result.baseline.userDataHash) }
         $result.oldPreserved=(@(Compare-Object ($before.hashes | ConvertTo-Json -Compress) ($after.hashes | ConvertTo-Json -Compress)).Count-eq 0)
         $result.windowHost.processes=@($observed.Values)
         $result.windowHost.status='unverified-host-readiness'
         $result.status='unknown';$result.reason='retained-evidence-requires-readiness-verification'
+        if ($worker.HasExited -and $worker.ExitCode-eq 0 -and $result.oldPreserved -and $result.registeredVersionMatches -and
+            $result.manifest.status-eq 'matched' -and !$after.pending.exists -and $result.userDataPreserved) {
+            $candidate=@($observed.Values | Where-Object { $_.visible -and $_.sameUser -and $_.sameSession -and !$_.isElevated -and $_.path-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') })
+            if ($candidate.Count-eq 1 -and [GeaStandardToken]::Ready($result.newTarget,$ExpectedVersion,$candidate[0].pid)) {
+                $result.windowHost.status='version-and-owner-confirmed-ready'
+                $prior=[Diagnostics.Process]::GetProcessById($candidate[0].pid)
+                try {
+                    $normal=$prior.CloseMainWindow()
+                    if ($normal -and $prior.WaitForExit(15000)) {
+                        $coldStart=[datetime]::UtcNow
+                        Start-Process -FilePath $DesktopShortcut
+                        $cold=[Diagnostics.Stopwatch]::StartNew()
+                        while($cold.Elapsed.TotalSeconds-lt 45) {
+                            $roots=@(Get-Process -Name 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.StartTime-ge $coldStart -and $_.Path-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') -and $_.MainWindowHandle-ne 0 })
+                            if($roots.Count-eq 1) {
+                                $identity=Get-GeaStandardToken $roots[0].Id
+                                $hosts=@(Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$roots[0].Id) | Where-Object { $_.CommandLine-match 'dsh-desktop-host[\\/]lib[\\/]index.js' })
+                                if($roots[0].Id-ne $prior.Id -and $identity.sid-eq $token.sid -and $identity.sessionId-eq $token.sessionId -and !$identity.isElevated -and $hosts.Count-eq 1) {
+                                    $hostToken=Get-GeaStandardToken $hosts[0].ProcessId
+                                    if($hostToken.sid-eq $token.sid -and !$hostToken.isElevated -and $hostToken.sessionId-eq $token.sessionId) {
+                                        $result.coldReopen=@{normalExit=$true;originalShortcut=$true;priorPid=$prior.Id;pid=$roots[0].Id;sameUser=$true;host=$true;window=$true;versionFiles=(Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')).status}
+                                        if($result.coldReopen.versionFiles-eq 'matched') { $result.status='passed';$result.reason='synthetic-fixture-migration-and-cold-reopen';$result.scope='unsigned-small-fixture-standard-user' }
+                                        break
+                                    }
+                                }
+                            }
+                            Start-Sleep -Milliseconds 250
+                        }
+                    }
+                } finally { $prior.Dispose() }
+            }
+        }
         if (!$worker.HasExited) { $result.reason='installer-pending-retain-recovery' }
         elseif (!$result.oldPreserved) { $result.status='failed';$result.reason='unwritable-predecessor-changed' }
         elseif (!$before.registration.hkcu.location -and !$before.registration.hkcu.legacyLocation -and !$after.registration.hkcu.location -and !$after.pending.exists -and $worker.ExitCode-ne 0) { $result.status='observed-safe-rejection';$result.reason='unregistered-standard-user-rejected';$result.windowHost.status='not-applicable-safe-rejection' }

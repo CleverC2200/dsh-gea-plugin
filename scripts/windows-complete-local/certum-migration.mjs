@@ -25,7 +25,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { clickRestart } from "./restart-first-frame.mjs";
-import { progressEvidence } from "./360-progress.mjs";
+import { progressEvidence, startProgressObserver } from "./360-progress.mjs";
 import semver from "semver";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 import {
@@ -450,23 +450,19 @@ async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWor
   let progressOutput;
   if (msi) {
     progressOutput = join(tmpdir(), "gea-progress-" + randomUUID() + ".json");
-    const observer = spawn(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-File",
-        fileURLToPath(new URL("./360-progress-watch.ps1", import.meta.url)),
-        "-Output",
-        progressOutput,
-        "-Version",
-        toVersion,
-        "-Digest",
-        targetBuild.build.sha256,
-        "-SourcePid",
-        String(workspace.pid),
-      ],
-      { stdio: "ignore" },
-    );
+    const observer = startProgressObserver({
+      output: progressOutput,
+      version: toVersion,
+      digest: targetBuild.build.sha256,
+      sourcePid: workspace.pid,
+      environment,
+      launch: (exe, args, options) =>
+        spawn(
+          exe,
+          args.map((arg) => (arg instanceof URL ? fileURLToPath(arg) : arg)),
+          options,
+        ),
+    });
     observer.on("error", () => {});
     await until(
       "progress observer ready",

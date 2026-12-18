@@ -23,3 +23,23 @@ export function progressEvidence(events, helper) {
     installationSucceeded: null,
   };
 }
+
+export function startProgressObserver({ output, version, digest, sourcePid, environment, launch }) {
+  return launch(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-File",
+      new URL("./360-progress-watch.ps1", import.meta.url),
+      "-Output",
+      output,
+      "-Version",
+      version,
+      "-Digest",
+      digest,
+      "-SourcePid",
+      String(sourcePid),
+    ],
+    { env: environment, stdio: "ignore" },
+  );
+}
