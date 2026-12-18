@@ -273,7 +273,7 @@ function Invoke-GeaStandardUserCase {
             $result.status='failed';$result.reason='synthetic-standard-worker-failed';$result.errorCode=$_.Exception.HResult
             return $result
         } finally {
-            if ($account -and (($child -and !$child.HasExited) -or $result.pending.exists -or $result.reason-in @('installer-pending-retain-recovery','baseline-installer-pending','standard-worker-pending-retain-recovery'))) {
+            if ($account -and (($child -and !$child.HasExited) -or $result.pending.exists -or $result.reason-in @('installer-pending-retain-recovery','baseline-installer-pending','standard-worker-pending-retain-recovery','standard-worker-receipt-unavailable'))) {
                 $result.cleanup=@{account='retained-unresolved';profile='retained'}
             } elseif ($account) {
                 try { Remove-LocalUser -SID $account.SID;$result.cleanup=@{account='removed';profile='retained'} }
