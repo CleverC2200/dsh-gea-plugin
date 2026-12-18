@@ -39,6 +39,14 @@ try {
  try {
   $reader=[IO.StreamReader]::new($zip.GetEntry('收集清单.json').Open());try{$manifest=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
   Assert ($manifest.groups.Count -eq 6) 'GROUPS_MISSING'
+  Assert ($manifest.incidentWindowDays -eq 14) 'INCIDENT_WINDOW_MISSING'
+  foreach($item in 'events/system-restarts','events/protection-defender','performance/install-locations','performance/installer-packages','environment/os-memory'){
+   $entry=$zip.GetEntry("诊断数据/$item.txt")
+   Assert ($null -ne $entry) "INCIDENT_FILE_MISSING $item"
+   $reader=[IO.StreamReader]::new($entry.Open());try{$payload=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}
+   if($item -eq 'events/system-restarts'){Assert ($payload.state -in 'collected','no-match','limited') 'SYSTEM_LOG_UNAVAILABLE'}
+   if($item -eq 'environment/os-memory'){Assert ($null -ne $payload.lastBootUtc) 'BOOT_TIME_UNAVAILABLE'}
+  }
   foreach($index in 0..3) {
    $entry=$zip.GetEntry("诊断数据/performance/installer-$index.txt")
    Assert ($null -ne $entry) 'INSTALLER_SNAPSHOT_MISSING'

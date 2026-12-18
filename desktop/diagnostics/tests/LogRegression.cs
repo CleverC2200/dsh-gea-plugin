@@ -8,6 +8,54 @@ using GeaDiagnostics;
 internal static class LogRegression {
     static int Main(string[] args) {
         var failures = new List<string>();
+        Check(failures, "restart-caller-and-reason-without-user-or-comment", delegate {
+            var item = RestartEvidence.Project("User32", 1074, new [] { @"C:\Users\private-canary\shutdown.exe (private-host)", "private-host", "private-reason", "0x80020010", "重新启动", "private-comment", "private-user" }, DateTime.UtcNow, 45);
+            string text = Privacy.Json.Serialize(item);
+            return text.Contains("shutdown.exe") && text.Contains("0x80020010") && text.Contains("restart") && !text.Contains("private-")
+                && RestartEvidence.Project("unrelated", 1074, new string[0], DateTime.UtcNow, null) == null;
+        });
+        Check(failures, "unexpected-reboot-and-bugcheck", delegate {
+            var items = new [] {
+                RestartEvidence.Project("Microsoft-Windows-Kernel-Power", 41, new [] { "159" }, DateTime.UtcNow, 42),
+                RestartEvidence.Project("Microsoft-Windows-WER-SystemErrorReporting", 1001, new [] { "0x0000009f (private-address)", "private-dump" }, DateTime.UtcNow, 43),
+                RestartEvidence.Project("EventLog", 6008, new string[0], DateTime.UtcNow, 44)
+            };
+            string text = Privacy.Json.Serialize(items);
+            return items.All(x => x != null) && text.Contains("159") && text.Contains("0x0000009f") && !text.Contains("private-");
+        });
+        Check(failures, "guard-matched-events-only", delegate {
+            string data = Privacy.Json.Serialize(RestartEvidence.Related("Microsoft-Windows-Windows Defender", 1123, @"C:\Users\private-user\Synear GEA\d3dcompiler_47.dll private-message", DateTime.UtcNow, 89));
+            return data.Contains("d3dcompiler_47.dll") && data.Contains("1123") && !data.Contains("private-") &&
+                RestartEvidence.Related("360", 1000, @"C:\private\d3dcompiler_47.dll", DateTime.UtcNow, 88) == null;
+        });
+        Check(failures, "extract-and-msi-targets", delegate {
+            string log = Path.Combine(args[0], "Synear-GEA-0.2.0-rc.2.20261218.901.log");
+            File.WriteAllText(log, "Result: 7-Zip exit code 2 (fatal error)\r\nDestination: D:\\private-canary.new-{abc}\r\nERROR: Cannot open output file : 拒绝访问。 : D:\\private-canary\\d3dcompiler_47.dll\r\nERROR: CRC Failed : private-custom.dll");
+            string output = Privacy.Json.Serialize(FailureDetails.Extraction(log));
+            File.WriteAllText(log, "Note: 1: 1310 2: 5 3: D:\\private-canary\\d3dcompiler_47.dll\r\nMainEngineThread is returning 1603", System.Text.Encoding.Unicode);
+            string msi = Privacy.Json.Serialize(FailureDetails.Msi(log));
+            return output.Contains("archive-data") && output.Contains("access-denied") && output.Contains("d3dcompiler_47.dll") &&
+                output.Contains("\"staged\":true") && msi.Contains("1603") && msi.Contains("\"systemCode\":\"5\"") && msi.Contains("d3dcompiler_47.dll") && !(output + msi).Contains("private-");
+        });
+        Check(failures, "unregistered-location-and-package", delegate {
+            string dir = Path.Combine(args[0], "unregistered-private");
+            Directory.CreateDirectory(dir + ".new-" + Guid.NewGuid().ToString("B"));
+            string record = Privacy.Json.Serialize(InstallationSurvey.Inspect(dir, "test"));
+            string name = Path.Combine(args[0], "Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe");
+            File.WriteAllBytes(name, new byte[0]);
+            string package = Privacy.Json.Serialize(InstallationSurvey.Package(new FileInfo(name), "test", true));
+            return record.Contains("\"new\"") && record.Contains("\"absent\"") && !record.Contains("private") &&
+                package.Contains("0.2.0-rc.2.20261214.1") && package.Contains("e3b0c44298fc1c149afbf4c8996fb924");
+        });
+        Check(failures, "open-file-survey-is-read-only", delegate {
+            string root = Directory.CreateDirectory(Path.Combine(args[0], "busy")).FullName;
+            string path = Path.Combine(root, "d3dcompiler_47.dll");
+            File.WriteAllText(path, "private-canary");
+            using (var handle = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) {
+                string output = Privacy.Json.Serialize(InstallationSurvey.Inspect(root, "test"));
+                return output.Contains("d3dcompiler_47.dll") && !output.Contains("private-") && handle.ReadByte() == 'p';
+            }
+        });
         Check(failures, "production-and-legacy-profile-roots", delegate {
             var plan = CollectionPlan.Discover(args[0], args[0]);
             return plan.Profiles[0].EndsWith(Path.Combine("Synear GEA", "DSH", "profiles", "desktop")) &&

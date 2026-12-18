@@ -93,7 +93,7 @@ namespace GeaDiagnostics {
             try {
                 using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) using (var zip = new ZipArchive(file, ZipArchiveMode.Create, false, Encoding.UTF8)) {
                     AddText(zip, "请先阅读.txt", summary, cancel);
-                    AddText(zip, "收集清单.json", Privacy.Json.Serialize(new { version = BuildInfo.Version, timeUtc = DateTime.UtcNow.ToString("o"), partial = partial, groups = coverage, sourceLogWindowHours = 24, durableUpdateStateAgeLimited = false, credentialFilesCollected = false, sessionBodiesCollected = false }), cancel);
+                    AddText(zip, "收集清单.json", Privacy.Json.Serialize(new { version = BuildInfo.Version, timeUtc = DateTime.UtcNow.ToString("o"), partial = partial, groups = coverage, sourceLogWindowHours = 24, incidentWindowDays = RestartEvidence.Days, durableUpdateStateAgeLimited = false, credentialFilesCollected = false, sessionBodiesCollected = false }), cancel);
                     foreach (string group in Probe.Groups) foreach (string source in Directory.GetFiles(Path.Combine(plan.Run, group + "-data")).OrderBy(Path.GetFileName)) {
                         if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0) throw new IOException("LINKED_OUTPUT_SKIPPED");
                         AddText(zip, "诊断数据/" + group + "/" + Path.GetFileName(source), File.ReadAllText(source, Encoding.UTF8), cancel);

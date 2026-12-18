@@ -53,10 +53,10 @@ namespace GeaDiagnostics {
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 12)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             root.Controls.Add(new Label { Text = "GEA日志采集  " + BuildInfo.Version, Font = new Font(Font.FontFamily, 20F, FontStyle.Bold), Dock = DockStyle.Fill, ForeColor = Color.FromArgb(155, 20, 33) }, 0, 0);
-            root.Controls.Add(new Label { Text = "更新卡住时请保留安装窗口，直接开始采集。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
+            root.Controls.Add(new Label { Text = "安装卡住时请保留弹窗。电脑已重启可直接采集，无需重装。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
             var list = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2, Padding = new Padding(0, 9, 0, 0) };
             list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            string[] names = { "系统环境与软件版本", "客户端启动与崩溃", "安装与更新记录", "页面与接口错误", "Windows 相关事件", "进程与资源采样" };
+            string[] names = { "系统环境与软件版本", "客户端启动与崩溃", "安装与更新记录", "页面与接口错误", "系统重启与安全软件事件", "进程与资源采样" };
             for (int index = 0; index < names.Length; index++) list.Controls.Add(new Label { Text = names[index], Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, index % 2, index / 2);
             root.Controls.Add(list, 0, 2);
             status.Text = "正在准备收集。"; status.Dock = DockStyle.Fill; status.Font = new Font(Font, FontStyle.Bold); root.Controls.Add(status, 0, 3);

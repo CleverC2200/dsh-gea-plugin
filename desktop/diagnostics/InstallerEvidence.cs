@@ -9,13 +9,13 @@ using Microsoft.Win32;
 
 namespace GeaDiagnostics {
     internal static class InstallerEvidence {
-        const string Registration = @"Software\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
+        internal const string Registration = @"Software\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
         internal static string FailureResult(string text) {
             var match = Regex.Match(text, @"(?im)^Result: (7-Zip exit code [0-9]{1,3}|Windows error [0-9]{1,10}|7-Zip terminated with status 0x[0-9a-f]{8})\b");
             return match.Success ? match.Groups[1].Value : "unrecognized";
         }
         internal static object InstallFailure(string file) {
-            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
+            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register|shortcut)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
             uint pid, code = 0;
             if (!match.Success || !UInt32.TryParse(match.Groups[2].Value, out pid) ||
                 (match.Groups[4].Value != "-" && !UInt32.TryParse(match.Groups[4].Value, out code))) throw new InvalidDataException();
@@ -46,7 +46,7 @@ namespace GeaDiagnostics {
             var file = new FileInfo(archive);
             bool hasExe = app.Exists && (app.Attributes & FileAttributes.ReparsePoint) == 0;
             bool hasArchive = Physical(resources) && file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0;
-            return new { role, state = "present", hasExe, hasArchive, archiveBytes = hasArchive ? file.Length : 0, modifiedUtc = Directory.GetLastWriteTimeUtc(path).ToString("o") };
+            return new { role, state = "present", hasExe, version = hasExe ? InstallationSurvey.Product(executable) : null, hasArchive, archiveBytes = hasArchive ? file.Length : 0, modifiedUtc = Directory.GetLastWriteTimeUtc(path).ToString("o") };
         }
         internal static object[] Directories(string target) {
             var result = new List<object>();
@@ -70,7 +70,7 @@ namespace GeaDiagnostics {
             if (!Directory.Exists(path)) return new { state = "absent" };
             var files = new DirectoryInfo(path).EnumerateFiles("*.exe")
                 .Where(file => (file.Attributes & FileAttributes.ReparsePoint) == 0 && Role(file.Name, false) == "installer")
-                .Take(4).Select(file => new { bytes = file.Length, modifiedUtc = file.LastWriteTimeUtc.ToString("o") }).ToArray();
+                .Take(4).Select(file => new { version = InstallationSurvey.Version(file.Name), bytes = file.Length, modifiedUtc = file.LastWriteTimeUtc.ToString("o") }).ToArray();
             return new { state = "present", packages = files, hasUpdateInfo = File.Exists(Path.Combine(path, "update-info.json")) };
         }
         internal static object RegistrationState() {
@@ -123,7 +123,7 @@ namespace GeaDiagnostics {
                             if (String.Equals(name, "powershell.exe", StringComparison.OrdinalIgnoreCase) && Regex.IsMatch(Convert.ToString(row["CommandLine"]), @"(?i)\\gea-installer-recovery\.ps1""?\s")) role = "recovery-watch";
                             if (role == null) continue;
                             DateTime started = ManagementDateTimeConverter.ToDateTime((string)row["CreationDate"]).ToUniversalTime();
-                            samples.Add(new { role, pid, parentPid = parent, installerParentObserved = linked,
+                            samples.Add(new { role, version = InstallationSurvey.Version(name), pid, parentPid = parent, installerParentObserved = linked,
                                 startedUtc = started.ToString("o"), elapsedSeconds = (long)(DateTime.UtcNow - started).TotalSeconds,
                                 cpuMs = (Convert.ToUInt64(row["KernelModeTime"]) + Convert.ToUInt64(row["UserModeTime"])) / 10000,
                                 threadStates = ThreadState(pid), readBytes = row["ReadTransferCount"], writtenBytes = row["WriteTransferCount"],

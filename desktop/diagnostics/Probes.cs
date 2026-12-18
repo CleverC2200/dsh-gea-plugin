@@ -36,7 +36,7 @@ namespace GeaDiagnostics {
         internal void Save() { File.WriteAllText(Path.Combine(Run, "plan.json"), Privacy.Json.Serialize(this), new UTF8Encoding(false)); }
         internal static CollectionPlan Load(string run) { return Privacy.Json.Deserialize<CollectionPlan>(File.ReadAllText(Path.Combine(run, "plan.json"))); }
     }
-    internal sealed class Probe {
+    internal sealed partial class Probe {
         readonly CollectionPlan plan;
         readonly string group;
         readonly string output;
@@ -161,21 +161,12 @@ namespace GeaDiagnostics {
         void Updates() {
             int before = sequence;
             if (!String.IsNullOrEmpty(plan.UpdaterCache)) {
-                try {
-                    string logs = Path.Combine(plan.UpdaterCache, "installer-logs");
-                    if (InstallerEvidence.Physical(logs)) {
-                        var installFailures = new List<object>();
-                        foreach (string file in Files(logs, 0, 8, path => Regex.IsMatch(Path.GetFileName(path), @"^install-failure-[0-9]+--?[0-9]+-[a-z-]+\.log$"), false)) {
-                            try { installFailures.Add(InstallerEvidence.InstallFailure(file)); }
-                            catch (Exception error) { coverage.Add(new { source = "install-failures", state = "unavailable", code = ErrorCode(error) }); }
-                        }
-                        if (installFailures.Count > 0) Json("install-failures", installFailures);
-                        var failures = Files(logs, 0, 8, file => Regex.IsMatch(Path.GetFileName(file), @"^extract-failure-\d{8}-\d{6}\.log$"), false)
-                            .Select(file => new { modifiedUtc = File.GetLastWriteTimeUtc(file).ToString("o"), result = InstallerEvidence.FailureResult(Privacy.ReadBounded(file, 1048576)) }).ToArray();
-                        if (failures.Length > 0) Json("extract-failures", failures);
-                    }
-                } catch (Exception error) { coverage.Add(new { source = "installer-logs", state = "unavailable", code = ErrorCode(error) }); }
+                string logs = Path.Combine(plan.UpdaterCache, "installer-logs");
+                FailureFiles(logs, @"^install-failure-[0-9]+--?[0-9]+-[a-z-]+\.log$", "install-failures", InstallerEvidence.InstallFailure);
+                FailureFiles(logs, @"^extract-failure-\d{8}-\d{6}\.log$", "extract-failures", FailureDetails.Extraction);
             }
+            if (!String.IsNullOrEmpty(plan.UserTemp) && !plan.Fixture)
+                FailureFiles(plan.UserTemp, @"^Synear-GEA-[0-9.]+(?:-rc\.[0-9.]+)?(?:-recovery)?\.log$", "msi-install", FailureDetails.Msi);
             foreach (string profile in plan.Profiles) {
                 var stateFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string updateRoot = Path.Combine(profile, "gea", "plugin-updates");
@@ -228,8 +219,8 @@ namespace GeaDiagnostics {
             }
             if (count == 0) coverage.Add(new { source = "plugin-versions", state = "missing", code = "NO_PLUGIN_MANIFESTS" });
             if (plan.Fixture) { Json("network", new { state = "fixture", activeProbes = false }); return; }
-            using (var search = new ManagementObjectSearcher("SELECT Caption,Version,TotalVisibleMemorySize,FreePhysicalMemory FROM Win32_OperatingSystem")) {
-                foreach (ManagementObject row in search.Get()) using (row) Json("os-memory", new { caption = row["Caption"], version = row["Version"], totalMemoryKiB = row["TotalVisibleMemorySize"], freeMemoryKiB = row["FreePhysicalMemory"] });
+            using (var search = new ManagementObjectSearcher("SELECT Caption,Version,LastBootUpTime,TotalVisibleMemorySize,FreePhysicalMemory FROM Win32_OperatingSystem")) {
+                foreach (ManagementObject row in search.Get()) using (row) Json("os-memory", new { caption = row["Caption"], lastBootUtc = ManagementDateTimeConverter.ToDateTime((string)row["LastBootUpTime"]).ToUniversalTime().ToString("o"), version = row["Version"], totalMemoryKiB = row["TotalVisibleMemorySize"], freeMemoryKiB = row["FreePhysicalMemory"] });
             }
             try { using (var search = new ManagementObjectSearcher("root\\SecurityCenter2", "SELECT displayName,productState FROM AntiVirusProduct")) {
                 var products = new List<object>(); foreach (ManagementObject row in search.Get()) using (row) products.Add(new { name = row["displayName"], state = row["productState"] }); Json("security-products", products);
@@ -240,6 +231,7 @@ namespace GeaDiagnostics {
             }
         }
         void Events() {
+            IncidentHistory();
             int count = 0;
             foreach (string channel in new [] { "Application", "Microsoft-Windows-Windows Defender/Operational", "Microsoft-Windows-CodeIntegrity/Operational" }) {
                 try {
@@ -268,6 +260,7 @@ namespace GeaDiagnostics {
                 Json("process-samples", new [] { new { name = "GEA Desktop", pid = 42, workingBytes = 1024, sample = 1 } });
                 return;
             }
+            try { Locations(); } catch (Exception e) { coverage.Add(new { source = "install-locations", state = "unavailable", code = ErrorCode(e) }); }
             var samples = new List<object>();
             for (int index = 0; index < 4; index++) {
                 var time = DateTime.UtcNow.ToString("o");
@@ -291,6 +284,7 @@ namespace GeaDiagnostics {
                 if (index < 3) Thread.Sleep(1500);
             }
             Json("process-samples", samples);
+            Packages();
             if (samples.Count == 0) coverage.Add(new { source = "client-processes", state = "missing", code = "CLIENT_NOT_RUNNING" });
         }
     }
