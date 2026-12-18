@@ -26,6 +26,8 @@ namespace GeaUpdate {
         static extern uint MsiRecordGetString(uint record, uint field, StringBuilder value, ref uint length);
         [DllImport("msi.dll")]
         static extern uint MsiCloseHandle(uint handle);
+        [DllImport("msi.dll")]
+        static extern uint MsiRecordReadStream(uint record, uint field, byte[] buffer, ref uint size);
         [DllImport("msi.dll", CharSet = CharSet.Unicode)]
         static extern int MsiGetComponentPath(string product, string component, StringBuilder path, ref uint length);
 
@@ -57,6 +59,29 @@ namespace GeaUpdate {
             } finally { MsiCloseHandle(view); }
         }
 
+        static byte[] Inventory(uint database) {
+            uint view;
+            Check(MsiDatabaseOpenView(database, "SELECT `Data` FROM `Binary` WHERE `Name` = 'GeaManagedInventory'", out view));
+            try {
+                Check(MsiViewExecute(view, 0));
+                uint row;
+                Check(MsiViewFetch(view, out row));
+                try {
+                    using (var stream = new MemoryStream()) {
+                        byte[] buffer = new byte[8192];
+                        while (true) {
+                            uint size = (uint)buffer.Length;
+                            Check(MsiRecordReadStream(row, 1, buffer, ref size));
+                            if (size == 0) break;
+                            if (stream.Length + size > 33554432) throw new InvalidDataException();
+                            stream.Write(buffer, 0, (int)size);
+                        }
+                        return stream.ToArray();
+                    }
+                } finally { MsiCloseHandle(row); }
+            } finally { MsiCloseHandle(view); }
+        }
+
         static string LongName(string name) {
             string[] parts = name.Split('|');
             if (parts.Length > 2) throw new InvalidDataException();
@@ -74,9 +99,15 @@ namespace GeaUpdate {
                 uint length = 32767;
                 var package = new StringBuilder((int)length + 1);
                 Check(MsiGetProductInfo(product.ToString(), "LocalPackage", package, ref length));
+                string cached = Path.GetFullPath(package.ToString());
+                string cacheRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Installer");
+                if (!String.Equals(Path.GetDirectoryName(cached), cacheRoot, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(Path.GetExtension(cached), ".msi", StringComparison.OrdinalIgnoreCase) ||
+                    (File.GetAttributes(cached) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(cacheRoot) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
                 record("managed-scope-stage package");
                 uint database;
-                Check(MsiOpenDatabase(package.ToString(), IntPtr.Zero, out database));
+                Check(MsiOpenDatabase(cached, IntPtr.Zero, out database));
                 try {
                     record("managed-scope-stage registration");
                     var properties = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -150,7 +181,8 @@ namespace GeaUpdate {
                         names.Add(path.Substring(root.TrimEnd('\\').Length + 1));
                     }
                     record("managed-scope-stage capture");
-                    result = Capture(root, names);
+                    using (var inventory = new MemoryStream(Inventory(database)))
+                        result = Verify(root, names, inventory, version, systemCompiler && declaredSystem);
                     record("managed-scope-verified");
                 } finally { MsiCloseHandle(database); }
             }
@@ -158,14 +190,38 @@ namespace GeaUpdate {
             return result;
         }
 
-        static Dictionary<string, string> Capture(string root, IEnumerable<string> managedNames) {
+        public static Dictionary<string, string> Verify(string root, IEnumerable<string> managedNames, Stream inventory, string version, bool systemCompiler) {
+            var trusted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            using (var reader = new StreamReader(inventory, new UTF8Encoding(false, true))) {
+                if (reader.ReadLine() != version) throw new InvalidDataException();
+                string line;
+                while ((line = reader.ReadLine()) != null) {
+                    if (line.IndexOf('|') != 64 || trusted.Count >= 100000) throw new InvalidDataException();
+                    trusted.Add(line.Substring(65), line.Substring(0, 64));
+                }
+            }
+            return Verify(root, managedNames, trusted, systemCompiler);
+        }
+
+        public static Dictionary<string, string> Verify(string root, IEnumerable<string> managedNames, IDictionary<string, string> trusted, bool systemCompiler) {
+            foreach (var pair in trusted) {
+                RollbackMarker.ValidatePath(pair.Key);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(pair.Value ?? "", "^[a-f0-9]{64}$")) throw new InvalidDataException();
+            }
             var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (string name in managedNames) {
                 RollbackMarker.ValidatePath(name);
                 string relative = name.Replace('\\', Path.DirectorySeparatorChar);
                 string hash = RollbackFiles.Original(root, relative);
-                if (hash == null) throw new InvalidDataException();
-                result.Add(relative, hash);
+                string expected;
+                if (!trusted.TryGetValue(name, out expected) || hash == null || hash != expected) throw new InvalidDataException();
+                result.Add(relative, expected);
+            }
+            foreach (var pair in trusted) {
+                if (result.ContainsKey(pair.Key.Replace('\\', Path.DirectorySeparatorChar))) continue;
+                if (!systemCompiler || !String.Equals(pair.Key, "d3dcompiler_47.dll", StringComparison.OrdinalIgnoreCase) ||
+                    pair.Value != "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb" ||
+                    RollbackFiles.Original(root, "d3dcompiler_47.dll") != null) throw new InvalidDataException();
             }
             if (!result.ContainsKey("GEA Desktop.exe") || !result.ContainsKey(Path.Combine("resources", "app.asar"))) throw new InvalidDataException();
             return result;

@@ -165,7 +165,11 @@ test("each migration can retire only files from its own verified version", async
 
 test("a mismatched installer digest or ambiguous version stops migration before extraction", async (t) => {
   const path = await createProject(t);
-  const source = { version: "0.2.0-rc.2.20261214.1", path, sha256: "a".repeat(64) };
+  const source = {
+    version: "0.2.0-rc.2.20261214.1",
+    path,
+    sha256: "a".repeat(64),
+  };
   await assert.rejects(migrationFiles([source], tmpdir(), []), /UNEXPECTED_LEGACY_INSTALLER/);
   await assert.rejects(migrationFiles([source, source], tmpdir(), []), /INVALID_LEGACY_SOURCES/);
   await assert.rejects(migrationFiles([], tmpdir(), []), /INVALID_LEGACY_SOURCES/);
@@ -297,4 +301,34 @@ test("only the controlled native reboot fixture schedules a suppressed restart r
   const ordinary = await createProject(t);
   await prepareMigration(ordinary, [], version);
   assert.doesNotMatch(await readFile(ordinary, "utf8"), /ScheduleReboot|ForceReboot/);
+});
+
+test("MSI preserves build-time hashes for every managed file under its exact version", async (t) => {
+  const project = await createProject(t);
+  const version = "0.2.0-rc.2.20261215.1";
+  await prepareMigration(project, [], version, {
+    incoming: ["F" + "a".repeat(64) + " GEA Desktop.exe", "F" + "b".repeat(64) + " old-only.dll"],
+  });
+  const xml = await readFile(project, "utf8");
+  assert.match(xml, /Binary Id="GeaManagedInventory"/);
+  assert.equal(
+    await readFile(project + ".managed.txt", "utf8"),
+    [version, `${"a".repeat(64)}|GEA Desktop.exe`, `${"b".repeat(64)}|old-only.dll`].join("\n"),
+  );
+});
+
+test("MSI stores a 15000-file Unicode inventory in one Binary stream", async (t) => {
+  const project = await createProject(t);
+  const version = "0.2.0-rc.2.20261215.1";
+  const incoming = Array.from(
+    { length: 15000 },
+    (_, i) => `F${"a".repeat(64)} resources\\部门\\file-${i}.dll`,
+  );
+  await prepareMigration(project, [], version, { incoming });
+  const xml = await readFile(project, "utf8");
+  assert.equal((xml.match(/Binary Id="GeaManagedInventory"/g) ?? []).length, 1);
+  assert.equal(xml.includes("GeaManagedFile"), false);
+  const lines = (await readFile(project + ".managed.txt", "utf8")).split("\n");
+  assert.equal(lines.length, 15001);
+  assert.equal(lines[15000], `${"a".repeat(64)}|resources\\部门\\file-14999.dll`);
 });

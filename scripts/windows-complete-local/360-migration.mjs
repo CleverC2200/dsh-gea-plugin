@@ -123,6 +123,20 @@ export async function prepareMigration(
     xml = xml.replace(anchor, () => body + "\n" + anchor);
   };
   if (version) {
+    const escape = (value) =>
+      value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+    const hashes = incoming.filter((entry) => entry.startsWith("F"));
+    const names = new Set();
+    const manifest = hashes.map((entry) => {
+      if (!/^F[a-f0-9]{64} [^|\r\n]+$/.test(entry)) throw Error("INVALID_MANAGED_INVENTORY");
+      const name = entry.slice(66);
+      if (names.has(name.toLowerCase())) throw Error("INVALID_MANAGED_INVENTORY");
+      names.add(name.toLowerCase());
+      return entry.slice(1, 65) + "|" + name;
+    });
+    const manifestPath = project + ".managed.txt";
+    await writeFile(manifestPath, [version, ...manifest].join("\n"), "utf8");
+    insert("</Product>", `<Binary Id="GeaManagedInventory" SourceFile="${escape(manifestPath)}"/>`);
     for (const entry of incoming.filter(immutableRuntime)) {
       const name = entry.slice(66);
       const system = 'GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"';
