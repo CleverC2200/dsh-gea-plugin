@@ -137,13 +137,14 @@ namespace GeaUpdate {
             using (var process = Process.Start(new ProcessStartInfo(exe, updated ? "--updated" : "") {
                 UseShellExecute = false, WorkingDirectory = dir
             })) {
-                for (int i = 0; i < 300; i++) {
+                var waiting = Stopwatch.StartNew();
+                while (waiting.Elapsed < TimeSpan.FromMinutes(10)) {
                     if (Visible(exe)) {
                         Thread.Sleep(1200);
                         if (Visible(exe)) return true;
                     }
                     if (process.HasExited) return false;
-                    Thread.Sleep(500);
+                    Thread.Sleep(1000);
                 }
             }
             return false;
