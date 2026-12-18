@@ -144,6 +144,7 @@ export async function recoveryCompilation({ folder, unpacked, version, incoming,
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/InstallShortcuts.cs", import.meta.url)),
+      fileURLToPath(new URL("../../desktop/build/WindowsCompiler.cs", import.meta.url)),
     ],
   };
 }

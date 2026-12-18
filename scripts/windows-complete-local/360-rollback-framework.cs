@@ -44,6 +44,12 @@ public static class FrameworkRollback {
             string archive = Path.Combine(root, "prior.zip");
             string content = new string('x', 512 * 1024);
             File.WriteAllText(main, content);
+            if (Path.DirectorySeparatorChar == '\\') {
+                stage = "compiler-trust";
+                using (var unsigned = File.OpenRead(main))
+                    if (WindowsCompiler.MicrosoftSigned(unsigned)) throw new InvalidDataException();
+                if (!WindowsCompiler.Ready(Console.WriteLine)) throw new InvalidDataException();
+            }
             CompareOriginalWriter(main, Path.Combine(root, "control.zip"));
             stage = "long-read";
             if (File.ReadAllText(payload) != "sample" || File.ReadAllText(missing) != "prior") throw new InvalidDataException();

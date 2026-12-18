@@ -148,7 +148,13 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
       .slice(firstSource)
       .map((path) => basename(path))
       .sort(),
-    ["InstallShortcuts.cs", "Payload.cs", "RollbackFiles.cs", "UpdateRecovery.cs"],
+    [
+      "InstallShortcuts.cs",
+      "Payload.cs",
+      "RollbackFiles.cs",
+      "UpdateRecovery.cs",
+      "WindowsCompiler.cs",
+    ],
   );
   assert.ok(args.includes("/resource:" + join(folder, "rollback.txt") + ",Rollback.txt"));
   const runtime = await readFile(helper + ".config", "utf8");

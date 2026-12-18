@@ -4,6 +4,7 @@ function Get-GeaCompilerIdentity([string]$Path) {
         sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
         version = (Get-Item -LiteralPath $Path).VersionInfo.FileVersion
         signature = [string]$signature.Status
+        signatureType = [string]$signature.SignatureType
         signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) }
     }
 }

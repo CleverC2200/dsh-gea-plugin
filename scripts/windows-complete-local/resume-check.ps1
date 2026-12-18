@@ -203,6 +203,7 @@ function TestSystemCompiler {
     $msi=Join-Path $PWD "candidate\Synear-GEA-$version.msi"
     $uninstall=Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru
     if (!$uninstall.WaitForExit(180000) -or $uninstall.ExitCode -ne 0 -or (Test-Path $main)) {throw 'Bundled fixture uninstall failed'}
+    Record system-compiler-input (Get-GeaCompilerIdentity (Join-Path ([Environment]::SystemDirectory) 'd3dcompiler_47.dll'))
     $target='D:\GEA Fresh'
     if (Test-Path -LiteralPath $target) {throw 'System fixture occupied'}
     foreach ($mode in 'fresh','repair','upgrade') {
