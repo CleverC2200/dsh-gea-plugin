@@ -45,7 +45,7 @@ try {
     } finally { $locked.Dispose() }
     if([IO.File]::GetAttributes($target)-ne $attributes -or [IO.File]::GetLastWriteTimeUtc($target)-ne $time) { throw 'Write failure did not restore metadata in finally' }
     }
-    Write-Output "PASS actual readonly marker: single-byte metadata contract; changed payload and wrong inventory rejected; Windows write-failure check=$IsWindows" 
+    Write-Output "PASS actual readonly marker: single-byte metadata contract; changed payload and wrong inventory rejected; Windows write-failure check=$IsWindows"
 } finally {
     if(Test-Path -LiteralPath $target) { [IO.File]::SetAttributes($target,[IO.FileAttributes]::Normal) }
     Remove-Item -LiteralPath $root -Recurse -Force
