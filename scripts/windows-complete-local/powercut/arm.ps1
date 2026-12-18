@@ -40,15 +40,23 @@ while ((Get-Date) -lt $limit) {
             if ($env:COMPUTERNAME -ne 'GEA-VM' -or $env:USERNAME -ne 'GeaTest' -or !(Test-Path 'C:\GeaTest\protected')) {throw 'test-guest-required'}
             $sample=Join-Path $env:LOCALAPPDATA 'GEA-Desktop\resources.pak'
             if ((Status) -ne $version -or !(Test-Path -LiteralPath $sample)) {throw 'missing sample'}
-            $stream=[IO.File]::Open($sample,'Open','ReadWrite','None')
+            $properties=[IO.File]::GetAttributes($sample)
+            $stamp=[IO.File]::GetLastWriteTimeUtc($sample)
+            [IO.File]::SetAttributes($sample,($properties -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            $stream=$null
             try {
+                $stream=[IO.File]::Open($sample,'Open','ReadWrite','None')
                 $length=$stream.Length
                 $value=$stream.ReadByte()
                 if ($value -lt 0) {throw 'unexpected sample'}
                 $stream.Position=0
                 $stream.WriteByte($value -bxor 1)
                 $stream.Flush($true)
-            } finally {$stream.Dispose()}
+            } finally {
+                if ($stream) {$stream.Dispose()}
+                [IO.File]::SetLastWriteTimeUtc($sample,$stamp)
+                [IO.File]::SetAttributes($sample,$properties)
+            }
             Send damaged-fixture @{length=$length;changedBytes=1}
         }
         Send cut @{registration=(Registration);phase=$phase;writeOperations=$copying;logBytes=$size;ownerAlive=(!$process.HasExited);armed=$armed}
