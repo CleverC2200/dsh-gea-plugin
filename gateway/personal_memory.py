@@ -1762,9 +1762,57 @@ def source_event_title(category, source, titles):
 
 
 def preference_wording(text):
-    text = re.sub(r'^做([\u3400-\u9fff]{2,12}版混音)时[，,]我(?:想|希望|偏好|喜欢)', r'我偏好\1', text)
+    text = re.sub(r'^做([\u3400-\u9fff]{2,12}版混音)时[，,]我?(?:想|希望|偏好|喜欢)', r'我偏好\1', text)
     text = re.sub(r'我(?:喜欢|偏好)', '我偏好', text, count=1)
+    text = re.sub(r'我偏好(?:使用|用)(?=(?:简体|繁体|书面|口语)?(?:中文|英文|汉语|英语)(?:[，,。；;]|$))', '我偏好', text, count=1)
     return re.sub(r'([，,；;])并(?=保留|附上|列出|使用|采用)', r'\1', text)
+
+
+def overlapping_event_quotes(source, statements, candidates):
+    if len(candidates) != 2 or len(statements) != 2 or statements[0] == statements[1]:
+        return False
+    first, second = statements
+    quotes = {item['evidence'].rstrip('。；;'): item['content'].rstrip('。；;') for item in candidates}
+    if len(quotes) != 2 or quotes.pop(first, None) != first:
+        return False
+    quote, content = quotes.popitem()
+    if not quote.endswith(second) or not re.search(r'(?:^|[，,。；;])' + re.escape(quote) + r'[。；;]?$', source):
+        return False
+    if candidates[0]['category'] == 'preference':
+        return re.sub(r'时[，,]我(?=用|采用|保留|列出)', '时', content, count=1) == second
+    project = re.match(r'我负责([\u3400-\u9fff]{2,16})[，,]', first)
+    alias = re.fullmatch(r'(?:这个|该|本)?(?:长期)?项目的?(?:内部)?代号(?:是|为)([\u3400-\u9fff]{2,10})', second)
+    if candidates[0]['category'] != 'background' or not project or not alias:
+        return False
+    return bool(re.fullmatch(r'我负责的?' + re.escape(project[1]) + r'(?:长期)?项目[，,的]?(?:内部)?代号(?:是|为)' +
+                             re.escape(alias[1]), content))
+
+
+def partitioned_project_quotes(source, candidates):
+    if candidates[0]['category'] != 'background' or len(candidates) < 2:
+        return False
+    project = re.match(r'我参与的?([\u3400-\u9fff]{2,16}项目)代号(?:是|为)', source)
+    if not project:
+        return False
+    context = '在' + project[1] + '中，'
+    fragments = []
+    for item in candidates:
+        quote = item['evidence'].rstrip('。；;')
+        if not quote or source.count(quote) != 1 or project[1] not in item['title']:
+            return False
+        if item['content'].rstrip('。；;') not in (quote, context + quote):
+            return False
+        fragments.append((source.index(quote), quote))
+    cursor = 0
+    for start, quote in sorted(fragments):
+        if start != cursor:
+            return False
+        cursor += len(quote)
+        if cursor < len(source):
+            if source[cursor] not in '，,。；;':
+                return False
+            cursor += 1
+    return cursor == len(source)
 
 
 def source_candidates(response, text, original, event_source, existing):
@@ -1788,7 +1836,8 @@ def source_candidates(response, text, original, event_source, existing):
         if not all(any(re.sub(r'^我(?:叫|任职于|属于|担任|常驻)', '', clause) in item['content']
                        for item in candidates) for _, clause in profile):
             return None
-        clauses = re.split(r'[，,]', source.removesuffix('。'))
+        role = dict(profile)['岗位'].removeprefix('我担任')
+        clauses = re.split(r'[，,]|(?=(?:担任|做)' + re.escape(role) + r'(?:[，,]|$))', source.removesuffix('。'))
         if not all(any(clause in quote for quote in evidence) for clause in clauses):
             return None
         facts = independent_facts(dict(first, content=source, evidence=source), existing)
@@ -1805,8 +1854,9 @@ def source_candidates(response, text, original, event_source, existing):
         elif event_structure(first, source) and not first['title'].startswith(('给', '写')):
             return None
     statements = [s.rstrip('。；;') for s in original_statements(source) if s]
-    if evidence != {source} and (len(set(statements)) != len(statements)
-                                 or {s.rstrip('。；;') for s in evidence} != set(statements)):
+    complete = len(set(statements)) == len(statements) and {s.rstrip('。；;') for s in evidence} == set(statements)
+    if (evidence != {source} and not complete and not overlapping_event_quotes(source, statements, candidates)
+        and not partitioned_project_quotes(source, candidates)):
         return None
     anchors = [item['title'] for item in candidates]
     if category == 'preference' and len(candidates) > 1:

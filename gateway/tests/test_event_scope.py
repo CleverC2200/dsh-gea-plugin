@@ -50,6 +50,87 @@ class EventScopeTests(test_recall.RecallHTTPFixture):
         self.assertFalse(reads)
         self.assertFalse(result['memories'])
 
+    def test_language_verb_preserves_the_original_preference_and_excluded_context(self):
+        self.save([candidate('inside', 'preference', '库存说明的表达偏好',
+                             '写库存说明时，我喜欢简体中文，按时间列清单。')])
+        text = '写设备说明时，我喜欢书面英文，按步骤列清单，保留两个示例。'
+        value = '写设备说明时，我喜欢使用书面英文，按步骤列清单，并保留两个示例。'
+        item = dict(candidate('equipment', 'preference', '设备说明写作偏好', value), evidence=text)
+        GenerationUpstream.candidates = [item]
+        self.assertEqual(self.capture(text=text, operationId='language')[1]['result']['status'], 'completed')
+        saved = GenerationUpstream.writes[-1]['items'][0]
+        self.assertEqual(saved['content'], text)
+        reads = self.observe()
+        reply = self.recall('不要查库存说明。设备说明怎样组织步骤和示例？')
+        self.assertEqual(reads, [saved['document_id']])
+        self.assertEqual([m['content'] for m in reply['memories']], [text])
+        for a, b in [('书面英文', '英文'), ('英文', '中文'), ('使用', '不用'), ('两个', '三个'), ('我喜欢', '同事喜欢')]:
+            bad = dict(item, content=value.replace(a, b))
+            self.assertIsNone(source_candidates(dict(candidates=[bad]), text, text, text, []))
+
+    def test_project_roles_split_at_clause_boundaries_must_cover_the_full_assignment(self):
+        intro = '我参与的设备校准项目代号是青山。'
+        task = '我负责核对点位'
+        review = '完工验收由小林负责，我不做验收。'
+        text = intro + task + '，' + review
+        def fragment(key, label, quote):
+            return dict(candidate(key, 'background', '设备校准项目' + label,
+                                  '在设备校准项目中，' + quote.rstrip('。') + '。'), evidence=quote)
+        code = candidate('name', 'background', '设备校准项目代号', intro)
+        duty = fragment('duty', '核对职责', task)
+        limit = fragment('review', '验收职责', review)
+        def restore(rows, existing=()):
+            return source_candidates(dict(candidates=rows), extraction_text(text), text, text, existing)
+        for rows in [[code, duty, limit], [limit, code, duty]]:
+            restored = restore(rows)
+            self.assertIsNotNone(restored)
+            self.assertEqual([r['content'] for r in restored], [text])
+        self.assertIsNone(restore([code, duty]))
+        self.assertIsNone(restore([code, limit]))
+        self.assertIsNone(restore([code, duty, limit, dict(limit, key='copy')]))
+        self.assertIsNone(restore([code, duty, limit], [dict(duty, manuallyEdited=True)]))
+        for a, b in [('校准', '采购'), ('小林', '小柳'), ('我不做', '我做')]:
+            self.assertIsNone(restore([code, duty, dict(limit, content=limit['content'].replace(a, b))]))
+        self.assertIsNone(restore([code, dict(duty, evidence=task[1:]), limit]))
+        GenerationUpstream.candidates = [code, duty, limit]
+        self.assertEqual(self.capture(text=text, operationId='project-assignment')[1]['result']['status'], 'completed')
+        self.assertEqual(len(GenerationUpstream.writes), 1)
+        self.assertEqual(GenerationUpstream.writes[0]['items'][0]['content'], text)
+        reads = self.observe()
+        reply = self.recall('别查文案偏好。请查我在青山的职责边界。')
+        self.assertEqual([m['content'] for m in reply['memories']], [text])
+        self.assertEqual(len(reads), 1)
+
+    def test_omitted_subject_in_extraction_retains_only_original_edition_and_allowed_reads(self):
+        self.save([candidate('public', 'preference', '公开版混音', '我喜欢公开版混音突出人声，保留两秒原声。')])
+        text = '我喜欢内部版混音突出人声，结尾用鼓声。'
+        item = candidate('private', 'preference', '内部版混音偏好', '做内部版混音时，喜欢突出人声，结尾用鼓声。')
+        GenerationUpstream.candidates = [dict(item, evidence=text)]
+        self.assertEqual(self.capture(text=text, operationId='internal-mix')[1]['result']['status'], 'completed')
+        saved = GenerationUpstream.writes[-1]['items'][0]
+        self.assertEqual(saved['content'], text)
+        reads = self.observe()
+        result = self.recall('别查我的公开版混音要求。内部版结尾用什么？')
+        self.assertEqual(reads, [saved['document_id']])
+        self.assertEqual([m['content'] for m in result['memories']], [text])
+
+    def test_omitted_subject_needs_verbatim_first_person_evidence_and_unchanged_constraints(self):
+        text = '我喜欢现场版混音突出人声，保留两秒原声，不加配乐。'
+        wording = '做现场版混音时，喜欢突出人声，保留两秒原声，不加配乐。'
+        item = dict(candidate('mix', 'preference', '现场版混音偏好', wording), evidence=text)
+        def restore(source, extracted, existing=()):
+            safe = extraction_text(source)
+            return source_candidates(dict(candidates=[extracted]), safe, source, linked_event_source(source, safe), existing)
+        self.assertEqual(restore(text, item)[0]['content'], text)
+        for change in ['同事喜欢', '他喜欢', '她喜欢', '不喜欢', '以前喜欢', '我不喜欢']:
+            self.assertIsNone(restore(text, dict(item, content=wording.replace('喜欢', change))))
+        for old, new in [('两秒', '三秒'), ('现场', '广播'), ('不加', '加')]:
+            self.assertIsNone(restore(text, dict(item, content=wording.replace(old, new))))
+        for source in [wording, '同事' + text[1:], '这次' + text, text.replace('我喜欢', '我不喜欢')]:
+            self.assertIsNone(restore(source, dict(item, evidence=source)))
+        self.assertIsNone(restore(text, dict(item, evidence=text[:-1])))
+        self.assertIsNone(restore(text, item, [dict(item, manuallyEdited=True)]))
+
     def test_two_editions_do_not_share_duration_or_sound(self):
         for key, version, ending in [('public', '公开', '保留两秒片头'), ('internal', '内部', '结尾用鼓声')]:
             self.save([candidate(key, 'preference', version + '版混音要求',
@@ -234,6 +315,60 @@ class EventScopeTests(test_recall.RecallHTTPFixture):
         self.assertEqual(self.capture(text=text)[1]['result']['status'], 'completed')
         self.assertEqual(len(GenerationUpstream.writes), 1)
         self.assertNotIn('经理', GenerationUpstream.writes[0]['items'][0]['content'])
+
+    def test_employment_evidence_can_split_at_the_job_verb_but_cannot_omit_it(self):
+        text = '我叫春雨，在蓝海公司的财务部做预算主管，驻点是东楼。'
+        fragments = [('name', '姓名', '用户叫春雨。', '我叫春雨'),
+                     ('company', '单位与部门', '用户在蓝海公司的财务部工作。', '在蓝海公司的财务部'),
+                     ('role', '岗位', '用户是预算主管。', '做预算主管'),
+                     ('base', '驻点', '用户的驻点是东楼。', '驻点是东楼')]
+        items = [dict(candidate(k, 'background', title, content), evidence=quote)
+                 for k, title, content, quote in fragments]
+        def restore(rows):
+            return source_candidates(dict(candidates=rows), text, text, None, [])
+        facts = restore(items)
+        self.assertIsNotNone(facts)
+        self.assertEqual([row['title'] for row in facts], ['姓名', '工作单位', '部门', '岗位', '工作地点'])
+        for change in [dict(content='用户是财务主管。'), dict(evidence='预算主管'), dict(evidence='做预算')]:
+            self.assertIsNone(restore(items[:2] + [dict(items[2], **change), items[3]]))
+        self.assertIsNone(restore(items[:-1]))
+
+    def test_overlapping_writing_quotes_require_both_original_statements(self):
+        first = '写采购说明时，我偏好中文，先列预算再写背景'
+        second = '比较方案时用表格，不用表情符号'
+        text = first + '；' + second + '。'
+        intro = dict(candidate('intro', 'preference', '采购说明写作偏好', first + '。'), evidence=first)
+        layout = dict(candidate('layout', 'preference', '比较格式', '比较方案时，我用表格，不用表情符号。'), evidence=text)
+        def restore(rows):
+            return source_candidates(dict(candidates=rows), text, text, text, [])
+        for start in [0, text.index('我偏好'), text.index('先列')]:
+            overlap = dict(layout, evidence=text[start:])
+            for rows in [[intro, overlap], [overlap, intro]]:
+                result = restore(rows)
+                self.assertIsNotNone(result)
+                self.assertEqual([row['content'] for row in result], [text])
+        for fragment in [text[1:], text[:-2], '用表格，不用表情符号。', first]:
+            self.assertIsNone(restore([intro, dict(layout, evidence=fragment)]))
+        for old, new in [('不用', '用'), ('我用', '同事用'), ('表格', '流程图'), ('方案', '预算')]:
+            self.assertIsNone(restore([intro, dict(layout, content=layout['content'].replace(old, new))]))
+        self.assertIsNone(restore([intro, dict(layout, content=first)]))
+        self.assertIsNone(restore([dict(intro, evidence=first[:-1]), layout]))
+
+    def test_assignment_full_quote_and_exact_duties_retain_only_the_verified_project(self):
+        duty = '我负责安全核对，核验交接清单，不经手设备采购。'
+        text = duty + '该项目的内部代号是青山。'
+        main = candidate('duty', 'background', '安全核对职责', duty)
+        code = dict(candidate('alias', 'background', '安全核对代号', '我负责的安全核对项目，内部代号是青山。'), evidence=text)
+        def restore(rows):
+            return source_candidates(dict(candidates=rows), text, text, text, [])
+        for rows in [[main, code], [code, main]]:
+            result = restore(rows)
+            self.assertIsNotNone(result)
+            self.assertEqual([r['content'] for r in result], [text])
+        for old, new in [('青山', '白云'), ('安全核对', '清单核对'), ('我负责', '同事负责')]:
+            self.assertIsNone(restore([main, dict(code, content=code['content'].replace(old, new))]))
+        self.assertIsNone(restore([dict(main, content=duty.replace('不经手', '经手')), code]))
+        self.assertIsNone(restore([dict(main, evidence='我负责安全核对'), code]))
 
     def test_employment_combined_fields_are_rebuilt_from_first_person_evidence(self):
         text = '我在白云公司的运营部担任运营经理，常驻北楼。'
