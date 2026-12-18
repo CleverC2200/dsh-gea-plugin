@@ -226,7 +226,7 @@ for scenario in [sys.argv[1]]:
             reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and set(boot["power"]) >= {41,6008})
         live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and (app["resumed"]==(scenario!="owner-normal")) and not app["pending"] and not app["entry"]
         integrity=app["retained"] and app["checked"]==15507 and not app["mismatches"] and not app["unreadable"]
-        live=live and app["links"] and app["closed"] and app["location"] and not app["consent"]
+        live=live and app["protected"]==scenario.startswith("owner") and app["links"] and app["closed"] and app["location"] and not app["consent"]
         if scenario.startswith("owner"):
             integrity=integrity and app["userOwned"] and app["protected"] and app["originalExe"]=="2E32A22F6A027E1F861166E95E54D8FC202CBAA1ECFE9625D4FEF823221F539C" and app["originalArchive"]=="F7D12312C63B335002FDABBDE49CC2BF99ACE37C26AD52273A5B4CD336483B78"
         record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
