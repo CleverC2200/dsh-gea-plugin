@@ -255,46 +255,72 @@ namespace GeaUpdate {
             return false;
         }
 
-        static bool EngineFinished(int workerId, DateTime started) {
+        static IEnumerable<Process> Engines(int workerId, DateTime started, TimeSpan remaining) {
             string query = "SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name='msiexec.exe' AND ParentProcessId=" + workerId;
             using (var search = new ManagementObjectSearcher(query)) {
-                search.Options.Timeout = TimeSpan.FromSeconds(5);
+                search.Options.Timeout = remaining < TimeSpan.FromSeconds(5) ? remaining : TimeSpan.FromSeconds(5);
                 using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
                     string command = Convert.ToString(row["CommandLine"]);
                     if (command.IndexOf(@"\Synear-GEA.msi", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    Process engine;
+                    try { engine = Process.GetProcessById(Convert.ToInt32(row["ProcessId"])); }
+                    catch (ArgumentException) { continue; }
+                    bool matches;
                     try {
-                        using (var engine = Process.GetProcessById(Convert.ToInt32(row["ProcessId"]))) {
-                            if (engine.StartTime < started || engine.SessionId != Process.GetCurrentProcess().SessionId) continue;
-                            Record("waiting-for-engine");
-                            if (!engine.WaitForExit(900000)) return false;
-                        }
-                    } catch (ArgumentException) { }
+                        using (var current = Process.GetCurrentProcess())
+                            matches = engine.StartTime.ToUniversalTime() >= started && engine.SessionId == current.SessionId;
+                    } catch { engine.Dispose(); throw; }
+                    if (!matches) { engine.Dispose(); continue; }
+                    yield return engine;
                 }
             }
-            return true;
         }
 
-        static int Apply(string installer, string dir) {
-            bool interrupted = false;
-            for (int i = 0; i < 90; i++) {
-                using (var task = Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
+        static int Apply(string installer, string dir, UpdateInstallation transaction, Action<string> persist) {
+            return transaction.Apply(() => Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
-                })) {
-                    var started = task.StartTime;
-                    task.WaitForExit();
-                    Record("install-exit " + task.ExitCode);
-                    if (task.ExitCode == 0) return 0;
-                    if (!EngineFinished(task.Id, started)) return 1618;
-                    if (task.ExitCode != 1618) {
-                        if (task.ExitCode != 1 && task.ExitCode >= 0) return task.ExitCode;
-                        if (Complete(dir)) return 0;
-                        if (interrupted) return task.ExitCode;
-                        interrupted = true;
-                    }
-                }
-                Thread.Sleep(5000);
+                }), () => Complete(dir), persist);
+        }
+
+        static int Parent() {
+            using (var current = Process.GetCurrentProcess())
+            using (var search = new ManagementObjectSearcher("SELECT ParentProcessId FROM Win32_Process WHERE ProcessId=" + current.Id)) {
+                search.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row)
+                    return Convert.ToInt32(row["ParentProcessId"]);
             }
-            return 1618;
+            return 0;
+        }
+
+        static int GuardWrite(Func<int> action) {
+            string active = Read(Pending, "ActiveWorker");
+            if (active != null) {
+                bool owned = false;
+                try { owned = UpdateInstallation.OwnedBy(active, Parent()); }
+                catch (Exception ex) { Record("install-parent-unconfirmed " + ex.GetType().Name + " retain-recovery"); }
+                if (owned) return action();
+            }
+            using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
+                try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
+                try {
+                    using (var pending = Registry.CurrentUser.OpenSubKey(Pending, true)) {
+                        if (pending != null) {
+                            object state = pending.GetValue("ActiveWorker");
+                            var transaction = new UpdateInstallation(TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(5), Engines, Record);
+                            if (state != null && !(state is string)) {
+                                Record("install-worker-unconfirmed invalid-state retain-recovery manual-verification-required");
+                                return 1618;
+                            }
+                            if (!transaction.Settle(state as string, value => {
+                                if (value == null) pending.DeleteValue("ActiveWorker", false);
+                                else pending.SetValue("ActiveWorker", value);
+                                pending.Flush();
+                            })) return 1618;
+                        }
+                    }
+                    return action();
+                } finally { gate.ReleaseMutex(); }
+            }
         }
 
         static bool EnsureShortcuts() {
@@ -306,13 +332,34 @@ namespace GeaUpdate {
 
         static int Run(string installer, string dir, bool resume) {
             if (!Local(installer) || !Local(dir) || !Registered(dir)) return 1605;
+            using (var worker = new Mutex(false, @"Local\SynearGEAInstallWorker")) {
+                try {
+                    if (!worker.WaitOne(0)) {
+                        Record("install-worker-busy retain-recovery");
+                        return 1618;
+                    }
+                } catch (AbandonedMutexException) { }
+                worker.ReleaseMutex();
+            }
             string command = "\"" + installer + "\" /S --gea-resume";
             if (command.Length > 260) return 206;
             string exe = Path.Combine(dir, "GEA Desktop.exe");
             string archive = Path.Combine(dir, @"resources\app.asar");
             int code = 0;
-            using (var pending = resume ? Registry.CurrentUser.OpenSubKey(Pending) : Registry.CurrentUser.CreateSubKey(Pending)) {
+            using (var pending = resume ? Registry.CurrentUser.OpenSubKey(Pending, true) : Registry.CurrentUser.CreateSubKey(Pending)) {
                 if (pending == null) return 1605;
+                var transaction = new UpdateInstallation(TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(5), Engines, Record);
+                Action<string> persist = value => {
+                    if (value == null) pending.DeleteValue("ActiveWorker", false);
+                    else pending.SetValue("ActiveWorker", value);
+                    pending.Flush();
+                };
+                object active = pending.GetValue("ActiveWorker");
+                if (active != null && !(active is string)) {
+                    Record("install-worker-unconfirmed invalid-state retain-recovery manual-verification-required");
+                    return 1618;
+                }
+                if (!transaction.Settle(active as string, persist)) return 1618;
                 if (resume) {
                     if ((string)pending.GetValue("Version") != Payload.Version || (string)pending.GetValue("Target") != dir ||
                         (string)pending.GetValue("Source") != installer) return 1605;
@@ -335,7 +382,7 @@ namespace GeaUpdate {
                 if (!updated) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
-                    code = Apply(installer, dir);
+                    code = Apply(installer, dir, transaction, persist);
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
@@ -371,14 +418,16 @@ namespace GeaUpdate {
                 if (args.Length != 3) return 87;
                 if (args[2] == "system-compiler") return WindowsCompiler.Ready(Record) ? 0 : 1157;
                 if (args[2] == "protect" || args[2] == "settle" || args[2] == "failed")
-                    return Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]);
+                    return GuardWrite(() => Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]));
                 if (args[2] == "shortcuts") {
-                    string dir = Path.GetFullPath(args[1]).TrimEnd('\\');
-                    if (!Local(dir) || !Complete(dir)) {
-                        Record("shortcut payload-mismatch");
-                        return 1605;
-                    }
-                    return EnsureShortcuts() ? 0 : 1603;
+                    return GuardWrite(() => {
+                        string dir = Path.GetFullPath(args[1]).TrimEnd('\\');
+                        if (!Local(dir) || !Complete(dir)) {
+                            Record("shortcut payload-mismatch");
+                            return 1605;
+                        }
+                        return EnsureShortcuts() ? 0 : 1603;
+                    });
                 }
                 if (args[2] != "begin" && args[2] != "resume") return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {

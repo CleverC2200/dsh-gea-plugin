@@ -29,6 +29,7 @@ test("Windows installer and manual acceptance changes select the corresponding o
     ["desktop/build/RollbackFiles.cs", recovery],
     [windows + "360-rollback.test.ps1", recovery],
     ["desktop/build/UpdateRecovery.cs", recovery],
+    ["desktop/build/UpdateInstallation.cs", recovery],
     ["desktop/build/WindowsCompiler.cs", update],
     ["desktop/build/msi-update.nsi", update],
     ["desktop/diagnostics/InstallerEvidence.cs", delivery],
