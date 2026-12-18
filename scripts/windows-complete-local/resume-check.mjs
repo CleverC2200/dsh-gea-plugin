@@ -3,9 +3,14 @@ import { createRequire } from "node:module";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
-import { buildUpdateWrapper, compileRecovery } from "./windows-update.mjs";
+import { buildUpdateWrapper, compileRecovery, recoveryCompilation } from "./windows-update.mjs";
 import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
-import { pauseCommittedWrapper, verifyCoordinatorRetryFiles } from "./resume-fixture.mjs";
+import {
+  pauseCommittedWrapper,
+  verifyCoordinatorRetryFiles,
+  prepareRebootWrapper,
+  controlledBootSource,
+} from "./resume-fixture.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
   process.platform !== "win32" ||
@@ -16,6 +21,10 @@ if (
   !["small", "committed", "rollback", "logon"].includes(process.env.CASE)
 )
   throw Error("Isolated Windows only");
+const reboot =
+  process.env.CASE === "logon" && ["reboot-3010", "reboot-1641"].includes(process.argv[4])
+    ? Number(process.argv[4].slice(7))
+    : undefined;
 const faults = {
   "host-next": ["host-failure", "0.2.0-rc.2.20261215.916"],
   "page-next": ["page-failure", "0.2.0-rc.2.20261215.917"],
@@ -27,7 +36,15 @@ const next =
 const rollbackNext = next && process.argv[4] === "rollback-next";
 const desktop = resolve("runtime"),
   folder = resolve(
-    fault ? fault[0] : rollbackNext ? "successor-rollback" : next ? "successor" : "candidate",
+    reboot
+      ? "reboot-" + reboot
+      : fault
+        ? fault[0]
+        : rollbackNext
+          ? "successor-rollback"
+          : next
+            ? "successor"
+            : "candidate",
   ),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
@@ -45,14 +62,18 @@ if (process.argv[2] === "snapshot") {
     await verifyCoordinatorRetryFiles("D:\\GEA", manifest),
   );
 } else {
-  const version = fault
-    ? fault[1]
-    : next
-      ? rollbackNext
-        ? "0.2.0-rc.2.20261215.915"
-        : "0.2.0-rc.2.20261215.914"
-      : (process.env.DSH_DESKTOP_BUILD_VERSION ??
-        JSON.parse(await readFile(join(desktop, "package.json"))).version);
+  const version = reboot
+    ? reboot === 3010
+      ? "0.2.0-rc.2.20261215.919"
+      : "0.2.0-rc.2.20261215.920"
+    : fault
+      ? fault[1]
+      : next
+        ? rollbackNext
+          ? "0.2.0-rc.2.20261215.915"
+          : "0.2.0-rc.2.20261215.914"
+        : (process.env.DSH_DESKTOP_BUILD_VERSION ??
+          JSON.parse(await readFile(join(desktop, "package.json"))).version);
   const fixture = await readFile("fixture.cs", "utf8");
   if (rollbackNext)
     await writeFile(join(application, "GEA Desktop.exe"), "invalid candidate executable");
@@ -94,8 +115,25 @@ if (process.argv[2] === "snapshot") {
     legacy,
     update: true,
     rollbackFixture: process.env.CASE === "rollback",
-    prepareReadyGate: ({ incoming, obsolete }) =>
-      compileRecovery({ folder, unpacked: application, version, incoming, obsolete }),
+    prepareReadyGate: async ({ incoming, obsolete }) => {
+      const options = { folder, unpacked: application, version, incoming, obsolete };
+      if (!reboot) return compileRecovery(options);
+      const compiled = await recoveryCompilation(options);
+      const position = compiled.args.findIndex((path) => path.endsWith("/UpdateRecovery.cs"));
+      if (position < 0) throw Error("FIXTURE_RECOVERY_SOURCE_MISSING");
+      const source = await readFile(compiled.args[position], "utf8");
+      const path = resolve(folder, "ControlledRecovery.cs");
+      await writeFile(
+        path,
+        await controlledBootSource(
+          source,
+          join(process.env.LOCALAPPDATA, "GEA-controlled-boot.txt"),
+        ),
+      );
+      compiled.args[position] = path;
+      execFileSync(compiled.compiler, compiled.args, { stdio: "inherit" });
+      return compiled.helper;
+    },
   });
   const require = createRequire(join(desktop, "package.json"));
   require("app-builder-lib");
@@ -111,6 +149,14 @@ if (process.argv[2] === "snapshot") {
     obsolete,
     readyGate,
   });
+  if (reboot) {
+    const path = join(folder, "update.nsi");
+    await prepareRebootWrapper(path, reboot);
+    execFileSync(nsis.path, ["/WX", "/V2", path], {
+      env: { ...process.env, ...nsis.env },
+      stdio: "inherit",
+    });
+  }
   if (process.env.CASE === "committed") {
     const path = join(folder, "update.nsi");
     await pauseCommittedWrapper(path, version);
@@ -119,7 +165,7 @@ if (process.argv[2] === "snapshot") {
       stdio: "inherit",
     });
   }
-  if (["logon", "committed"].includes(process.env.CASE)) {
+  if (!reboot && ["logon", "committed"].includes(process.env.CASE)) {
     const path = join(folder, "update.nsi");
     const source = await readFile(path, "utf8");
     const point = "  File /oname=Synear-GEA.msi ";

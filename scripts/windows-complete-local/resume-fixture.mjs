@@ -41,3 +41,43 @@ export async function pauseCommittedWrapper(path, version) {
   ].join("\n");
   await writeFile(path, source.replace(point, pause));
 }
+
+export async function prepareRebootWrapper(path, code) {
+  if (![3010, 1641].includes(code)) throw Error("FIXTURE_REBOOT_CODE_INVALID");
+  const source = (await readFile(path, "utf8")).replaceAll("\r\n", "\n");
+  const point = "  ${Loop}\n  ${If} $1 == 0\n  ${OrIf} $1 == 3010";
+  if (source.split(point).length !== 2) throw Error("FIXTURE_REBOOT_HOOK_DRIFT");
+  const replacement = `  \${Loop}\n  \${If} $1 == 0\n    StrCpy $1 ${code}\n  \${EndIf}\n  \${If} $1 == 0\n  \${OrIf} $1 == 3010`;
+  await writeFile(path, source.replace(point, replacement));
+}
+
+export async function controlledBootSource(source, path) {
+  const point = "        static string BootIdentity() {";
+  if (source.split(point).length !== 2) throw Error("FIXTURE_BOOT_HOOK_DRIFT");
+  return source.replace(
+    point,
+    `${point}\n            return File.ReadAllText(@"${path.replaceAll('"', '""')}").Trim();\n        }\n\n        static string UnusedSystemBootIdentity() {`,
+  );
+}
+
+export async function verifyRebootSystemFiles(directory, manifest) {
+  const bytes = await readFile(manifest);
+  const expected = parseInventory(bytes);
+  const compiler =
+    "Fa05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb d3dcompiler_47.dll";
+  if (expected.filter((entry) => entry === compiler).length !== 1)
+    throw Error("FIXTURE_COMPILER_IDENTITY_REQUIRED");
+  const lines = bytes.toString("utf16le").split("\r\n");
+  const position = lines.indexOf("d3dcompiler_47.dll");
+  if (position < 2 || lines[position - 1] !== compiler.slice(0, 65))
+    throw Error("FIXTURE_COMPILER_INVENTORY_INVALID");
+  lines.splice(position - 1, 2);
+  const folder = await mkdtemp(join(tmpdir(), "gea-reboot-system-"));
+  try {
+    const path = join(folder, "manifest.txt");
+    await writeFile(path, Buffer.from(lines.join("\r\n"), "utf16le"));
+    return await verifyInstalledFiles(directory, path);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}

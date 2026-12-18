@@ -105,3 +105,49 @@ test("non-signed fixture modules declare existing registered CI regression consu
     }
   }
 });
+
+test("controlled reboot wrapper only substitutes successful native exits and refuses template drift", async (t) => {
+  const { prepareRebootWrapper, controlledBootSource } = await import("./resume-fixture.mjs");
+  const folder = await mkdtemp(join(tmpdir(), "gea-reboot-wrapper-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, "update.nsi");
+  for (const code of [3010, 1641]) {
+    await writeFile(path, template);
+    await prepareRebootWrapper(path, code);
+    const result = await readFile(path, "utf8");
+    assert.ok(result.includes(`  \${If} $1 == 0\n    StrCpy $1 ${code}\n  \${EndIf}`));
+    await assert.rejects(prepareRebootWrapper(path, code), /FIXTURE_REBOOT_HOOK_DRIFT/);
+  }
+  const source = await readFile(
+    new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url),
+    "utf8",
+  );
+  const fixture = await controlledBootSource(source, "D:\\controlled-boot.txt");
+  assert.ok(fixture.includes('return File.ReadAllText(@"D:\\controlled-boot.txt").Trim();'));
+  await assert.rejects(controlledBootSource("drift", "ignored"), /FIXTURE_BOOT_HOOK_DRIFT/);
+});
+
+test("system compiler reboot inventory keeps every other payload file strict", async (t) => {
+  const { verifyRebootSystemFiles } = await import("./resume-fixture.mjs");
+  const folder = await mkdtemp(join(tmpdir(), "gea-reboot-system-check-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const app = join(folder, "app");
+  await mkdir(app);
+  await writeFile(join(app, "GEA Desktop.exe"), "original");
+  const manifest = join(folder, "manifest.txt");
+  await writeApplicationManifest(app, manifest);
+  const lines = (await readFile(manifest)).toString("utf16le").split("\r\n");
+  lines.splice(
+    lines.length - 2,
+    0,
+    "Fa05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb",
+    "d3dcompiler_47.dll",
+  );
+  await writeFile(manifest, Buffer.from(lines.join("\r\n"), "utf16le"));
+  assert.equal(await verifyRebootSystemFiles(app, manifest), 1);
+  await writeFile(join(app, "d3dcompiler_47.dll"), "unexpected local compiler");
+  await assert.rejects(verifyRebootSystemFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await rm(join(app, "d3dcompiler_47.dll"));
+  await writeFile(join(app, "GEA Desktop.exe"), "changed");
+  await assert.rejects(verifyRebootSystemFiles(app, manifest), /PAYLOAD_MISMATCH/);
+});

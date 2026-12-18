@@ -564,7 +564,7 @@ namespace GeaUpdate {
                 }
                 Record(updated ? "update-window" : "previous-window");
             }
-            if (!resume) using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
+            using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
                 if (login != null && (string)login.GetValue(LoginName) == command) login.DeleteValue(LoginName, false);
             }
             Registry.CurrentUser.DeleteSubKey(Pending, false);
