@@ -1,12 +1,19 @@
 const net = require("node:net");
 
-function installationReadiness(app, version, pipePath) {
+function installationReadiness(app, version, pipePath, lifetime = process.stdin) {
   const nonce = process.env.GEA_INSTALL_READINESS;
   if (!nonce) return;
   if (!/^[a-f0-9]{32}$/.test(nonce)) throw Error("GEA_INSTALL_READINESS_INVALID");
   let pageReady = false;
   let primary;
   let confirmed = false;
+  let committed = false;
+  const parentLost = () => {
+    if (!committed) app.quit();
+  };
+  lifetime.on("end", parentLost);
+  lifetime.on("error", parentLost);
+  lifetime.resume();
   const server = net.createServer((socket) => {
     socket.setTimeout(5000, () => socket.destroy());
     let body = "";
@@ -21,6 +28,7 @@ function installationReadiness(app, version, pipePath) {
       else if (command === "stop") {
         socket.end("stop\n", () => app.quit());
       } else if (command === "commit" && ready) {
+        committed = true;
         delete process.env.GEA_INSTALL_READINESS;
         socket.end("commit\n");
       } else socket.destroy();
@@ -66,6 +74,8 @@ function installationReadiness(app, version, pipePath) {
   }, 250);
   timer.unref();
   app.on("before-quit", () => {
+    lifetime.removeListener("end", parentLost);
+    lifetime.removeListener("error", parentLost);
     clearInterval(timer);
     server.close();
   });

@@ -231,6 +231,7 @@ Section
     ${EndIf}
     StrCpy $options "GEA_FRESH=1"
   ${EndIf}
+  Call CheckPath
   StrCpy $6 ""
   ${GetParameters} $4
   ClearErrors
@@ -253,6 +254,11 @@ Section
     ${GetOptions} $4 "--gea-apply" $5
     ${If} ${Errors}
       StrCpy $6 "install"
+      ClearErrors
+      ${GetOptions} $4 "/S" $5
+      ${If} ${Errors}
+        StrCpy $6 "install-ui"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ${If} $6 != ""

@@ -13,7 +13,11 @@ using Microsoft.Win32;
 
 namespace GeaUpdate {
     static class InstallationReadiness {
-        static readonly string Key = @"Software\Synear GEA\InstallationReadiness\" + Payload.Version;
+        static string Key(string dir) {
+            using (var sha = SHA256.Create())
+                return @"Software\Synear GEA\InstallationReadiness\" + Payload.Version + @"\" +
+                    BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(dir.ToUpperInvariant()))).Replace("-", "");
+        }
         [DllImport("advapi32.dll", SetLastError = true)]
         static extern bool GetTokenInformation(IntPtr token, int type, out int value, int size, out int needed);
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -55,6 +59,7 @@ namespace GeaUpdate {
         public sealed class Broker : IDisposable {
             readonly NamedPipeServerStream pipe;
             readonly Thread thread;
+            volatile bool stopping;
             public readonly string Name = "SynearGEABroker-" + Guid.NewGuid().ToString("N");
             public Broker(string dir, Action<string> record) {
                 Interactive();
@@ -65,20 +70,24 @@ namespace GeaUpdate {
                             pipe.WaitForConnection();
                             uint peer;
                             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || !SameHelper(peer)) throw new InvalidDataException();
-                            var reader = new StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
-                            var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
-                            string command = reader.ReadLine();
-                            int code = command == "probe" ? Probe(dir, record) : command == "stop" ? Finish(dir, false, record) : 87;
-                            writer.WriteLine(code);
-                            pipe.WaitForPipeDrain();
-                            pipe.Disconnect();
+                            try {
+                                var reader = new StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
+                                var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
+                                string command = reader.ReadLine();
+                                int code;
+                                try { code = command == "probe" ? Probe(dir, record) : command == "stop" ? Finish(dir, false, record) : 87; }
+                                catch (Exception ex) { record("readiness-request-failed " + ex.GetType().Name); code = 1603; }
+                                writer.WriteLine(code);
+                                if (reader.ReadLine() != "ack") record("readiness-response-unconfirmed retain-recovery");
+                            } catch (IOException) { record("readiness-client-disconnected"); }
+                            finally { if (pipe.IsConnected) pipe.Disconnect(); }
                         }
-                    } catch (Exception ex) { record("readiness-broker-closed " + ex.GetType().Name); }
+                    } catch (Exception ex) { if (!stopping) record("readiness-broker-closed " + ex.GetType().Name); }
                 });
                 thread.IsBackground = true;
                 thread.Start();
             }
-            public void Dispose() { pipe.Dispose(); thread.Join(1000); }
+            public void Dispose() { stopping = true; pipe.Dispose(); thread.Join(1000); }
         }
 
         public static int Request(string name, bool stop) {
@@ -89,20 +98,22 @@ namespace GeaUpdate {
                 if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || !SameHelper(peer)) return 1603;
                 var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
                 writer.WriteLine(stop ? "stop" : "probe");
-                var bytes = new byte[32];
-                var pending = pipe.BeginRead(bytes, 0, bytes.Length, null, null);
-                if (!pending.AsyncWaitHandle.WaitOne(stop ? 25000 : 140000)) return 1603;
-                return Int32.Parse(System.Text.Encoding.UTF8.GetString(bytes, 0, pipe.EndRead(pending)).Trim());
+                var reader = new StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
+                var pending = reader.ReadLineAsync();
+                if (!pending.Wait(stop ? 25000 : 140000)) return 1603;
+                int code = Int32.Parse(pending.Result);
+                writer.WriteLine("ack");
+                return code;
             }
         }
 
         static string[] State(string dir) {
-            using (var key = Registry.CurrentUser.OpenSubKey(Key)) {
+            using (var key = Registry.CurrentUser.OpenSubKey(Key(dir))) {
                 string value = key == null ? null : key.GetValue("Active") as string;
                 if (value == null) return null;
                 var parts = value.Split('|');
                 Guid nonce;
-                if (parts.Length != 6 || parts[0] != dir || parts[1] != Payload.Version ||
+                if (parts.Length != 6 || parts[0] != dir || String.IsNullOrEmpty(parts[1]) ||
                     !Guid.TryParseExact(parts[2], "N", out nonce)) throw new InvalidDataException();
                 return parts;
             }
@@ -153,11 +164,13 @@ namespace GeaUpdate {
             }
         }
 
-        public static bool Confirmed(string dir) {
+        public static bool Confirmed(string dir) { return Confirmed(dir, Payload.Version); }
+
+        public static bool Confirmed(string dir, string version) {
             Interactive();
             var state = State(dir);
-            if (state == null || state[5] != "ready" && state[5] != "committed") return false;
-            try { return Exchange(state, dir, "status", 3000) == "ready|" + Payload.Version; }
+            if (state == null || state[1] != version || state[5] != "ready" && state[5] != "committed") return false;
+            try { return Exchange(state, dir, "status", 3000) == "ready|" + version; }
             catch (ArgumentException) { return false; }
         }
 
@@ -184,7 +197,7 @@ namespace GeaUpdate {
                 try { using (var prior = Process.GetProcessById(Int32.Parse(state[3]))) gone = prior.HasExited || prior.StartTime.ToUniversalTime().Ticks != Int64.Parse(state[4]); }
                 catch (ArgumentException) { gone = true; }
                 if (gone) {
-                    using (var key = Registry.CurrentUser.OpenSubKey(Key, true)) if (key != null) key.DeleteValue("Active", false);
+                    using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) if (key != null) key.DeleteValue("Active", false);
                     record("readiness-process-exited");
                     return 0;
                 }
@@ -204,7 +217,7 @@ namespace GeaUpdate {
                         }
                 }
             } finally { foreach (var child in children) child.Dispose(); }
-            using (var key = Registry.CurrentUser.OpenSubKey(Key, true)) {
+            using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) {
                 if (key != null) {
                     if (commit) { state[5] = "committed"; key.SetValue("Active", String.Join("|", state)); key.Flush(); }
                     else key.DeleteValue("Active", false);
@@ -214,7 +227,11 @@ namespace GeaUpdate {
             return 0;
         }
 
-        public static int Probe(string dir, Action<string> record) {
+        static readonly List<Process> lifetimes = new List<Process>();
+
+        public static int Probe(string dir, Action<string> record) { return Probe(dir, Payload.Version, true, record); }
+
+        public static int Probe(string dir, string version, bool updated, Action<string> record) {
             Interactive();
             using (var identity = WindowsIdentity.GetCurrent()) using (var current = Process.GetCurrentProcess()) {
                 int elevation, type, needed;
@@ -227,25 +244,27 @@ namespace GeaUpdate {
                 bool gone = false;
                 try { using (var owner = Owner(prior, dir)) { } } catch (ArgumentException) { gone = true; }
                 if (!gone) throw new InvalidDataException();
-                using (var key = Registry.CurrentUser.OpenSubKey(Key, true)) key.DeleteValue("Active", false);
+                using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) key.DeleteValue("Active", false);
             }
             string exe = Path.Combine(dir, "GEA Desktop.exe");
             foreach (var existing in Process.GetProcessesByName("GEA Desktop")) using (existing)
                 if (String.Equals(existing.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("GEA_INSTALL_PREVIOUS_PROCESS_RUNNING");
             string nonce = Guid.NewGuid().ToString("N");
-            var start = new ProcessStartInfo(exe, "--updated") { UseShellExecute = false, WorkingDirectory = dir };
+            var start = new ProcessStartInfo(exe, updated ? "--updated" : "") { UseShellExecute = false, WorkingDirectory = dir, RedirectStandardInput = true };
             start.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
             start.EnvironmentVariables["GEA_INSTALL_READINESS"] = nonce;
-            using (var process = Process.Start(start)) {
-                string value = dir + "|" + Payload.Version + "|" + nonce + "|" + process.Id + "|" + process.StartTime.ToUniversalTime().Ticks;
-                using (var key = Registry.CurrentUser.CreateSubKey(Key)) { key.SetValue("Active", value + "|starting"); key.Flush(); }
+            var process = Process.Start(start);
+            lifetimes.Add(process);
+            {
+                string value = dir + "|" + version + "|" + nonce + "|" + process.Id + "|" + process.StartTime.ToUniversalTime().Ticks;
+                using (var key = Registry.CurrentUser.CreateSubKey(Key(dir))) { key.SetValue("Active", value + "|starting"); key.Flush(); }
                 var timer = Stopwatch.StartNew();
                 try {
                     while (timer.Elapsed < TimeSpan.FromSeconds(120) && !process.HasExited) {
                         try {
-                            if (Exchange(State(dir), dir, "status", 1000) == "ready|" + Payload.Version) {
-                                using (var key = Registry.CurrentUser.OpenSubKey(Key, true)) { key.SetValue("Active", value + "|ready"); key.Flush(); }
+                            if (Exchange(State(dir), dir, "status", 1000) == "ready|" + version) {
+                                using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) { key.SetValue("Active", value + "|ready"); key.Flush(); }
                                 record("readiness-observed");
                                 return 0;
                             }

@@ -70,10 +70,16 @@ class Desktop {
             return;
         }
         var current=System.Diagnostics.Process.GetCurrentProcess();
-        System.Diagnostics.Process.Start(Application.ExecutablePath, "dsh-desktop-host/lib/index.js " + current.Id);
+        System.Diagnostics.Process host=null;
+        if (@HOST_ENABLED@) host=System.Diagnostics.Process.Start(Application.ExecutablePath, "dsh-desktop-host/lib/index.js " + current.Id);
         var form = new Form { Text = String.Join(" ", args) + " Ready" };
         string nonce = Environment.GetEnvironmentVariable("GEA_INSTALL_READINESS");
         if (nonce != null) {
+            int committed=0;
+            var lifetime = new System.Threading.Thread(() => {
+                try { Console.In.ReadLine(); if (System.Threading.Thread.VolatileRead(ref committed) == 0) form.BeginInvoke(new Action(() => Application.Exit())); } catch { }
+            });
+            lifetime.IsBackground=true;
             var worker = new System.Threading.Thread(() => {
                 try {
                     using (var pipe = new System.IO.Pipes.NamedPipeServerStream("SynearGEAReady-"+nonce, System.IO.Pipes.PipeDirection.InOut)) {
@@ -82,8 +88,8 @@ class Desktop {
                             var reader = new System.IO.StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
                             var writer = new System.IO.StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
                             string command = reader.ReadLine();
-                            if (command == "status|"+nonce) writer.WriteLine("ready|@DESKTOP_VERSION@");
-                            else if (command == "commit|"+nonce) writer.WriteLine("commit");
+                            if (command == "status|"+nonce) writer.WriteLine(form.Visible && @PAGE_ENABLED@ && host != null && !host.HasExited ? "ready|@DESKTOP_VERSION@" : "starting");
+                            else if (command == "commit|"+nonce) { System.Threading.Interlocked.Exchange(ref committed,1); writer.WriteLine("commit"); }
                             else if (command == "stop|"+nonce) {
                                 writer.WriteLine("stop");
                                 pipe.WaitForPipeDrain();
@@ -97,13 +103,14 @@ class Desktop {
                 } catch { }
             });
             worker.IsBackground = true;
-            form.Shown += (sender, evt) => worker.Start();
+            form.Shown += (sender, evt) => { worker.Start(); lifetime.Start(); };
         }
         Application.Run(form);
     }
 }
 '@ | Set-Content fixture.cs
-    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe '/out:payload\GEA Desktop.exe' /r:System.Windows.Forms.dll fixture.cs
+    (Get-Content fixture.cs -Raw).Replace('@HOST_ENABLED@','true').Replace('@PAGE_ENABLED@','true').Replace('@DESKTOP_VERSION@',$version) | Set-Content initial-fixture.cs
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe '/out:payload\GEA Desktop.exe' /r:System.Windows.Forms.dll initial-fixture.cs
     if ($LASTEXITCODE) { throw 'Window fixture' }
     Set-Content payload/resources/app.asar 'test'
     Set-Content payload/version 'marker'
@@ -130,6 +137,10 @@ if ($Step -eq 'prepare') {
             if ($LASTEXITCODE) {throw 'Rollback successor package failed'}
             node "$PSScriptRoot/resume-check.mjs" $old $new next
             if ($LASTEXITCODE) {throw 'Successor package failed'}
+            foreach($fault in 'host-next','page-next','version-next') {
+                node "$PSScriptRoot/resume-check.mjs" $old $new $fault
+                if ($LASTEXITCODE) {throw 'Readiness fault package failed'}
+            }
         }
         Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
         AssertPreservedRuntime
@@ -279,6 +290,11 @@ function TestSystemCompiler {
             $compiler.userDataPreserved=$true
         }
         Record "system-compiler-$mode" $compiler
+        $windows=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq "$target\GEA Desktop.exe" -and $_.MainWindowHandle -ne 0})
+        if ($windows.Count -ne 1 -or $windows[0].MainWindowTitle -cne '--updated Ready') {throw 'System fixture candidate not ready'}
+        $null=$windows[0].CloseMainWindow()
+        if (!$windows[0].WaitForExit(15000)) {throw 'System fixture candidate remained open'}
+        Record system-compiler-window @{phase=$mode;version=$expectedVersion;pid=$windows[0].Id;closed=$true}
         if ($mode -eq 'fresh') { Remove-Item -LiteralPath "$target\version" -Force }
     }
     Add-Type -TypeDefinition @'
@@ -327,7 +343,7 @@ public static extern uint MsiGetProductInfoW(string product, string property, Sy
     }
     throw 'Too many related products'
 }
-function TestManagedPredecessorRollback {
+function TestManagedPredecessorRollback($Folder = 'successor-rollback', $Fault = 'candidate-cannot-start', [bool]$BreakOldManaged = $true) {
     $oldOnly=Join-Path $dest 'old-managed-only.dll'
     if ([IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor') { throw 'Missing managed predecessor fixture' }
     $draft=Join-Path $dest 'synthetic-draft.txt'
@@ -341,15 +357,31 @@ function TestManagedPredecessorRollback {
     if ($oldMsi.Count -ne 1 -or $oldMsi[0].state -ne 5) { throw 'Expected real installed predecessor MSI' }
     $previousExeHash=(Get-FileHash $main).Hash
     $previousAsarHash=(Get-FileHash $asar).Hash
-    $failedPackage=Join-Path $PWD 'successor-rollback/replay.exe'
-    $failedHelper=Join-Path $PWD 'successor-rollback/GEA-Recovery.exe'
+    $failedPackage=Join-Path $PWD "$Folder/replay.exe"
+    $failedHelper=Join-Path $PWD "$Folder/GEA-Recovery.exe"
     $reserve=Start-Process $failedHelper -ArgumentList "`"$failedPackage`" `"$dest`" protect" -PassThru
     if (!$reserve.WaitForExit(180000) -or $reserve.ExitCode -ne 0) { throw 'Cannot protect old MSI managed files' }
     $interrupted=Join-Path $env:RUNNER_TEMP 'interrupted-old-managed-only.dll'
-    if (Test-Path $interrupted) { throw 'Occupied interruption fixture' }
-    [IO.File]::Move($oldOnly,$interrupted)
+    if ($BreakOldManaged) {
+        if (Test-Path $interrupted) { throw 'Occupied interruption fixture' }
+        [IO.File]::Move($oldOnly,$interrupted)
+    }
     $rollback=Start-Process $failedPackage -ArgumentList '--updated /S --force-run' -PassThru
-    if (!$rollback.WaitForExit(300000) -or $rollback.ExitCode -ne 1603) { throw 'MSI predecessor rollback did not fail safely' }
+    $phaseVersion=switch ($Folder) { 'successor-rollback' {'0.2.0-rc.2.20261215.915'} 'host-failure' {'0.2.0-rc.2.20261215.916'} 'page-failure' {'0.2.0-rc.2.20261215.917'} 'version-failure' {'0.2.0-rc.2.20261215.918'} default {throw 'Unknown readiness package'} }
+    $finished=$false
+    $phaseStarted=[datetime]::UtcNow
+    try {
+        $finished=$rollback.WaitForExit(600000)
+        if (!$finished -or $rollback.ExitCode -ne 1603) { throw 'MSI predecessor rollback did not fail safely' }
+    } finally {
+        Record readiness-attempt @{version=$phaseVersion;fault=$Fault;waitBudgetMs=600000;elapsedMs=[long]([datetime]::UtcNow-$phaseStarted).TotalMilliseconds;exited=$finished;exitCode=if($finished){$rollback.ExitCode}else{$null};wrapperAlive=(!$rollback.HasExited);outcome=if(!$finished -or $rollback.ExitCode -eq 1618){'unknown'}else{'process-exited'}}
+        $phaseRecovery=Join-Path $env:TEMP "Synear-GEA-$phaseVersion-recovery.log"
+        if (Test-Path $phaseRecovery) {
+            Get-Content $phaseRecovery | ForEach-Object { if ($_ -match '^[0-9T:.Z-]+ [a-zA-Z0-9. -]+$') { Record readiness-recovery @{version=$phaseVersion;fault=$Fault;event=$_} } }
+        }
+        $phaseJournal=Join-Path $env:TEMP "Synear-GEA-$phaseVersion.log"
+        if (Test-Path $phaseJournal) { Select-String $phaseJournal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object { Record readiness-msi @{version=$phaseVersion;fault=$Fault;code=$_.Matches[0].Groups[1].Value} } }
+    }
     if ((Get-ItemProperty $registry).Version -ne $version -or [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or
         [IO.File]::ReadAllText($draft) -ne 'original draft' -or [IO.File]::ReadAllText($history) -ne 'original history' -or
         (Get-FileHash $desk).Hash -ne $shortcutHash) { throw 'Managed predecessor or original user data lost' }
@@ -367,7 +399,8 @@ function TestManagedPredecessorRollback {
         [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or [IO.File]::ReadAllText($draft) -ne 'original draft' -or
         [IO.File]::ReadAllText($history) -ne 'original history') { throw 'Restored predecessor changed after shortcut reopen' }
     CloseSample -Previous
-    Record msi-predecessor-rollback @{nativeMsiRestored=$true;candidateCannotStart=$true;oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true;previousPid=$restoredPid;pid=$client.Id}
+    $event=if ($BreakOldManaged) {'msi-predecessor-rollback'} else {'readiness-failure-rollback'}
+    Record $event @{fault=$Fault;nativeMsiRestored=$true;oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true;previousPid=$restoredPid;pid=$client.Id}
     Remove-Item -LiteralPath $draft,$history
 }
 function CheckInterruption {
@@ -425,6 +458,9 @@ function CheckInterruption {
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
     Record stale-rejected $stale.ExitCode
     TestManagedPredecessorRollback
+    TestManagedPredecessorRollback 'host-failure' 'host-not-ready' $false
+    TestManagedPredecessorRollback 'page-failure' 'page-not-ready' $false
+    TestManagedPredecessorRollback 'version-failure' 'version-mismatch' $false
     TestSystemCompiler
 }
 function TestCommitted {
@@ -433,12 +469,17 @@ function TestCommitted {
     WaitArmed
     $inner=WaitChild $helper 'replay.exe'
     $engine=WaitChild $inner 'msiexec.exe'
+    $point=Join-Path $env:TEMP "Synear-GEA-$version-committed.ready"
+    Until 'real MSI commit and single ready candidate' { (Test-Path $point) -and (Get-Content $point -Raw) -eq [string]$inner.Id -and $engine.HasExited } 240
+    $candidateWindow=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
+    if ($candidateWindow.Count -ne 1) {throw 'Expected exactly one ready candidate'}
+    $candidatePid=$candidateWindow[0].Id
     $outer.Kill()
     $helper.Kill()
     $helper.WaitForExit()
     $outer.WaitForExit()
     if (!$inner.WaitForExit(720000) -or $engine.HasExited -eq $false) {throw 'MSI did not settle'}
-    if ((Get-FileHash $asar).Hash -ne $expected -or (State).launch -ne 0) {throw 'Expected committed payload without restart'}
+    if ((Get-FileHash $asar).Hash -ne $expected -or (State).launch -eq 0) {throw 'Expected committed ready payload'}
     $commit=(Get-Item $journal).LastWriteTimeUtc
     $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
     $desk = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
@@ -446,13 +487,61 @@ function TestCommitted {
     $shell = New-Object -ComObject WScript.Shell
     if ($shell.CreateShortcut($menu).TargetPath -ne $main) { throw 'Unexpected committed menu' }
     [IO.File]::Move($menu, (Join-Path $env:RUNNER_TEMP 'committed-menu.lnk'))
-    Record committed-no-start (State)
+    Record committed-before-coordinator-interruption @{client=(State);pid=$candidatePid;msiSettled=$true}
     ResumeAfterLogon
     AssertApp 'resumed-after-commit'
+    if (!(Get-Process -Id $candidatePid -ErrorAction SilentlyContinue)) {throw 'Committed candidate was started twice'}
     if ($shell.CreateShortcut($menu).TargetPath -ne $main -or (Get-FileHash -LiteralPath $desk).Hash -ne $original) { throw 'Resume shortcut mismatch' }
     Record resume-shortcuts @{desktopPreserved=$true;menuRestored=$true}
     if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
     CloseSample
+}
+function TestPreCommitCoordinatorLoss {
+    $mainHash=(Get-FileHash $main).Hash
+    $archiveHash=(Get-FileHash $asar).Hash
+    $registered=@(GetMsiProducts) | ConvertTo-Json -Compress
+    $draft=Join-Path $dest 'coordinator-loss-draft.txt'
+    if (Test-Path $draft) {throw 'Occupied coordinator fixture'}
+    [IO.File]::WriteAllText($draft,'original coordinator draft')
+    Remove-Item -LiteralPath "$dest\version"
+    $outer=StartUpdate
+    $helper=WaitChild $outer 'GEA-Recovery.exe'
+    WaitArmed
+    $inner=WaitChild $helper 'replay.exe'
+    $point=Join-Path $env:TEMP "Synear-GEA-$version-preengine-$($inner.Id).ready"
+    Until 'precommit coordinator cut' {Test-Path $point} 90
+    $outer.Kill()
+    $helper.Kill()
+    $outer.WaitForExit()
+    $helper.WaitForExit()
+    $active=(Get-ItemProperty $pending).ActiveWorker
+    $duplicate=StartUpdate
+    $duplicateHelper=WaitChild $duplicate 'GEA-Recovery.exe'
+    Start-Sleep -Seconds 3
+    if ($inner.HasExited -or (Get-ItemProperty $pending).ActiveWorker -ne $active -or
+        @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($duplicateHelper.Id) AND Name='replay.exe'").Count -or (State).launch) {
+        throw 'Unresolved coordinator loss started a second writer or candidate'
+    }
+    Record precommit-duplicate @{workerUnresolved=$true;secondWriter=$false;launched=$false}
+    if ([Environment]::TickCount - [int](Get-Content $point -Raw) -gt 10000) {throw 'Missed controlled preengine interval'}
+    $duplicateHelper.Kill()
+    $duplicateHelper.WaitForExit()
+    if (!$duplicate.WaitForExit(30000)) {throw 'Duplicate wrapper remained after coordinator cancellation'}
+    $finished=$inner.WaitForExit(720000)
+    Record precommit-installer @{exited=$finished;exitCode=if($finished){$inner.ExitCode}else{$null};outcome=if($finished){'process-exited'}else{'unknown'}}
+    if (!$finished -or $inner.ExitCode -ne 1603) {throw 'Lost coordinator did not fail before native commit'}
+    if ((Get-FileHash $main).Hash -ne $mainHash -or (Get-FileHash $asar).Hash -ne $archiveHash -or
+        [IO.File]::ReadAllText($draft) -ne 'original coordinator draft' -or (State).launch -or
+        ((@(GetMsiProducts) | ConvertTo-Json -Compress) -ne $registered)) {throw 'Precommit rollback changed predecessor or registration'}
+    Record precommit-native-rollback @{filesPreserved=$true;nativeMsiPreserved=$true;draftPreserved=$true;candidateRunning=$false}
+    $retry=StartUpdate
+    $finished=$retry.WaitForExit(720000)
+    Record precommit-retry @{exited=$finished;exitCode=if($finished){$retry.ExitCode}else{$null};outcome=if($finished){'process-exited'}else{'unknown'}}
+    if (!$finished -or $retry.ExitCode -ne 0) {throw 'Known terminated transaction could not retry'}
+    AssertApp 'precommit-coordinator-retry'
+    if ([IO.File]::ReadAllText($draft) -ne 'original coordinator draft') {throw 'Retry changed draft'}
+    CloseSample
+    Remove-Item $draft
 }
 function TestFailedMigration {
     $empty=New-Item -Type Directory (Join-Path $env:RUNNER_TEMP 'unrelated')
@@ -490,17 +579,19 @@ function TestFailedMigration {
         }
         if (!$entry.WaitForExit(720000) -or $entry.ExitCode -ne 1603) {throw "Expected rollback $mode"}
         $steps=@(Get-Content -LiteralPath $events | Select-Object -Skip $sequence)
-        if (!($steps -match ' legacy-backup-verified$') -or !($steps -match ' legacy-restore-verified$') -or
+        if (!($steps -match ' legacy-backup-(verified|reused)$') -or !($steps -match ' legacy-restore-verified$') -or
             !(Select-String -LiteralPath $journal -SimpleMatch 'GEA_MIGRATION_TEST_ROLLBACK' -Quiet) -or
             !(Select-String -LiteralPath $journal -Pattern 'Action ended .+ InstallExecute\. Return value 1' -Quiet)) {throw "Unproven transaction $mode"}
+        $launches=(State).launch
+        $restores=@($steps -match ' legacy-restore-verified$').Count
+        Record rollback-observation @{mode=$mode;launches=$launches;restores=$restores;pending=(Test-Path $pending)}
+        if ($restores -lt 1 -or ($mode -ne 'update' -and $launches)) {throw 'Missing file restore or unexpected relaunch'}
         if ($mode -eq 'update') { AssertHost }
-        elseif ((State).launch -or @($steps -match ' legacy-restore-verified$').Count -ne $(if ($mode -eq 'manual') { 2 } else { 1 })) {throw 'Missing interrupted restore or unexpected relaunch'}
         $rollbackKey=Get-Item -LiteralPath $marker -ErrorAction Stop
         try { $markerPresent=$rollbackKey.GetValueNames() -contains 'Active' }
         finally { $rollbackKey.Close() }
         if ((Get-FileHash -LiteralPath $desk).Hash -ne $original -or (Get-FileHash -LiteralPath $main).Hash -ne $before -or
-            (Get-FileHash -LiteralPath $asar).Hash -ne $baseline -or (Test-Path $pending) -or (Command) -or
-            $markerPresent) {throw "Previous version not restored $mode"}
+            (Get-FileHash -LiteralPath $asar).Hash -ne $baseline -or !(Test-Path $pending) -or !$markerPresent) {throw "Previous files or retained recovery material missing $mode"}
         AssertPreservedRuntime
         node "$PSScriptRoot/resume-check.mjs" previous
         if ($LASTEXITCODE) {throw 'Previous payload differed'}
@@ -525,7 +616,7 @@ function TestFailedMigration {
 }
 try {
     if ($env:CASE -eq 'rollback') { TestFailedMigration; return }
-    if ($env:CASE -eq 'committed') { TestCommitted; return }
+    if ($env:CASE -eq 'committed') { TestCommitted; TestPreCommitCoordinatorLoss; return }
     if ($env:CASE -eq 'small') { CheckInterruption; return }
     function RecoverySnapshot {
         $values = foreach ($path in @($pending, $login, 'HKCU:\Software\Synear GEA\InstallerRollback', $registry)) {

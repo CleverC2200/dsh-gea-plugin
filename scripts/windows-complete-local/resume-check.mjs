@@ -15,10 +15,19 @@ if (
   !["small", "committed", "rollback", "logon"].includes(process.env.CASE)
 )
   throw Error("Isolated Windows only");
-const next = process.env.CASE === "small" && ["next", "rollback-next"].includes(process.argv[4]);
+const faults = {
+  "host-next": ["host-failure", "0.2.0-rc.2.20261215.916"],
+  "page-next": ["page-failure", "0.2.0-rc.2.20261215.917"],
+  "version-next": ["version-failure", "0.2.0-rc.2.20261215.918"],
+};
+const fault = process.env.CASE === "small" ? faults[process.argv[4]] : undefined;
+const next =
+  process.env.CASE === "small" && (["next", "rollback-next"].includes(process.argv[4]) || fault);
 const rollbackNext = next && process.argv[4] === "rollback-next";
 const desktop = resolve("runtime"),
-  folder = resolve(rollbackNext ? "successor-rollback" : next ? "successor" : "candidate"),
+  folder = resolve(
+    fault ? fault[0] : rollbackNext ? "successor-rollback" : next ? "successor" : "candidate",
+  ),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
 const snapshot = join(folder, "previous.txt");
@@ -29,18 +38,29 @@ if (process.argv[2] === "snapshot") {
 } else if (process.argv[2] === "verify") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
 } else {
-  const version = next
-    ? rollbackNext
-      ? "0.2.0-rc.2.20261215.915"
-      : "0.2.0-rc.2.20261215.914"
-    : (process.env.DSH_DESKTOP_BUILD_VERSION ??
-      JSON.parse(await readFile(join(desktop, "package.json"))).version);
+  const version = fault
+    ? fault[1]
+    : next
+      ? rollbackNext
+        ? "0.2.0-rc.2.20261215.915"
+        : "0.2.0-rc.2.20261215.914"
+      : (process.env.DSH_DESKTOP_BUILD_VERSION ??
+        JSON.parse(await readFile(join(desktop, "package.json"))).version);
   const fixture = await readFile("fixture.cs", "utf8");
   if (rollbackNext)
     await writeFile(join(application, "GEA Desktop.exe"), "invalid candidate executable");
   else {
     const source = join(folder + "-fixture.cs");
-    await writeFile(source, fixture.replaceAll("@DESKTOP_VERSION@", version));
+    await writeFile(
+      source,
+      fixture
+        .replaceAll(
+          "@DESKTOP_VERSION@",
+          fault?.[0] === "version-failure" ? "0.2.0-rc.2.20261215.913" : version,
+        )
+        .replaceAll("@HOST_ENABLED@", fault?.[0] === "host-failure" ? "false" : "true")
+        .replaceAll("@PAGE_ENABLED@", fault?.[0] === "page-failure" ? "false" : "true"),
+    );
     execFileSync(
       join(process.env.WINDIR, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
       [
@@ -84,7 +104,26 @@ if (process.argv[2] === "snapshot") {
     obsolete,
     readyGate,
   });
-  if (process.env.CASE === "logon") {
+  if (process.env.CASE === "committed") {
+    const path = join(folder, "update.nsi");
+    const source = await readFile(path, "utf8");
+    const point = "  SetErrorLevel 0\nSectionEnd";
+    if (source.split(point).length !== 2) throw Error("FIXTURE_COMMIT_HOOK_DRIFT");
+    const pause = [
+      "  System::Call 'kernel32::GetCurrentProcessId() i.r2'",
+      `  FileOpen $0 "$TEMP\\Synear-GEA-${version}-committed.ready" w`,
+      '  FileWrite $0 "$2"',
+      "  FileClose $0",
+      "  Sleep 15000",
+      point,
+    ].join("\n");
+    await writeFile(path, source.replace(point, pause));
+    execFileSync(nsis.path, ["/WX", "/V2", path], {
+      env: { ...process.env, ...nsis.env },
+      stdio: "inherit",
+    });
+  }
+  if (["logon", "committed"].includes(process.env.CASE)) {
     const path = join(folder, "update.nsi");
     const source = await readFile(path, "utf8");
     const point = "  File /oname=Synear-GEA.msi ";

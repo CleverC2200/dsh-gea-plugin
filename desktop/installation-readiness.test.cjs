@@ -6,14 +6,22 @@ const { mkdtemp, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { installationReadiness } = require("./installation-readiness.cjs");
+const ipcPath = (folder) =>
+  process.platform === "win32"
+    ? "\\\\.\\pipe\\GEA-readiness-test-" + require("node:crypto").randomUUID()
+    : join(folder, "ready.sock");
 
 test("installation waits for both the real primary page and current Host proof before accepting commit", async (t) => {
   const folder = await mkdtemp(join(tmpdir(), "gea-ready-"));
-  const pipe = join(folder, "ready.sock");
+  const pipe = ipcPath(folder);
   const nonce = "ab".repeat(16);
   process.env.GEA_INSTALL_READINESS = nonce;
   const app = new EventEmitter();
-  app.quit = () => app.emit("before-quit");
+  let quits = 0;
+  app.quit = () => {
+    quits++;
+    app.emit("before-quit");
+  };
   let proof = { ready: false, desktopVersion: "candidate" };
   const window = new EventEmitter();
   window.webContents = new EventEmitter();
@@ -21,7 +29,8 @@ test("installation waits for both the real primary page and current Host proof b
     additionalArguments: ["--dsh-company-desktop"],
   });
   window.webContents.executeJavaScript = async () => proof;
-  installationReadiness(app, "candidate", pipe);
+  const lifetime = new (require("node:stream").PassThrough)();
+  installationReadiness(app, "candidate", pipe, lifetime);
   t.after(async () => {
     app.emit("before-quit");
     delete process.env.GEA_INSTALL_READINESS;
@@ -55,6 +64,31 @@ test("installation waits for both the real primary page and current Host proof b
   assert.equal(await query("status"), "ready|candidate");
   assert.equal(await query("commit", "cd".repeat(16)), "");
   assert.equal(await query("commit"), "commit");
+  lifetime.end();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(quits, 0);
   window.webContents.emit("render-process-gone");
   assert.equal(await query("status"), "starting");
+});
+
+test("losing the original coordinator before commit exits the candidate", async (t) => {
+  const { PassThrough } = require("node:stream");
+  const folder = await mkdtemp(join(tmpdir(), "gea-lifetime-"));
+  const input = new PassThrough();
+  const app = new EventEmitter();
+  let quit = 0;
+  app.quit = () => {
+    quit++;
+    app.emit("before-quit");
+  };
+  process.env.GEA_INSTALL_READINESS = "ef".repeat(16);
+  installationReadiness(app, "candidate", ipcPath(folder), input);
+  t.after(async () => {
+    if (!quit) app.emit("before-quit");
+    delete process.env.GEA_INSTALL_READINESS;
+    await rm(folder, { recursive: true, force: true });
+  });
+  input.end();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(quit, 1);
 });

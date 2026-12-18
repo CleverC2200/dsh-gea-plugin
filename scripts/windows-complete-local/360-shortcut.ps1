@@ -26,10 +26,16 @@ function Assert-GeaShortcutTarget($Fixture, $Version) {
 
 function Confirm-GeaShortcutNotice($Process) {
     $deadline = [DateTime]::UtcNow.AddMinutes(10)
-    $owner = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $Process.Id)
+    $installerPath=$Process.Path
     while (!$Process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $owner)
+        $owners=@($Process.Id)
+        $helpers=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Process.Id) AND Name='GEA-Recovery.exe'")
+        foreach($helper in $helpers) {
+            $owners+=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($helper.ProcessId)" | Where-Object ExecutablePath -eq $installerPath | ForEach-Object ProcessId)
+        }
+        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
         foreach ($window in $windows) {
+            if ($window.Current.ProcessId -notin $owners) {continue}
             if ($window.Current.IsOffscreen) { continue }
             $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
             $words = @($nodes | ForEach-Object { $_.Current.Name }) -join ' '
