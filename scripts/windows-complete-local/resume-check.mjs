@@ -5,7 +5,7 @@ import { resolve, join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { buildUpdateWrapper, compileRecovery } from "./windows-update.mjs";
 import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
-import { pauseCommittedWrapper } from "./resume-fixture.mjs";
+import { pauseCommittedWrapper, verifyCoordinatorRetryFiles } from "./resume-fixture.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
   process.platform !== "win32" ||
@@ -38,6 +38,12 @@ if (process.argv[2] === "snapshot") {
   console.log("Verified previous files", await verifyInstalledFiles("D:\\GEA", snapshot));
 } else if (process.argv[2] === "verify") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
+} else if (process.argv[2] === "verify-coordinator") {
+  if (process.env.CASE !== "committed") throw Error("COORDINATOR_FIXTURE_CASE_REQUIRED");
+  console.log(
+    "Verified files and preserved draft",
+    await verifyCoordinatorRetryFiles("D:\\GEA", manifest),
+  );
 } else {
   const version = fault
     ? fault[1]

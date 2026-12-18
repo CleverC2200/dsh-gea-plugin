@@ -32,10 +32,22 @@ test("MSI acceptance checks every staged file, including nested entries, before 
     verifyInstalledFiles(root, manifest, "f".repeat(64)),
     /INVENTORY_DIGEST_MISMATCH/,
   );
+  await writeFile(join(root, "extra.txt"), "unmanaged");
+  await assert.rejects(
+    verifyInstalledFiles(root, manifest),
+    /PAYLOAD_MISMATCH expected=2 actual=3 missing=0 changed=0 unexpected=1/,
+  );
+  await rm(join(root, "extra.txt"));
   await writeFile(file, "modified");
-  await assert.rejects(verifyInstalledFiles(root, manifest), /PAYLOAD_MISMATCH/);
+  await assert.rejects(
+    verifyInstalledFiles(root, manifest),
+    /PAYLOAD_MISMATCH expected=2 actual=2 missing=0 changed=1 unexpected=0/,
+  );
   await rm(file);
-  await assert.rejects(verifyInstalledFiles(root, manifest), /PAYLOAD_MISMATCH/);
+  await assert.rejects(
+    verifyInstalledFiles(root, manifest),
+    /PAYLOAD_MISMATCH expected=2 actual=1 missing=1 changed=0 unexpected=0/,
+  );
   await rm(join(root, "resources"), { recursive: true });
   await symlink(tmpdir(), join(root, "resources"), "junction");
   await assert.rejects(

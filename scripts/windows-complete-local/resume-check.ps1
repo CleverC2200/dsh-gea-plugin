@@ -211,7 +211,7 @@ function AssertHost([int]$ExpectedPid) {
     } 120
     Record desktop-host @{visible=$true;host=$true}
 }
-function AssertApp($phase) {
+function AssertApp($phase, [switch]$CoordinatorDraft) {
     if ($env:CASE -eq 'full') { AssertHost }
     Until 'visible GEA' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}).Count -eq 1 } 120
     $snap=State
@@ -226,7 +226,11 @@ function AssertApp($phase) {
         node "$PSScriptRoot/360-msi.mjs" verify $SignedCandidate.version $SignedCandidate.inventorySha256
     } else {
         AssertPreservedRuntime
-        node "$PSScriptRoot/resume-check.mjs" verify
+        if ($CoordinatorDraft) {
+            node "$PSScriptRoot/resume-check.mjs" verify-coordinator
+        } else {
+            node "$PSScriptRoot/resume-check.mjs" verify
+        }
     }
     if ($LASTEXITCODE) {throw 'payload changed'}
 }
@@ -540,7 +544,7 @@ function TestPreCommitCoordinatorLoss {
     $finished=$retry.WaitForExit(720000)
     Record precommit-retry @{exited=$finished;exitCode=if($finished){$retry.ExitCode}else{$null};outcome=if($finished){'process-exited'}else{'unknown'}}
     if (!$finished -or $retry.ExitCode -ne 0) {throw 'Known terminated transaction could not retry'}
-    AssertApp 'precommit-coordinator-retry'
+    AssertApp 'precommit-coordinator-retry' -CoordinatorDraft
     if ([IO.File]::ReadAllText($draft) -ne 'original coordinator draft') {throw 'Retry changed draft'}
     CloseSample
     Remove-Item $draft

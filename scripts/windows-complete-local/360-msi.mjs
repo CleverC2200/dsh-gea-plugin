@@ -46,8 +46,19 @@ export async function verifyInstalledFiles(directory, manifest, expectedDigest) 
     await writeApplicationManifest(directory, actual);
     const expected = await inventory(manifest, expectedDigest);
     const installed = await inventory(actual);
-    if (expected.length !== installed.length || expected.some((v, i) => v !== installed[i]))
-      throw Error("PAYLOAD_MISMATCH");
+    if (expected.length !== installed.length || expected.some((v, i) => v !== installed[i])) {
+      const expectedFiles = new Map(expected.map((entry) => [entry.slice(66), entry]));
+      const installedFiles = new Map(installed.map((entry) => [entry.slice(66), entry]));
+      const missing = expected.filter((entry) => !installedFiles.has(entry.slice(66))).length;
+      const changed = expected.filter(
+        (entry) =>
+          installedFiles.has(entry.slice(66)) && installedFiles.get(entry.slice(66)) !== entry,
+      ).length;
+      const unexpected = installed.filter((entry) => !expectedFiles.has(entry.slice(66))).length;
+      throw Error(
+        `PAYLOAD_MISMATCH expected=${expected.length} actual=${installed.length} missing=${missing} changed=${changed} unexpected=${unexpected}`,
+      );
+    }
     return installed.length;
   } finally {
     await rm(temp, { recursive: true, force: true });

@@ -1,9 +1,49 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm, readdir, access } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, readdir, access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { pauseCommittedWrapper } from "./resume-fixture.mjs";
+import { pauseCommittedWrapper, verifyCoordinatorRetryFiles } from "./resume-fixture.mjs";
+import { writeApplicationManifest } from "./installer-recovery.mjs";
+import { verifyInstalledFiles } from "./360-msi.mjs";
+
+test("coordinator retry verifies the unchanged payload and its exact preserved synthetic draft", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "gea-coordinator-inventory-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const app = join(directory, "app");
+  await mkdir(join(app, "resources"), { recursive: true });
+  await writeFile(join(app, "GEA Desktop.exe"), "original executable");
+  const archive = join(app, "resources", "app.asar");
+  await writeFile(archive, "original archive");
+  const manifest = join(directory, "manifest.txt");
+  await writeApplicationManifest(app, manifest);
+  const originalManifest = await readFile(manifest);
+  const draft = join(app, "coordinator-loss-draft.txt");
+  await writeFile(draft, "original coordinator draft");
+  await assert.rejects(verifyInstalledFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  assert.equal(await verifyCoordinatorRetryFiles(app, manifest), 3);
+  assert.equal(await readFile(draft, "utf8"), "original coordinator draft");
+  assert.deepEqual(await readFile(manifest), originalManifest);
+  await writeFile(draft, "changed draft");
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  assert.equal(await readFile(draft, "utf8"), "changed draft");
+  await rm(draft);
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await writeFile(draft, "original coordinator draft");
+  const unrelated = join(app, "unrelated.txt");
+  await writeFile(unrelated, "unexpected");
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  assert.equal(await readFile(unrelated, "utf8"), "unexpected");
+  await rm(unrelated);
+  await writeFile(archive, "changed archive");
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await rm(archive);
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
+  await writeFile(archive, "original archive");
+  await writeApplicationManifest(app, manifest);
+  await assert.rejects(verifyCoordinatorRetryFiles(app, manifest), /FIXTURE_DRAFT_ALREADY_MANAGED/);
+  assert.equal(await readFile(draft, "utf8"), "original coordinator draft");
+});
 
 const template = await readFile(
   new URL("../../desktop/build/msi-update.nsi", import.meta.url),
