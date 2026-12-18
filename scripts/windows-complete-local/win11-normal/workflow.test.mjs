@@ -124,3 +124,32 @@ test("candidate signing waits for metadata admission and does not rerun Server g
   assert.ok(!/secrets|windows-certum|resume-check.ps1|exercise|self-hosted/.test(source));
   assert.ok(source.includes("GEA_WINDOWS_SIGNED") && source.includes("win11-normal/prepare.ps1"));
 });
+
+test("real PowerShell contracts are a mandatory Windows preparation prerequisite", () => {
+  const child = parse(
+    readFileSync(
+      new URL("../../../.github/workflows/verify-win11-normal.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const job = child.jobs.prepare;
+  assert.equal(job["runs-on"], "windows-2025");
+  const index = job.steps.findIndex(
+    (step) => step.name === "Verify owned PowerShell runtime contracts",
+  );
+  assert.ok(index >= 0);
+  const step = job.steps[index];
+  assert.equal(step.shell, "pwsh");
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.match(step.run, /GEA_TEST_PWSH_REQUIRED='true'/);
+  assert.match(step.run, /Get-Command pwsh -CommandType Application/);
+  assert.match(step.run, /node --test --test-concurrency=1/);
+  for (const name of ["first-command.runtime.mjs", "answer-bootstrap.runtime.mjs"])
+    assert.ok(step.run.includes(name));
+  assert.match(step.run, /if \(\$LASTEXITCODE\)/);
+  assert.ok(index < job.steps.findIndex((step) => step.run?.includes("win11-normal/prepare.ps1")));
+  assert.ok(
+    index < job.steps.findIndex((step) => step.name === "Prepare only small fixture MSI tools"),
+  );
+});
