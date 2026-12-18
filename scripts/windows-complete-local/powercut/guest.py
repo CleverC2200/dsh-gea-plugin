@@ -175,6 +175,8 @@ def run(phase,scenario,image):
                 raise RuntimeError("No visible verification")
             if not ("verified-files 15507" in stages and "launch-update" in stages and stages.index("verified-files 15507") < stages.index("launch-update")):
                 raise RuntimeError("Launch before verification")
+            if any(stage.startswith("progress-error") for stage in stages):
+                raise RuntimeError("Progress window stopped unexpectedly")
             if not result["verified"]:
                 raise RuntimeError("Missing inventory verification before launch")
             if scenario=="owner-damage" and not result["repaired"]:
