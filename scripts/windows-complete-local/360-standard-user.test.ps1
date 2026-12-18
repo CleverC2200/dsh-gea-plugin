@@ -45,3 +45,22 @@ $startupCode=$LASTEXITCODE
 $startupReceipt=Read-GeaStandardBootEvidence -OutputText $startupOutput -WorkerExit $startupCode
 if($startupCode-ne 1 -or $startupReceipt.stages.Count-ne 2 -or $startupReceipt.stages[-1].stage-ne 'request-read' -or $startupReceipt.stages[-1].status-ne 'failed' -or $startupOutput.Contains($missingRequest)) { throw 'Actual child request failure was not classified without disclosing its path' }
 Write-Output 'PASS actual child process reports request-read failure and exit code without raw exception or path'
+$observerFailure=@{status='failed';reason='standard-user-observation-failed';wrapper=@{pid=42;exited=$false};pending=$null;installation=@{baseline='settled';candidate='starting';terminalVerified=$false}}
+$decision=Get-GeaStandardCleanupDecision -Evidence $observerFailure -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true
+if($decision.remove) { throw 'Exited observer incorrectly permits removing an unresolved wrapper identity' }
+$observerFailure.wrapper.exited=$true
+$observerFailure.wrapper.exitCode=0
+if((Get-GeaStandardCleanupDecision -Evidence $observerFailure -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true).remove) { throw 'Wrapper exit alone cannot replace missing installer terminal verification' }
+$confirmed=@{status='passed';wrapper=@{exited=$true;exitCode=0};pending=@{exists=$false;activeWorker=$null};installation=@{baseline='settled';candidate='settled';terminalVerified=$true}}
+if(!(Get-GeaStandardCleanupDecision -Evidence $confirmed -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true).remove) { throw 'Verified normal terminal state should permit synthetic-account removal' }
+foreach($change in @('missing-receipt','pending','missing-phase','active-worker','observer-pending')) {
+    $case=@{status='passed';wrapper=@{exited=$true;exitCode=0};pending=@{exists=$false;activeWorker=$null};installation=@{baseline='settled';candidate='settled';terminalVerified=$true}}
+    if($change-eq 'pending'){$case.pending.exists=$true}
+    if($change-eq 'missing-phase'){$case.Remove('installation')}
+    if($change-eq 'active-worker'){$case.pending.activeWorker='42|123'}
+    if((Get-GeaStandardCleanupDecision -Evidence $case -ObserverLaunched $true -ObserverExited ($change-ne 'observer-pending') -ReceiptVerified ($change-ne 'missing-receipt')).remove) { throw "Unknown cleanup state was treated as completed: $change" }
+}
+if(!(Get-GeaStandardCleanupDecision -Evidence @{} -ObserverLaunched $false -ObserverExited $false -ReceiptVerified $false).remove) { throw 'Account before any process launch can be reclaimed' }
+$notStarted=@{installation=@{baseline='not-started';candidate='not-started';terminalVerified=$false}}
+if(!(Get-GeaStandardCleanupDecision -Evidence $notStarted -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true).remove) { throw 'Verified no-install receipt should permit cleanup' }
+Write-Output 'PASS synthetic cleanup retains unresolved wrappers, missing observations and active workers; only verified terminal or no-start permits cleanup'

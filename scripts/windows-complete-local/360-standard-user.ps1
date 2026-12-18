@@ -1,7 +1,7 @@
 param([string]$ChildRequest)
 
 function New-GeaStandardResult {
-    [ordered]@{ status='blocked'; reason='dedicated-unsigned-runner-required'; scope='synthetic-standard-user-wrapper-only'; user=$null; writeProbes=@(); oldHashes=@(); newTarget=$null; registration=$null; shortcuts=@(); windowHost=@{status='not-run'}; pending=$null; cleanup=@{account='not-created'} }
+    [ordered]@{ status='blocked'; reason='dedicated-unsigned-runner-required'; scope='synthetic-standard-user-wrapper-only'; installation=@{baseline='not-started';candidate='not-started';terminalVerified=$false}; user=$null; writeProbes=@(); oldHashes=@(); newTarget=$null; registration=$null; shortcuts=@(); windowHost=@{status='not-run'}; pending=$null; cleanup=@{account='not-created'} }
 }
 
 function Measure-GeaStandardManifest {
@@ -219,6 +219,26 @@ function Write-GeaStandardBoot {
     [Console]::Out.Flush()
 }
 
+function Get-GeaStandardCleanupDecision {
+    param($Evidence,[bool]$ObserverLaunched,[bool]$ObserverExited,[bool]$ReceiptVerified)
+    if(!$ObserverLaunched) { return @{remove=$true;reason='observer-not-launched'} }
+    if(!$ObserverExited) { return @{remove=$false;reason='observer-unresolved'} }
+    if(!$ReceiptVerified) { return @{remove=$false;reason='receipt-unverified'} }
+    if($Evidence.pending.exists -or ![string]::IsNullOrEmpty($Evidence.pending.activeWorker)) { return @{remove=$false;reason='installer-transaction-unresolved'} }
+    $phase=$Evidence.installation
+    if(!$phase) { return @{remove=$false;reason='installer-lifecycle-unverified'} }
+    if($phase.baseline-eq 'not-started' -and $phase.candidate-eq 'not-started' -and !$Evidence.wrapper.pid) {
+        return @{remove=$true;reason='verified-no-installer-started'}
+    }
+    if($Evidence.status-eq 'passed' -and $phase.baseline-in @('not-started','settled') -and $phase.candidate-eq 'settled' -and
+        $phase.terminalVerified-is [bool] -and $phase.terminalVerified -and
+        $Evidence.wrapper.exited-is [bool] -and $Evidence.wrapper.exited -and $null-ne $Evidence.wrapper.exitCode -and $Evidence.wrapper.exitCode-eq 0 -and
+        $Evidence.pending.exists-is [bool] -and !$Evidence.pending.exists) {
+        return @{remove=$true;reason='verified-installer-terminal'}
+    }
+    return @{remove=$false;reason='installer-outcome-unverified'}
+}
+
 function Invoke-GeaStandardUserCase {
     param([Parameter(Mandatory)][string]$CaseRoot,[Parameter(Mandatory)][string]$OldTarget,[Parameter(Mandatory)][string]$CandidateSource,[Parameter(Mandatory)][string]$ExpectedVersion,[Parameter(Mandatory)][string]$Manifest,[Parameter(Mandatory)][string]$DesktopShortcut,[Parameter(Mandatory)][string]$ProgramsShortcut,[switch]$SyntheticUser,[string]$SeedBaselineSource,[int]$TimeoutSeconds=240)
     $ErrorActionPreference='Stop'
@@ -228,6 +248,8 @@ function Invoke-GeaStandardUserCase {
     if ($SyntheticUser) {
         $account=$null
         $secret=$null
+        $observerLaunchRequested=$false
+        $receiptVerified=$false
         try {
             if (!(Get-Command New-LocalUser -ErrorAction SilentlyContinue)) { $result.reason='local-account-command-unavailable'; return $result }
             $allowedRoot=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
@@ -256,6 +278,7 @@ function Invoke-GeaStandardUserCase {
             $stdout=Join-Path $CaseRoot 'child-startup.stdout'
             $stderr=Join-Path $CaseRoot 'child-startup.stderr'
             $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$secret)
+            $observerLaunchRequested=$true
             $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
             if (!$child.WaitForExit((2*$TimeoutSeconds+45)*1000)) { $result.status='unknown';$result.reason='standard-worker-pending-retain-recovery'; return $result }
             $boot=Read-GeaStandardBootEvidence -OutputText ([IO.File]::ReadAllText($stdout)) -ErrorText ([IO.File]::ReadAllText($stderr)) -WorkerExit $child.ExitCode
@@ -265,6 +288,7 @@ function Invoke-GeaStandardUserCase {
             $receipt=Join-Path $profile "AppData\Local\GEA-T6env\$($env:GITHUB_RUN_ID)\result.json"
             if (![IO.File]::Exists($receipt)) { $result.reason='standard-worker-receipt-unavailable';return $result }
             $result=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
+            $receiptVerified=$true
             $result.workerExit=$child.ExitCode
             $result.startup=$boot
             $result.launch=$launchInfo
@@ -273,11 +297,15 @@ function Invoke-GeaStandardUserCase {
             $result.status='failed';$result.reason='synthetic-standard-worker-failed';$result.errorCode=$_.Exception.HResult
             return $result
         } finally {
-            if ($account -and (($child -and !$child.HasExited) -or $result.pending.exists -or $result.reason-in @('installer-pending-retain-recovery','baseline-installer-pending','standard-worker-pending-retain-recovery','standard-worker-receipt-unavailable'))) {
-                $result.cleanup=@{account='retained-unresolved';profile='retained'}
-            } elseif ($account) {
-                try { Remove-LocalUser -SID $account.SID;$result.cleanup=@{account='removed';profile='retained'} }
-                catch { $result.cleanup=@{account='failed';profile='retained'};$result.status='failed';$result.reason='synthetic-account-cleanup-failed' }
+            if($account) {
+                $observerExited=$false
+                try { $observerExited=($null-ne $child -and $child.HasExited) } catch { }
+                $decision=Get-GeaStandardCleanupDecision -Evidence $result -ObserverLaunched $observerLaunchRequested -ObserverExited $observerExited -ReceiptVerified $receiptVerified
+                if(!$decision.remove) { $result.cleanup=@{account='retained-unresolved';profile='retained';reason=$decision.reason} }
+                else {
+                    try { Remove-LocalUser -SID $account.SID;$result.cleanup=@{account='removed';profile='retained';reason=$decision.reason} }
+                    catch { $result.cleanup=@{account='failed';profile='retained'};$result.status='failed';$result.reason='synthetic-account-cleanup-failed' }
+                }
             }
             if ($secret) { $secret.Dispose() }
         }
@@ -298,6 +326,7 @@ function Invoke-GeaStandardUserCase {
             for($item=$parent;$item;$item=Split-Path $item) {
                 if ((Get-Item -LiteralPath $item).Attributes-band [IO.FileAttributes]::ReparsePoint) { throw 'fixture-reparse-point' }
             }
+            $result.installation.baseline='starting'
             $baseline=Start-Process -FilePath $SeedBaselineSource -ArgumentList ('/S /D='+$OldTarget) -PassThru
             if (!$baseline.WaitForExit($TimeoutSeconds*1000)) { $result.status='unknown';$result.reason='baseline-installer-pending';return $result }
             if ($baseline.ExitCode-ne 0) { $result.reason='baseline-install-failed';return $result }
@@ -308,6 +337,7 @@ function Invoke-GeaStandardUserCase {
             $location=$seed.registration.hkcu.location
             if (!$location) { $location=$seed.registration.hkcu.legacyLocation }
             if ($location.TrimEnd('\')-ine $OldTarget.TrimEnd('\') -or @($seed.hashes | Where-Object { !$_.exists }).Count -or @($seed.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $OldTarget 'GEA Desktop.exe') }).Count) { $result.reason='baseline-entry-or-registration-mismatch';return $result }
+            $result.installation.baseline='settled'
             $sentinel=Join-Path $OldTarget 'gea-synthetic-user-data.txt'
             [IO.File]::WriteAllText($sentinel,'GEA T6 synthetic preserved user data')
             $result.baseline.userDataHash=(Get-FileHash -LiteralPath $sentinel).Hash
@@ -339,6 +369,7 @@ function Invoke-GeaStandardUserCase {
         $desktop=[GeaStandardToken]::Desktop()
         $result.windowHost=@{status='not-run';interactive=[Environment]::UserInteractive;session=$token.sessionId;desktop=@{station=$desktop[0];name=$desktop[1];inputAccess=$desktop[2];errorCode=$desktop[3]};processes=@()}
         $started=[datetime]::UtcNow
+        $result.installation.candidate='starting'
         $worker=Start-Process -FilePath $CandidateSource -ArgumentList '--updated /S --force-run' -PassThru
         $result.wrapper=@{pid=$worker.Id;createdUtc=$worker.StartTime.ToUniversalTime().ToString('o');sha256=(Get-FileHash -LiteralPath $CandidateSource).Hash;exited=$false}
         try {
@@ -405,7 +436,7 @@ function Invoke-GeaStandardUserCase {
                                     $hostToken=Get-GeaStandardToken $hosts[0].ProcessId
                                     if($hostToken.sid-eq $token.sid -and !$hostToken.isElevated -and $hostToken.sessionId-eq $token.sessionId) {
                                         $result.coldReopen=@{normalExit=$true;originalShortcut=$true;priorPid=$prior.Id;pid=$roots[0].Id;sameUser=$true;host=$true;window=$true;versionFiles=(Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')).status}
-                                        if($result.coldReopen.versionFiles-eq 'matched') { $result.status='passed';$result.reason='synthetic-fixture-migration-and-cold-reopen';$result.scope='unsigned-small-fixture-standard-user' }
+                                        if($result.coldReopen.versionFiles-eq 'matched') { $result.status='passed';$result.reason='synthetic-fixture-migration-and-cold-reopen';$result.scope='unsigned-small-fixture-standard-user';$result.installation.candidate='settled';$result.installation.terminalVerified=$true }
                                         break
                                     }
                                 }
@@ -478,5 +509,5 @@ if ($ChildRequest) {
 
 function Get-GeaStandardPublicEvidence {
     param($Evidence)
-    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
+    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
 }
