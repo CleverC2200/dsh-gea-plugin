@@ -30,3 +30,18 @@ try {
 $projection=Get-GeaStandardPublicEvidence @{status='unknown';windowHost=@{processes=@(@{path='C:\Users\secret\GEA.exe';pid=42})};registration=@{private='secret'};baseline=@{target='C:\Users\secret\GEA'};newTarget='C:\Users\secret\new'}
 if (($projection | ConvertTo-Json -Depth 10) -match 'secret|C:\\Users') { throw 'Private path leaked into public projection' }
 Write-Output 'PASS standard-user public evidence omits profile and private paths'
+$boot=Read-GeaStandardBootEvidence -OutputText @'
+private C:\Users\secret
+GEA_T6_BOOT {"stage":"entered","status":"passed","path":"C:\\Users\\secret"}
+GEA_T6_BOOT {"stage":"request-read","status":"failed","errorType":"ItemNotFoundException","errorCode":-2146233087}
+GEA_T6_BOOT {"stage":"credential-secret","status":"failed","message":"secret"}
+'@ -ErrorText 'secret Access is denied C:\Users\secret' -WorkerExit 1
+if($boot.workerExit-ne 1 -or $boot.stages.Count-ne 2 -or $boot.stages[-1].stage-ne 'request-read' -or ($boot | ConvertTo-Json -Depth 8)-match 'secret|C:\\Users') { throw 'Boot evidence did not retain only allowed stage and exception metadata' }
+Write-Output 'PASS startup evidence is classified without private stdout or stderr'
+$missingRequest=Join-Path ([IO.Path]::GetTempPath()) ('gea-absent-request-'+[guid]::NewGuid().ToString('N')+'.json')
+$executable=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
+$startupOutput=(& $executable -NoProfile -File "$PSScriptRoot/360-standard-user.ps1" -ChildRequest $missingRequest 2>&1 | Out-String)
+$startupCode=$LASTEXITCODE
+$startupReceipt=Read-GeaStandardBootEvidence -OutputText $startupOutput -WorkerExit $startupCode
+if($startupCode-ne 1 -or $startupReceipt.stages.Count-ne 2 -or $startupReceipt.stages[-1].stage-ne 'request-read' -or $startupReceipt.stages[-1].status-ne 'failed' -or $startupOutput.Contains($missingRequest)) { throw 'Actual child request failure was not classified without disclosing its path' }
+Write-Output 'PASS actual child process reports request-read failure and exit code without raw exception or path'

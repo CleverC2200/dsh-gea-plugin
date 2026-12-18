@@ -188,6 +188,37 @@ function Get-GeaStandardSnapshot {
     @{ hashes=@($hashes);registration=(Get-GeaStandardRegistration);shortcuts=@((Get-GeaStandardShortcut $DesktopShortcut desktop),(Get-GeaStandardShortcut $ProgramsShortcut programs));pending=@{exists=($null-ne $pending);phase=$pending.Phase;state=$pending.State;activeWorker=$pending.ActiveWorker;runOncePresent=($null-ne $once.'!Synear GEA Update')} }
 }
 
+function Read-GeaStandardBootEvidence {
+    param([string]$OutputText,[string]$ErrorText,[int]$WorkerExit)
+    $stages=@()
+    $allowed=@('entered','request-read','identity-verified','inputs-verified','profile-verified','environment-ready','case-running','case-finished','receipt-written')
+    foreach($line in ($OutputText-split "`n")) {
+        if(!$line.StartsWith('GEA_T6_BOOT ')) { continue }
+        try {
+            $row=$line.Substring(12) | ConvertFrom-Json
+            if($row.stage-notin $allowed -or $row.status-notin @('passed','failed')) { continue }
+            $entry=@{stage=[string]$row.stage;status=[string]$row.status}
+            if($row.errorType-match '^[A-Za-z][A-Za-z0-9]{0,80}(Exception|Error)$') { $entry.errorType=[string]$row.errorType }
+            if($null-ne $row.errorCode) { $entry.errorCode=[int]$row.errorCode }
+            foreach($name in @('sidMatches','fixtureAccount','runMatches','headMatches','registeredProfileAvailable','localProfileMatches')) {
+                if($null-ne $row.facts.$name -and $row.facts.$name-is [bool]) { if(!$entry.facts){$entry.facts=@{}};$entry.facts[$name]=$row.facts.$name }
+            }
+            $stages+=$entry
+        } catch { }
+    }
+    $errorKind=if(!$ErrorText){'none'}elseif($ErrorText-match '(?i)access.{0,12}denied|unauthorized'){ 'access-denied' }elseif($ErrorText-match '(?i)execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }elseif($ErrorText-match '(?i)not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }else{'unclassified'}
+    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind}
+}
+
+function Write-GeaStandardBoot {
+    param([string]$Stage,[string]$Status='passed',$ErrorRecord,[hashtable]$Facts)
+    $value=@{stage=$Stage;status=$Status}
+    if($Facts) { $value.facts=$Facts }
+    if($ErrorRecord) { $value.errorType=$ErrorRecord.Exception.GetType().Name;$value.errorCode=$ErrorRecord.Exception.HResult }
+    [Console]::Out.WriteLine('GEA_T6_BOOT '+($value | ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
+}
+
 function Invoke-GeaStandardUserCase {
     param([Parameter(Mandatory)][string]$CaseRoot,[Parameter(Mandatory)][string]$OldTarget,[Parameter(Mandatory)][string]$CandidateSource,[Parameter(Mandatory)][string]$ExpectedVersion,[Parameter(Mandatory)][string]$Manifest,[Parameter(Mandatory)][string]$DesktopShortcut,[Parameter(Mandatory)][string]$ProgramsShortcut,[switch]$SyntheticUser,[string]$SeedBaselineSource,[int]$TimeoutSeconds=240)
     $ErrorActionPreference='Stop'
@@ -219,14 +250,24 @@ function Invoke-GeaStandardUserCase {
             Copy-Item -LiteralPath $PSCommandPath -Destination $script
             $arguments=@{CaseRoot=$CaseRoot;OldTarget=$OldTarget;CandidateSource=$CandidateSource;ExpectedVersion=$ExpectedVersion;Manifest=$Manifest;DesktopShortcut=$DesktopShortcut;ProgramsShortcut=$ProgramsShortcut;SeedBaselineSource=$SeedBaselineSource;TimeoutSeconds=$TimeoutSeconds}
             @{sid=$account.SID.Value;arguments=$arguments;sourceHash=(Get-FileHash -LiteralPath $CandidateSource).Hash;manifestHash=(Get-FileHash -LiteralPath $Manifest).Hash;run=$env:GITHUB_RUN_ID;head=$env:GITHUB_SHA;baselineHash=if($SeedBaselineSource){(Get-FileHash -LiteralPath $SeedBaselineSource).Hash}} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $request
+            $result.launch=@{executableExists=[IO.File]::Exists((Join-Path $PSHOME 'pwsh.exe'));scriptExists=[IO.File]::Exists($script);requestExists=[IO.File]::Exists($request);scriptHashMatches=((Get-FileHash $script).Hash-eq (Get-FileHash $PSCommandPath).Hash)}
+            if(!$result.launch.executableExists -or !$result.launch.scriptExists -or !$result.launch.requestExists -or !$result.launch.scriptHashMatches) { throw 'synthetic-launch-inputs-unconfirmed' }
+            $launchInfo=$result.launch
+            $stdout=Join-Path $CaseRoot 'child-startup.stdout'
+            $stderr=Join-Path $CaseRoot 'child-startup.stderr'
             $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$secret)
-            $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -PassThru
+            $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
             if (!$child.WaitForExit((2*$TimeoutSeconds+45)*1000)) { $result.status='unknown';$result.reason='standard-worker-pending-retain-recovery'; return $result }
+            $boot=Read-GeaStandardBootEvidence -OutputText ([IO.File]::ReadAllText($stdout)) -ErrorText ([IO.File]::ReadAllText($stderr)) -WorkerExit $child.ExitCode
+            $result.startup=$boot
+            $result.workerExit=$child.ExitCode
             $profile=(Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.SID.Value)").ProfileImagePath
             $receipt=Join-Path $profile "AppData\Local\GEA-T6env\$($env:GITHUB_RUN_ID)\result.json"
             if (![IO.File]::Exists($receipt)) { $result.reason='standard-worker-receipt-unavailable';return $result }
             $result=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
             $result.workerExit=$child.ExitCode
+            $result.startup=$boot
+            $result.launch=$launchInfo
             return $result
         } catch {
             $result.status='failed';$result.reason='synthetic-standard-worker-failed';$result.errorCode=$_.Exception.HResult
@@ -384,28 +425,58 @@ function Invoke-GeaStandardUserCase {
 
 if ($ChildRequest) {
     $ErrorActionPreference='Stop'
-    $request=Get-Content -LiteralPath $ChildRequest -Raw | ConvertFrom-Json -AsHashtable
-    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($identity.User.Value-ne $request.sid -or $identity.Name -notmatch '\\GeaT6[a-f0-9]{12}$' -or $request.run-ne $env:GITHUB_RUN_ID -or $request.head-ne $env:GITHUB_SHA) { throw 'synthetic-child-identity-mismatch' }
-    if ((Get-FileHash -LiteralPath $request.arguments.CandidateSource).Hash-ne $request.sourceHash -or (Get-FileHash -LiteralPath $request.arguments.Manifest).Hash-ne $request.manifestHash) { throw 'synthetic-child-input-mismatch' }
-    $profileRoot=[Environment]::GetFolderPath('UserProfile')
-    $localRoot=[Environment]::GetFolderPath('LocalApplicationData')
-    if(!$profileRoot -or !$localRoot -or !$localRoot.StartsWith($profileRoot+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'synthetic-child-profile-unconfirmed' }
-    $env:USERPROFILE=$profileRoot
-    $env:LOCALAPPDATA=$localRoot
-    $env:APPDATA=[Environment]::GetFolderPath('ApplicationData')
-    $env:TEMP=Join-Path $localRoot 'Temp'
-    $env:TMP=$env:TEMP
-    $null=New-Item -ItemType Directory -Path $env:TEMP -Force
-    $childArguments=$request.arguments
-    if ($request.arguments.SeedBaselineSource -and (Get-FileHash -LiteralPath $request.arguments.SeedBaselineSource).Hash-ne $request.baselineHash) { throw 'synthetic-child-baseline-mismatch' }
-    $report=Invoke-GeaStandardUserCase @childArguments
-    $folder=Join-Path $env:LOCALAPPDATA "GEA-T6env\$($request.run)"
-    $null=New-Item -ItemType Directory -Path $folder -Force
-    $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder 'result.json')
+    $stage='entered'
+    $facts=@{}
+    Write-GeaStandardBoot $stage
+    try {
+        $stage='request-read'
+        $request=Get-Content -LiteralPath $ChildRequest -Raw | ConvertFrom-Json -AsHashtable
+        Write-GeaStandardBoot $stage
+        $stage='identity-verified'
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $facts=@{sidMatches=($identity.User.Value-eq $request.sid);fixtureAccount=($identity.Name-match '\\GeaT6[a-f0-9]{12}$');runMatches=($request.run-eq $env:GITHUB_RUN_ID);headMatches=($request.head-eq $env:GITHUB_SHA)}
+        if($facts.Values-contains $false) { throw 'synthetic-child-identity-mismatch' }
+        Write-GeaStandardBoot $stage -Facts $facts
+        $facts=@{}
+        $stage='inputs-verified'
+        if ((Get-FileHash -LiteralPath $request.arguments.CandidateSource).Hash-ne $request.sourceHash -or (Get-FileHash -LiteralPath $request.arguments.Manifest).Hash-ne $request.manifestHash) { throw 'synthetic-child-input-mismatch' }
+        if ($request.arguments.SeedBaselineSource -and (Get-FileHash -LiteralPath $request.arguments.SeedBaselineSource).Hash-ne $request.baselineHash) { throw 'synthetic-child-baseline-mismatch' }
+        Write-GeaStandardBoot $stage
+        $stage='profile-verified'
+        $registeredProfile=(Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\"+$identity.User.Value)).ProfileImagePath
+        $facts=@{registeredProfileAvailable=![string]::IsNullOrEmpty($registeredProfile)}
+        $profileRoot=[IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($registeredProfile)).TrimEnd('\')
+        $env:USERPROFILE=$profileRoot
+        $localRoot=[Environment]::GetFolderPath('LocalApplicationData')
+        $facts.localProfileMatches=($profileRoot -and $localRoot -and $localRoot.StartsWith($profileRoot+'\',[StringComparison]::OrdinalIgnoreCase))
+        if(!$facts.localProfileMatches) { throw 'synthetic-child-profile-unconfirmed' }
+        Write-GeaStandardBoot $stage -Facts $facts
+        $facts=@{}
+        $stage='environment-ready'
+        $env:LOCALAPPDATA=$localRoot
+        $env:APPDATA=[Environment]::GetFolderPath('ApplicationData')
+        $env:TEMP=Join-Path $localRoot 'Temp'
+        $env:TMP=$env:TEMP
+        $null=New-Item -ItemType Directory -Path $env:TEMP -Force
+        Write-GeaStandardBoot $stage
+        $stage='case-running'
+        Write-GeaStandardBoot $stage
+        $childArguments=$request.arguments
+        $report=Invoke-GeaStandardUserCase @childArguments
+        $stage='case-finished'
+        Write-GeaStandardBoot $stage
+        $folder=Join-Path $env:LOCALAPPDATA "GEA-T6env\$($request.run)"
+        $null=New-Item -ItemType Directory -Path $folder -Force
+        $stage='receipt-written'
+        $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $folder 'result.json')
+        Write-GeaStandardBoot $stage
+    } catch {
+        Write-GeaStandardBoot $stage 'failed' $_ -Facts $facts
+        exit 1
+    }
 }
 
 function Get-GeaStandardPublicEvidence {
     param($Evidence)
-    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
+    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
 }
