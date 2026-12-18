@@ -324,7 +324,7 @@ Section
   ${Do}
     ClearErrors
     ReadEnvStr $2 "GEA_INSTALL_BROKER"
-    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" $msiUi /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" GEA_READY_BROKER="$2" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
+    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" $msiUi /norestart REBOOT=ReallySuppress ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" GEA_READY_BROKER="$2" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
     ${If} ${Errors}
       StrCpy $1 1619
     ${EndIf}
@@ -335,6 +335,21 @@ Section
     IntOp $busyRetries $busyRetries + 1
     Sleep 5000
   ${Loop}
+  ${If} $1 == 0
+  ${OrIf} $1 == 3010
+  ${OrIf} $1 == 1641
+    StrCpy $3 "reboot-$1"
+    ${If} $1 == 0
+      StrCpy $3 "installed"
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$3"' $2
+    ${If} ${Errors}
+    ${OrIf} $2 != 0
+      SetErrorLevel 1618
+      Quit
+    ${EndIf}
+  ${EndIf}
   ${If} $1 != 0
   ${AndIf} $1 != 3010
   ${AndIf} $1 != 1641

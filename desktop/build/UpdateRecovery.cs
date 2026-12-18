@@ -402,7 +402,34 @@ namespace GeaUpdate {
                 Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record);
         }
 
+        static string BootIdentity() {
+            using (var query = new ManagementObjectSearcher("SELECT LastBootUpTime FROM Win32_OperatingSystem")) {
+                query.Options.Timeout = TimeSpan.FromSeconds(5);
+                using (var rows = query.Get()) foreach (ManagementObject row in rows) using (row) {
+                    string value = Convert.ToString(row["LastBootUpTime"]);
+                    if (!String.IsNullOrEmpty(value)) return value;
+                }
+            }
+            throw new InvalidDataException("GEA_BOOT_IDENTITY_UNCONFIRMED");
+        }
+
+        static RebootContinuation Restart(RegistryKey pending) {
+            return new RebootContinuation(() => pending.GetValue("Restart") as string, value => {
+                pending.SetValue("Restart", value);
+                pending.SetValue("Phase", value.Split('|')[2]);
+                pending.Flush();
+            }, BootIdentity);
+        }
+
         static int Run(string installer, string dir, bool resume, bool fresh, bool interactive) {
+            string source = Read(Pending, "Source");
+            if (source != null) {
+                if (source != installer || Read(Pending, "Target") != dir || Read(Pending, "Version") != Payload.Version) return 1618;
+                resume = true;
+                fresh = Read(Pending, "Fresh") == "1";
+                using (var existing = Registry.CurrentUser.OpenSubKey(Pending))
+                    interactive = existing.GetValue("Interactive") as int? == 1;
+            }
             if (!Local(installer) || (!fresh && (!Local(dir) || !Registered(dir)))) return 1605;
             using (var worker = new Mutex(false, @"Local\SynearGEAInstallWorker")) {
                 try {
@@ -437,6 +464,7 @@ namespace GeaUpdate {
                         (string)pending.GetValue("Source") != installer) return 1605;
                     Record("resume");
                 } else {
+                    pending.SetValue("Fresh", fresh ? "1" : "0");
                     pending.SetValue("Automatic", fresh ? 0 : 1);
                     pending.SetValue("Interactive", interactive ? 1 : 0);
                     pending.SetValue("Version", Payload.Version);
@@ -452,6 +480,12 @@ namespace GeaUpdate {
                     }
                     Record("armed");
                 }
+                var restart = Restart(pending);
+                int reboot = restart.BeforeVerify();
+                if (reboot != 0) {
+                    Record("installed-pending-reboot " + reboot + " retain-recovery");
+                    return reboot;
+                }
                 bool updated = Complete(dir);
                 if (updated && !InstallationReadiness.Confirmed(dir)) {
                     int ready = InstallationReadiness.Probe(dir, Payload.Version, true, Record, () => transaction.Remaining);
@@ -462,8 +496,14 @@ namespace GeaUpdate {
                 if (!updated) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
+                    restart.Arm();
                     code = Apply(installer, dir, transaction, persist, interactive);
-                    if (code == 1618 || code == 3010 || code == 1641) return code;
+                    if (code == 3010 || code == 1641) {
+                        restart.Installed(code);
+                        Record("installed-pending-reboot " + code + " retain-recovery");
+                        return code;
+                    }
+                    if (code == 1618) return code;
                     updated = Complete(dir);
                 }
                 if (updated && !InstallationReadiness.Confirmed(dir)) return 1603;
@@ -551,6 +591,19 @@ namespace GeaUpdate {
                     int ready = InstallationReadiness.Request(args[0], false);
                     return ready == 0 && !Complete(directory) ? 1603 : ready;
                 }
+                if (args[2] == "installed" || args[2] == "reboot-3010" || args[2] == "reboot-1641") return GuardWrite(() => {
+                    using (var pending = Registry.CurrentUser.OpenSubKey(Pending, true)) {
+                        if (pending == null || pending.GetValue("Version") as string != Payload.Version ||
+                            pending.GetValue("Target") as string != Path.GetFullPath(args[1]).TrimEnd('\\')) return 1603;
+                        int result = args[2] == "installed" ? 0 : args[2] == "reboot-3010" ? 3010 : 1641;
+                        Restart(pending).Installed(result);
+                        pending.SetValue("LastInstallerResult", result);
+                        pending.Flush();
+                        if (result == 0) return 0;
+                        Record("installed-pending-reboot retain-recovery");
+                        return InstallationReadiness.Finish(Path.GetFullPath(args[1]).TrimEnd('\\'), false, Record);
+                    }
+                });
                 if (args[2] == "system-compiler") return WindowsCompiler.Ready(Record) ? 0 : 1157;
                 if (args[2] == "protect" || args[2] == "settle" || args[2] == "failed" || args[2] == "restored")
                     return GuardWrite(() => Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]));
