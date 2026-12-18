@@ -38,6 +38,20 @@ def record(action, data):
     with evidence.open("a") as stream:
         print(line,file=stream)
 
+def storage():
+    with socket.socket(socket.AF_UNIX) as monitor:
+        monitor.settimeout(4)
+        monitor.connect("console")
+        monitor.recv(8192)
+        monitor.sendall(b"info status\n")
+        time.sleep(.25)
+        status=monitor.recv(8192)
+    free=shutil.disk_usage(work).free//1048576
+    paused=b"paused" in status
+    record("storage",dict(freeMiB=free,paused=paused))
+    if paused and b"io-error" in status:
+        raise RuntimeError("VM paused by storage I/O")
+
 def screen(capture=None):
     try:
         with socket.socket(socket.AF_UNIX) as monitor:
@@ -81,7 +95,7 @@ def run(phase,scenario,image):
         if emulator.poll() is not None: raise RuntimeError("TPM startup")
         time.sleep(.05)
     proc=subprocess.Popen(args)
-    record("power-on",dict(phase=phase,scenario=scenario,disk=disk,pid=proc.pid))
+    record("power-on",dict(freeMiB=shutil.disk_usage(work).free//1048576,phase=phase,scenario=scenario,disk=disk,pid=proc.pid))
     start=time.monotonic()
     press=2
     checkpoint=90
@@ -90,6 +104,7 @@ def run(phase,scenario,image):
     ready=False
     result=None
     windows=[]
+    capture_later=None
     warm=scenario=="owner-normal" and phase=="arm"
     try:
         while proc.poll() is None:
@@ -104,6 +119,8 @@ def run(phase,scenario,image):
                     if event["action"]=="window" and event["data"]["responding"]:
                         title=event["data"]["title"]
                         windows.append(title)
+                        if "Copying application" in title:
+                            capture_later=time.monotonic()+36
                         if len(windows)==1 or "Copying application" in title or "Preparing installation" in title:
                             screen(scenario+"-"+phase+"-"+str(len(windows))+".png")
                     if event["action"]=="boot": boot=event["data"]
@@ -130,7 +147,11 @@ def run(phase,scenario,image):
                     monitor.recv(8192)
                     monitor.sendall(b"sendkey spc\n")
                     time.sleep(.08)
+            if capture_later and time.monotonic()>=capture_later:
+                capture_later=None
+                screen(scenario+"-"+phase+"-copy.png")
             if elapsed>checkpoint:
+                storage()
                 checkpoint+=100
                 screen()
             if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
