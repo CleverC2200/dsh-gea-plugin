@@ -24,6 +24,26 @@ try {
     $manifest = [Collections.Generic.Dictionary[string,string]]::new()
     $manifest.Add('GEA Desktop.exe', (Get-FileHash $exe).Hash.ToLowerInvariant())
     $manifest.Add([IO.Path]::Combine('resources','app.asar'), (Get-FileHash $asar).Hash.ToLowerInvariant())
+    $oldOnly = Join-Path $dir 'removed-in-next.dll'
+    [IO.File]::WriteAllText($oldOnly, 'old-only')
+    $previous = [Collections.Generic.Dictionary[string,string]]::new($manifest)
+    $previous.Add('removed-in-next.dll', (Get-FileHash $oldOnly).Hash.ToLowerInvariant())
+    $plan = [GeaUpdate.RollbackMarker]::Create('next', $dir, 'old', '', [guid]::NewGuid(), ('a' * 64), $manifest, $previous)
+    $scopePath = Join-Path $homeDir 'scope.txt'
+    $plan.SaveManifest($scopePath)
+    $plan = [GeaUpdate.RollbackMarker]::Parse($plan.Encode())
+    $plan.LoadManifest($scopePath)
+    [IO.File]::AppendAllText($scopePath, 'changed')
+    Refused { $plan.LoadManifest($scopePath) }
+    [IO.File]::Delete($scopePath)
+    Refused { $plan.LoadManifest($scopePath) }
+    $plan.SaveManifest($scopePath)
+    $union = $plan.RestoreScope()
+    $oldSnapshot = Join-Path $homeDir 'old-only.zip'
+    $oldDigest = [GeaUpdate.RollbackFiles]::Save($dir, $oldSnapshot, $union, [long]::MaxValue, [Action[string]]{}, $previous)
+    [IO.File]::Delete($oldOnly)
+    [GeaUpdate.RollbackFiles]::Restore($dir, $oldSnapshot, $oldDigest, $union, $previous, [Action[string]]{})
+    if ([IO.File]::ReadAllText($oldOnly) -ne 'old-only' -or [IO.File]::ReadAllText($draft) -ne 'draft') { throw 'Old-only managed file or draft lost' }
     $library = Join-Path $dir 'runtime.dll'
     $manifest.Add('runtime.dll', (Get-FileHash $draft).Hash.ToLowerInvariant())
     if ([GeaUpdate.RollbackFiles]::Matches($dir, $manifest)) { throw 'Missing runtime accepted' }
@@ -125,7 +145,16 @@ try {
     if ([GeaUpdate.RollbackFiles]::RequiresRestore($active, '') -or
         ![GeaUpdate.RollbackFiles]::RequiresRestore($active, $active)) { throw 'Unexpected recovery decision' }
     Refused { [GeaUpdate.RollbackFiles]::RequiresRestore($active, 'different') }
-    [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, $installed, $backup)
+    Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, $installed, $backup) }
+    $committed = [Collections.Generic.Dictionary[string,string]]::new()
+    $committed.Add('GEA Desktop.exe', (Get-FileHash $exe).Hash.ToLowerInvariant())
+    $committed.Add([IO.Path]::Combine('resources','app.asar'), (Get-FileHash $asar).Hash.ToLowerInvariant())
+    $committed.Add('removed-in-next.dll', (Get-FileHash $oldOnly).Hash.ToLowerInvariant())
+    $fullMarker = [GeaUpdate.RollbackMarker]::Create($installed, $dir, 'previous', '', [guid]::NewGuid(), $digest, $committed, $committed)
+    [GeaUpdate.RollbackFiles]::VerifyPriorCommit($fullMarker, $dir, $dir, $installed, $backup)
+    [IO.File]::Delete($oldOnly)
+    Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($fullMarker, $dir, $dir, $installed, $backup) }
+    if ((Get-FileHash $backup).Hash -ne $digest) { throw 'Incomplete prior version lost backup' }
     Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $dir, 'previous', $backup) }
     Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker, $dir, $homeDir, $installed, $backup) }
     Refused { [GeaUpdate.RollbackFiles]::VerifyPriorCommit($marker[0..5], $dir, $dir, $installed, $backup) }

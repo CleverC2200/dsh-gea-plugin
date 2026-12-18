@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace GeaUpdate {
+    public static class ManagedInstallation {
+        const string UpgradeCode = "{7E98AC80-167F-59F5-BF5A-36E69C34FFED}";
+        const string InstallerKey = @"Software\Synear GEA\Installer";
+
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern uint MsiEnumRelatedProducts(string upgrade, uint reserved, uint index, StringBuilder product);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern uint MsiGetProductInfo(string product, string property, StringBuilder value, ref uint length);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern uint MsiOpenDatabase(string path, IntPtr persist, out uint database);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern uint MsiDatabaseOpenView(uint database, string query, out uint view);
+        [DllImport("msi.dll")]
+        static extern uint MsiViewExecute(uint view, uint record);
+        [DllImport("msi.dll")]
+        static extern uint MsiViewFetch(uint view, out uint record);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern uint MsiRecordGetString(uint record, uint field, StringBuilder value, ref uint length);
+        [DllImport("msi.dll")]
+        static extern uint MsiCloseHandle(uint handle);
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern int MsiGetComponentPath(string product, string component, StringBuilder path, ref uint length);
+
+        static void Check(uint code) { if (code != 0) throw new Win32Exception((int)code); }
+
+        static List<string[]> Rows(uint database, string query, int columns) {
+            uint view;
+            Check(MsiDatabaseOpenView(database, query, out view));
+            try {
+                Check(MsiViewExecute(view, 0));
+                var rows = new List<string[]>();
+                while (true) {
+                    uint record;
+                    uint code = MsiViewFetch(view, out record);
+                    if (code == 259) return rows;
+                    if (rows.Count >= 100000) throw new InvalidDataException();
+                    Check(code);
+                    try {
+                        var row = new string[columns];
+                        for (uint field = 1; field <= columns; field++) {
+                            uint length = 32767;
+                            var value = new StringBuilder((int)length + 1);
+                            Check(MsiRecordGetString(record, field, value, ref length));
+                            row[field - 1] = value.ToString();
+                        }
+                        rows.Add(row);
+                    } finally { MsiCloseHandle(record); }
+                }
+            } finally { MsiCloseHandle(view); }
+        }
+
+        static string LongName(string name) {
+            string[] parts = name.Split('|');
+            if (parts.Length > 2) throw new InvalidDataException();
+            return parts[parts.Length - 1];
+        }
+
+        public static Dictionary<string, string> Files(string root, string version) {
+            Dictionary<string, string> result = null;
+            for (uint index = 0; index < 256; index++) {
+                var product = new StringBuilder(39);
+                uint code = MsiEnumRelatedProducts(UpgradeCode, 0, index, product);
+                if (code == 259) break;
+                Check(code);
+                uint length = 32767;
+                var package = new StringBuilder((int)length + 1);
+                Check(MsiGetProductInfo(product.ToString(), "LocalPackage", package, ref length));
+                uint database;
+                Check(MsiOpenDatabase(package.ToString(), IntPtr.Zero, out database));
+                try {
+                    var properties = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var row in Rows(database, "SELECT `Property`, `Value` FROM `Property`", 2)) properties.Add(row[0], row[1]);
+                    if (!String.Equals(properties["ProductCode"], product.ToString(), StringComparison.OrdinalIgnoreCase) ||
+                        !String.Equals(properties["UpgradeCode"], UpgradeCode, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+                    bool registeredVersion = false;
+                    foreach (var row in Rows(database, "SELECT `Root`, `Key`, `Name`, `Value` FROM `Registry`", 4))
+                        if (row[0] == "1" && row[1] == InstallerKey && row[2] == "Version" && row[3] == version) registeredVersion = true;
+                    if (!registeredVersion) continue;
+                    if (result != null) throw new InvalidDataException();
+                    var componentRows = Rows(database, "SELECT `Component`, `ComponentId`, `KeyPath` FROM `Component`", 3);
+                    var fileRows = Rows(database, "SELECT `File`, `Component_`, `FileName` FROM `File`", 3);
+                    var keys = new Dictionary<string, string[]>();
+                    foreach (var row in fileRows) keys.Add(row[0], row);
+                    var targets = new Dictionary<string, string>();
+                    var fileKeyComponents = new HashSet<string>();
+                    foreach (var component in componentRows) {
+                        string[] key;
+                        if (!keys.TryGetValue(component[2], out key)) continue;
+                        fileKeyComponents.Add(component[0]);
+                        if (String.IsNullOrEmpty(component[1]) || key[1] != component[0]) throw new InvalidDataException();
+                        var target = new StringBuilder(32768);
+                        uint capacity = 32767;
+                        int state = MsiGetComponentPath(product.ToString(), component[1], target, ref capacity);
+                        if (state == 2) continue;
+                        if (state != 3) throw new InvalidDataException();
+                        string prefix = root.TrimEnd('\\') + "\\";
+                        string path = target.ToString();
+                        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                            !String.Equals(Path.GetFileName(path), LongName(key[2]), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+                        RollbackMarker.ValidatePath(path.Substring(prefix.Length));
+                        targets.Add(component[0], Path.GetDirectoryName(path));
+                    }
+                    var names = new List<string>();
+                    foreach (var row in fileRows) {
+                        string directory;
+                        if (!targets.TryGetValue(row[1], out directory)) {
+                            if (!fileKeyComponents.Contains(row[1])) throw new InvalidDataException();
+                            continue;
+                        }
+                        string name = LongName(row[2]);
+                        RollbackMarker.ValidatePath(name);
+                        if (name.IndexOf('\\') >= 0) throw new InvalidDataException();
+                        string path = Path.Combine(directory, name);
+                        names.Add(path.Substring(root.TrimEnd('\\').Length + 1));
+                    }
+                    result = Capture(root, names);
+                } finally { MsiCloseHandle(database); }
+            }
+            if (result == null) throw new InvalidDataException();
+            return result;
+        }
+
+        static Dictionary<string, string> Capture(string root, IEnumerable<string> managedNames) {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in managedNames) {
+                RollbackMarker.ValidatePath(name);
+                string relative = name.Replace('\\', Path.DirectorySeparatorChar);
+                string hash = RollbackFiles.Original(root, relative);
+                if (hash == null) throw new InvalidDataException();
+                result.Add(relative, hash);
+            }
+            if (!result.ContainsKey("GEA Desktop.exe") || !result.ContainsKey(Path.Combine("resources", "app.asar"))) throw new InvalidDataException();
+            return result;
+        }
+    }
+}

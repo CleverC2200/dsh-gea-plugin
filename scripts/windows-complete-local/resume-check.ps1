@@ -79,6 +79,7 @@ class Desktop {
     if ($LASTEXITCODE) { throw 'Window fixture' }
     Set-Content payload/resources/app.asar 'test'
     Set-Content payload/version 'marker'
+    if ($env:CASE -eq 'small') { [IO.File]::WriteAllText((Join-Path $PWD 'payload/old-managed-only.dll'), 'managed predecessor') }
     if ((Get-FileHash $compilerPath).Hash -ne $compilerDigest) { throw 'Unexpected baseline compiler' }
     Copy-Item -LiteralPath $compilerPath -Destination payload
     [IO.File]::SetLastWriteTimeUtc($compilerPath,[datetime]::new(2020,1,2,3,4,6,[DateTimeKind]::Utc))
@@ -96,6 +97,9 @@ if ($Step -eq 'prepare') {
         node "$PSScriptRoot/resume-check.mjs" $old $new
         if ($LASTEXITCODE) {throw 'Package failed'}
         if ($env:CASE -eq 'small') {
+            Remove-Item -LiteralPath 'payload/old-managed-only.dll'
+            node "$PSScriptRoot/resume-check.mjs" $old $new rollback-next
+            if ($LASTEXITCODE) {throw 'Rollback successor package failed'}
             node "$PSScriptRoot/resume-check.mjs" $old $new next
             if ($LASTEXITCODE) {throw 'Successor package failed'}
         }
@@ -242,6 +246,39 @@ public static class GeaShaderFixture {
     Record system-shader-compiled @{status='passed'}
 }
 
+function TestManagedPredecessorRollback {
+    $oldOnly=Join-Path $dest 'old-managed-only.dll'
+    if ([IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor') { throw 'Missing managed predecessor fixture' }
+    $draft=Join-Path $dest 'synthetic-draft.txt'
+    $history=Join-Path $dest 'synthetic-history.json'
+    if ((Test-Path $draft) -or (Test-Path $history)) { throw 'Occupied synthetic data fixture' }
+    [IO.File]::WriteAllText($draft,'original draft')
+    [IO.File]::WriteAllText($history,'original history')
+    $desk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+    $shortcutHash=(Get-FileHash $desk).Hash
+    $failedPackage=Join-Path $PWD 'successor-rollback/replay.exe'
+    $failedHelper=Join-Path $PWD 'successor-rollback/GEA-Recovery.exe'
+    $reserve=Start-Process $failedHelper -ArgumentList "`"$failedPackage`" `"$dest`" protect" -PassThru
+    if (!$reserve.WaitForExit(180000) -or $reserve.ExitCode -ne 0) { throw 'Cannot protect old MSI managed files' }
+    $interrupted=Join-Path $env:RUNNER_TEMP 'interrupted-old-managed-only.dll'
+    if (Test-Path $interrupted) { throw 'Occupied interruption fixture' }
+    [IO.File]::Move($oldOnly,$interrupted)
+    $rollback=Start-Process $failedPackage -ArgumentList '--updated /S --force-run' -PassThru
+    if (!$rollback.WaitForExit(300000) -or $rollback.ExitCode -ne 1603) { throw 'MSI predecessor rollback did not fail safely' }
+    if ((Get-ItemProperty $registry).Version -ne $version -or [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or
+        [IO.File]::ReadAllText($draft) -ne 'original draft' -or [IO.File]::ReadAllText($history) -ne 'original history' -or
+        (Get-FileHash $desk).Hash -ne $shortcutHash) { throw 'Managed predecessor or original user data lost' }
+    AssertHost
+    CloseSample
+    Start-Process $desk
+    AssertHost
+    $client=Get-Process 'GEA Desktop' | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}
+    if ($client.MainWindowTitle -notmatch ' Ready$') { throw 'Original shortcut did not reopen restored predecessor' }
+    $null=$client.CloseMainWindow()
+    if (!$client.WaitForExit(10000)) { throw 'Restored predecessor remained open' }
+    Record msi-predecessor-rollback @{oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true}
+    Remove-Item -LiteralPath $draft,$history
+}
 function CheckInterruption {
     $outer=StartUpdate
     $helper=WaitChild $outer 'GEA-Recovery.exe'
@@ -296,6 +333,7 @@ function CheckInterruption {
     $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
     Record stale-rejected $stale.ExitCode
+    TestManagedPredecessorRollback
     TestSystemCompiler
 }
 function TestCommitted {
