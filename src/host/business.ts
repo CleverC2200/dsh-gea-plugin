@@ -4388,9 +4388,10 @@ export class Business {
   private async fillMaterialNames(
     rows: Record<string, unknown>[],
     caller: AbortSignal,
+    index = this.materialNames,
   ): Promise<void> {
     const signal = AbortSignal.any([caller, this.epoch.signal]);
-    this.materialNames.apply(rows);
+    index.apply(rows);
     const missing = [
       ...new Set(
         rows
@@ -4441,13 +4442,13 @@ export class Business {
         const resolved = [...names].flatMap(([skuCode, values]) =>
           values.size === 1 ? [{ skuCode, materialDescription: [...values][0] }] : [],
         );
-        this.materialNames.apply(resolved);
+        index.apply(resolved);
       } catch {
         signal.throwIfAborted();
       }
     }
     signal.throwIfAborted();
-    this.materialNames.apply(rows);
+    index.apply(rows);
   }
 
   private async salesPlanShipments(
@@ -4785,7 +4786,8 @@ export class Business {
             this.readWorkbenchQuery({ kind: "versionSkus", query: { versionId } }, current, {
               deferMaterialNames: true,
             }),
-          fillNames: (rows, current) => this.fillMaterialNames(rows, current),
+          fillNames: (rows, current) =>
+            this.fillMaterialNames(rows, current, new MaterialNameIndex()),
           sql: (input, current) =>
             this.pluginSql({ ...input, consumerCode: this.config.analysisAgentCode }, current),
         },

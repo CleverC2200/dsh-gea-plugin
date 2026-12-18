@@ -3,7 +3,7 @@ import type {
   GeaSalesPlanReportResult,
   GeaSalesPlanSku,
 } from "@cleverc2200/dsh-agent-workbench/sales-plan";
-import { packedRowsSql, unpackBusinessRows } from "../html-sql.ts";
+import * as salesPlan from "@cleverc2200/dsh-agent-workbench/sales-plan";
 import { errorEnvelope } from "./error-envelope.ts";
 import { PLUGIN_QUERY_MAX_PAGE_SIZE } from "./plugin-query.ts";
 import { keys, object, text } from "./payload.ts";
@@ -17,9 +17,9 @@ import {
 
 type Row = Record<string, unknown>;
 type Readers = {
+  fillNames: (rows: Row[], signal: AbortSignal) => Promise<void>;
   readDetail: (planId: string, signal: AbortSignal) => Promise<unknown>;
   readSkus: (versionId: string, signal: AbortSignal) => Promise<unknown>;
-  fillNames: (rows: Row[], signal: AbortSignal) => Promise<void>;
   periodMonth: (planId: string) => string | undefined;
   sql: ReadSql;
 };
@@ -31,7 +31,7 @@ type Plan = ReturnType<typeof reportScope> & {
 };
 
 const maxPlansPerBatch = 200;
-const maxSkuReferencesPerQuery = 7000;
+const maxSkuReferencesPerQuery = 3200;
 const concurrentPlanReads = 10;
 const deniedScope = Symbol("deniedScope");
 const denied = (code: string) => code === "GEA_HTTP_403" || code === "SALES_PLAN_FORBIDDEN";
@@ -55,16 +55,73 @@ function reportFilter(plans: Plan[], fields: ("base" | "province" | "codes")[]) 
     }
     return ":" + name;
   };
+  if (
+    plans.length &&
+    fields.includes("codes") &&
+    plans.every((p) => /^\d+$/.test(p.customer) && p.codes.every((code) => /^\d{1,19}$/.test(code)))
+  ) {
+    const byOwner = new Map<string, Set<string>>();
+    const byBase = fields.includes("base");
+    for (const plan of plans) {
+      const owner = byBase ? plan.customer + ":" + plan.base : plan.customer;
+      const codes = byOwner.get(owner) ?? new Set<string>();
+      for (const code of plan.codes) codes.add(code);
+      byOwner.set(owner, codes);
+    }
+    const customers = [...new Set(plans.map((p) => p.customer))].map((value) =>
+      bind("customer", value),
+    );
+    const products = [...new Set(plans.flatMap((p) => p.codes))].map((value) =>
+      bind("product", value),
+    );
+    const field = byBase
+      ? "CONCAT(CAST(cust_code AS VARCHAR),':',belong_base)"
+      : "CAST(cust_code AS VARCHAR)";
+    const branches = [...byOwner].map(
+      ([owner, codes]) =>
+        "WHEN " + bind("owner", owner) + " THEN " + bind("codes", "," + [...codes].join(",") + ","),
+    );
+    const scope = "CASE " + field + " " + branches.join(" ") + " END";
+    return {
+      where:
+        "cust_code IN (" +
+        customers.join(",") +
+        ") AND material_code IN (" +
+        products.join(",") +
+        ") AND (" +
+        scope +
+        ") LIKE CONCAT('%,',material_code,',%')",
+      parameters,
+    };
+  }
+  if (!fields.includes("codes")) {
+    const owners = new Map<string, Set<string>>();
+    for (const plan of plans) {
+      const dimension = fields.includes("base")
+        ? plan.base
+        : fields.includes("province")
+          ? plan.province
+          : "";
+      const customers = owners.get(dimension) ?? new Set<string>();
+      customers.add(plan.customer);
+      owners.set(dimension, customers);
+    }
+    const conditions = [...owners].map(([value, customers]) => {
+      const scope =
+        "cust_code IN (" + [...customers].map((c) => bind("customer", c)).join(",") + ")";
+      if (fields.includes("base"))
+        return "(" + scope + " AND belong_base = " + bind("base", value) + ")";
+      if (fields.includes("province"))
+        return "(" + scope + " AND province_region_code = " + bind("province", value) + ")";
+      return scope;
+    });
+    return { where: "(" + conditions.join(" OR ") + ")", parameters };
+  }
   const conditions = new Set<string>();
   for (const plan of plans) {
     const parts = ["cust_code = " + bind("customer", plan.customer)];
     if (fields.includes("base")) parts.push("belong_base = " + bind("base", plan.base));
-    if (fields.includes("province"))
-      parts.push("province_region_code = " + bind("province", plan.province));
-    if (fields.includes("codes"))
-      parts.push(
-        "material_code IN (" + plan.codes.map((code) => bind("sku", code)).join(",") + ")",
-      );
+    parts.push("material_code IN (" + plan.codes.map((code) => bind("sku", code)).join(",") + ")");
     conditions.add("(" + parts.join(" AND ") + ")");
   }
   return { where: "(" + [...conditions].join(" OR ") + ")", parameters };
@@ -100,12 +157,20 @@ async function dimensions(plans: Plan[], read: ReadSql, signal: AbortSignal) {
   const byInventory = new Set(
     plans.flatMap((p) => p.codes.map((code) => key(p.customer, p.base, code))),
   );
-  const readProducts = async (sql: string, parameters: Record<string, string>) => {
+  const readProducts = async (
+    sql: string,
+    parameters: Record<string, string>,
+    columns: string[],
+  ) => {
     if (!products.length) return [];
     if (byInventory.size <= PLUGIN_QUERY_MAX_PAGE_SIZE)
       return readRows(read, sql, parameters, signal);
-    const packed = packedRowsSql(sql, { keys: ["customer"], order: ["material_code"] });
-    return unpackBusinessRows(await readRows(read, packed, parameters, signal)).rows;
+    const packed = salesPlan.salesPlanReportPackets.sql(sql, columns, columns);
+    return salesPlan.salesPlanReportPackets.rows(
+      await readRows(read, packed, parameters, signal),
+      columns,
+      columns,
+    );
   };
   const [gradingRows, dealerRows, areaRows, materialRows, inventoryRows] = await Promise.all([
     readRows(
@@ -131,6 +196,7 @@ async function dimensions(plans: Plan[], read: ReadSql, signal: AbortSignal) {
     readProducts(
       `SELECT DISTINCT CAST(cust_code AS TEXT) AS customer,material_code,material_group,material_group_name FROM agents_dim_cust_sales_material_detail_d WHERE ${material.where} ORDER BY customer,material_code,material_group,material_group_name`,
       material.parameters,
+      ["customer", "material_code", "material_group", "material_group_name"],
     ),
     readProducts(
       `SELECT customer,belong_base,material_code,inventory_org FROM (
@@ -142,6 +208,7 @@ async function dimensions(plans: Plan[], read: ReadSql, signal: AbortSignal) {
       GROUP BY cust_code,belong_base,material_code,inventory_org
     ) ranked WHERE org_rank=1 ORDER BY customer,belong_base,material_code`,
       { ...inventory.parameters, before },
+      ["customer", "belong_base", "material_code", "inventory_org"],
     ),
   ]);
   const grading = indexRows(gradingRows, ["customer", "belong_base"], byBase);
@@ -339,12 +406,18 @@ export async function readSalesPlanReportBatch(
         else throw error;
       }
     };
+    const byOrderType = Map.groupBy(
+      readable,
+      (plan) => object(plan.detail.currentVersion).orderType,
+    );
     await Promise.all([
-      readers.fillNames(
-        readable.flatMap((plan) => plan.skus),
-        signal,
+      ...Array.from(byOrderType.values(), (items) =>
+        readers.fillNames(
+          items.flatMap((item) => item.skus),
+          signal,
+        ),
       ),
-      forEachLimited(groups, 2, signal, async (group) => {
+      forEachLimited(groups, 3, signal, async (group) => {
         if (group.length === 1) return isolated(group[0]);
         const batch = new AbortController();
         try {
