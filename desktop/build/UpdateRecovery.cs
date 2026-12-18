@@ -742,7 +742,16 @@ namespace GeaUpdate {
                         pending.SetValue("Target", migration);
                         pending.Flush();
                     }
-                    if (!Directory.Exists(migration)) Directory.CreateDirectory(migration);
+                    if (pending.GetValue("MigrationPrepared") as string != "1") {
+                        if (File.Exists(migration) || Directory.Exists(migration) && Directory.GetFileSystemEntries(migration).Length != 0) {
+                            Record("user-install-target-conflict retain-original retain-recovery");
+                            return 183;
+                        }
+                        Directory.CreateDirectory(migration);
+                        if (!Local(migration) || Directory.GetFileSystemEntries(migration).Length != 0) return 1605;
+                        pending.SetValue("MigrationPrepared", "1");
+                        pending.Flush();
+                    }
                     if (!Local(migration)) return 1605;
                     dir = migration;
                 }

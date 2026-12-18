@@ -25,6 +25,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "yaml";
 import { clickRestart } from "./restart-first-frame.mjs";
+import { progressEvidence } from "./360-progress.mjs";
 import semver from "semver";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 import {
@@ -446,7 +447,35 @@ async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWor
     300000,
   );
   let feedback;
+  let progressOutput;
   if (msi) {
+    progressOutput = join(tmpdir(), "gea-progress-" + randomUUID() + ".json");
+    const observer = spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-File",
+        fileURLToPath(new URL("./360-progress-watch.ps1", import.meta.url)),
+        "-Output",
+        progressOutput,
+        "-Version",
+        toVersion,
+        "-Digest",
+        targetBuild.build.sha256,
+        "-SourcePid",
+        String(workspace.pid),
+      ],
+      { stdio: "ignore" },
+    );
+    observer.on("error", () => {});
+    await until(
+      "progress observer ready",
+      () =>
+        stat(progressOutput + ".ready")
+          .then(() => true)
+          .catch(() => false),
+      10000,
+    );
     const firstFrame = await clickRestart(dialog, result.hops.length > 0);
     feedback = {
       ...firstFrame,
@@ -554,6 +583,22 @@ if ($app -and $app.MainWindowHandle -ne 0) { $app.MainWindowTitle }`,
       }),
     );
     hop.ui.restartFeedback = feedback;
+    const observed = await until(
+      "installer visible-frame evidence",
+      () =>
+        readFile(progressOutput, "utf8")
+          .then((text) => JSON.parse(text.replace(/^\uFEFF/u, "")))
+          .catch(() => false),
+      10000,
+    );
+    await writeFile(progressOutput + ".stop", "stop");
+    hop.ui.progressHandoff = {
+      ...observed,
+      ...progressEvidence(observed.events ?? [], observed.helper ?? {}),
+    };
+    assert.equal(hop.ui.progressHandoff.visible, true, "INSTALLER_FIRST_FRAME_UNCONFIRMED");
+    if (result.hops.length > 1)
+      assert.ok(feedback.clickToVisibleMs <= 1000, "CONFIRMATION_FEEDBACK_EXCEEDED_1000MS");
     await verifyInstalled(targetBuild);
     hop.signatureVerified = true;
     await endApplication(successor.ProcessId);

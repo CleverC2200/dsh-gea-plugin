@@ -23,10 +23,7 @@ test("handoff requires a painted frame belonging to the exact helper and package
     { sourceDigest: "b".repeat(64) },
     { kind: "shown" },
   ])
-    assert.equal(
-      progressEvidence([{ ...painted, ...change }], helper).visible,
-      false,
-    );
+    assert.equal(progressEvidence([{ ...painted, ...change }], helper).visible, false);
 });
 test("renderer and helper clocks are reported as separate segments", () => {
   const result = progressEvidence([painted], helper);
@@ -36,8 +33,5 @@ test("renderer and helper clocks are reported as separate segments", () => {
 test("invalid or missing first-frame evidence never passes", () => {
   assert.equal(progressEvidence([], helper).visible, false);
   for (const change of [{ ticks: -1 }, { frequency: 0 }, { utc: "bad" }])
-    assert.equal(
-      progressEvidence([{ ...painted, ...change }], helper).visible,
-      false,
-    );
+    assert.equal(progressEvidence([{ ...painted, ...change }], helper).visible, false);
 });

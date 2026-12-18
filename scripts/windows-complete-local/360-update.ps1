@@ -342,7 +342,7 @@ function Invoke-GeaNativeChain {
             try { $native = Get-Content $path -Raw | ConvertFrom-Json }
             catch { $native = $null; $record.resultUnreadable = $true }
             $record.hops = @($native.hops | ForEach-Object {
-                @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; configuration=$_.data.configuration.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256 }
+                @{ from=$_.from; to=$_.to; pid=$_.successorPid; updated=$_.updatedArgument; workspace=$_.workspaceReady; history=$_.data.history.status; configuration=$_.data.configuration.status; draft=$_.composerDraftRetained; signature=$_.signature; sha256=$_.installerSha256; restartFeedback=$_.ui.restartFeedback; progressHandoff=$_.ui.progressHandoff }
             })
             if ($script:geaNativeFeed -and $native.firstFeed.previous -match '^[a-f0-9]{64}\z' -and $native.firstFeed.staged -match '^[a-f0-9]{64}\z') {
                 $script:geaNativeFeed.previous = $native.firstFeed.previous
