@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, readdir, access } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pauseCommittedWrapper } from "./resume-fixture.mjs";
@@ -40,5 +40,28 @@ test("missing or ambiguous commit points leave the prepared wrapper unchanged", 
       /FIXTURE_COMMIT_HOOK_DRIFT/,
     );
     assert.equal(await readFile(file, "utf8"), source);
+  }
+});
+
+test("non-signed fixture modules declare existing registered CI regression consumers", async () => {
+  const policy = JSON.parse(
+    await readFile(new URL("../ci-test-policy.json", import.meta.url), "utf8"),
+  );
+  const files = (await readdir(new URL(".", import.meta.url))).filter((file) =>
+    /-fixture(?:\.test)?\.mjs$/.test(file),
+  );
+  assert.ok(files.length);
+  for (const file of files) {
+    const source = "scripts/windows-complete-local/" + file;
+    const rules = policy.rules.filter(
+      (rule) =>
+        (!rule.repo || rule.repo === "dsh-gea-plugin") && new RegExp(rule.pattern).test(source),
+    );
+    const regressions = [...new Set(rules.flatMap((rule) => rule.sourceTests ?? rule.tests))];
+    assert.ok(regressions.length, "CI impact missing for " + source);
+    for (const regression of regressions) {
+      assert.ok(policy.tests.includes(regression), "CI test not registered: " + regression);
+      await access(new URL("../../" + regression, import.meta.url));
+    }
   }
 });

@@ -60,6 +60,42 @@ test("Windows installer and manual acceptance changes select the corresponding o
   }
 });
 
+test("T4 readiness and fixture sources select their offline regressions", async (t) => {
+  for (const [source, regression] of [
+    [
+      "scripts/windows-complete-local/resume-fixture.mjs",
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+    ],
+    [
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+    ],
+    ["desktop/installation-readiness.cjs", "desktop/installation-readiness.test.cjs"],
+    [
+      "desktop/build/InstallationReadiness.cs",
+      "scripts/windows-complete-local/windows-update.test.mjs",
+    ],
+    ["desktop/build/ReadinessChannel.cs", "scripts/windows-complete-local/windows-update.test.mjs"],
+  ])
+    await t.test(source, (t) => {
+      const fixture = resourceImpactFixture(t, [regression], {
+        desktop: source.startsWith("desktop/"),
+      });
+      fixture.change(fixture.own, source);
+      for (const sourceOnly of [true, false]) {
+        const plan = fixture.plan({ sourceOnly });
+        assert.ok(
+          plan.reasons[fixture.own.repo + "/" + source].includes(regression),
+          JSON.stringify(plan),
+        );
+        assert.equal(plan.files.filter((file) => file === regression).length, 1);
+        assert.equal(plan.browser, false);
+        assert.equal(plan.runtime, false);
+        assert.equal(plan.sdk, false);
+      }
+    });
+});
+
 test("R9 maintained helpers select offline behavior tests without a runtime SDK", async (t) => {
   const tests = [
     "scripts/windows-complete-local/r9/runtime.test.mjs",

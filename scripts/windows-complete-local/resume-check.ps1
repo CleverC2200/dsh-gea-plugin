@@ -507,7 +507,8 @@ function TestPreCommitCoordinatorLoss {
     $draft=Join-Path $dest 'coordinator-loss-draft.txt'
     if (Test-Path $draft) {throw 'Occupied coordinator fixture'}
     [IO.File]::WriteAllText($draft,'original coordinator draft')
-    Remove-Item -LiteralPath "$dest\version"
+    if ([IO.File]::ReadAllText("$dest\version").Trim() -ne 'marker') {throw 'Unexpected coordinator version fixture'}
+    Remove-Item -LiteralPath "$dest\version" -Force
     $outer=StartUpdate
     $helper=WaitChild $outer 'GEA-Recovery.exe'
     WaitArmed

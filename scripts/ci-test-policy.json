@@ -44,6 +44,7 @@
     "desktop/installer-cache.test.mjs",
     "desktop/installer-sdk-pruning.test.mjs",
     "desktop/installer-signature.test.mjs",
+    "desktop/installation-readiness.test.cjs",
     "desktop/legacy-gea-cleanup.test.mjs",
     "desktop/login-state.test.mjs",
     "desktop/menu-localization.test.cjs",
@@ -74,6 +75,7 @@
     "scripts/windows-complete-local/360-transfer.test.mjs",
     "scripts/windows-complete-local/windows-update.test.mjs",
     "scripts/windows-complete-local/installer-recovery.test.mjs",
+    "scripts/windows-complete-local/resume-fixture.test.mjs",
     "scripts/windows-complete-local/r9/runtime.test.mjs",
     "scripts/windows-complete-local/r9/evidence.test.mjs"
   ],
@@ -185,6 +187,9 @@
     "scripts/windows-complete-local/installer-recovery.test.mjs": {
       "dependencies": false
     },
+    "scripts/windows-complete-local/resume-fixture.test.mjs": {
+      "dependencies": false
+    },
     "scripts/windows-complete-local/r9/runtime.test.mjs": {
       "dependencies": false
     },
@@ -193,6 +198,16 @@
     }
   },
   "rules": [
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/windows-complete-local/resume-fixture(?:\\.test)?\\.mjs$",
+      "tests": ["scripts/windows-complete-local/resume-fixture.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^desktop/installation-readiness(?:\\.test)?\\.cjs$",
+      "tests": ["desktop/installation-readiness.test.cjs"]
+    },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^(?:config/update-policy/(?:stable|test)\\.json|src/(?:shared/update-policy|host/update-policy(?:-source)?)\\.ts|src/update-policy-client\\.tsx|scripts/update-policy\\.mjs)$",
@@ -954,7 +969,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|UpdateRecovery|UpdateInstallation|ManagedInstallation|RollbackFiles|WindowsCompiler)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|InstallationReadiness|ReadinessChannel|UpdateRecovery|UpdateInstallation|ManagedInstallation|RollbackFiles|WindowsCompiler)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/360-msi.test.mjs",
         "scripts/windows-complete-local/360-native.test.mjs",
