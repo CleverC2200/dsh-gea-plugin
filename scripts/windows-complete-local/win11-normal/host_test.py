@@ -136,8 +136,8 @@ class Win11HostTest(unittest.TestCase):
         self.assertLessEqual(len(text),1024)
         launcher=(folder/'normal-launch.cmd').read_text()
         self.assertNotIn("$s.Open();$s.WriteLine('');",launcher)
-        self.assertLess(launcher.index('Get-ExecutionPolicy -List'),launcher.index('-File'))
-        self.assertLess(launcher.index('-File'),launcher.index('GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%'))
+        self.assertLess(launcher.index('Get-ExecutionPolicy -List'),launcher.index(' -File "'))
+        self.assertLess(launcher.index(' -File "'),launcher.index('GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%'))
         self.assertNotRegex(launcher,r'(?i)(?:^|\s)-executionpolicy\b')
         self.assertNotIn('Invoke-Expression',launcher)
         self.assertNotIn('Set-ExecutionPolicy',launcher)
@@ -258,6 +258,23 @@ class Win11HostTest(unittest.TestCase):
             process=MagicMock();process.__enter__.return_value=process;process.stdout=io.BytesIO(b'abd');process.wait.return_value=0
             with patch.object(host.subprocess,'check_output',return_value=b'/pwsh\n/pwsh/pwsh.exe\n'),patch.object(host.subprocess,'Popen',return_value=process):
                 with self.assertRaisesRegex(ValueError,'content'):host.verify_iso('test.iso',root)
+    def test_normal_runtime_deployment_binds_complete_inputs_without_weakening_policy(self):
+        import json
+        context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32,'files':[dict(path='pwsh/pwsh.exe',sha256='c'*64,bytes=3,role='pwsh')]}
+        rows,tree=host.runtime_tree(context)
+        record={k:context[k] for k in ('head','run','attempt','nonce')}
+        record.update(schema='gea-win11-runtime-deployment/v1',status='passed',reason='deployed',placement='program-files',filesCount=1,treeSha256=tree,sourceVerified=True,destinationVerified=True,readOnlyPreserved=True,sourceMarkersPreserved=True,policyChanged=False,modulePathChanged=False,permissionsChanged=False,signatures=dict(exe='Valid',manifest='Valid',assembly='Valid',types='Valid'))
+        host.verify_deployment(record,context)
+        for patch in ({'policyChanged':True},{'sourceMarkersPreserved':False},{'filesCount':2},{'treeSha256':'d'*64},{'signatures':{**record['signatures'],'types':'NotSigned'}},{'reason':'PRIVATE_PATH'}):
+            with self.assertRaises(ValueError):host.verify_deployment({**record,**patch},context)
+        state=host.SerialEvidence(context)
+        for phase in ('diag-ready','media-wait','media-verified','launcher-starting'):
+            state.feed(('GEA_WIN11_BOOT '+json.dumps({**{k:context[k] for k in ('head','run','attempt','nonce')},'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':phase,'code':0,'pwshExitCode':None})+'\n').encode())
+        state.feed(('GEA_WIN11_DEPLOY '+json.dumps(record)+'\n').encode())
+        self.assertEqual(state.deployment,record)
+        self.assertIsNone(state.guest)
+        state.feed(('GEA_WIN11_DEPLOY '+json.dumps(record)+'\n').encode())
+        self.assertEqual(state.stop_reason(),'serial-protocol-invalid')
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)

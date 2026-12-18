@@ -64,3 +64,22 @@ test("PowerShell behavior checks have one mandatory Windows owner and no source-
       ) && !policy.required.includes("scripts/windows-complete-local/win11-normal/" + file),
     );
 });
+
+test("normal ZIP deployment uses one verified protected-directory runtime without policy or permission overrides", async () => {
+  const source = await readFile(file, "utf8");
+  assert.equal(source.split('"%GEA_WIN11_RUNTIME_EXE%"').length - 1, 3);
+  assert.ok(source.includes("GEA_NORMAL_DEPLOY_EXIT=%ERRORLEVEL%"));
+  assert.ok(
+    source.includes('if not "%GEA_NORMAL_DEPLOY_EXIT%"=="0" exit /b %GEA_NORMAL_DEPLOY_EXIT%'),
+  );
+  assert.doesNotMatch(
+    source,
+    /Unblock-File|Set-Acl|icacls|takeown|SetAttributes|PSModulePath\s*=|RunAs|Set-ExecutionPolicy|(?:^|\s)-ExecutionPolicy\b/i,
+  );
+  assert.ok(source.includes("[IO.File]::Copy($from,$to,$false)"));
+  assert.ok(source.includes("-Stream * -ErrorAction Stop"));
+  assert.ok(source.includes("[IO.FileAttributes]::ReadOnly"));
+  assert.ok(source.includes("[IO.Directory]::Exists($target)"));
+  assert.ok(source.includes("GEA_WIN11_DEPLOY "));
+  for (const line of source.split(/\r?\n/)) assert.ok(line.length + 520 < 8191);
+});

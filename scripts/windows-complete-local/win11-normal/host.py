@@ -125,6 +125,34 @@ ERROR_CATEGORIES = {'NotSpecified', 'OpenError', 'CloseError', 'DeviceError', 'D
 ERROR_TYPES = {'IOException', 'UnauthorizedAccessException', 'Win32Exception', 'FileNotFoundException', 'DirectoryNotFoundException', 'FileLoadException', 'BadImageFormatException', 'DllNotFoundException', 'MissingMethodException', 'PlatformNotSupportedException', 'TypeInitializationException', 'TypeLoadException', 'RuntimeException', 'CommandNotFoundException', 'PSInvalidOperationException', 'InvalidOperationException', 'ObjectDisposedException', 'SecurityException', 'JsonException', 'InvalidDataException', 'OtherException'}
 
 
+def runtime_tree(manifest):
+    rows = [dict(path=row['path'][5:], sha256=row['sha256'], bytes=row['bytes']) for row in manifest['files'] if row['path'].startswith('pwsh/')]
+    return rows, hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def verify_deployment(value, manifest):
+    keys = {'schema', 'head', 'run', 'attempt', 'nonce', 'status', 'reason', 'placement', 'filesCount', 'treeSha256', 'sourceVerified', 'destinationVerified', 'readOnlyPreserved', 'sourceMarkersPreserved', 'policyChanged', 'modulePathChanged', 'permissionsChanged', 'signatures'}
+    if set(value) != keys or value['schema'] != 'gea-win11-runtime-deployment/v1' or any(value[k] != manifest[k] for k in ('head', 'run', 'attempt', 'nonce')):
+        raise ValueError('deployment-binding-invalid')
+    if value['status'] not in ('passed', 'blocked') or value['reason'] not in ('context-invalid', 'target-exists', 'source-invalid', 'copy-blocked', 'integrity-mismatch', 'metadata-mismatch', 'signature-unconfirmed', 'deployed') or value['placement'] != 'program-files':
+        raise ValueError('deployment-state-invalid')
+    if type(value['filesCount']) is not int or value['filesCount'] < 0 or set(value['signatures']) != {'exe', 'manifest', 'assembly', 'types'} or any(v not in SIGNATURES for v in value['signatures'].values()):
+        raise ValueError('deployment-input-invalid')
+    for key in ('sourceVerified', 'destinationVerified', 'readOnlyPreserved', 'sourceMarkersPreserved', 'policyChanged', 'modulePathChanged', 'permissionsChanged'):
+        if type(value[key]) is not bool:
+            raise ValueError('deployment-boolean-invalid')
+    if any(value[k] is not False for k in ('policyChanged', 'modulePathChanged', 'permissionsChanged')):
+        raise ValueError('deployment-boundary-invalid')
+    if value['treeSha256'] is not None and not re.fullmatch('[a-f0-9]{64}', value['treeSha256']):
+        raise ValueError('deployment-tree-invalid')
+    if value['status'] == 'passed':
+        rows, tree = runtime_tree(manifest)
+        if not rows or value['reason'] != 'deployed' or value['filesCount'] != len(rows) or value['treeSha256'] != tree or not all(value[k] is True for k in ('sourceVerified', 'destinationVerified', 'readOnlyPreserved', 'sourceMarkersPreserved')) or any(v != 'Valid' for v in value['signatures'].values()):
+            raise ValueError('deployment-success-unproven')
+    elif value['reason'] == 'deployed':
+        raise ValueError('deployment-blocked-invalid')
+
+
 def verify_startup(value, manifest):
     keys = {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'observerPolicy', 'signatureStatus', 'moduleSignatures', 'first', 'exitCode', 'errorType', 'errorCode', 'nativeErrorCode', 'stderrClass'}
     if set(value) != keys or value['schema'] != 'gea-win11-startup/v1' or any(value[k] != manifest[k] for k in ('head', 'run', 'attempt', 'nonce')):
@@ -259,6 +287,7 @@ class SerialEvidence:
         self.launch = []
         self.bootstrap = []
         self.startup = []
+        self.deployment = None
 
     def feed(self, data):
         self.bytes += len(data)
@@ -286,6 +315,12 @@ class SerialEvidence:
                     if self.bootstrap and self.bootstrap[-1]['phase'] in ('failed', 'launcher-returned'):
                         raise ValueError('bootstrap-after-terminal')
                     self.bootstrap.append(value)
+                elif line.startswith(b'GEA_WIN11_DEPLOY '):
+                    value = protocol_json(line[len(b'GEA_WIN11_DEPLOY '):])
+                    verify_deployment(value, self.manifest)
+                    if self.deployment is not None or not self.bootstrap or self.bootstrap[-1]['phase'] != 'launcher-starting' or self.policy or self.startup:
+                        raise ValueError('deployment-order-invalid')
+                    self.deployment = value
                 elif line.startswith(b'GEA_WIN11_STARTUP '):
                     value = protocol_json(line[len(b'GEA_WIN11_STARTUP '):])
                     verify_startup(value, self.manifest)
@@ -299,6 +334,8 @@ class SerialEvidence:
                     if self.bootstrap and self.bootstrap[-1]['phase'] != 'launcher-starting':
                         raise ValueError('policy-before-bootstrap-launch')
                     verify_policy(value, self.manifest)
+                    if self.deployment is not None and self.deployment['status'] != 'passed':
+                        raise ValueError('policy-after-deployment-block')
                     if self.policy is not None or self.launch or self.guest is not None or self.early is not None:
                         raise ValueError('duplicate-policy')
                     self.policy = value
@@ -347,6 +384,8 @@ class SerialEvidence:
             return 'bootstrap-reentry'
         if self.bootstrap and self.bootstrap[-1]['phase'] == 'failed':
             return 'bootstrap-failed'
+        if self.deployment is not None and self.deployment['status'] == 'blocked' and self.startup and self.startup[-1]['phase'] != 'first-command':
+            return 'runtime-deployment-blocked'
         if self.startup and self.startup[-1]['phase'] != 'first-command':
             first = self.startup[-1]['first']
             if first and first['status'] == 'blocked':
@@ -566,7 +605,7 @@ def run_guest(tmp):
             raise ValueError('tpm-start-failed')
         time.sleep(.05)
     proc = subprocess.Popen(qemu_arguments(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    result = dict(schema='gea-win11-host/v1', head=manifest['head'], run=manifest['run'], attempt=manifest['attempt'], nonce=manifest['nonce'], vmId=manifest['vmId'], productSource=PRODUCT, status='unknown', host=dict(offline=True, qemuStarts=1, normalShutdown=False, setupRestartsPossible=True, forcedStop=False, freeMiBBefore=free, freeMiBMinimum=free, pid=proc.pid, logicalDiskGiB=84, qemuExitCode=None, currentPhase='vm-starting', phases=[], screenState='unknown', monitorState='unknown', diagnosticAttached=False), inputs=prepared, mediaSha256=manifest['mediaSha256'], files=manifest['files'], answerBootstrapSha256=manifest['answerBootstrapSha256'], bootstrap=[], bootstrapOffline=None, startup=[], guest=None, guestPolicy=None, guestEarly=None)
+    result = dict(schema='gea-win11-host/v1', head=manifest['head'], run=manifest['run'], attempt=manifest['attempt'], nonce=manifest['nonce'], vmId=manifest['vmId'], productSource=PRODUCT, status='unknown', host=dict(offline=True, qemuStarts=1, normalShutdown=False, setupRestartsPossible=True, forcedStop=False, freeMiBBefore=free, freeMiBMinimum=free, pid=proc.pid, logicalDiskGiB=84, qemuExitCode=None, currentPhase='vm-starting', phases=[], screenState='unknown', monitorState='unknown', diagnosticAttached=False), inputs=prepared, mediaSha256=manifest['mediaSha256'], files=manifest['files'], answerBootstrapSha256=manifest['answerBootstrapSha256'], bootstrap=[], bootstrapOffline=None, startup=[], runtimeDeployment=None, guest=None, guestPolicy=None, guestEarly=None)
     receipt_path = tmp/'receipt.json'
     evidence = SerialEvidence(manifest)
     start = time.monotonic()
@@ -589,6 +628,7 @@ def run_guest(tmp):
         result['guestEarly'] = evidence.early
         result['bootstrap'] = evidence.bootstrap
         result['startup'] = evidence.startup
+        result['runtimeDeployment'] = evidence.deployment
         if heartbeat:
             event = dict(phase=phase, elapsedSeconds=int(time.monotonic()-start), screenState=result['host']['screenState'], monitorState=result['host']['monitorState'], serialBytes=evidence.bytes, serialLines=evidence.lines, diskAllocatedMiB=result['host']['diskAllocatedMiB'])
             result['host']['phases'].append(event)
@@ -667,7 +707,7 @@ def run_guest(tmp):
         try:
             verify_guest(evidence.guest, manifest)
             verify_policy(evidence.policy or {}, manifest, require_safe=True)
-            valid = bool(evidence.startup) and evidence.startup[0]['phase'] == 'first-command' and evidence.startup[0]['first'] is not None and evidence.startup[0]['first']['status'] == 'passed' and all(row['phase'] == 'first-command' or row['exitCode'] == 0 for row in evidence.startup) and evidence.rejected == 0 and not evidence.buffer and evidence.early is None and len(evidence.bootstrap) >= 4 and all(row['bootCount'] == 1 and row['code'] == 0 for row in evidence.bootstrap)
+            valid = evidence.deployment is not None and evidence.deployment['status'] == 'passed' and bool(evidence.startup) and evidence.startup[0]['phase'] == 'first-command' and evidence.startup[0]['first'] is not None and evidence.startup[0]['first']['status'] == 'passed' and all(row['phase'] == 'first-command' or row['exitCode'] == 0 for row in evidence.startup) and evidence.rejected == 0 and not evidence.buffer and evidence.early is None and len(evidence.bootstrap) >= 4 and all(row['bootCount'] == 1 and row['code'] == 0 for row in evidence.bootstrap)
         except (ValueError, TypeError, KeyError):
             valid = False
     if proc.poll() == 0 and valid:
@@ -675,7 +715,7 @@ def run_guest(tmp):
         result['status'] = 'passed'
         stop = 'normal-complete'
     else:
-        result['status'] = 'failed' if proc.poll() is not None or evidence.early or evidence.guest or stop in ('script-policy-rejected', 'file-returned-without-receipt', 'first-command-failed') else 'unknown'
+        result['status'] = 'failed' if proc.poll() is not None or evidence.early or evidence.guest or stop in ('script-policy-rejected', 'file-returned-without-receipt', 'first-command-failed', 'runtime-deployment-blocked') else 'unknown'
         result['host']['retainedRunningVm'] = proc.poll() is None
         stop = stop or 'vm-exited-without-verified-guest'
     result['host']['stopReason'] = stop

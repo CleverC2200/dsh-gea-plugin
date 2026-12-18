@@ -68,6 +68,9 @@ test("Win11 normal harness changes select only the corresponding offline guards"
     "scripts/windows-complete-local/win11-normal/host.py",
     "scripts/windows-complete-local/win11-normal/prepare.ps1",
     "scripts/windows-complete-local/win11-normal/normal-first.ps1",
+    "scripts/windows-complete-local/win11-normal/first-command.runtime.mjs",
+    "scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs",
+    "scripts/windows-complete-local/win11-normal/runtime-process.mjs",
   ])
     fixture.change(fixture.own, file);
   for (const sourceOnly of [true, false]) {
@@ -77,11 +80,27 @@ test("Win11 normal harness changes select only the corresponding offline guards"
       "scripts/windows-complete-local/win11-normal/host.py",
       "scripts/windows-complete-local/win11-normal/prepare.ps1",
       "scripts/windows-complete-local/win11-normal/normal-first.ps1",
+      "scripts/windows-complete-local/win11-normal/first-command.runtime.mjs",
+      "scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs",
+      "scripts/windows-complete-local/win11-normal/runtime-process.mjs",
     ])
       assert.ok(plan.reasons[fixture.own.repo + "/" + file].includes(regression), file);
     assert.ok(
       plan.files.includes("scripts/windows-complete-local/win11-normal/first-command.test.mjs"),
     );
+    assert.ok(
+      !plan.files.some((file) => /win11-normal\/(?:.*\.runtime|runtime-process)\.mjs$/.test(file)),
+    );
+    for (const name of [
+      "first-command.runtime.mjs",
+      "answer-bootstrap.runtime.mjs",
+      "runtime-process.mjs",
+    ])
+      assert.ok(
+        plan.reasons[
+          fixture.own.repo + "/scripts/windows-complete-local/win11-normal/" + name
+        ].includes("scripts/windows-complete-local/win11-normal/first-command.test.mjs"),
+      );
     assert.equal(plan.browser, false);
     assert.equal(plan.runtime, false);
   }

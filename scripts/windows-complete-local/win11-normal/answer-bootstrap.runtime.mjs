@@ -52,9 +52,26 @@ test("native observer streams only fixed first-command data and preserves the pr
       effectivePolicy: "RemoteSigned",
     };
     const prelude = `$ErrorActionPreference='Stop';$r='${JSON.stringify({ ...context, pwshExitCode: null })}'|ConvertFrom-Json;$exe='unused';$media='${root.replaceAll("'", "''")}';function Get-ExecutionPolicy {'Restricted'};function Get-AuthenticodeSignature {[pscustomobject]@{Status='Valid'}};function Send($prefix,$json){[Console]::Out.WriteLine($prefix+$json)};`;
+    const deployment = {
+      schema: "gea-win11-runtime-deployment/v1",
+      ...context,
+      status: "passed",
+      reason: "deployed",
+      placement: "program-files",
+      filesCount: 1,
+      treeSha256: "c".repeat(64),
+      sourceVerified: true,
+      destinationVerified: true,
+      readOnlyPreserved: true,
+      sourceMarkersPreserved: true,
+      policyChanged: false,
+      modulePathChanged: false,
+      permissionsChanged: false,
+      signatures: { exe: "Valid", manifest: "Valid", assembly: "Valid", types: "Valid" },
+    };
     for (const [childSource, count, classification] of [
       [
-        `[Console]::Out.WriteLine('GEA_WIN11_FIRST ${JSON.stringify(first)}');Start-Sleep -Milliseconds 100;exit 17`,
+        `[Console]::Out.WriteLine('GEA_WIN11_DEPLOY ${JSON.stringify(deployment)}');[Console]::Out.WriteLine('GEA_WIN11_FIRST ${JSON.stringify(first)}');Start-Sleep -Milliseconds 100;exit 17`,
         2,
         "none",
       ],
@@ -68,9 +85,15 @@ test("native observer streams only fixed first-command data and preserves the pr
       );
       assert.equal(result.status, 0, processSummary(result));
       assert.ok(!result.stdout.includes("PRIVATE_PATH"));
-      const frames = result.stdout
-        .trim()
-        .split(/\r?\n/)
+      const wire = result.stdout.trim().split(/\r?\n/);
+      const deployments = wire.filter((line) => line.startsWith("GEA_WIN11_DEPLOY "));
+      assert.equal(deployments.length, count === 2 ? 1 : 0);
+      if (deployments.length) {
+        assert.deepEqual(JSON.parse(deployments[0].slice(17)), deployment);
+        assert.equal(wire[0], deployments[0]);
+      }
+      const frames = wire
+        .filter((line) => line.startsWith("GEA_WIN11_STARTUP "))
         .map((line) => JSON.parse(line.slice("GEA_WIN11_STARTUP ".length)));
       assert.equal(frames.length, count);
       assert.equal(frames.at(-1).exitCode, 17);

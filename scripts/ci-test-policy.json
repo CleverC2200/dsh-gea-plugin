@@ -1010,6 +1010,15 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/windows-complete-local/win11-normal/(?:first-command\\.runtime\\.mjs|answer-bootstrap\\.runtime\\.mjs|runtime-process\\.mjs)$",
+      "tests": [
+        "scripts/windows-complete-local/win11-normal/first-command.test.mjs",
+        "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs",
+        "scripts/windows-complete-local/win11-normal/workflow.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^(?:scripts/windows-complete-local/win11-normal/[^/]+|\\.github/workflows/(?:verify-win11-normal|delivery-fixtures)\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/win11-normal/workflow.test.mjs",

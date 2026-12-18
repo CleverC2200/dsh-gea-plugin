@@ -29,7 +29,11 @@ async function run({
         JSON.stringify({ head: "a".repeat(40), run: "123", attempt: "1", nonce: "b".repeat(32) }),
       );
     const source = await readFile(file, "utf8");
-    const line = source.split(/\r?\n/).find((value) => value.includes(" -Command "));
+    const line = source
+      .split(/\r?\n/)
+      .find(
+        (value) => value.startsWith('"%GEA_WIN11_RUNTIME_EXE%"') && value.includes(" -Command "),
+      );
     let code = line.slice(line.indexOf(" -Command ") + 11, -1);
     code = code.replaceAll("%~dp0", `${root.replaceAll("\\", "/")}/`);
     assert.equal(
@@ -323,3 +327,176 @@ test(
     }
   },
 );
+
+test("normal ZIP deployment verifies identical files and refuses existing, altered or untrusted targets", async () => {
+  const { createHash } = await import("node:crypto");
+  const { mkdir, chmod } = await import("node:fs/promises");
+  for (const mode of [
+    "passed",
+    "readonly",
+    "existing",
+    "tampered",
+    "signature",
+    "denied",
+    "marker",
+  ]) {
+    const root = await mkdtemp(join(tmpdir(), "gea-runtime-deploy-"));
+    try {
+      const media = join(root, "media"),
+        target = join(root, "installed");
+      const paths = [
+        "Microsoft.PowerShell.Security.dll",
+        "Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1",
+        "Modules/Microsoft.PowerShell.Security/Security.types.ps1xml",
+        "pwsh.exe",
+      ];
+      const rows = [];
+      for (const path of paths) {
+        const full = join(media, "pwsh", path);
+        await mkdir(join(full, ".."), { recursive: true });
+        await writeFile(full, "same-bytes");
+        rows.push({
+          role: path === "pwsh.exe" ? "pwsh" : "pwsh-resource",
+          path: "pwsh/" + path,
+          bytes: 10,
+          sha256: createHash("sha256").update("same-bytes").digest("hex"),
+        });
+      }
+      const context = { head: "a".repeat(40), run: "123", attempt: "1", nonce: "b".repeat(32) };
+      await writeFile(
+        join(media, "manifest.json"),
+        JSON.stringify({ schema: "gea-win11-normal/v1", ...context, files: rows }),
+      );
+      if (mode === "readonly")
+        for (const path of paths) await chmod(join(media, "pwsh", path), 0o444);
+      if (mode === "existing") await mkdir(target);
+      if (mode === "tampered") await writeFile(join(media, "pwsh", "pwsh.exe"), "bad-bytes!");
+      if (mode === "marker" && process.platform === "win32")
+        await writeFile(
+          join(media, "pwsh", "pwsh.exe") + ":Zone.Identifier",
+          "[ZoneTransfer]\r\nZoneId=3\r\n",
+        );
+      const source = await readFile(file, "utf8");
+      const line = source.split(/\r?\n/).find((line) => line.includes("GEA_WIN11_DEPLOY "));
+      let code = line.slice(line.indexOf(" -Command ") + 11, -1);
+      const deployShell =
+        process.platform === "win32"
+          ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+          : pwsh;
+      if (mode === "passed") {
+        const ast = spawnSync(
+          deployShell,
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$tokens=$null;$errors=$null;[void][Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors);if($errors.Count){exit 1}",
+          ],
+          { input: code, encoding: "utf8", timeout: 15000 },
+        );
+        assert.equal(ast.status, 0, processSummary(ast));
+      }
+
+      const a = code.indexOf("$id=[Security.Principal.WindowsIdentity]"),
+        b = code.indexOf("$m=Get-Content");
+      assert.ok(a >= 0 && b > a, "DEPLOYMENT_FIXTURE_BOUNDARY_REQUIRED");
+      code = code.slice(0, a) + `$root='${media.replaceAll("'", "''")}';` + code.slice(b);
+      code = code.replace(
+        "Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PowerShell\\7'",
+        `'${target.replaceAll("'", "''")}'`,
+      );
+      assert.ok(
+        !code.includes("GetFolderPath('ProgramFiles')"),
+        "DEPLOYMENT_FIXTURE_BOUNDARY_REQUIRED",
+      );
+      const hardwareStart = code.indexOf("$system=Get-CimInstance"),
+        hardwareEnd = code.indexOf("$source=Join-Path", hardwareStart);
+      assert.ok(
+        hardwareStart >= 0 && hardwareEnd > hardwareStart,
+        "DEPLOYMENT_FIXTURE_BOUNDARY_REQUIRED",
+      );
+      code = code.slice(0, hardwareStart) + code.slice(hardwareEnd);
+
+      if (process.platform !== "win32")
+        code = code.replace(
+          "Get-Item -LiteralPath $to -Stream * -ErrorAction Stop",
+          `@([pscustomobject]@{Stream='${mode === "marker" ? "Zone.Identifier" : ":$DATA"}'})`,
+        );
+      if (mode === "denied")
+        code = code.replace(
+          "[IO.File]::Copy($from,$to,$false)",
+          "throw [UnauthorizedAccessException]::new('PRIVATE_PATH_AND_MESSAGE')",
+        );
+      const result = spawnSync(
+        deployShell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `function Get-AuthenticodeSignature {[pscustomobject]@{Status='${mode === "signature" ? "NotTrusted" : "Valid"}'}};${code}`,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 15000,
+          env: {
+            ...process.env,
+            GEA_BOOT_HEAD: context.head,
+            GEA_BOOT_RUN: context.run,
+            GEA_BOOT_ATTEMPT: context.attempt,
+            GEA_BOOT_NONCE: context.nonce,
+            GEA_WIN11_RUNTIME_EXE: join(target, "pwsh.exe"),
+          },
+        },
+      );
+      assert.equal(result.error?.code, undefined, processSummary(result));
+      assert.equal(result.signal, null, processSummary(result));
+      assert.ok(!result.stdout.includes(root) && !result.stdout.includes("PRIVATE_PATH"));
+      const lines = result.stdout.trim().split(/\r?\n/);
+      assert.equal(lines.length, 1, processSummary(result));
+      assert.ok(lines[0].startsWith("GEA_WIN11_DEPLOY "), processSummary(result));
+      const receipt = JSON.parse(lines[0].slice(17));
+      assert.equal(receipt.status, ["passed", "readonly"].includes(mode) ? "passed" : "blocked");
+      assert.equal(
+        result.status,
+        ["passed", "readonly"].includes(mode) ? 0 : 12,
+        processSummary(result),
+      );
+      assert.equal(receipt.policyChanged, false);
+      assert.equal(receipt.modulePathChanged, false);
+      assert.equal(receipt.permissionsChanged, false);
+      if (["passed", "readonly"].includes(mode)) {
+        const canonical = rows.map((row) => ({
+          path: row.path.slice(5),
+          sha256: row.sha256,
+          bytes: row.bytes,
+        }));
+        assert.equal(
+          receipt.treeSha256,
+          createHash("sha256").update(JSON.stringify(canonical)).digest("hex"),
+        );
+        assert.equal(receipt.filesCount, rows.length);
+        for (const key of [
+          "sourceVerified",
+          "destinationVerified",
+          "readOnlyPreserved",
+          "sourceMarkersPreserved",
+        ])
+          assert.equal(receipt[key], true);
+        for (const path of paths)
+          assert.equal(await readFile(join(target, path), "utf8"), "same-bytes");
+      } else
+        assert.equal(
+          receipt.reason,
+          {
+            existing: "target-exists",
+            tampered: "source-invalid",
+            signature: "signature-unconfirmed",
+            denied: "copy-blocked",
+            marker: "metadata-mismatch",
+          }[mode],
+        );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
