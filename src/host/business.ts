@@ -82,6 +82,7 @@ import { workbenchPresence, type WorkbenchPresence } from "./workbench-presence.
 import { normalizeSurface, type WorkbenchSurface } from "./workbench-surface.ts";
 import { compressForModel } from "@cleverc2200/dsh-agent-workbench/page-interaction/payload-budget";
 import { readSalesPlanSkuReview } from "./sales-plan-sku-review.js";
+import { readSalesPlanReportBatch } from "./sales-plan-report-batch.ts";
 import { readSalesPlanReportFacts } from "./sales-plan-monthly-report.ts";
 import { aggregateSalesPlans } from "./sales-plan-aggregate.ts";
 
@@ -124,6 +125,7 @@ type SalesPlanPeriodPage = {
 type WorkbenchQueryOptions = {
   forModel?: boolean;
   deferMaterialNames?: true;
+  reportList?: true;
   detailLoad?: SalesPlanDetailLoad;
   onPlanPage?: (page: unknown) => void;
   periodIndex?: "refresh" | "reuse";
@@ -469,6 +471,8 @@ const PLAN_QUERY_FIELDS: Record<string, string[]> = {
   versionSkus: ["versionId", "pageNo", "pageSize", "offset"],
   skuReview: ["planId", "versionId"],
   skuQuotes: ["planId", "versionId", "skuCodes"],
+  reportBatch: ["month", "plans"],
+  reportList: ["periodId", "orderType", "pageNo", "pageSize"],
   reportFacts: ["planId", "versionId", "resolveAreaName"],
   compare: ["planId", "fromVersionId", "toVersionId"],
 };
@@ -4444,7 +4448,7 @@ export class Business {
   async workbenchQuery(
     payload: Record<string, unknown>,
     signal: AbortSignal,
-    options: Omit<WorkbenchQueryOptions, "forModel" | "deferMaterialNames"> = {},
+    options: Omit<WorkbenchQueryOptions, "forModel" | "deferMaterialNames" | "reportList"> = {},
   ): Promise<unknown> {
     this.assertExecutionAllowed(this.config.analysisAgentCode);
     this.clearQuery();
@@ -4454,9 +4458,10 @@ export class Business {
   private async fillMaterialNames(
     rows: Record<string, unknown>[],
     caller: AbortSignal,
+    index = this.materialNames,
   ): Promise<void> {
     const signal = AbortSignal.any([caller, this.epoch.signal]);
-    this.materialNames.apply(rows);
+    index.apply(rows);
     const missing = [
       ...new Set(
         rows
@@ -4507,13 +4512,13 @@ export class Business {
         const resolved = [...names].flatMap(([skuCode, values]) =>
           values.size === 1 ? [{ skuCode, materialDescription: [...values][0] }] : [],
         );
-        this.materialNames.apply(resolved);
+        index.apply(resolved);
       } catch {
         signal.throwIfAborted();
       }
     }
     signal.throwIfAborted();
-    this.materialNames.apply(rows);
+    index.apply(rows);
   }
 
   private async salesPlanShipments(
@@ -4832,6 +4837,33 @@ export class Business {
         return this.startupPeriodIndex(query, signal, options.periodIndex);
       return this.salesPlanPeriodPage(query, signal);
     }
+    if (kind === "reportList") {
+      if (options.forModel || !query.orderType) throw new Error("INVALID_QUERY");
+      text(query.periodId);
+      return this.readWorkbenchQuery({ kind: "list", query }, signal, { reportList: true });
+    }
+    if (kind === "reportBatch") {
+      if (options.forModel) throw new Error("INVALID_QUERY");
+      return readSalesPlanReportBatch(
+        query,
+        {
+          periodMonth: salesPlan.salesPlanPeriodMonthForPlanId,
+          readDetail: (planId, current) =>
+            this.readWorkbenchQuery({ kind: "detail", query: { planId } }, current, {
+              deferMaterialNames: true,
+            }),
+          readSkus: (versionId, current) =>
+            this.readWorkbenchQuery({ kind: "versionSkus", query: { versionId } }, current, {
+              deferMaterialNames: true,
+            }),
+          fillNames: (rows, current) =>
+            this.fillMaterialNames(rows, current, new MaterialNameIndex()),
+          sql: (input, current) =>
+            this.pluginSql({ ...input, consumerCode: this.config.analysisAgentCode }, current),
+        },
+        AbortSignal.any([signal, this.epoch.signal]),
+      );
+    }
     if (kind === "reportFacts") {
       if (options.forModel) throw new Error("INVALID_QUERY");
       if (query.resolveAreaName !== undefined && query.resolveAreaName !== true)
@@ -5074,7 +5106,7 @@ export class Business {
         current: integer(page.current ?? current, 1),
         pages: integer(page.pages ?? Math.ceil(total / pageSize), 0),
       };
-      if (!orderType) return planPage;
+      if (!orderType || options.reportList) return planPage;
       if (options.onPlanPage && query.summaryOnly !== "true") {
         const records = planRows.map((row) =>
           orderType === "M" && row.shipQty != null && row.shipAmount != null
@@ -5155,7 +5187,8 @@ export class Business {
       throw new Error("GEA_IDENTITY_MISMATCH");
     if (kind === "versionSkus" && values.some((row) => row.versionId !== query.versionId))
       throw new Error("GEA_IDENTITY_MISMATCH");
-    if (kind === "versionSkus") await this.fillMaterialNames(values, signal);
+    if (kind === "versionSkus" && !options.deferMaterialNames)
+      await this.fillMaterialNames(values, signal);
     if (
       kind === "compare" &&
       values.some((row) => {

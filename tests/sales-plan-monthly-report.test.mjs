@@ -1,3 +1,5 @@
+import { workbenchRoot } from "./fixtures/workbench-source.mjs";
+import { resolve } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -243,4 +245,264 @@ test("identity cancellation after a report SQL read discards its result", async 
     ),
     { name: "AbortError" },
   );
+});
+
+const batchBundle = await build({
+  entryPoints: ["src/host/sales-plan-report-batch.ts"],
+  alias: {
+    "@cleverc2200/dsh-agent-workbench/sales-plan": resolve(workbenchRoot, "src/sales-plan.ts"),
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+});
+const { readSalesPlanReportBatch: batch } = await import(
+  "data:text/javascript;base64," +
+    Buffer.from(batchBundle.outputFiles[0].contents).toString("base64")
+);
+
+function batchFixture(t) {
+  const { sql, calls, db } = fixture(t);
+  const month = "2026-10";
+  const data = [
+    ["c1", "base1", "0005"],
+    ["c2", "base1", "0005"],
+    ["c1", "base2", "0006"],
+  ].map(([dealerCode, baseName, provinceCode], index) => {
+    const planId = "p" + (index + 1);
+    const versionId = "v" + (index + 1);
+    const record = detail(["1001", "1002", "1003"]);
+    Object.assign(record.currentVersion, {
+      planId,
+      id: versionId,
+      dealerCode,
+      baseName,
+      provinceCode,
+    });
+    record.skus = record.skus.map((sku, i) => ({ ...sku, versionId, id: versionId + "-" + i }));
+    return record;
+  });
+  db.exec(`
+  INSERT INTO agents_sales_target_data_d VALUES('c2','base1','202610','BRANCH_WH'),('c1','base2','202610','SECOND'),('c1','base1','202611','FOREIGN');
+  INSERT INTO agents_dim_dealer_data_d VALUES('c2','direct','group2','0005','二'),('c1','dealer','group1','0006','三');
+  INSERT INTO agents_dim_cust_sales_material_detail_d VALUES('c2','1001','group-2','other'),('c1','1001','group-code','material-group');
+  INSERT INTO agents_scm_cust_deliv_daily_di VALUES
+  ('c1','base1','1001','20261002','A',1),('c1','base1','1001','20261002','A',1),
+  ('c1','base1','1001','20261003','B',1000),('c1','base1','1002','20261003',NULL,1),
+  ('c2','base1','1001','20261004','B',1),('c1','base2','1001','20261001','C',1),
+  ('c1','base2','1001','20261101','future',1),('c2','base2','1003','20261002','foreign',1);
+ `);
+  const plans = data.map(({ currentVersion: v }) => ({
+    planId: v.planId,
+    versionId: v.id,
+    resolveAreaName: true,
+  }));
+  const readers = {
+    fillNames: async () => {},
+    periodMonth: () => month,
+    readDetail: async (id) => data.find((x) => x.currentVersion.planId === id),
+    readSkus: async (id) => data.find((x) => x.currentVersion.id === id).skus.toReversed(),
+    sql,
+  };
+  return {
+    plans,
+    month,
+    readers,
+    calls,
+    db,
+    data,
+    run: (active = signal()) => batch({ plans, month }, readers, active),
+  };
+}
+
+test("batch dimensions match every original field across customers, bases and inventory fallbacks", async (t) => {
+  const { plans, readers, run, calls } = batchFixture(t);
+  const actual = await run();
+  assert.equal(calls.length, 6);
+  for (const [i, plan] of plans.entries()) {
+    const expected = await read(
+      plan,
+      readers.readDetail,
+      readers.sql,
+      readers.periodMonth,
+      signal(),
+    );
+    assert.deepEqual(actual[i].facts, expected);
+    assert.deepEqual(actual[i].skus, await readers.readSkus(plan.versionId));
+  }
+  assert.equal(calls.length, 24);
+});
+
+test("report batch validates complete requests and rejects stale or mismatched versions before SQL", async (t) => {
+  const { plans, month, readers, calls, run, data } = batchFixture(t);
+  for (const invalid of [
+    [],
+    [plans[0], plans[0]],
+    [{ ...plans[0], customer: "c3" }],
+    Array(201).fill(plans[0]),
+  ])
+    await assert.rejects(batch({ plans: invalid, month }, readers, signal()), /INVALID/);
+  await assert.rejects(batch({ plans, month: "2027-01" }, readers, signal()), /INVALID_QUERY/);
+  data[0].currentVersion.effective = false;
+  await assert.rejects(run(), /IDENTITY_MISMATCH/);
+  data[0].currentVersion.effective = true;
+  readers.readSkus = async () => [];
+  await assert.rejects(run(), /INCOMPLETE_COLLECTION/);
+  assert.equal(calls.length, 0);
+});
+
+test("mixed permissions isolate restricted facts and exclude unreadable plans", async (t) => {
+  const { readers, run, calls } = batchFixture(t);
+  const detail = readers.readDetail,
+    sql = readers.sql;
+  readers.readDetail = async (id) => {
+    if (id === "p3") throw Error("GEA_HTTP_403");
+    return detail(id);
+  };
+  readers.sql = async (input, signal) => {
+    if (Object.values(input.parameters).includes("c2")) throw Error("ROW_SCOPE_DENIED");
+    return sql(input, signal);
+  };
+  const results = await run();
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ["complete", "restricted", "denied"],
+  );
+  assert.equal(results[0].facts.rows[0].customerGroup, "group1");
+  assert.equal(results[1].skus.length, 3);
+  assert(!("facts" in results[1]));
+  assert(!("skus" in results[2]));
+  assert(calls.every((c) => !Object.values(c.parameters).includes("base2")));
+});
+
+test("batch cancellation, ambiguous rows and partial reads never create a report", async (t) => {
+  const { readers, run, db } = batchFixture(t);
+  db.exec("INSERT INTO agents_dim_dealer_data_d VALUES('c2','conflict','group2','0005','二')");
+  await assert.rejects(run(), /AMBIGUOUS_REPORT_FACTS/);
+  readers.sql = async () => ({ rows: [], total: 1 });
+  await assert.rejects(run(), /INCOMPLETE_COLLECTION/);
+  const ctrl = new AbortController();
+  readers.sql = async () => {
+    ctrl.abort();
+    return { rows: [], total: 0 };
+  };
+  await assert.rejects(run(ctrl.signal), { name: "AbortError" });
+});
+
+test("181 plans with 5430 SKUs use two batches with complete packed rows and no unrelated keys", async (t) => {
+  const { readers, month } = batchFixture(t);
+  const plans = Array.from({ length: 181 }, (_, i) => ({ planId: "plan" + i, versionId: "v" + i }));
+  const codes = Array.from({ length: 30 }, (_, i) => String(i + 1001));
+  const skus = (id) => codes.map((skuCode) => ({ id: id + "-" + skuCode, versionId: id, skuCode }));
+  readers.readDetail = async (planId) => {
+    const customer = planId.slice(4);
+    const id = "v" + customer;
+    return {
+      currentVersion: {
+        planId,
+        id,
+        effective: true,
+        dealerCode: "c" + customer,
+        baseName: "base1",
+      },
+      skus: skus(id),
+    };
+  };
+  readers.readSkus = async (id) => skus(id);
+  let calls = 0;
+  let incomplete = false;
+  readers.sql = async (input) => {
+    calls++;
+    assert.equal(input.pageNo, 1);
+    assert.equal(input.pageSize, 200);
+    assert.equal(input.includeTotal, true);
+    assert(!input.sql.includes("JSONB_AGG"));
+    if (!input.sql.includes("ARRAY_AGG")) return { rows: [], total: 0 };
+    assert(!input.sql.includes("'c1'"));
+    const customers = new Set(Object.values(input.parameters));
+    const encode = (value) =>
+      value === null ? "N" : "V" + Buffer.byteLength(String(value)) + ":" + value;
+    const tuples = plans.flatMap((_, i) => {
+      const customer = "c" + i;
+      if (!customers.has(customer)) return [];
+      return input.sql.includes("material_group")
+        ? codes.map((code) => [customer, code, customer, null])
+        : codes.slice(1).map((code) => [customer, "base1", code, "org" + i]);
+    });
+    const rows = [];
+    for (let start = 0; start < tuples.length; start += 64) {
+      const packet_rows = tuples
+        .slice(start, start + 64)
+        .map((values, i) => [start + i + 1, ...values].map(encode).join(""));
+      rows.push({
+        packet_index: rows.length,
+        packet_count: packet_rows.length + (incomplete ? 1 : 0),
+        packet_scope_total: tuples.length,
+        packet_rows,
+      });
+    }
+    return { rows, total: rows.length };
+  };
+  const results = await batch({ plans, month }, readers, signal());
+  assert.equal(calls, 10);
+  assert.equal(results.length, 181);
+  for (const [i, result] of results.entries()) {
+    assert.equal(result.facts.rows.length, 30);
+    assert.equal(result.facts.rows[0].inventoryOrganization, null);
+    assert.equal(result.facts.rows[1].inventoryOrganization, "org" + i);
+    assert.equal(result.facts.rows[0].materialGroupCode, "c" + i);
+  }
+  incomplete = true;
+  await assert.rejects(batch({ plans, month }, readers, signal()), {
+    code: "GEA_SQL_RESULT_INCOMPLETE",
+  });
+});
+
+test("numeric customer and SKU lists match whole codes within the authorized base", async (t) => {
+  const { db, data, run, calls } = batchFixture(t);
+  db.exec(`
+  INSERT INTO agents_dim_cust_sales_material_detail_d VALUES('101','1','A','甲'),('101','11','B','乙'),('101','111','extra','不匹配'),('102','1','extra','不匹配'),('102','111','C','丙');
+  INSERT INTO agents_scm_cust_deliv_daily_di VALUES
+  ('101','base1','1','20261001','A',1),('101','base1','11','20261001','other',1),('101','base2','11','20261001','B',1),
+  ('102','base1','111','20261001','C',1);
+ `);
+  for (const [i, item] of data.entries()) {
+    item.currentVersion.dealerCode = i === 1 ? "102" : "101";
+    item.skus = [{ versionId: item.currentVersion.id, skuCode: ["1", "111", "11"][i] }];
+  }
+  const actual = await run();
+  assert(calls.some((q) => q.sql.includes("LIKE CONCAT")));
+  assert.deepEqual(
+    actual.map((r) => r.facts.rows[0].materialGroupCode),
+    ["A", "C", "B"],
+  );
+  assert.deepEqual(
+    actual.map((r) => r.facts.rows[0].inventoryOrganization),
+    ["A", "C", "B"],
+  );
+});
+
+test("monthly names do not inherit a correction version's product description", async (t) => {
+  const { readers, run, data } = batchFixture(t);
+  for (const [i, plan] of data.entries()) {
+    plan.currentVersion.orderType = i === 1 ? "Z" : "M";
+    if (i === 1) plan.skus[0].materialDescription = "纠偏品名";
+  }
+  const groups = [];
+  readers.fillNames = async (rows) => {
+    groups.push(rows.length);
+    const names = new Map(
+      rows
+        .filter((row) => row.materialDescription)
+        .map((row) => [row.skuCode, row.materialDescription]),
+    );
+    for (const row of rows) row.materialDescription = names.get(row.skuCode);
+  };
+  const result = await run();
+  assert.deepEqual(groups, [6, 3]);
+  const names = result.map(
+    (plan) => plan.skus.find((row) => row.skuCode === "1001").materialDescription,
+  );
+  assert.deepEqual(names, [undefined, "纠偏品名", undefined]);
 });

@@ -154,7 +154,7 @@ function summaryData(id) {
     rejectedColumns: [],
   };
 }
-test("combined review turnover adds the three configured base warehouses to the branch scope", async () => {
+test("combined review turnover adds the four configured base warehouses to the branch scope", async () => {
   const f = fixture(async (id) => {
     if (!id.startsWith("base-warehouse.")) return data(id);
     const q = config.queries[id];
@@ -186,12 +186,12 @@ test("combined review turnover adds the three configured base warehouses to the 
   assert.equal(result.snapshotDate, "2026-10-22");
   assert.deepEqual(
     result.parts.map((part) => part.warehouseCode),
-    [null, "Y204", "N436", "A221"],
+    [null, "Y204", "N436", "A221", "A170"],
   );
   assert.deepEqual(result.summary, {
-    review_turn_inventory: 220,
-    review_turn_daily: 70,
-    historical_turnover_days: 220 / 70,
+    review_turn_inventory: 250,
+    review_turn_daily: 90,
+    historical_turnover_days: 250 / 90,
   });
   await assert.rejects(
     f.call({ view: "summary", warehouseScope: "all", warehouseCode: "Y204" }),

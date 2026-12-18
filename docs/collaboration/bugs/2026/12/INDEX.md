@@ -4,6 +4,7 @@
 | 编号 | 创建日期 | 模块 | 类别 | 根因 | 严重度 | 状态 | 详情 |
 |---|---|---|---|---|---|---|---|
 | BUG-20261218-warning-receipts-h | 2026-12-18 | 产销协同预警 | 功能逻辑 | 原始遗漏 | P2 | 已验证待发布 | [修复预警执行记录分页与查询回执](BUG-20261218-warning-receipts-h.md) |
+| BUG-20261218-sales-export-names | 2026-12-18 | 销售计划 | 功能逻辑 | 原始遗漏 | 待评估 | 已验证待发布 | [批量读取时纠偏品名填入了原本空白的月初单元格](BUG-20261218-sales-export-names.md) |
 | BUG-20261218-memory-sensitive-input | 2026-12-18 | 个人记忆 | 权限 | 原始遗漏 | P0 | 已验证待发布 | [无标签凭据可能进入记忆处理](BUG-20261218-memory-sensitive-input.md) |
 | BUG-20261218-memory-review-outage | 2026-12-18 | 个人记忆 | 功能逻辑 | 原始遗漏 | P1 | 已验证待发布 | [复核服务失败时丢失已核实的多项事实](BUG-20261218-memory-review-outage.md) |
 | BUG-20261218-memory-grounding | 2026-12-18 | 个人记忆 | 功能逻辑 | 原始遗漏 | P1 | 已验证待发布 | [抽取措辞和分段变化导致允许查询的个人记忆缺失](BUG-20261218-memory-grounding.md) |

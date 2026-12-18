@@ -307,7 +307,9 @@ test("批量里一笔冲突不影响其它笔，结果逐笔说明原因", { tim
   await expect(result).toContainText("成功 1 笔");
   await expect(result).toContainText("失败 1 笔");
 
-  await expect(result).toContainText("宝阳销售组");
+  await expect(result).toContainText("客户1");
+  await expect(result).toContainText("客户2");
+  await expect(result).not.toContainText("宝阳销售组");
   const text = await result.innerText();
   for (const leak of ["GEA_HTTP", "payload", "SALES_PLAN_CONFLICT"])
     assert.equal(text.includes(leak), false, leak);
