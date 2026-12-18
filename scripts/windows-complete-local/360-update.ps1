@@ -436,3 +436,8 @@ function Test-GeaEmptyInstall($Item, [string]$Variant = 'empty') {
     if ((Test-Path -LiteralPath $exe) -or @(Get-GeaMsiProducts).Count) { throw 'empty-removal-failed' }
     Assert-GeaPreservationFixture "after-clean-install-$Variant"
 }
+
+function Test-GeaRecoveryArmed([string]$CommandLine, [string]$Expected, [string]$Log) {
+    return $CommandLine -ceq $Expected -and [IO.File]::Exists($Log) -and
+        (Select-String -LiteralPath $Log -Pattern '^[0-9T:.Z-]+ armed$' -CaseSensitive -Quiet)
+}

@@ -3,6 +3,13 @@ $ErrorActionPreference = 'Stop'
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $null = New-Item -ItemType Directory -Path $dir
 try {
+    $entry = '"C:\test\installer.exe" /S --gea-resume'
+    $log = Join-Path $dir 'armed.log'
+    if (Test-GeaRecoveryArmed $entry $entry $log) {throw 'registration-before-log'}
+    Set-Content -LiteralPath $log '2026-12-18T04:28:54.4359013Z arm'
+    if (Test-GeaRecoveryArmed $entry $entry $log) {throw 'incomplete-armed-record'}
+    Add-Content -LiteralPath $log '2026-12-18T04:28:54.4359013Z armed'
+    if ((Test-GeaRecoveryArmed 'another' $entry $log) -or !(Test-GeaRecoveryArmed $entry $entry $log)) {throw 'registration-and-arm-binding'}
     $root = New-Item -Type Directory -Path (Join-Path $dir 'root')
     $target = New-Item -Type Directory -Path (Join-Path $dir 'target')
     if ((Get-GeaInstalledRedirectCount $root.FullName) -ne 0) { throw 'plain-directory-rejected' }

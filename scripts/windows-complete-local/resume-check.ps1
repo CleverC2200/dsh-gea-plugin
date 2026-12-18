@@ -151,7 +151,8 @@ function StartUpdate {
     Start-Process $setup -ArgumentList '--updated /S --force-run' -PassThru
 }
 function WaitArmed {
-    Until 'startup entry' { (Command) -eq ('"'+$setup+'" /S --gea-resume') } 40
+    . (Join-Path $PSScriptRoot '360-update.ps1')
+    Until 'startup entry and recovery log' { Test-GeaRecoveryArmed (Command) ('"'+$setup+'" /S --gea-resume') $events } 40
 }
 function ResumeAfterLogon {
     $cmd=Command
