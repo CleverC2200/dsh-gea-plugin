@@ -541,6 +541,31 @@ namespace GeaUpdate {
             }
         }
 
+        static void BindPreviousSnapshot(RegistryKey pending, string dir) {
+            if (pending.GetValue("PreviousBaseline") as string == "verified-snapshot") return;
+            string active = Read(Rollback, "Active");
+            if (active == null) return;
+            var saved = RollbackMarker.Parse(active);
+            if (saved.Version != Payload.Version || !String.Equals(saved.Directory, dir, StringComparison.OrdinalIgnoreCase) ||
+                saved.ManifestDigest == null) return;
+            if (saved.ExecutableDigest != Payload.Exe || saved.ArchiveDigest != Payload.Archive) throw new InvalidDataException();
+            if (saved.PreviousVersion != Payload.Version && Read(Install, "Version") == Payload.Version &&
+                String.IsNullOrEmpty(Read(Uninstall, "DisplayVersion"))) return;
+            VerifyRegistration(dir, saved);
+            string snapshot = Snapshot(saved.SnapshotId);
+            if (!Local(snapshot) || !Local(snapshot + ".manifest")) throw new InvalidDataException();
+            var files = saved.VerifiedPreviousFiles(snapshot);
+            if (pending.GetValue("ObservedPreviousExe") == null) pending.SetValue("ObservedPreviousExe", pending.GetValue("PreviousExe") as string ?? "");
+            if (pending.GetValue("ObservedPreviousArchive") == null) pending.SetValue("ObservedPreviousArchive", pending.GetValue("PreviousArchive") as string ?? "");
+            pending.SetValue("PreviousExe", files["GEA Desktop.exe"]);
+            pending.SetValue("PreviousArchive", files[Path.Combine("resources", "app.asar")]);
+            pending.SetValue("PreviousVersion", saved.PreviousVersion);
+            pending.SetValue("PreviousLegacyVersion", saved.LegacyVersion);
+            pending.SetValue("PreviousBaseline", "verified-snapshot");
+            pending.Flush();
+            Record("previous-baseline-verified-snapshot");
+        }
+
         static int PostCommitBlocked(RegistryKey pending, int result) {
             string previous = pending.GetValue("PreviousSource") as string;
             string expected = pending.GetValue("PreviousSourceDigest") as string;
@@ -681,6 +706,7 @@ namespace GeaUpdate {
                     }
                     Record("armed");
                 }
+                BindPreviousSnapshot(pending, dir);
                 pending.SetValue("RecoverySource", retained);
                 pending.SetValue("SourceDigest", Hash(retained));
                 pending.Flush();

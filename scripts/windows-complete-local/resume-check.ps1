@@ -496,6 +496,7 @@ function CheckInterruption {
     TestSystemCompiler
 }
 function TestRebootContinuation {
+    . (Join-Path $PSScriptRoot '360-reboot.ps1')
     $boot=Join-Path $env:LOCALAPPDATA 'GEA-controlled-boot.txt'
     if (Test-Path $boot) { throw 'Controlled boot input occupied' }
     $cases=@(@{kind='upgrade';code=3010},@{kind='upgrade';code=1641},@{kind='fresh';code=3010},@{kind='fresh';code=1641},@{kind='upgrade';code=3010;native=$true})
@@ -520,8 +521,10 @@ function TestRebootContinuation {
             [IO.File]::WriteAllText($boot,"before-$kind-$code")
             $attempt=Start-Process $package -ArgumentList "/S /D=$dest" -PassThru
             if (!$attempt.WaitForExit(600000) -or $attempt.ExitCode -ne $code) { throw "Controlled reboot initial result $kind $code actual=$($attempt.ExitCode)" }
-            $nativeCode=if ($nativeReboot) {3010} else {0}
-            if (!(Select-String -Path $native -Pattern "MainEngineThread is returning $nativeCode" -Quiet)) { throw 'Controlled source native MSI did not succeed' }
+            $expectedNativeCode=if ($nativeReboot) {3010} else {0}
+            $nativeCodes=@(Get-GeaRebootNativeCodes $native)
+            if ($nativeCodes.Count -eq 0 -or $nativeCodes[-1] -ne $expectedNativeCode) { throw 'Controlled source native MSI did not reach the expected terminal result' }
+            $nativeCode=[int]$nativeCodes[-1]
             $saved=Get-ItemProperty $pending
             if ($saved.Phase -ne 'installed-pending-reboot' -or $saved.LastInstallerResult -ne $code -or
                 $saved.Target -ne $dest -or (State).launch -ne 0) { throw 'Reboot state or probe shutdown missing' }
@@ -578,15 +581,13 @@ function TestRebootContinuation {
             if ((Get-ItemProperty $registry).Version -ne $version -or @(GetMsiProducts).Count -ne 1) { throw 'Continuation registration mismatch' }
             $windows=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
             if ($windows.Count -ne 1 -or $windows[0].MainWindowTitle -cne '--updated Ready') { throw 'Continuation window missing' }
-            if ((Get-ItemProperty $registry).CompilerSource -eq 'system') {
+            $systemCompiler=(Get-ItemProperty $registry).CompilerSource -eq 'system'
+            if ($systemCompiler) {
                 . (Join-Path $PSScriptRoot '360-source.ps1')
                 $compiler=Assert-GeaSystemCompiler $dest
                 Record reboot-system-compiler $compiler
-                node --input-type=module -e 'import {verifyRebootSystemFiles} from "./scripts/windows-complete-local/resume-fixture.mjs"; await verifyRebootSystemFiles(process.argv[1],process.argv[2]);' $dest (Join-Path $PWD "$fixture/manifest.txt")
-            } else {
-            node --input-type=module -e 'import {verifyInstalledFiles} from "./scripts/windows-complete-local/360-msi.mjs"; await verifyInstalledFiles(process.argv[1],process.argv[2]);' $dest (Join-Path $PWD "$fixture/manifest.txt")
             }
-            if ($LASTEXITCODE) { throw 'Reboot inventory mismatch' }
+            Assert-GeaRebootInventory $dest (Join-Path $PWD "$fixture/manifest.txt") $systemCompiler
             $menu=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
             $shell=New-Object -ComObject WScript.Shell
             if ($shell.CreateShortcut($menu).TargetPath -ne $main) { throw 'Reboot original shortcut target mismatch' }

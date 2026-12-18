@@ -249,3 +249,33 @@ try {
         Write-Warning 'Rollback fixture cleanup also failed'
     }
 }
+$baselineRoot=[IO.Directory]::CreateTempSubdirectory('gea-previous-baseline-').FullName
+try {
+    $dir=Join-Path $baselineRoot 'installed'
+    $null=New-Item -Type Directory (Join-Path $dir 'resources')
+    $exe=Join-Path $dir 'GEA Desktop.exe'
+    $asar=Join-Path $dir 'resources/app.asar'
+    [IO.File]::WriteAllText($exe,'verified predecessor executable')
+    [IO.File]::WriteAllText($asar,'verified predecessor archive')
+    $previous=[Collections.Generic.Dictionary[string,string]]::new()
+    $previous.Add('GEA Desktop.exe',(Get-FileHash $exe).Hash.ToLowerInvariant())
+    $previous.Add([IO.Path]::Combine('resources','app.asar'),(Get-FileHash $asar).Hash.ToLowerInvariant())
+    $incoming=[Collections.Generic.Dictionary[string,string]]::new()
+    $incoming.Add('GEA Desktop.exe',('a'*64))
+    $incoming.Add([IO.Path]::Combine('resources','app.asar'),('b'*64))
+    $archive=Join-Path $baselineRoot 'previous.zip'
+    $digest=[GeaUpdate.RollbackFiles]::Save($dir,$archive,$incoming,[long]::MaxValue,[Action[string]]{},$previous)
+    $marker=[GeaUpdate.RollbackMarker]::Create('candidate',$dir,'previous','',[guid]::NewGuid(),$digest,$incoming,$previous)
+    $marker.SaveManifest($archive+'.manifest')
+    $encoded=$marker.Encode()
+    Remove-Item -LiteralPath $exe
+    $read=[GeaUpdate.RollbackMarker]::Parse($encoded)
+    $baseline=$read.VerifiedPreviousFiles($archive)
+    if((Test-Path $exe) -or $baseline['GEA Desktop.exe'] -ne $previous['GEA Desktop.exe']){throw 'Missing live executable lost the verified predecessor identity'}
+    [GeaUpdate.RollbackFiles]::Restore($dir,$archive,$digest,$incoming,$baseline,[Action[string]]{})
+    if(![GeaUpdate.RollbackFiles]::Matches($dir,$baseline)){throw 'Restored predecessor did not match retained identity'}
+    [IO.File]::AppendAllText($archive,'tampered')
+    Refused { ([GeaUpdate.RollbackMarker]::Parse($encoded)).VerifiedPreviousFiles($archive) }
+    if([IO.File]::ReadAllText($exe) -ne 'verified predecessor executable'){throw 'Baseline validation changed live executable'}
+    Write-Host 'PASS predecessor identity comes from verified snapshot despite missing live executable; tampered archive rejected'
+} finally { Remove-Item $baselineRoot -Recurse -Force }

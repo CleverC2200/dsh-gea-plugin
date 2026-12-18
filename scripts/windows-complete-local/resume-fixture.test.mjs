@@ -111,12 +111,19 @@ test("controlled reboot wrapper only substitutes successful native exits and ref
   const folder = await mkdtemp(join(tmpdir(), "gea-reboot-wrapper-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const path = join(folder, "update.nsi");
-  for (const code of [3010, 1641]) {
-    await writeFile(path, code === 1641 ? template.replaceAll("\n", "\r\n") : template);
-    await prepareRebootWrapper(path, code);
-    const result = await readFile(path, "utf8");
-    assert.ok(result.includes(`  \${If} $1 == 0\n    StrCpy $1 ${code}\n  \${EndIf}`));
-    await assert.rejects(prepareRebootWrapper(path, code), /FIXTURE_REBOOT_HOOK_DRIFT/);
+  for (const checkoutNewline of ["\n", "\r\n"]) {
+    const checkout = template.replaceAll("\r\n", "\n").replaceAll("\n", checkoutNewline);
+    for (const code of [3010, 1641])
+      await t.test(`${JSON.stringify(checkoutNewline)} checkout ${code}`, async () => {
+        const input =
+          code === 1641 ? checkout.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n") : checkout;
+        assert.equal(input.includes("\r\r\n"), false);
+        await writeFile(path, input);
+        await prepareRebootWrapper(path, code);
+        const result = await readFile(path, "utf8");
+        assert.ok(result.includes(`  \${If} $1 == 0\n    StrCpy $1 ${code}\n  \${EndIf}`));
+        await assert.rejects(prepareRebootWrapper(path, code), /FIXTURE_REBOOT_HOOK_DRIFT/);
+      });
   }
   const source = await readFile(
     new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url),
@@ -178,7 +185,7 @@ test("controlled progress interruption only instruments the artifact source once
   );
   for (const newline of ["\n", "\r\n"]) {
     const fixture = controlledProgressSource(
-      source.replaceAll("\n", newline),
+      source.replaceAll("\r\n", "\n").replaceAll("\n", newline),
       "C:\\temp with spaces\\progress-",
     );
     assert.ok(fixture.includes('string trigger = @"C:\\temp with spaces\\progress-" + phase;'));

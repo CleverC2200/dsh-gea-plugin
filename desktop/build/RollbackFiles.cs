@@ -448,6 +448,20 @@ namespace GeaUpdate {
                 IncomingFiles[Path.Combine("resources", "app.asar")] != ArchiveDigest) throw new InvalidDataException();
         }
 
+        public Dictionary<string, string> VerifiedPreviousFiles(string archive) {
+            if (ManifestDigest == null) throw new InvalidDataException();
+            LoadManifest(archive + ".manifest");
+            if (PreviousFiles == null || !PreviousFiles.ContainsKey("GEA Desktop.exe") ||
+                !PreviousFiles.ContainsKey(Path.Combine("resources", "app.asar")) ||
+                (new FileInfo(archive).Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
+            using (var stream = File.OpenRead(archive))
+            using (var sha = SHA256.Create()) {
+                string actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+                if (actual != SnapshotDigest) throw new InvalidDataException();
+            }
+            return new Dictionary<string, string>(PreviousFiles, StringComparer.OrdinalIgnoreCase);
+        }
+
         public static RollbackMarker Parse(string value) {
             string[] parts = value.Split('|');
             if ((parts.Length != 6 && parts.Length != 8 && parts.Length != 10) || String.IsNullOrEmpty(parts[0]) ||
