@@ -42,6 +42,7 @@ if (process.argv[2] === "verify") {
   await buildUpdateWrapper({
     folder,
     unpacked: application,
+    manifest,
     version,
     exe: join(folder, "replay.exe"),
     file,

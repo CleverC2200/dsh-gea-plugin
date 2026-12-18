@@ -9,9 +9,12 @@ using System.Windows.Forms;
 
 namespace GeaUpdate {
     sealed class UpdateProgress : IDisposable {
-        internal enum Stage { Preparing, Waiting, Checking, Installing, Copying, Finishing, Shortcuts, Opening, Previous }
+        internal enum Stage { Preparing, Waiting, Checking, Installing, Copying, Finishing, Verifying, Shortcuts, Opening, Previous }
         internal volatile Stage Current;
         internal volatile bool Migrating;
+        internal volatile bool Repairing;
+        internal volatile int Verified;
+        internal volatile int Total;
         readonly bool resume;
         readonly bool chinese = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -90,7 +93,9 @@ namespace GeaUpdate {
         string Heading(Stage stage) {
             switch (stage) {
                 case Stage.Waiting: return T("等待 Windows 安装服务", "Waiting for Windows Installer");
-                case Stage.Checking: return T("正在准备安装文件", "Preparing installation files");
+                case Stage.Verifying: return T("正在校验应用文件", "Verifying application files");
+                case Stage.Checking: if (Repairing) return T("正在修复不完整的更新", "Repairing an incomplete update");
+                    return T("正在准备安装文件", "Preparing installation files");
                 case Stage.Installing: return T("正在安装更新", "Installing the update");
                 case Stage.Copying: return T("正在复制应用文件", "Copying application files");
                 case Stage.Finishing: return T("正在完成安装", "Finalizing installation");
@@ -151,12 +156,15 @@ namespace GeaUpdate {
                         form.Text = "Synear GEA  -  " + mode + "  -  " + name;
                         title.Text = name;
                         elapsed.Text = T("已用时 ", "Elapsed ") + clock.Elapsed.ToString(@"hh\:mm\:ss");
-                        detail.Text = stage == Stage.Copying ? T("已处理的文件操作  ", "File operations  ") + copies.ToString("N0")
+                        detail.Text = stage == Stage.Verifying ? T("已校验  ", "Verified  ") + Verified.ToString("N0") + " / " + Total.ToString("N0")
+                            : stage == Stage.Copying ? T("已处理的文件操作  ", "File operations  ") + copies.ToString("N0")
                             : stage == Stage.Previous ? T("原有文件仍可使用。", "Your previous version is still available.")
+                            : Repairing && stage != Stage.Opening ? T("正在修复更新，完成后将再次校验。", "Repairing files before checking again.")
                             : Migrating ? T("正在为当前 Windows 用户安装", "Installing for the current Windows user")
                             : T("正在为此电脑更新 GEA", "Updating GEA on this computer");
                         target.Text = T("目标版本  ", "Version  ") + Payload.Version;
-                        activity.Left = (int)(clock.ElapsedMilliseconds % 2400 * (rail.Width + activity.Width) / 2400) - activity.Width;
+                        activity.Width = stage == Stage.Verifying ? rail.Width * Verified / Math.Max(1, Total) : 96;
+                        activity.Left = stage == Stage.Verifying ? 0 : (int)(clock.ElapsedMilliseconds % 2400 * (rail.Width + activity.Width) / 2400) - activity.Width;
                     };
                     timer.Interval = 125;
                     timer.Tick += delegate { refresh(); };
