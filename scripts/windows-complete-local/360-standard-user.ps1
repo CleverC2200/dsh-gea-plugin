@@ -137,7 +137,25 @@ function Get-GeaStandardRegistration {
     $database = New-Object -ComObject WindowsInstaller.Installer
     try {
         foreach ($product in $database.RelatedProducts('{7E98AC80-167F-59F5-BF5A-36E69C34FFED}')) {
-            $msi += @{product=[string]$product;location=$database.ProductInfo($product,'InstallLocation');version=$database.ProductInfo($product,'VersionString')}
+            $package=$database.ProductInfo($product,'LocalPackage')
+            $installed=$database.OpenDatabase($package,0)
+            $view=$installed.OpenView('SELECT `FileName`, `Component_` FROM `File`')
+            $view.Execute()
+            $mainPath=$null
+            try {
+                while($row=$view.Fetch()) {
+                    try {
+                        if(($row.StringData(1)-split '\|')[-1]-eq 'GEA Desktop.exe') {
+                            $componentView=$installed.OpenView("SELECT ``ComponentId`` FROM ``Component`` WHERE ``Component`` = '"+$row.StringData(2)+"'")
+                            $componentView.Execute()
+                            $component=$componentView.Fetch()
+                            try { $mainPath=$database.ComponentPath($product,$component.StringData(1)) }
+                            finally { if($component){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($component)};$componentView.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($componentView) }
+                        }
+                    } finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($row) }
+                }
+            } finally { $view.Close();$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($view);$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($installed) }
+            $msi += @{product=[string]$product;mainPath=$mainPath;location=$database.ProductInfo($product,'InstallLocation');version=$database.ProductInfo($product,'VersionString');packageHash=(Get-FileHash -LiteralPath $package).Hash}
         }
     } finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database) }
     @{ hkcu=@{location=$installer.InstallLocation;version=$installer.Version;compilerSource=$installer.CompilerSource;legacyLocation=$legacy.InstallLocation;legacyVersion=$uninstall.DisplayVersion}; msi=$msi }
@@ -320,7 +338,9 @@ function Invoke-GeaStandardUserCase {
         $result.windowHost.status='unverified-host-readiness'
         $result.status='unknown';$result.reason='retained-evidence-requires-readiness-verification'
         if ($worker.HasExited -and $worker.ExitCode-eq 0 -and $result.oldPreserved -and $result.registeredVersionMatches -and
-            $result.manifest.status-eq 'matched' -and !$after.pending.exists -and $result.userDataPreserved) {
+            $result.manifest.status-eq 'matched' -and !$after.pending.exists -and $result.userDataPreserved -and
+            @($after.registration.msi | Where-Object { $_.mainPath-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 1 -and
+            @($after.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 0) {
             $candidate=@($observed.Values | Where-Object { $_.visible -and $_.sameUser -and $_.sameSession -and !$_.isElevated -and $_.path-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') })
             if ($candidate.Count-eq 1 -and [GeaStandardToken]::Ready($result.newTarget,$ExpectedVersion,$candidate[0].pid)) {
                 $result.windowHost.status='version-and-owner-confirmed-ready'
