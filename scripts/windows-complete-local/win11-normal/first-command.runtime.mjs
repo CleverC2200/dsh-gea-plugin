@@ -512,3 +512,108 @@ test("normal ZIP deployment verifies identical files and refuses existing, alter
     }
   }
 });
+
+test("ordinary File entry preserves CMD exits and reports early and terminal serial failure without a real port", async () => {
+  const source = await readFile(new URL("./normal-first.ps1", import.meta.url), "utf8");
+  const caller = await readFile(file, "utf8");
+  const call = caller
+    .split(/\r?\n/)
+    .find((line) => line.includes(' -File "%~dp0normal-first.ps1"'));
+  assert.ok(call && !call.includes(">nul"));
+  const constructor =
+    "[IO.Ports.SerialPort]::new('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)";
+  assert.equal(source.split(constructor).length, 2, "SERIAL_STUB_BOUNDARY_REQUIRED");
+  const shim =
+    'Add-Type \'public class GeaFilePort:System.IDisposable {public GeaFilePort BaseStream {get{return this;}} public void Open(){if(System.Environment.GetEnvironmentVariable("GEA_TEST_FILE_SERIAL_FAIL")=="true")throw new System.InvalidOperationException("PRIVATE_FILE_MESSAGE");}public void WriteLine(string value){System.Console.WriteLine("TEST_RECEIPT_SAFE");}public void Flush(){}public void Dispose(){}}\';';
+  const safe = source
+    .replace(constructor, "[GeaFilePort]::new()")
+    .replace(/^(param\([^\n]+\))\r?\n/, `$1\n${shim}\n`);
+  assert.ok(!safe.includes("[IO.Ports.SerialPort]::new"), "SERIAL_STUB_BOUNDARY_REQUIRED");
+  for (const end of ["\n", "\r\n"]) {
+    const root = await mkdtemp(join(tmpdir(), "gea-ordinary-file-"));
+    try {
+      const guest = join(root, "normal-first.ps1"),
+        cmd = join(root, "file.cmd");
+      await writeFile(guest, safe.replace(/\r?\n/g, end));
+      for (const failing of [false, true]) {
+        const env = {
+          ...process.env,
+          GEA_BOOT_HEAD: "a".repeat(40),
+          GEA_BOOT_RUN: "123",
+          GEA_BOOT_ATTEMPT: "1",
+          GEA_BOOT_NONCE: "b".repeat(32),
+          GEA_TEST_FILE_SERIAL_FAIL: String(failing),
+        };
+        let result;
+        if (process.platform === "win32") {
+          await writeFile(
+            cmd,
+            [
+              "@echo off",
+              "setlocal DisableDelayedExpansion",
+              `set "GEA_WIN11_RUNTIME_EXE=${pwsh}"`,
+              call,
+              'set "GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%"',
+              "echo GEA_FILE_EXIT=%GEA_NORMAL_FILE_EXIT%",
+              "exit /b %GEA_NORMAL_FILE_EXIT%",
+              "",
+            ].join("\r\n"),
+          );
+          result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", cmd], {
+            encoding: "utf8",
+            timeout: 15000,
+            env,
+          });
+        } else
+          result = spawnSync(
+            pwsh,
+            ["-NoProfile", "-NonInteractive", "-File", guest, "-MediaRoot", root],
+            { encoding: "utf8", timeout: 15000, env },
+          );
+        assert.equal(result.status, failing ? 1 : 0, processSummary(result));
+        assert.ok(!result.stdout.includes(root) && !result.stdout.includes("PRIVATE_FILE_MESSAGE"));
+        const stages = result.stdout
+          .trim()
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("GEA_WIN11_FILE "))
+          .map((line) => JSON.parse(line.slice(15)));
+        assert.equal(stages[0].phase, "entry");
+        assert.equal(stages[0].status, "running");
+        assert.ok(stages.some((row) => row.status === "failed"));
+        assert.equal(stages.at(-1).phase, failing ? "serial-open" : "serial-sent");
+        assert.equal(stages.at(-1).status, failing ? "failed" : "passed");
+        if (failing) {
+          assert.equal(stages.at(-1).errorType, "InvalidOperationException");
+          assert.ok(Number.isInteger(stages.at(-1).errorCode));
+          assert.ok(stages.at(-1).errorLine > 0);
+        }
+        if (process.platform === "win32")
+          assert.ok(result.stdout.includes(`GEA_FILE_EXIT=${failing ? 1 : 0}`));
+      }
+      for (const code of [0, 17]) {
+        await writeFile(
+          guest,
+          `param([string]$MediaRoot)\n[Console]::Out.WriteLine('FILE_PROBE_ENTERED');exit ${code}`,
+        );
+        const result =
+          process.platform === "win32"
+            ? spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", cmd], {
+                encoding: "utf8",
+                timeout: 15000,
+                env: { ...process.env },
+              })
+            : spawnSync(
+                pwsh,
+                ["-NoProfile", "-NonInteractive", "-File", guest, "-MediaRoot", root],
+                { encoding: "utf8", timeout: 15000 },
+              );
+        assert.equal(result.status, code, processSummary(result));
+        assert.ok(result.stdout.includes("FILE_PROBE_ENTERED"));
+        if (process.platform === "win32")
+          assert.ok(result.stdout.includes(`GEA_FILE_EXIT=${code}`));
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});

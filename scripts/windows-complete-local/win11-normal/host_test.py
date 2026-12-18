@@ -55,7 +55,7 @@ class Win11HostTest(unittest.TestCase):
         self.assertEqual(state.summary()['rejectedLines'],0)
         self.assertEqual(state.early,early)
         self.assertNotIn('private',str(state.summary()))
-        self.assertEqual(state.stop_reason(),'guest-early-failure')
+        self.assertIsNone(state.stop_reason())
         wrong={**early,'nonce':'c'*32}
         state.feed(b'GEA_WIN11_RECEIPT '+json.dumps(wrong).encode()+b'\n')
         self.assertEqual(state.summary()['rejectedLines'],1)
@@ -120,7 +120,8 @@ class Win11HostTest(unittest.TestCase):
         policy={**manifest,'effective':'Restricted','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='Undefined'),'firstLogon':True}
         for prefix,body in [('GEA_WIN11_POLICY ',policy),('GEA_WIN11_LAUNCH ',{**manifest,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}),('GEA_WIN11_LAUNCH ',{**manifest,'schema':'gea-win11-launch/v1','phase':'file-returned','exitCode':1})]:
             state.feed((prefix+json.dumps(body)+'\n').encode())
-        self.assertEqual(state.stop_reason(),'script-policy-rejected')
+        self.assertIsNone(state.stop_reason())
+        self.assertEqual(state.launch[-1]['exitCode'],1)
         self.assertIsNone(state.guest)
         self.assertIsNone(state.early)
         self.assertEqual(state.summary()['recognizedLines'],3)
@@ -219,7 +220,7 @@ class Win11HostTest(unittest.TestCase):
         import json
         context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
         first={**context,'schema':'gea-win11-first-command/v1','stage':'policy-validate','status':'blocked','exitCode':11,'errorType':None,'errorCode':None,'nativeErrorCode':None,'effectivePolicy':'Restricted','errorId':None,'errorCategory':None,'module':{'status':'found','count':1,'firstFromHome':True,'loadedFromHome':True}}
-        record={**context,'schema':'gea-win11-startup/v1','phase':'first-command','observerPolicy':'Restricted','signatureStatus':'Valid','moduleSignatures':dict(manifest='Valid',assembly='Valid',types='Valid'),'first':first,'exitCode':None,'errorType':None,'errorCode':None,'nativeErrorCode':None,'stderrClass':'none'}
+        record={**context,'schema':'gea-win11-startup/v1','phase':'first-command','observerPolicy':'Restricted','signatureStatus':'Valid','moduleSignatures':dict(manifest='Valid',assembly='Valid',types='Valid'),'fileStages':[],'fileErrorLine':0,'first':first,'exitCode':None,'errorType':None,'errorCode':None,'nativeErrorCode':None,'stderrClass':'none'}
         state=host.SerialEvidence(context)
         for phase in ('diag-ready','media-wait','media-verified','launcher-starting'):
             boot={**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':phase,'code':0,'pwshExitCode':None}
@@ -275,6 +276,32 @@ class Win11HostTest(unittest.TestCase):
         self.assertIsNone(state.guest)
         state.feed(('GEA_WIN11_DEPLOY '+json.dumps(record)+'\n').encode())
         self.assertEqual(state.stop_reason(),'serial-protocol-invalid')
+    def test_file_return_keeps_exact_code_and_waits_for_buffered_parent_evidence(self):
+        import json
+        context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        policy={**context,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
+        first={**context,'schema':'gea-win11-first-command/v1','stage':'complete','status':'passed','exitCode':0,'errorType':None,'errorCode':None,'nativeErrorCode':None,'effectivePolicy':'RemoteSigned','errorId':None,'errorCategory':None,'module':{'status':'found','count':1,'firstFromHome':True,'loadedFromHome':True}}
+        startup={**context,'schema':'gea-win11-startup/v1','phase':'first-command','observerPolicy':'Restricted','signatureStatus':'Valid','moduleSignatures':dict(manifest='Valid',assembly='Valid',types='Valid'),'fileStages':[],'fileErrorLine':0,'first':first,'exitCode':None,'errorType':None,'errorCode':None,'nativeErrorCode':None,'stderrClass':'none'}
+        state=host.SerialEvidence(context)
+        for phase in ('diag-ready','media-wait','media-verified','launcher-starting'):
+            state.feed(('GEA_WIN11_BOOT '+json.dumps({**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':phase,'code':0,'pwshExitCode':None})+'\n').encode())
+        for prefix,row in [('POLICY',policy),('LAUNCH',{**context,'schema':'gea-win11-launch/v1','phase':'file-starting','exitCode':None}),('STARTUP',startup),('LAUNCH',{**context,'schema':'gea-win11-launch/v1','phase':'file-returned','exitCode':-1073741515})]:
+            state.feed(('GEA_WIN11_'+prefix+' '+json.dumps(row)+'\n').encode())
+        self.assertEqual(state.launch[-1]['exitCode'],-1073741515)
+        self.assertIsNone(state.stop_reason())
+        stages=[{**context,'schema':'gea-win11-file-stage/v1','phase':'entry','status':'running','errorType':None,'errorCode':None,'errorLine':0,'errorScript':'none'}, {**context,'schema':'gea-win11-file-stage/v1','phase':'serial-open','status':'failed','errorType':'IOException','errorCode':-2147024864,'errorLine':140,'errorScript':'normal-first'}]
+        state.feed(('GEA_WIN11_STARTUP '+json.dumps({**startup,'phase':'launcher-returned','exitCode':-1073741515,'fileStages':stages})+'\n').encode())
+        self.assertIsNone(state.stop_reason())
+        state.feed(('GEA_WIN11_BOOT '+json.dumps({**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':'launcher-returned','code':0,'pwshExitCode':-1073741515})+'\n').encode())
+        self.assertEqual(state.stop_reason(),'file-returned-without-receipt')
+        self.assertEqual(state.startup[-1]['fileStages'],stages)
+        self.assertEqual(state.rejected,0)
+        self.assertIsNone(state.guest)
+        for patch in ({'head':'private'},{'errorType':'PRIVATE_PATH'},{'errorLine':40000},{'errorScript':'C:/private'}):
+            with self.assertRaises(ValueError):host.verify_file_stages([{**stages[-1],**patch}],context)
+        body=pathlib.Path(host.__file__).read_text()
+        self.assertIn("result['guestLaunch'] = evidence.launch",body)
+        self.assertIn('elapsed-file_returned_at > 30',body)
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)

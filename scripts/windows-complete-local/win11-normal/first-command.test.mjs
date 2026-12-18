@@ -138,3 +138,26 @@ test("parser and deployment failures project only bounded anonymous diagnostic f
   assert.equal(JSON.parse(deployed).reason, "copy-blocked");
   assert.equal(JSON.parse(deployed).case, "passed");
 });
+
+test("ordinary guest File entry exposes fixed progress and preserves native return collection", async () => {
+  const launcher = await readFile(file, "utf8");
+  const call = launcher
+    .split(/\r?\n/)
+    .find((line) => line.includes(' -File "%~dp0normal-first.ps1"'));
+  assert.ok(call && !call.includes(">nul"));
+  assert.ok(launcher.includes('set "GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%"'));
+  const script = await readFile(new URL("./normal-first.ps1", import.meta.url), "utf8");
+  assert.ok(
+    script.indexOf("Write-GeaWin11FileStage 'case-running'") <
+      script.indexOf("$result=Invoke-GeaStandardUserCase"),
+  );
+  assert.ok(
+    script.indexOf("Write-GeaWin11FileStage 'case-returned'") >
+      script.indexOf("$result=Invoke-GeaStandardUserCase"),
+  );
+  assert.ok(script.includes("Write-GeaWin11FileStage 'serial-open' 'failed' $_"));
+  assert.doesNotMatch(
+    script,
+    /Unblock-File|Set-ExecutionPolicy|(?:^|\s)-ExecutionPolicy\b|PSModulePath\s*=/i,
+  );
+});

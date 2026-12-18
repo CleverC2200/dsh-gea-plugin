@@ -71,13 +71,29 @@ test("native observer streams only fixed first-command data and preserves the pr
       permissionsChanged: false,
       signatures: { exe: "Valid", manifest: "Valid", assembly: "Valid", types: "Valid" },
     };
-    for (const [childSource, count, classification] of [
+    const fileStage = {
+      schema: "gea-win11-file-stage/v1",
+      ...context,
+      phase: "entry",
+      status: "running",
+      errorType: null,
+      errorCode: null,
+      errorLine: 0,
+      errorScript: "none",
+    };
+    for (const [childSource, count, classification, exitCode = 17] of [
       [
-        `[Console]::Out.WriteLine('GEA_WIN11_DEPLOY ${JSON.stringify(deployment)}');[Console]::Out.WriteLine('GEA_WIN11_FIRST ${JSON.stringify(first)}');Start-Sleep -Milliseconds 100;exit 17`,
+        `[Console]::Out.WriteLine('GEA_WIN11_DEPLOY ${JSON.stringify(deployment)}');[Console]::Out.WriteLine('GEA_WIN11_FIRST ${JSON.stringify(first)}');[Console]::Out.WriteLine('GEA_WIN11_FILE ${JSON.stringify(fileStage)}');Start-Sleep -Milliseconds 100;exit 17`,
         2,
         "none",
       ],
       ["[Console]::Error.WriteLine('hostfxr PRIVATE_PATH');exit 17", 1, "runtime-loader"],
+      [
+        "[Console]::Error.WriteLine('ParserError: X:\\normal-first.ps1:17 PRIVATE_PATH');exit 1",
+        1,
+        "script-parser",
+        1,
+      ],
     ]) {
       await writeFile(child, childSource);
       const result = spawnSync(
@@ -98,7 +114,7 @@ test("native observer streams only fixed first-command data and preserves the pr
         .filter((line) => line.startsWith("GEA_WIN11_STARTUP "))
         .map((line) => JSON.parse(line.slice("GEA_WIN11_STARTUP ".length)));
       assert.equal(frames.length, count);
-      assert.equal(frames.at(-1).exitCode, 17);
+      assert.equal(frames.at(-1).exitCode, exitCode);
       assert.equal(frames.at(-1).stderrClass, classification);
       assert.equal(frames.at(-1).observerPolicy, "Restricted");
       assert.deepEqual(frames.at(-1).moduleSignatures, {
@@ -110,7 +126,10 @@ test("native observer streams only fixed first-command data and preserves the pr
         assert.equal(frames[0].phase, "first-command");
         assert.equal(frames[0].exitCode, null);
         assert.deepEqual(frames[0].first, first);
+        assert.deepEqual(frames[0].fileStages, []);
+        assert.deepEqual(frames.at(-1).fileStages, [fileStage]);
       }
+      if (classification === "script-parser") assert.equal(frames.at(-1).fileErrorLine, 17);
     }
     const unavailable = fragment.replace(
       `$p.StartInfo.FileName='${pwsh.replaceAll("'", "''")}'`,
