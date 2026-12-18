@@ -42,7 +42,7 @@ namespace GeaUpdate {
                 using (var writer = new StreamWriter(file)) {
                     writer.WriteLine(DateTime.UtcNow.ToString("o") + " " + stage);
                     writer.Flush();
-                    if (stage == "armed" || stage == "resume") file.Flush(true);
+                    if (stage == "armed" || stage == "resume" || stage == "install-exit 0") file.Flush(true);
                 }
             }
             catch (IOException) { }
@@ -169,6 +169,10 @@ namespace GeaUpdate {
                 })) {
                     var started = task.StartTime;
                     while (!task.WaitForExit(600)) view.ReadInstaller();
+                    if (task.ExitCode == 0 && (!Registered(dir) || Read(Install, "Version") != Payload.Version)) {
+                        Record("registration-unconfirmed");
+                        return 1603;
+                    }
                     Record("install-exit " + task.ExitCode);
                     if (task.ExitCode == 0) return 0;
                     view.Current = UpdateProgress.Stage.Waiting;

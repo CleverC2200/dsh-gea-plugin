@@ -269,6 +269,11 @@ Section
     SetErrorLevel $1
     Quit
   ${EndIf}
+  System::Call 'advapi32::RegFlushKey(p 0x80000001) i.r2'
+  ${If} $2 != 0
+    SetErrorLevel $2
+    Quit
+  ${EndIf}
   SetOutPath "$INSTDIR"
   ${If} $options == "GEA_FRESH=1"
     ClearErrors
