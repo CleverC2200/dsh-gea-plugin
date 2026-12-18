@@ -23,6 +23,7 @@ Var current
 Var msiUi
 Var busyRetries
 Var origin
+Var migration
 
 Function Refuse
   SetErrorLevel 1605
@@ -42,6 +43,7 @@ Function CheckTree
     ${If} $1 != "."
     ${AndIf} $1 != ".."
       ${If} $options == "GEA_FRESH=1"
+      ${AndIf} $migration != "1"
         Call Refuse
       ${EndIf}
       Push $current
@@ -230,6 +232,21 @@ Section
         Call Refuse
       ${EndIf}
     ${EndIf}
+    StrCpy $options "GEA_FRESH=1"
+  ${EndIf}
+  StrCpy $migration ""
+  ReadRegStr $8 HKCU "Software\Synear GEA\PendingUpdate" "MigrationTarget"
+  ${If} $8 != ""
+    ${If} $8 != "$LOCALAPPDATA\GEA-Desktop"
+      Call Refuse
+    ${EndIf}
+    Call ExtractHelper
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$8\." migration-target' $1
+    ${If} $1 != 0
+      Call Refuse
+    ${EndIf}
+    StrCpy $INSTDIR "$8"
+    StrCpy $migration "1"
     StrCpy $options "GEA_FRESH=1"
   ${EndIf}
   Call CheckPath

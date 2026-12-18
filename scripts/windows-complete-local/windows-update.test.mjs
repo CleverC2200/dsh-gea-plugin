@@ -29,7 +29,12 @@ test("require each candidate to have its own verified inputs and first install",
     signed: true,
     inventorySha256: version === initial ? "4".repeat(64) : "5".repeat(64),
     inputSha256: version === initial ? "7".repeat(64) : "8".repeat(64),
-    phases: ["package-windows", "smoke-windows", "isolated-first-install", "package-msi-update"],
+    phases: [
+      "package-windows",
+      "smoke-windows",
+      "isolated-first-install",
+      "package-msi-update",
+    ],
     sha256: version === initial ? "b".repeat(64) : "c".repeat(64),
   });
   const pair = [build(initial), build(next)];
@@ -43,7 +48,9 @@ test("require each candidate to have its own verified inputs and first install",
     { signed: false },
     { sha256: pair[0].sha256 },
   ])
-    assert.throws(() => verifyCandidatePair([pair[0], { ...pair[1], ...change }]));
+    assert.throws(() =>
+      verifyCandidatePair([pair[0], { ...pair[1], ...change }]),
+    );
 });
 
 test("the Windows migration catalog covers the bridge and every published Certum installer", () => {
@@ -84,7 +91,8 @@ test("the Windows migration catalog covers the bridge and every published Certum
 });
 
 test("historical layouts keep the common files and add only their own changing paths", async () => {
-  const archive = "resources\\company-seed\\archives\\cleverc2200-dsh-agent-workbench-0.1.169.tgz";
+  const archive =
+    "resources\\company-seed\\archives\\cleverc2200-dsh-agent-workbench-0.1.169.tgz";
   const reference =
     "resources\\company-seed\\archives\\cleverc2200-dsh-agent-workbench-0.1.257.tgz";
   const layouts = await historicalLayouts(["GEA Desktop.exe", reference]);
@@ -94,7 +102,9 @@ test("historical layouts keep the common files and add only their own changing p
   assert.ok(!layouts[0].paths.includes(reference));
   assert.ok(!layouts[2].paths.includes(archive));
   assert.deepEqual(
-    layouts.filter((row) => row.paths.includes(reference)).map((row) => row.version),
+    layouts
+      .filter((row) => row.paths.includes(reference))
+      .map((row) => row.version),
     ["0.2.0-rc.2.20261214.1"],
   );
 });
@@ -103,20 +113,35 @@ test("rollback inventory identifies verified predecessors and scopes removals to
   const { rollbackInventory } = await import("./windows-update.mjs");
   const previous = catalog.at(-2);
   const incoming = ["F" + "1".repeat(64) + " resources\\app.asar"];
-  const obsolete = [{ version: previous.version, files: ["resources\\old.txt"] }];
+  const obsolete = [
+    { version: previous.version, files: ["resources\\old.txt"] },
+  ];
   const lines = rollbackInventory(incoming, obsolete).split("\n");
   assert.ok(lines.includes("P|" + "1".repeat(64) + "|resources\\app.asar"));
   assert.ok(
-    lines.includes("V|" + previous.version + "|" + previous.exeHash + "|" + previous.asarHash),
+    lines.includes(
+      "V|" +
+        previous.version +
+        "|" +
+        previous.exeHash +
+        "|" +
+        previous.asarHash,
+    ),
   );
   assert.ok(lines.includes("F|" + previous.version + "|resources\\old.txt"));
-  assert.ok(lines.includes("F|" + previous.version + "|Uninstall GEA Desktop.exe"));
+  assert.ok(
+    lines.includes("F|" + previous.version + "|Uninstall GEA Desktop.exe"),
+  );
   assert.ok(!lines.some((line) => line.includes(catalog[0].version)));
-  assert.throws(() => rollbackInventory(incoming, [{ version: "unknown", files: [] }]));
+  assert.throws(() =>
+    rollbackInventory(incoming, [{ version: "unknown", files: [] }]),
+  );
 });
 
 test("the recovery helper is a single .NET Framework compiler target", async (t) => {
-  const { mkdtemp, mkdir, writeFile, readFile, rm, chmod } = await import("node:fs/promises");
+  const { mkdtemp, mkdir, writeFile, readFile, rm, chmod } = await import(
+    "node:fs/promises"
+  );
   const { join, basename, dirname } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { recoveryCompilation } = await import("./windows-update.mjs");
@@ -151,7 +176,7 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
     [
       "InstallShortcuts.cs",
       "InstallationReadiness.cs",
-    "InstalledFiles.cs",
+      "InstalledFiles.cs",
       "InstallerSource.cs",
       "ManagedInstallation.cs",
       "Payload.cs",
@@ -159,12 +184,17 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
       "RebootContinuation.cs",
       "RollbackFiles.cs",
       "UpdateInstallation.cs",
-    "UpdateProgress.cs",
+      "UpdateProgress.cs",
       "UpdateRecovery.cs",
+      "UserInstall.cs",
       "WindowsCompiler.cs",
     ],
   );
-  assert.ok(args.includes("/resource:" + join(folder, "rollback.txt") + ",Rollback.txt"));
+  assert.ok(
+    args.includes(
+      "/resource:" + join(folder, "rollback.txt") + ",Rollback.txt",
+    ),
+  );
   const runtime = await readFile(helper + ".config", "utf8");
   assert.match(
     runtime,
@@ -178,7 +208,9 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
     assert.ok(image.includes(await readFile(join(folder, "rollback.txt"))));
     const { fileURLToPath } = await import("node:url");
     const fixture = join(folder, "framework-check.exe");
-    const source = fileURLToPath(new URL("./360-rollback-framework.cs", import.meta.url));
+    const source = fileURLToPath(
+      new URL("./360-rollback-framework.cs", import.meta.url),
+    );
     const options = { cwd: folder, stdio: "inherit" };
     execFileSync(
       compiler,
@@ -194,11 +226,17 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
       options,
     );
     await writeFile(fixture + ".config", runtime);
-    const nested = join("a".repeat(90), "b".repeat(90), "c".repeat(90), "app.asar");
+    const nested = join(
+      "a".repeat(90),
+      "b".repeat(90),
+      "c".repeat(90),
+      "app.asar",
+    );
     const payload = join(folder, "fixture", "resources", nested);
     const missing = join(folder, "fixture", "restore", nested);
     assert.ok(payload.length > 260 && missing.length > 260);
-    for (const path of [payload, missing]) await mkdir(dirname(path), { recursive: true });
+    for (const path of [payload, missing])
+      await mkdir(dirname(path), { recursive: true });
     await writeFile(payload, "sample");
     await writeFile(missing, "prior");
     await chmod(payload, 0o444);
@@ -213,7 +251,12 @@ test("qualification retains only each candidate's own payload inventory and reje
   t.after(() => rm(dir, { recursive: true, force: true }));
   const output = join(dir, "out");
   await mkdir(output);
-  for (const file of ["test.exe", "test.exe.blockmap", "nightly.yml", "result.json"])
+  for (const file of [
+    "test.exe",
+    "test.exe.blockmap",
+    "nightly.yml",
+    "result.json",
+  ])
     await writeFile(join(output, file), "fixture");
   const inputs = [initial, next].map((version, i) => ({
     packaged: { version },
@@ -226,7 +269,13 @@ test("qualification retains only each candidate's own payload inventory and reje
     appAsar: { sha256: "e".repeat(64) },
   }));
   const retain = (receipt, destination) =>
-    retainCandidate(join(dir, destination), receipt, output, join(output, "result.json"), output);
+    retainCandidate(
+      join(dir, destination),
+      receipt,
+      output,
+      join(output, "result.json"),
+      output,
+    );
   for (const row of inputs) {
     const version = row.packaged.version;
     const data = Buffer.from(
@@ -244,8 +293,14 @@ test("qualification retains only each candidate's own payload inventory and reje
     await writeFile(join(output, "inventory.txt"), data);
     await writeFile(join(output, "Synear-GEA-" + version + ".msi"), "msi");
     const retained = await retain(row, "cases");
-    assert.equal(retained.inventorySha256, createHash("sha256").update(data).digest("hex"));
-    assert.deepEqual(await readFile(join(dir, "cases", version, "inventory.txt")), data);
+    assert.equal(
+      retained.inventorySha256,
+      createHash("sha256").update(data).digest("hex"),
+    );
+    assert.deepEqual(
+      await readFile(join(dir, "cases", version, "inventory.txt")),
+      data,
+    );
   }
   await assert.rejects(retain(inputs[0], "swapped"), /INVENTORY_IDENTITY/);
 });

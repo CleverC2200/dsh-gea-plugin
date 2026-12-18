@@ -416,6 +416,11 @@ namespace GeaUpdate {
 
         static bool EnsureShortcuts() {
             string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Synear GEA.lnk");
+            string original = Read(Pending, "MigrationOrigin");
+            string target = Read(Pending, "MigrationTarget");
+            if (target != null && original != null) return InstallShortcuts.Relocate(source, original, target,
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record);
             return InstallShortcuts.Ensure(source,
                 Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
                 Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record);
@@ -616,17 +621,33 @@ namespace GeaUpdate {
         static int Run(string installer, string dir, bool resume, bool fresh, bool interactive) {
             bool explicitResume = resume;
             bool manualInvocation = fresh;
+            string original = Read(Pending, "MigrationOrigin") ?? dir;
+            string migration = Read(Pending, "MigrationTarget");
+            bool relocate = migration != null;
+            if (relocate && migration != UserInstall.Destination) return 1605;
             string source = Read(Pending, "Source");
             if (source != null) {
                 string digest = Read(Pending, "SourceDigest");
                 if ((digest == null ? source != installer : Hash(installer) != digest) ||
-                    Read(Pending, "Target") != dir || Read(Pending, "Version") != Payload.Version) return 1618;
+                    (Read(Pending, "Target") != dir && original != dir) || Read(Pending, "Version") != Payload.Version) return 1618;
+                dir = Read(Pending, "Target");
                 resume = true;
                 fresh = Read(Pending, "Fresh") == "1";
                 if (explicitResume) using (var existing = Registry.CurrentUser.OpenSubKey(Pending))
                     interactive = existing.GetValue("Interactive") as int? == 1;
             }
-            if (!Local(installer) || (!fresh && (!Local(dir) || !Registered(dir)))) return 1605;
+            if (!Local(installer) || (!fresh && !relocate && (!Local(dir) || !Registered(dir)))) return 1605;
+            if (!resume && !fresh && UserInstall.Required(dir)) {
+                string legacy = Read(Uninstall, "DisplayVersion");
+                if (Read(Install, "Version") != null || String.IsNullOrEmpty(legacy) || !UserInstall.Available(dir)) {
+                    Record("user-install-unavailable retain-original");
+                    return 5;
+                }
+                Scope(dir, legacy, true, launching: true);
+                relocate = true;
+                migration = UserInstall.Destination;
+            }
+            if (view != null) view.Migrating = relocate;
             using (var worker = new Mutex(false, @"Local\SynearGEAInstallWorker")) {
                 try {
                     if (!worker.WaitOne(0)) {
@@ -714,6 +735,17 @@ namespace GeaUpdate {
                     }
                     Record("armed");
                 }
+                if (relocate) {
+                    if (pending.GetValue("MigrationTarget") == null) {
+                        pending.SetValue("MigrationOrigin", original);
+                        pending.SetValue("MigrationTarget", migration);
+                        pending.SetValue("Target", migration);
+                        pending.Flush();
+                    }
+                    if (!Directory.Exists(migration)) Directory.CreateDirectory(migration);
+                    if (!Local(migration)) return 1605;
+                    dir = migration;
+                }
                 BindPreviousSnapshot(pending, dir);
                 pending.SetValue("RecoverySource", retained);
                 pending.SetValue("SourceDigest", Hash(retained));
@@ -762,6 +794,10 @@ namespace GeaUpdate {
                 }
                 if (updated && !InstallationReadiness.Confirmed(dir)) return 1603;
                 if (updated && code != 0) return 1603;
+                if (!updated && relocate) {
+                    Record("user-install-incomplete retain-original retain-recovery");
+                    return code == 0 ? 1603 : code;
+                }
                 if (updated) ManagedInstallation.Files(dir, Payload.Version, Read(Install, "CompilerSource") == "system", Record);
                 if (updated) {
                     Progress(pending, "repairing-shortcuts");
@@ -882,6 +918,17 @@ namespace GeaUpdate {
                         return InstallationReadiness.Finish(Path.GetFullPath(args[1]).TrimEnd('\\'), false, Record);
                     }
                 });
+                if (args[2] == "migration-target") {
+                    string target = Path.GetFullPath(args[1]).TrimEnd('\\');
+                    if (Read(Pending, "Version") != Payload.Version || target != UserInstall.Destination ||
+                        Read(Pending, "MigrationTarget") != target || Read(Pending, "Target") != target ||
+                        Read(Pending, "SourceDigest") != Hash(args[0])) return 1605;
+                    string original = Read(Pending, "MigrationOrigin");
+                    if (String.IsNullOrEmpty(original) || !Local(original) ||
+                        Hash(Path.Combine(original, "GEA Desktop.exe")) != Read(Pending, "PreviousExe") ||
+                        Hash(Path.Combine(original, @"resources\app.asar")) != Read(Pending, "PreviousArchive")) return 1605;
+                    return 0;
+                }
                 if (args[2] == "system-compiler") return WindowsCompiler.Ready(Record) ? 0 : 1157;
                 if (args[2] == "protect" || args[2] == "settle" || args[2] == "failed" || args[2] == "restored")
                     return GuardWrite(() => Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]));

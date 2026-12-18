@@ -43,6 +43,46 @@ namespace GeaUpdate {
             return desktopReady && menuReady;
         }
 
+        public static bool Relocate(string source, string original, string destination, string desktop, string menu, Action<string> record) {
+            ShortcutDetails baseline = ReadShell(source);
+            if (baseline == null || (!String.Equals(baseline.Target, Path.Combine(original, "GEA Desktop.exe"), StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(baseline.Target, Path.Combine(destination, "GEA Desktop.exe"), StringComparison.OrdinalIgnoreCase))) return false;
+            baseline = new ShortcutDetails(Path.Combine(original, "GEA Desktop.exe"), baseline.Arguments,
+                baseline.WorkingDirectory == destination ? original : baseline.WorkingDirectory,
+                baseline.Icon.Replace(destination, original), baseline.Description, baseline.Hotkey, baseline.WindowStyle);
+            string state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "synear-gea-desktop-updater", "shortcut-ownership");
+            for (string parent = state; parent != null; parent = Path.GetDirectoryName(parent))
+                if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return false;
+            foreach (string folder in new[] { desktop, menu }) {
+                string path = Path.Combine(folder, "Synear GEA.lnk");
+                if (!File.Exists(path)) continue;
+                if (!Plain(path)) return false;
+                var existing = ReadShell(path);
+                if (existing == null || existing.Identity() != baseline.Identity()) continue;
+                string key = Digest(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
+                string entry = Path.Combine(state, key);
+                if (!Directory.Exists(entry)) {
+                    Directory.CreateDirectory(entry);
+                    WriteOwnership(Path.Combine(entry, "identity"), existing.Identity(), Digest(File.ReadAllBytes(path)));
+                }
+            }
+            object shell = null, link = null;
+            try {
+                shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                link = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { source });
+                foreach (var pair in new[] {
+                    new[] { "TargetPath", Path.Combine(destination, "GEA Desktop.exe") },
+                    new[] { "WorkingDirectory", destination },
+                    new[] { "IconLocation", Path.Combine(destination, "GEA Desktop.exe") + ",0" }
+                }) link.GetType().InvokeMember(pair[0], BindingFlags.SetProperty, null, link, new object[] { pair[1] });
+                link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+            } finally {
+                if (link != null && Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
+                if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+            }
+            return Ensure(source, desktop, menu, record);
+        }
+
         static object Property(object value, string name) {
             return value.GetType().InvokeMember(name, BindingFlags.GetProperty, null, value, null);
         }
