@@ -5,6 +5,22 @@ import test_recall
 
 
 class SelectionHTTPTests(test_recall.RecallHTTPFixture):
+    def test_credentials_cannot_reach_search_or_extraction(self):
+        self.save([{'key': 'habit', 'category': 'habit', 'title': '工作习惯', 'content': '我每天先看异常单。'}])
+        upstream = test_recall.GenerationUpstream
+        for n, value in enumerate(('hsk_' + 'a' * 32 + '_' + 'b' * 16,
+                                   'ssh demo@server.invalid -p 2222 example-only', '我的密码是示例')):
+            initial = len(upstream.model_inputs), len(upstream.writes)
+            test_recall.RecallUpstream.queries.clear()
+            with self.subTest(case=n):
+                reply = self.recall('我的工作习惯是什么？' + value, recall_status=True)
+                self.assertTrue(reply.get('skipped'))
+                self.assertFalse(reply['memories'])
+                self.assertEqual(test_recall.RecallUpstream.queries, [])
+            with self.subTest(capture=n):
+                self.assertEqual(self.capture(operationId='excluded-login-' + str(n), text=value)[0], 200)
+                self.assertEqual((len(upstream.model_inputs), len(upstream.writes)), initial)
+
     def test_exact_topic_is_not_expanded_when_backend_ranks_another_topic_first(self):
         self.save([
             {'key': 'night-review', 'category': 'habit', 'title': '冷库晚会', 'content': '冷库晚会我汇报夜间超温次数。'},
