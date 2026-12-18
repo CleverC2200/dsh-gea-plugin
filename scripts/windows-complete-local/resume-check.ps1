@@ -520,18 +520,15 @@ function TestPreCommitCoordinatorLoss {
     $outer.WaitForExit()
     $helper.WaitForExit()
     $active=(Get-ItemProperty $pending).ActiveWorker
+    if ([Environment]::TickCount - [int](Get-Content $point -Raw) -gt 5000) {throw 'Missed controlled preengine interval'}
     $duplicate=StartUpdate
-    $duplicateHelper=WaitChild $duplicate 'GEA-Recovery.exe'
-    Start-Sleep -Seconds 3
-    if ($inner.HasExited -or (Get-ItemProperty $pending).ActiveWorker -ne $active -or
-        @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($duplicateHelper.Id) AND Name='replay.exe'").Count -or (State).launch) {
-        throw 'Unresolved coordinator loss started a second writer or candidate'
+    $duplicateFinished=$duplicate.WaitForExit(5000)
+    Record precommit-duplicate @{exited=$duplicateFinished;exitCode=if($duplicateFinished){$duplicate.ExitCode}else{$null};workerUnresolved=(!$inner.HasExited);activeWorkerPreserved=((Get-ItemProperty $pending).ActiveWorker -eq $active);launched=((State).launch -ne 0)}
+    if (!$duplicateFinished -or $duplicate.ExitCode -ne 1618 -or $inner.HasExited -or
+        (Get-ItemProperty $pending).ActiveWorker -ne $active -or (State).launch) {
+        throw 'Unresolved coordinator loss did not reject the second update safely'
     }
-    Record precommit-duplicate @{workerUnresolved=$true;secondWriter=$false;launched=$false}
     if ([Environment]::TickCount - [int](Get-Content $point -Raw) -gt 10000) {throw 'Missed controlled preengine interval'}
-    $duplicateHelper.Kill()
-    $duplicateHelper.WaitForExit()
-    if (!$duplicate.WaitForExit(30000)) {throw 'Duplicate wrapper remained after coordinator cancellation'}
     $finished=$inner.WaitForExit(720000)
     Record precommit-installer @{exited=$finished;exitCode=if($finished){$inner.ExitCode}else{$null};outcome=if($finished){'process-exited'}else{'unknown'}}
     if (!$finished -or $inner.ExitCode -ne 1603) {throw 'Lost coordinator did not fail before native commit'}
