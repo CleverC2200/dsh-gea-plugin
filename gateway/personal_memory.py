@@ -3091,7 +3091,7 @@ class Gateway:
                             event = recall_diagnostic(candidate[2], None, False, 'coverage', 'scope_mismatch', self.recall_ranking_source)
                             emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=index))
                 selected_groups[index] = eligible
-        if not denied and not reviewer and time.monotonic() < deadline:
+        if not denied and (not reviewer or review_error) and time.monotonic() < deadline:
             linked = linked_question_evidence(request_query, bank_id(scope, state['bankGeneration']), rows, candidate_groups)
         else:
             linked = []
