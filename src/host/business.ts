@@ -2909,8 +2909,13 @@ export class Business {
           throw Error("GEA_LOGIN_RATE_LIMITED");
         case 503:
           throw Error("GEA_LOGIN_UNAVAILABLE");
+        case 428:
+          if (response.ok && path === "/sys/login")
+            throw Error("GEA_LOGIN_PASSWORD_CHANGE_REQUIRED");
+          throw Error("GEA_LOGIN_UNAVAILABLE");
         case 500:
-          throw Error("GEA_LOGIN_REJECTED");
+          if (response.ok && path === "/sys/login") throw Error("GEA_LOGIN_REJECTED");
+          throw Error("GEA_LOGIN_UNAVAILABLE");
         default:
           throw Error(!response.ok ? "GEA_HTTP_" + response.status : "GEA_INVALID_LOGIN");
       }

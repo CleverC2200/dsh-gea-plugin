@@ -93,6 +93,7 @@ test("both login methods publish the same identity and revoke the token on logou
 for (const [code, failure] of [
   [412, "CAPTCHA_INVALID"],
   [500, "REJECTED"],
+  [428, "PASSWORD_CHANGE_REQUIRED"],
   [429, "RATE_LIMITED"],
   [503, "UNAVAILABLE"],
 ]) {
@@ -339,4 +340,16 @@ test("missing or inaccessible storage keeps manual login available without discl
   );
   assert.equal(f.business.status().authenticated, false);
   assert.equal(store.entries.size, 0);
+});
+
+test("HTTP 500 and image service errors do not implicate the account", async (t) => {
+  const f = fixture(
+    t,
+    ({ url }) =>
+      url.pathname.endsWith("/sys/login") && new Response("gateway failure", { status: 500 }),
+  );
+  await assert.rejects(f.login(), { message: "GEA_LOGIN_UNAVAILABLE" });
+  t.mock.restoreAll();
+  const imageFailure = fixture(t, () => Response.json({ success: false, code: 500 }));
+  await assert.rejects(imageFailure.prepare(), { message: "GEA_LOGIN_UNAVAILABLE" });
 });
