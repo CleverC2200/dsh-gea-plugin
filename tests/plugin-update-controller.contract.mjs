@@ -276,40 +276,91 @@ test("update all replaces a managed restart with one graph for the final suite a
   assert.ok((await restarted.check()).items.every((item) => item.state === "current"));
 });
 
-test("a failed replacement preserves a queued company update and its receipt", async (t) => {
-  const { controllerFixture, waitForStage } = await import("./fixtures/plugin-updates/profile.mjs");
-  const f = await controllerFixture(t);
-  let extra = false;
-  const controller = createPluginUpdateController({
-    ...f.options,
-    managedPlan: async () =>
-      extra
-        ? {
-            archives: [
-              {
-                release: {
-                  name: "@future/managed",
-                  version: "2.0.0",
-                  artifact: { sha256: "a".repeat(64) },
+test(
+  "a failed replacement preserves a queued company update and its receipt",
+  { timeout: 30000 },
+  async (t) => {
+    const { controllerFixture } = await import("./fixtures/plugin-updates/profile.mjs");
+    const f = await controllerFixture(t);
+    let extra = false;
+    const controller = createPluginUpdateController({
+      ...f.options,
+      managedPlan: async () =>
+        extra
+          ? {
+              archives: [
+                {
+                  release: {
+                    name: "@future/managed",
+                    version: "2.0.0",
+                    artifact: { sha256: "a".repeat(64) },
+                  },
+                  archivePath: join(f.root, "missing.tgz"),
                 },
-                archivePath: join(f.root, "missing.tgz"),
-              },
-            ],
-            assertCurrent() {},
-          }
-        : undefined,
-  });
-  t.after(() => controller.dispose());
-  const { id } = await controller.prepareAll();
-  await waitForStage(controller, ["pending-restart"]);
-  extra = true;
-  const next = await controller.prepareAll();
-  assert.notEqual(next.id, id);
-  await until(() => controller.restartReady(), Boolean);
-  assert.equal(controller.snapshot().operation.id, id);
-  assert.equal((await f.installation.store.status()).pending, id);
-  assert.equal(JSON.parse(await readFile(join(f.options.runtimeDirectory, "latest.json"))).id, id);
-});
+              ],
+              assertCurrent() {},
+            }
+          : undefined,
+    });
+    t.after(() => controller.dispose());
+    let releasePublished;
+    const published = new Promise((resolve) => {
+      releasePublished = resolve;
+    });
+    let releaseReady;
+    const ready = new Promise((resolve) => {
+      releaseReady = resolve;
+    });
+    let attemptAtPublication;
+    let publicationStatus;
+    let publicationReady;
+    let observed = false;
+    const unsubscribe = controller.subscribe((state) => {
+      if (state.operation?.stage !== "pending-restart") return;
+      if (!observed) {
+        observed = true;
+        publicationStatus = controller.operationStatus(state.operation.id).state;
+        publicationReady = controller.restartReady();
+        attemptAtPublication = controller.prepareAll().then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        );
+        releasePublished();
+      }
+      if (controller.restartReady()) releaseReady();
+    });
+    t.after(unsubscribe);
+    const { id } = await controller.prepareAll();
+    await published;
+    const early = await attemptAtPublication;
+    assert.equal(publicationStatus, "running");
+    assert.equal(publicationReady, false);
+    assert.equal(early.error?.message, "UPDATE_OPERATION_BLOCKED");
+    await ready;
+    assert.equal(controller.operationStatus(id).state, "ready");
+    extra = true;
+    let releaseRestored;
+    const restored = new Promise((resolve) => {
+      releaseRestored = resolve;
+    });
+    let sawReplacement = false;
+    const unsubscribeRestored = controller.subscribe((state) => {
+      if (state.operation?.id && state.operation.id !== id) sawReplacement = true;
+      if (sawReplacement && state.operation?.id === id && controller.restartReady())
+        releaseRestored();
+    });
+    t.after(unsubscribeRestored);
+    const next = await controller.prepareAll();
+    assert.notEqual(next.id, id);
+    await restored;
+    assert.equal(controller.snapshot().operation.id, id);
+    assert.equal((await f.installation.store.status()).pending, id);
+    assert.equal(
+      JSON.parse(await readFile(join(f.options.runtimeDirectory, "latest.json"))).id,
+      id,
+    );
+  },
+);
 
 test(
   "managed failures count whole polls, survive restart and allow one explicit retry",
