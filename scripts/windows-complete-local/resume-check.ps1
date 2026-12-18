@@ -88,22 +88,21 @@ class Desktop {
                             var reader = new System.IO.StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
                             var writer = new System.IO.StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
                             string command = reader.ReadLine();
-                            if (command == "status|"+nonce) writer.WriteLine(form.Visible && @PAGE_ENABLED@ && host != null && !host.HasExited ? "ready|@DESKTOP_VERSION@" : "starting");
-                            else if (command == "commit|"+nonce) { System.Threading.Interlocked.Exchange(ref committed,1); writer.WriteLine("commit"); }
+                            if (command == "status|"+nonce) writer.WriteLine(form.Visible && host != null && !host.HasExited ? "ready|@DESKTOP_VERSION@|ack" : "starting|ack");
+                            else if (command == "commit|"+nonce) { System.Threading.Interlocked.Exchange(ref committed,1); writer.WriteLine("commit|ack"); }
                             else if (command == "stop|"+nonce) {
-                                writer.WriteLine("stop");
-                                pipe.WaitForPipeDrain();
-                                form.BeginInvoke(new Action(() => Application.Exit()));
+                                writer.WriteLine("stop|ack");
+                                try { reader.ReadLine(); } finally { form.BeginInvoke(new Action(() => Application.Exit())); }
                                 break;
                             }
-                            pipe.WaitForPipeDrain();
+                            reader.ReadLine();
                             pipe.Disconnect();
                         }
                     }
                 } catch { }
             });
             worker.IsBackground = true;
-            form.Shown += (sender, evt) => { worker.Start(); lifetime.Start(); };
+            form.Shown += (sender, evt) => { if (!@PAGE_ENABLED@) form.Hide(); worker.Start(); lifetime.Start(); };
         }
         Application.Run(form);
     }
@@ -374,14 +373,19 @@ function TestManagedPredecessorRollback($Folder = 'successor-rollback', $Fault =
         $finished=$rollback.WaitForExit(600000)
         if (!$finished -or $rollback.ExitCode -ne 1603) { throw 'MSI predecessor rollback did not fail safely' }
     } finally {
-        Record readiness-attempt @{version=$phaseVersion;fault=$Fault;waitBudgetMs=600000;elapsedMs=[long]([datetime]::UtcNow-$phaseStarted).TotalMilliseconds;exited=$finished;exitCode=if($finished){$rollback.ExitCode}else{$null};wrapperAlive=(!$rollback.HasExited);outcome=if(!$finished -or $rollback.ExitCode -eq 1618){'unknown'}else{'process-exited'}}
+        Record readiness-attempt @{version=$phaseVersion;fault=$Fault;wrapperPid=$rollback.Id;waitBudgetMs=600000;elapsedMs=[long]([datetime]::UtcNow-$phaseStarted).TotalMilliseconds;exited=$finished;exitCode=if($finished){$rollback.ExitCode}else{$null};wrapperAlive=(!$rollback.HasExited);outcome=if(!$finished -or $rollback.ExitCode -eq 1618){'unknown'}else{'process-exited'}}
         $phaseRecovery=Join-Path $env:TEMP "Synear-GEA-$phaseVersion-recovery.log"
         if (Test-Path $phaseRecovery) {
             Get-Content $phaseRecovery | ForEach-Object { if ($_ -match '^[0-9T:.Z-]+ [a-zA-Z0-9. -]+$') { Record readiness-recovery @{version=$phaseVersion;fault=$Fault;event=$_} } }
         }
         $phaseJournal=Join-Path $env:TEMP "Synear-GEA-$phaseVersion.log"
-        if (Test-Path $phaseJournal) { Select-String $phaseJournal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object { Record readiness-msi @{version=$phaseVersion;fault=$Fault;code=$_.Matches[0].Groups[1].Value} } }
+        $nativeCodes=@()
+        if (Test-Path $phaseJournal) {
+            $nativeCodes=@(Select-String $phaseJournal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value })
+            foreach($code in $nativeCodes) {Record readiness-msi @{version=$phaseVersion;fault=$Fault;code=$code}}
+        }
     }
+    if (!$nativeCodes.Count -or $nativeCodes[-1] -ne 1603) {throw 'Readiness failure did not produce a native MSI rollback result'}
     if ((Get-ItemProperty $registry).Version -ne $version -or [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or
         [IO.File]::ReadAllText($draft) -ne 'original draft' -or [IO.File]::ReadAllText($history) -ne 'original history' -or
         (Get-FileHash $desk).Hash -ne $shortcutHash) { throw 'Managed predecessor or original user data lost' }

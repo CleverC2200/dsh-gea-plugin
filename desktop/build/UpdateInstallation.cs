@@ -21,7 +21,7 @@ namespace GeaUpdate {
             this.record = record;
         }
 
-        int Remaining {
+        public int Remaining {
             get { return (int)Math.Max(0, Math.Min(Int32.MaxValue, (budget - elapsed.Elapsed).TotalMilliseconds)); }
         }
 

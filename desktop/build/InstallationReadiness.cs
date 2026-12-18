@@ -9,6 +9,7 @@ using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace GeaUpdate {
@@ -56,13 +57,49 @@ namespace GeaUpdate {
             }
         }
 
+        static Func<int> Budget(int milliseconds, Func<int> parent = null) {
+            var elapsed = Stopwatch.StartNew();
+            return () => (int)Math.Max(0, Math.Min(milliseconds - elapsed.ElapsedMilliseconds, parent == null ? Int32.MaxValue : parent()));
+        }
+
+        static T Timed<T>(Func<T> action, Func<int> left, Action<string> record, string stage) {
+            record(stage);
+            int remaining = left();
+            if (remaining <= 0) throw new TimeoutException();
+            var operation = Task.Factory.StartNew(action);
+            try {
+                if (!operation.Wait(remaining)) {
+                    record(stage + "-unconfirmed retain-recovery");
+                    throw new TimeoutException();
+                }
+                T value = operation.Result;
+                record(stage + "-complete");
+                return value;
+            } catch (AggregateException ex) { throw ex.InnerException; }
+        }
+
+        static void Close(PipeStream pipe, Func<int> left, Action<string> record) {
+            record("readiness-dispose");
+            var operation = Task.Factory.StartNew(() => pipe.Dispose());
+            if (!operation.Wait(Math.Max(0, left()))) {
+                record("readiness-dispose-unconfirmed retain-recovery");
+                throw new TimeoutException();
+            }
+            record("readiness-disposed");
+        }
+
         public sealed class Broker : IDisposable {
             readonly NamedPipeServerStream pipe;
             readonly Thread thread;
             volatile bool stopping;
+            volatile bool unresolved;
+            readonly Func<int> available;
+            readonly Action<string> record;
             public readonly string Name = "SynearGEABroker-" + Guid.NewGuid().ToString("N");
-            public Broker(string dir, Action<string> record) {
+            public Broker(string dir, Action<string> record, Func<int> available) {
                 Interactive();
+                this.available = available;
+                this.record = record;
                 pipe = new NamedPipeServerStream(Name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                 thread = new Thread(() => {
                     try {
@@ -71,15 +108,16 @@ namespace GeaUpdate {
                             uint peer;
                             if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || !SameHelper(peer)) throw new InvalidDataException();
                             try {
-                                var reader = new StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
-                                var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
-                                string command = reader.ReadLine();
+                                var left = Budget(310000, available);
+                                string command = ReadinessChannel.Read(pipe, () => Math.Min(5000, left()), record);
                                 int code;
-                                try { code = command == "probe" ? Probe(dir, record) : command == "stop" ? Finish(dir, false, record) : 87; }
-                                catch (Exception ex) { record("readiness-request-failed " + ex.GetType().Name); code = 1603; }
-                                writer.WriteLine(code);
-                                if (reader.ReadLine() != "ack") record("readiness-response-unconfirmed retain-recovery");
-                            } catch (IOException) { record("readiness-client-disconnected"); }
+                                try { code = command == "probe" ? Probe(dir, Payload.Version, true, record, available) : command == "stop" ? Finish(dir, false, record, available) : 87; }
+                                catch (Exception ex) { record("readiness-request-failed " + ex.GetType().Name); code = 1618; }
+                                if (code == 1618) unresolved = true;
+                                ReadinessChannel.Send(pipe, code.ToString(), () => Math.Min(5000, left()), record);
+                                if (ReadinessChannel.Read(pipe, () => Math.Min(5000, left()), record) != "ack") record("readiness-response-unconfirmed retain-recovery");
+                            } catch (TimeoutException) { record("readiness-client-timeout retain-recovery"); }
+                            catch (IOException) { record("readiness-client-disconnected"); }
                             finally { if (pipe.IsConnected) pipe.Disconnect(); }
                         }
                     } catch (Exception ex) { if (!stopping) record("readiness-broker-closed " + ex.GetType().Name); }
@@ -87,24 +125,31 @@ namespace GeaUpdate {
                 thread.IsBackground = true;
                 thread.Start();
             }
-            public void Dispose() { stopping = true; pipe.Dispose(); thread.Join(1000); }
+            public void Dispose() {
+                stopping = true;
+                var left = Budget(5000, available);
+                Close(pipe, left, record);
+                if (!thread.Join(left()) || unresolved) {
+                    record("readiness-broker-unresolved retain-recovery");
+                    throw new TimeoutException();
+                }
+            }
         }
 
         public static int Request(string name, bool stop) {
             if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^SynearGEABroker-[a-f0-9]{32}$")) return 1603;
-            using (var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous)) {
-                pipe.Connect(5000);
+            var left = Budget(stop ? 30000 : 300000);
+            Action<string> record = stage => { };
+            var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            try {
+                pipe.Connect(Math.Min(5000, left()));
                 uint peer;
-                if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || !SameHelper(peer)) return 1603;
-                var writer = new StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
-                writer.WriteLine(stop ? "stop" : "probe");
-                var reader = new StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
-                var pending = reader.ReadLineAsync();
-                if (!pending.Wait(stop ? 25000 : 140000)) return 1603;
-                int code = Int32.Parse(pending.Result);
-                writer.WriteLine("ack");
+                if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) ||
+                    !Timed(() => SameHelper(peer), left, record, "readiness-broker-owner")) return 1603;
+                int code = Int32.Parse(ReadinessChannel.Exchange(pipe, stop ? "stop" : "probe", left, record));
+                ReadinessChannel.Send(pipe, "ack", left, record);
                 return code;
-            }
+            } finally { Close(pipe, left, record); }
         }
 
         static string[] State(string dir) {
@@ -146,21 +191,25 @@ namespace GeaUpdate {
             return process;
         }
 
-        static string Exchange(string[] state, string dir, string command, int timeout) {
-            using (var owner = Owner(state, dir))
-            using (var pipe = new NamedPipeClientStream(".", "SynearGEAReady-" + state[2], PipeDirection.InOut, PipeOptions.Asynchronous)) {
-                pipe.Connect(timeout);
+        static string Exchange(string[] state, string dir, string command, int timeout, Action<string> record = null) {
+            if (record == null) record = stage => { };
+            var left = Budget(timeout);
+            using (var owner = Timed(() => Owner(state, dir), left, record, "readiness-owner")) {
+                var pipe = new NamedPipeClientStream(".", "SynearGEAReady-" + state[2], PipeDirection.InOut, PipeOptions.Asynchronous);
+                try {
+                record("readiness-connect");
+                if (left() == 0) throw new TimeoutException();
+                pipe.Connect(left());
                 uint peer;
                 if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || peer != owner.Id)
                     throw new InvalidDataException();
-                var bytes = System.Text.Encoding.UTF8.GetBytes(command + "|" + state[2] + "\n");
-                pipe.Write(bytes, 0, bytes.Length);
-                var buffer = new byte[1024];
-                var result = pipe.BeginRead(buffer, 0, buffer.Length, null, null);
-                if (!result.AsyncWaitHandle.WaitOne(timeout)) throw new TimeoutException();
-                string response = System.Text.Encoding.UTF8.GetString(buffer, 0, pipe.EndRead(result)).Trim();
-                if (response.IndexOf('\n') >= 0) throw new InvalidDataException();
-                return response;
+                    string response = ReadinessChannel.Exchange(pipe, command + "|" + state[2], left, record);
+                    if (response.EndsWith("|ack", StringComparison.Ordinal)) {
+                        ReadinessChannel.Send(pipe, "ack", left, record);
+                        response = response.Substring(0, response.Length - 4);
+                    }
+                    return response;
+                } finally { Close(pipe, left, record); }
             }
         }
 
@@ -174,21 +223,23 @@ namespace GeaUpdate {
             catch (ArgumentException) { return false; }
         }
 
-        static void Children(int parent, List<Process> result, int depth) {
+        static void Children(int parent, List<Process> result, int depth, Func<int> left) {
+            if (left() == 0) throw new TimeoutException();
             if (depth > 8 || result.Count > 256) throw new InvalidDataException();
             using (var search = new ManagementObjectSearcher("SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=" + parent)) {
-                search.Options.Timeout = TimeSpan.FromSeconds(3);
+                search.Options.Timeout = TimeSpan.FromMilliseconds(Math.Min(3000, left()));
                 using (var rows = search.Get()) foreach (ManagementObject row in rows) using (row) {
                     Process child;
                     try { child = Process.GetProcessById(Convert.ToInt32(row["ProcessId"])); }
                     catch (ArgumentException) { continue; }
                     result.Add(child);
-                    Children(child.Id, result, depth + 1);
+                    Children(child.Id, result, depth + 1, left);
                 }
             }
         }
 
-        public static int Finish(string dir, bool commit, Action<string> record) {
+        public static int Finish(string dir, bool commit, Action<string> record, Func<int> available = null) {
+            var left = Budget(25000, available);
             var state = State(dir);
             if (state == null) return commit ? 1603 : 0;
             Interactive();
@@ -204,14 +255,17 @@ namespace GeaUpdate {
             }
             var children = new List<Process>();
             try {
-                using (var owner = Owner(state, dir)) {
-                    if (!commit) Children(owner.Id, children, 0);
+                using (var owner = Timed(() => Owner(state, dir), left, record, "readiness-stop-owner")) {
+                    if (!commit) children = Timed(() => {
+                        var captured = new List<Process>();
+                        Children(owner.Id, captured, 0, left);
+                        return captured;
+                    }, left, record, "readiness-children");
                     string command = commit ? "commit" : "stop";
-                    if (Exchange(state, dir, command, 5000) != command) return 1603;
-                    var elapsed = Stopwatch.StartNew();
-                    if (!commit && !owner.WaitForExit(15000)) return 1603;
+                    if (Exchange(state, dir, command, Math.Min(5000, left()), record) != command) return 1603;
+                    if (!commit && !owner.WaitForExit(left())) return 1618;
                     foreach (var child in children)
-                        if (!child.WaitForExit((int)Math.Max(0, 15000 - elapsed.ElapsedMilliseconds))) {
+                        if (!child.WaitForExit(left())) {
                             record("readiness-stop-unconfirmed retain-recovery");
                             return 1603;
                         }
@@ -227,58 +281,103 @@ namespace GeaUpdate {
             return 0;
         }
 
+        static bool Executable(string file) {
+            using (var input = File.OpenRead(file))
+            using (var reader = new BinaryReader(input)) {
+                if (input.Length < 64 || reader.ReadUInt16() != 0x5a4d) return false;
+                input.Position = 60;
+                int offset = reader.ReadInt32();
+                if (offset < 64 || offset > input.Length - 24) return false;
+                input.Position = offset;
+                return reader.ReadUInt32() == 0x00004550;
+            }
+        }
+
+        public static bool ObserveLegacy(Func<bool> launch, Func<int> available, Action<string> record) {
+            return Timed(launch, Budget(150000, available), record, "previous-startup");
+        }
+
         static readonly List<Process> lifetimes = new List<Process>();
 
         public static int Probe(string dir, Action<string> record) { return Probe(dir, Payload.Version, true, record); }
 
-        public static int Probe(string dir, string version, bool updated, Action<string> record) {
+        public static int Probe(string dir, string version, bool updated, Action<string> record, Func<int> available = null) {
+            var elapsed = Stopwatch.StartNew();
+            var left = Budget(280000, available);
             Interactive();
+            record("readiness-target " + version + (updated ? " updated" : " previous"));
             using (var identity = WindowsIdentity.GetCurrent()) using (var current = Process.GetCurrentProcess()) {
                 int elevation, type, needed;
                 if (!GetTokenInformation(identity.Token, 20, out elevation, 4, out needed) ||
                     !GetTokenInformation(identity.Token, 18, out type, 4, out needed)) return 1603;
                 record("readiness-origin elevation-" + elevation + " token-type-" + type + " session-" + current.SessionId);
             }
-            var prior = State(dir);
+            var prior = Timed(() => State(dir), () => Math.Max(0, left() - 20000), record, "readiness-state");
             if (prior != null) {
                 bool gone = false;
-                try { using (var owner = Owner(prior, dir)) { } } catch (ArgumentException) { gone = true; }
+                try { using (var owner = Timed(() => Owner(prior, dir), () => Math.Max(0, left() - 20000), record, "readiness-prior-owner")) { } } catch (ArgumentException) { gone = true; }
                 if (!gone) throw new InvalidDataException();
                 using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) key.DeleteValue("Active", false);
             }
             string exe = Path.Combine(dir, "GEA Desktop.exe");
-            foreach (var existing in Process.GetProcessesByName("GEA Desktop")) using (existing)
-                if (String.Equals(existing.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("GEA_INSTALL_PREVIOUS_PROCESS_RUNNING");
+            record("readiness-process-check");
+            Timed(() => {
+                foreach (var existing in Process.GetProcessesByName("GEA Desktop")) using (existing)
+                    if (String.Equals(existing.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("GEA_INSTALL_PREVIOUS_PROCESS_RUNNING");
+                return true;
+            }, () => Math.Max(0, left() - 20000), record, "readiness-process-enumeration");
+            if (left() <= 20000) return 1618;
+            if (!Timed(() => Executable(exe), () => Math.Max(0, left() - 20000), record, "readiness-executable")) {
+                record("readiness-executable-invalid");
+                record("readiness-duration " + elapsed.ElapsedMilliseconds + " no-start");
+                return 1603;
+            }
             string nonce = Guid.NewGuid().ToString("N");
-            var start = new ProcessStartInfo(exe, updated ? "--updated" : "") { UseShellExecute = false, WorkingDirectory = dir, RedirectStandardInput = true };
+            var start = new ProcessStartInfo(exe, updated ? "--updated" : "") { UseShellExecute = false, WorkingDirectory = dir, RedirectStandardInput = true, ErrorDialog = false };
             start.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
             start.EnvironmentVariables["GEA_INSTALL_READINESS"] = nonce;
-            var process = Process.Start(start);
+            Process process;
+            try { process = Timed(() => Process.Start(start), () => Math.Max(0, left() - 20000), record, "readiness-launch"); }
+            catch (System.ComponentModel.Win32Exception) {
+                record("readiness-launch-refused Win32Exception");
+                return 1603;
+            }
+            record("readiness-launched");
+            using (var creator = Process.GetCurrentProcess()) record("readiness-process " + process.Id + " parent-" + creator.Id);
             lifetimes.Add(process);
             {
-                string value = dir + "|" + version + "|" + nonce + "|" + process.Id + "|" + process.StartTime.ToUniversalTime().Ticks;
-                using (var key = Registry.CurrentUser.CreateSubKey(Key(dir))) { key.SetValue("Active", value + "|starting"); key.Flush(); }
-                var timer = Stopwatch.StartNew();
+                long started = Timed(() => process.StartTime.ToUniversalTime().Ticks, () => Math.Max(0, left() - 20000), record, "readiness-process-time");
+                string value = dir + "|" + version + "|" + nonce + "|" + process.Id + "|" + started;
+                Timed(() => {
+                    using (var key = Registry.CurrentUser.CreateSubKey(Key(dir))) { key.SetValue("Active", value + "|starting"); key.Flush(); }
+                    return true;
+                }, () => Math.Max(0, left() - 20000), record, "readiness-register");
                 try {
-                    while (timer.Elapsed < TimeSpan.FromSeconds(120) && !process.HasExited) {
+                    while (left() > 20000 && !process.HasExited) {
                         try {
-                            if (Exchange(State(dir), dir, "status", 1000) == "ready|" + version) {
+                            if (Exchange(State(dir), dir, "status", Math.Min(1000, left() - 20000), record) == "ready|" + version) {
                                 using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) { key.SetValue("Active", value + "|ready"); key.Flush(); }
                                 record("readiness-observed");
+                                record("readiness-duration " + elapsed.ElapsedMilliseconds + " ready");
                                 return 0;
                             }
                         } catch (TimeoutException) { }
                         Thread.Sleep(250);
                     }
-                    record("readiness-failed retain-recovery");
-                    return 1603;
-                } finally {
-                    if (State(dir)[5] != "ready") {
-                        try { Finish(dir, false, record); }
-                        catch (Exception) { record("readiness-stop-unconfirmed retain-recovery"); }
-                    }
+                } catch (Exception ex) {
+                    record("readiness-observation-unconfirmed " + ex.GetType().Name);
                 }
+                record("readiness-failed retain-recovery");
+                try {
+                    if (Finish(dir, false, record, left) == 0) {
+                        record("readiness-duration " + elapsed.ElapsedMilliseconds + " failed");
+                        return 1603;
+                    }
+                } catch (Exception) { }
+                record("readiness-stop-unconfirmed retain-recovery");
+                record("readiness-duration " + elapsed.ElapsedMilliseconds + " unknown");
+                return 1618;
             }
         }
     }

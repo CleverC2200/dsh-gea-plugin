@@ -344,7 +344,7 @@ namespace GeaUpdate {
         }
 
         static int Apply(string installer, string dir, UpdateInstallation transaction, Action<string> persist, bool interactive) {
-            using (var broker = new InstallationReadiness.Broker(dir, Record))
+            using (var broker = new InstallationReadiness.Broker(dir, Record, () => transaction.Remaining))
             return transaction.Apply(() => {
                 var start = new ProcessStartInfo(installer, (interactive ? "" : "/S ") + "--gea-apply /D=" + dir) {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
@@ -454,7 +454,10 @@ namespace GeaUpdate {
                 }
                 bool updated = Complete(dir);
                 if (updated && !InstallationReadiness.Confirmed(dir)) {
-                    if (InstallationReadiness.Probe(dir, Record) != 0 || InstallationReadiness.Finish(dir, true, Record) != 0) return 1603;
+                    int ready = InstallationReadiness.Probe(dir, Payload.Version, true, Record, () => transaction.Remaining);
+                    if (ready != 0) return ready;
+                    int committed = InstallationReadiness.Finish(dir, true, Record, () => transaction.Remaining);
+                    if (committed != 0) return committed;
                 }
                 if (!updated) {
                     string installed = Read(Install, "Version") ?? "";
@@ -496,8 +499,24 @@ namespace GeaUpdate {
                     if (saved.PreviousFiles == null || !RollbackFiles.Matches(dir, saved.PreviousFiles)) return 1603;
                     if (saved.PreviousVersion != "") ManagedInstallation.Files(dir, saved.PreviousVersion, Read(Install, "CompilerSource") == "system", Record);
                     string previousVersion = saved.PreviousVersion == "" ? saved.LegacyVersion : saved.PreviousVersion;
-                    if (InstallationReadiness.Probe(dir, previousVersion, false, Record) != 0 ||
-                        Protect(dir, "restored") != 0 || InstallationReadiness.Finish(dir, true, Record) != 0) return 1603;
+                    if (saved.LegacyVersion != "") {
+                        try {
+                            bool visible = InstallationReadiness.ObserveLegacy(() => Launch(dir, false), () => transaction.Remaining, Record);
+                            Record(visible ? "previous-window-observed readiness-unverified retain-backup" : "previous-window-unconfirmed retain-backup");
+                        } catch (TimeoutException) { Record("previous-readiness-unconfirmed retain-backup"); }
+                        return code;
+                    }
+                    int ready;
+                    try { ready = InstallationReadiness.Probe(dir, previousVersion, false, Record, () => transaction.Remaining); }
+                    catch (TimeoutException) {
+                        Record("previous-readiness-unconfirmed retain-backup");
+                        return code;
+                    }
+                    if (ready != 0 || transaction.Remaining == 0) {
+                        Record("previous-readiness-unconfirmed retain-backup");
+                        return code;
+                    }
+                    if (Protect(dir, "restored") != 0 || InstallationReadiness.Finish(dir, true, Record, () => transaction.Remaining) != 0) return 1603;
                 }
                 if (!Launch(dir, updated)) {
                     Record("window-or-host-not-ready");
@@ -555,6 +574,9 @@ namespace GeaUpdate {
                     }
                     finally { gate.ReleaseMutex(); }
                 }
+            } catch (TimeoutException) {
+                Record("readiness-unresolved TimeoutException retain-recovery");
+                return 1618;
             } catch (Exception ex) {
                 Record("error " + ex.GetType().Name);
                 return 1603;

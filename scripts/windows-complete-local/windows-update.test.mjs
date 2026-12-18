@@ -153,6 +153,7 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
       "InstallationReadiness.cs",
       "ManagedInstallation.cs",
       "Payload.cs",
+      "ReadinessChannel.cs",
       "RollbackFiles.cs",
       "UpdateInstallation.cs",
       "UpdateRecovery.cs",

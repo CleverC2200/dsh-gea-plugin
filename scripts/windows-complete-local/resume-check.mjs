@@ -5,6 +5,7 @@ import { resolve, join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { buildUpdateWrapper, compileRecovery } from "./windows-update.mjs";
 import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
+import { pauseCommittedWrapper } from "./resume-fixture.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
   process.platform !== "win32" ||
@@ -106,18 +107,7 @@ if (process.argv[2] === "snapshot") {
   });
   if (process.env.CASE === "committed") {
     const path = join(folder, "update.nsi");
-    const source = await readFile(path, "utf8");
-    const point = "  SetErrorLevel 0\nSectionEnd";
-    if (source.split(point).length !== 2) throw Error("FIXTURE_COMMIT_HOOK_DRIFT");
-    const pause = [
-      "  System::Call 'kernel32::GetCurrentProcessId() i.r2'",
-      `  FileOpen $0 "$TEMP\\Synear-GEA-${version}-committed.ready" w`,
-      '  FileWrite $0 "$2"',
-      "  FileClose $0",
-      "  Sleep 15000",
-      point,
-    ].join("\n");
-    await writeFile(path, source.replace(point, pause));
+    await pauseCommittedWrapper(path, version);
     execFileSync(nsis.path, ["/WX", "/V2", path], {
       env: { ...process.env, ...nsis.env },
       stdio: "inherit",

@@ -15,6 +15,7 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
   lifetime.on("error", parentLost);
   lifetime.resume();
   const server = net.createServer((socket) => {
+    socket.on("error", () => socket.destroy());
     socket.setTimeout(5000, () => socket.destroy());
     let body = "";
     socket.on("data", (data) => {
