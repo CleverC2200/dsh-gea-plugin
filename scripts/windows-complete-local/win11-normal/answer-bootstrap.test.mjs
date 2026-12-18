@@ -1,0 +1,26 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+const file = new URL("./answer-bootstrap.cmd", import.meta.url);
+test("answer bootstrap has a bounded native diagnostic contract and leaves script policy and standard-user gates intact", async () => {
+  const source = await readFile(file, "utf8");
+  assert.ok(source.includes("\r\n"));
+  assert.ok(!source.replaceAll("\r\n", "").includes("\n"));
+  for (const key of ["HEAD", "RUN", "ATTEMPT", "NONCE", "MEDIA_SHA256"])
+    assert.equal(source.split(`@${key}@`).length, 2);
+  assert.match(source, /WindowsPowerShell\\v1\.0\\powershell\.exe/);
+  assert.doesNotMatch(
+    source,
+    /ExecutionPolicy|EncodedCommand|Invoke-Expression|\bIEX\b|Set-ItemProperty|reg\.exe|shutdown|Restart-Computer|Stop-Process/i,
+  );
+  assert.match(source, /GEA_DIAG_/);
+  assert.match(source, /BOOT\.CNT/);
+  assert.match(source, /RECEIPT\.JSON/);
+  assert.match(source, /GEA_WIN11_BOOT /);
+  assert.match(source, /gea-win11-bootstrap\/v1/);
+  assert.match(source, /GeaSetup/);
+  assert.match(source, /IsInRole/);
+  assert.match(source, /bootCount-ne 1/);
+  assert.match(source, /normal-launch\.cmd/);
+  assert.ok(source.split("\r\n").every((line) => line.length < 8191));
+});
