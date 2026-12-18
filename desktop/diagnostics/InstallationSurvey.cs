@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using NativeTime = System.Runtime.InteropServices.ComTypes.FILETIME;
 
 namespace GeaDiagnostics {
