@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { withWindowsRestartFeedback } from "../../desktop/windows-restart-feedback.mjs";
 import { createHash, X509Certificate } from "node:crypto";
 import {
   readDesktopInput,
@@ -303,7 +304,8 @@ execFileSync(
 );
 stages.push({ name: "prepare-company-seed", code: 0, seconds: (Date.now() - seedStarted) / 1000 });
 if (signed) process.env.DSH_DESKTOP_UNSIGNED = "0";
-await prepareOfficialGeaMain(desktop, output);
+const restartMain = await prepareOfficialGeaMain(desktop, output);
+await writeFile(restartMain, withWindowsRestartFeedback(await readFile(restartMain, "utf8")));
 const qualification = process.env.GEA_MSI_UPDATE === "true";
 const useWindowsInstaller = signing?.provider === "windows-store" || qualification;
 const legacy = useWindowsInstaller

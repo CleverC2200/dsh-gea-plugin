@@ -24,6 +24,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "yaml";
+import { clickRestart } from "./restart-first-frame.mjs";
 import semver from "semver";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 import {
@@ -444,10 +445,23 @@ async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWor
     },
     300000,
   );
-  await evaluate(
-    dialog,
-    "setTimeout(()=>document.querySelector('#actions button').click(),250); true",
-  );
+  let feedback;
+  if (msi) {
+    const firstFrame = await clickRestart(dialog, result.hops.length > 0);
+    feedback = {
+      ...firstFrame,
+      sourcePid: workspace.pid,
+      fromVersion,
+      toVersion,
+      installerSha256: targetBuild.build.sha256,
+    };
+    (result.restartFeedback ??= []).push(feedback);
+  } else {
+    await evaluate(
+      dialog,
+      "setTimeout(()=>document.querySelector('#actions button').click(),250); true",
+    );
+  }
   console.log(`Windows native updater: ${toVersion}, install and restart selected`);
   const successor = await until(
     "old tree exited and native successor appeared",
@@ -539,6 +553,7 @@ if ($app -and $app.MainWindowHandle -ne 0) { $app.MainWindowTitle }`,
         plan: targetBuild.plan,
       }),
     );
+    hop.ui.restartFeedback = feedback;
     await verifyInstalled(targetBuild);
     hop.signatureVerified = true;
     await endApplication(successor.ProcessId);
