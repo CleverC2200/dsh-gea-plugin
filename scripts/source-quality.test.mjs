@@ -932,3 +932,44 @@ test("workflow source plans retain behavior contracts alongside semantic preflig
     assert.deepEqual(plan.files, [expected]);
   }
 });
+
+test("only a main push may reduce allocation after complete execution verification", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/source-quality.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    workflow,
+    /if: github.event_name == 'push' && steps.source-matrix.outputs.parallel == 'true'/,
+  );
+  assert.match(
+    workflow,
+    /SOURCE_ORIGINAL_SHARDS: \$\{\{ needs.source-plan.outputs.original-shards \}\}/,
+  );
+  assert.match(
+    workflow,
+    /dependency-policy-required: \$\{\{ steps.source-matrix.outputs.parallel \}\}/,
+  );
+  assert.match(workflow, /needs.source-plan.outputs.dependency-policy-required == 'true'/);
+  const output = (name, hit) => {
+    const expression = workflow
+      .split("\n")
+      .find((line) => line.startsWith("      " + name + ": "))
+      .split("{{")[1]
+      .split("}}")[0];
+    return Function(
+      "steps",
+      "return (" + expression.replaceAll("steps.source-matrix", "steps.matrix") + ")",
+    )({
+      prior: { outputs: { hit } },
+      matrix: { outputs: { parallel: "true", shards: '["1","2"]' } },
+    });
+  };
+  for (const hit of ["", "unknown", "false", undefined]) {
+    assert.equal(output("parallel", hit), "true");
+    assert.equal(output("shards", hit), '["1","2"]');
+  }
+  assert.equal(output("parallel", "true"), "false");
+  assert.equal(output("shards", "true"), '["single"]');
+  assert.equal(output("original-shards", "true"), '["1","2"]');
+});
