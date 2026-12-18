@@ -177,7 +177,10 @@ export async function prepareMigration(project, obsolete, version) {
     <Property Id="REINSTALLMODE" Value="amus"/>
     ${
       version
-        ? ""
+        ? `<CustomAction Id="GeaRepairInstalled" Property="REINSTALL" Value="ALL"/>
+    <InstallExecuteSequence>
+      <Custom Action="GeaRepairInstalled" Before="CostInitialize">Installed AND GEA_RECOVER = "1"</Custom>
+    </InstallExecuteSequence>`
         : `<CustomAction Id="GeaRollbackTest" Error="GEA_MIGRATION_TEST_ROLLBACK"/>
     <InstallExecuteSequence>
       <InstallExecute Sequence="6500">GEA_TEST_ROLLBACK = "1" AND NOT Installed</InstallExecute>
