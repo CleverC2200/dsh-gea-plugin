@@ -256,7 +256,14 @@ function TestManagedPredecessorRollback {
     [IO.File]::WriteAllText($history,'original history')
     $desk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
     $shortcutHash=(Get-FileHash $desk).Hash
-    $rollback=Start-Process (Join-Path $PWD 'successor-rollback/replay.exe') -ArgumentList '--updated /S --force-run' -PassThru
+    $failedPackage=Join-Path $PWD 'successor-rollback/replay.exe'
+    $failedHelper=Join-Path $PWD 'successor-rollback/GEA-Recovery.exe'
+    $reserve=Start-Process $failedHelper -ArgumentList "`"$failedPackage`" `"$dest`" protect" -PassThru
+    if (!$reserve.WaitForExit(180000) -or $reserve.ExitCode -ne 0) { throw 'Cannot protect old MSI managed files' }
+    $interrupted=Join-Path $env:RUNNER_TEMP 'interrupted-old-managed-only.dll'
+    if (Test-Path $interrupted) { throw 'Occupied interruption fixture' }
+    [IO.File]::Move($oldOnly,$interrupted)
+    $rollback=Start-Process $failedPackage -ArgumentList '--updated /S --force-run' -PassThru
     if (!$rollback.WaitForExit(300000) -or $rollback.ExitCode -ne 1603) { throw 'MSI predecessor rollback did not fail safely' }
     if ((Get-ItemProperty $registry).Version -ne $version -or [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or
         [IO.File]::ReadAllText($draft) -ne 'original draft' -or [IO.File]::ReadAllText($history) -ne 'original history' -or
