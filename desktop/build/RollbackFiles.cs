@@ -74,9 +74,9 @@ namespace GeaUpdate {
             return Current(Resolve(root, relative, false));
         }
 
-        public static void CheckReusable(string root, string relative, string expected) {
+        public static void CheckReusable(string root, string relative, string expected, bool required = false) {
             string current = Original(root, relative);
-            if (current != null && current != expected) throw new InvalidDataException();
+            if ((required || current != null) && current != expected) throw new InvalidDataException();
         }
 
         public static bool Matches(string root, IDictionary<string, string> manifest) {

@@ -57,7 +57,7 @@ namespace GeaUpdate {
         const string Rollback = @"Software\Synear GEA\InstallerRollback";
         const string Uninstall = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
 
-        static Dictionary<string, string> Scope(string dir, string legacy, bool check, Dictionary<string, string> core = null) {
+        static Dictionary<string, string> Scope(string dir, string legacy, bool check, Dictionary<string, string> core = null, bool launching = false) {
             if (core == null) core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             bool known = legacy == "";
@@ -66,7 +66,7 @@ namespace GeaUpdate {
                 while ((line = lines.ReadLine()) != null) {
                     var parts = line.Split('|');
                     if (parts[0] == "P" || parts[0] == "I") {
-                        if (check && parts[0] == "I") RollbackFiles.CheckReusable(dir, parts[2], parts[1]);
+                        if (check && parts[0] == "I") RollbackFiles.CheckReusable(dir, parts[2], parts[1], launching);
                         files.Add(parts[2], parts[1]);
                     }
                     else if (parts[1] == legacy) {
@@ -339,10 +339,11 @@ namespace GeaUpdate {
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
                 if (!updated && !previous) return code == 0 ? 1603 : code;
-                if (previous && (string)pending.GetValue("PreviousVersion") == "") {
-                    string legacy = Read(Uninstall, "DisplayVersion");
-                    if (String.IsNullOrEmpty(legacy)) return 1605;
-                    Scope(dir, legacy, true);
+                if (previous) {
+                    bool legacyInstall = (string)pending.GetValue("PreviousVersion") == "";
+                    string legacy = Read(Uninstall, "DisplayVersion") ?? "";
+                    if (legacyInstall != (legacy != "")) return 1605;
+                    Scope(dir, legacy, true, launching: true);
                 }
                 if (updated && !EnsureShortcuts()) return 1603;
                 if (!Launch(dir, updated)) {

@@ -130,79 +130,90 @@ function Get-GeaMsiObservation($Log, $RecoveryLog, [int]$SkipLines, $Candidate, 
     }
     $rollback = $false
     $number = 0
-    foreach ($line in [IO.File]::ReadLines($Log)) {
-        $number++
-        if ($number -le $SkipMsiLines) { continue }
-        if (!$rollback -and $line -match 'Rollback|Rolling back') {
-            $marker = switch -Regex ($line) {
-                '^(?:MSI \([sc]\).*?: )?Rolling back action:' { 'rolling-back-action'; break }
-                '^(?:MSI \([sc]\).*?: )?Rollback started\b' { 'rollback-started'; break }
-                '^Rollback:\s' { 'rollback-action'; break }
-                'Executing op: Header\([^)]*\bRollback=1(?:,|\))' { if ($state.writeErrors.Count -or $state.failedActions.Count) { 'rollback-header' }; break }
-            }
-            if ($marker) {
-                $state.rollbackStart = @{line=$number;type=$marker}
-                $rollback = $true
-                $operation = $affected = $null
-            }
-        }
-        if ($line -match 'MainEngineThread is returning (\d{1,6})\b') { $state.returnCodes += $Matches[1] }
-        if ($line -match 'Action ended [0-9:]+: (InstallExecute|INSTALL|InstallFinalize|InstallFiles|RemoveFiles|RemoveExistingProducts|InstallValidate)\. Return value 3' -and
-            $Matches[1] -notin $state.failedActions) { $state.failedActions += $Matches[1] }
-        if ($line -match 'Executing op: (FileCopy|FileRemove|FileRename|FileMove|InstallFiles|RemoveFiles|RegAddValue|RegRemoveValue|InstallFinalize|InstallExecute|SetTargetFolder|CreateFolder|RemoveFolder)\(') {
-            $operation = $Matches[1]
-            $affected = if ($line -match 'GEA Desktop\.exe\b') { 'main-exe' } elseif ($line -match 'app\.asar\b') { 'app-asar' }
-            continue
-        }
-        if ($line -notmatch '\b(?:Error|Return value)\b|Note:\s*1:') { continue }
-        if ($line -match '\b(?:Error\s+|Note:\s*1:\s*)([12]\d{3})\b') {
-            $code = [int]$Matches[1]
-            if ($code -notin $state.errors -and $state.errors.Count -lt 20) { $state.errors += $code }
-            $system = $null
-            $target = ''
-            if ($line -match '\bNote:\s*1:\s*1310\s+2:\s*(\d{1,9})\s+3:\s*(.*?)(?:\s+4:.*)?$') {
-                $system = [int]$Matches[1]
-                $target = $Matches[2]
-            } elseif ($line -match '\bError\s+\d{4}\b.*?\bSystem error(?: code)?[:= ]+(\d{1,9})\b') {
-                $system = [int]$Matches[1]
-                if ($line -match '\bError\s+1310\b.*?(?:destination file|writing to file):?\s+(.*?)\.?\s+System error\b') { $target = $Matches[1] }
-            }
-            if ($null -ne $system -and $system -notin $state.systemErrors -and $state.systemErrors.Count -lt 12) { $state.systemErrors += $system }
-            if ($code -eq 1310) {
-                if ($state.writeErrors.Count -ge 16) { $state.writeErrorsTruncated = $true; continue }
-                $entry = @{line=$number;rollback=$rollback;systemError=$system;target='unknown';manifestLine=$null;precedingOperation=$operation;precedingTarget=$affected}
-                $target = $target.Trim().Trim('"').Replace('/','\')
-                $prefix = ([string]$install).TrimEnd('\') + '\'
-                if ($install -and $target.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
-                    $relative = $target.Substring($prefix.Length)
-                    if ($relative -notmatch '(^|\\)\.{1,2}(\\|$)|[:*?"<>|]|\\\\') {
-                        $entry.target = switch -Regex ($relative) {
-                            '^GEA Desktop\.exe$' { 'main-exe'; break }
-                            '^resources\\app\.asar$' { 'app-asar'; break }
-                            '\.(dll|exe|node|asar|pak|json|bin|dat|js|mjs|yml|yaml|tgz)$' { $Matches[1].ToLowerInvariant(); break }
-                            default { 'other' }
-                        }
-                        $entry.manifestLine = $inventory[$relative]
-                        if ($entry.manifestLine) {
-                            $key = [Text.Encoding]::UTF8.GetBytes($relative.ToLowerInvariant())
-                            $entry.relativePathSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($key)).ToLowerInvariant()
-                            foreach ($dll in 'd3dcompiler_47.dll','libEGL.dll','libGLESv2.dll','ffmpeg.dll','vk_swiftshader.dll','vulkan-1.dll','dxcompiler.dll','dxil.dll') {
-                                if ($relative -eq $dll) { $entry.publicDll = $dll; break }
-                            }
-                        }
-                        if ($entry.target -notin $state.affected) { $state.affected += $entry.target }
-                    }
+    $stream = [IO.File]::Open($Log, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    $reader = $null
+    try {
+        $reader = [IO.StreamReader]::new($stream)
+        while ($null -ne ($line = $reader.ReadLine())) {
+            $number++
+            if ($number -le $SkipMsiLines) { continue }
+            if (!$rollback -and $line -match 'Rollback|Rolling back') {
+                $marker = switch -Regex ($line) {
+                    '^(?:MSI \([sc]\).*?: )?Rolling back action:' { 'rolling-back-action'; break }
+                    '^(?:MSI \([sc]\).*?: )?Rollback started\b' { 'rollback-started'; break }
+                    '^Rollback:\s' { 'rollback-action'; break }
+                    'Executing op: Header\([^)]*\bRollback=1(?:,|\))' { if ($state.writeErrors.Count -or $state.failedActions.Count) { 'rollback-header' }; break }
                 }
-                $state.writeErrors += $entry
+                if ($marker) {
+                    $state.rollbackStart = @{line=$number;type=$marker}
+                    $rollback = $true
+                    $operation = $affected = $null
+                }
+            }
+            if ($line -match 'MainEngineThread is returning (\d{1,6})\b') { $state.returnCodes += $Matches[1] }
+            if ($line -match 'Action ended [0-9:]+: (InstallExecute|INSTALL|InstallFinalize|InstallFiles|RemoveFiles|RemoveExistingProducts|InstallValidate)\. Return value 3' -and
+                $Matches[1] -notin $state.failedActions) { $state.failedActions += $Matches[1] }
+            if ($line -match 'Executing op: (FileCopy|FileRemove|FileRename|FileMove|InstallFiles|RemoveFiles|RegAddValue|RegRemoveValue|InstallFinalize|InstallExecute|SetTargetFolder|CreateFolder|RemoveFolder)\(') {
+                $operation = $Matches[1]
+                $affected = if ($line -match 'GEA Desktop\.exe\b') { 'main-exe' } elseif ($line -match 'app\.asar\b') { 'app-asar' }
                 continue
             }
+            if ($line -notmatch '\b(?:Error|Return value)\b|Note:\s*1:') { continue }
+            if ($line -match '\b(?:Error\s+|Note:\s*1:\s*)([12]\d{3})\b') {
+                $code = [int]$Matches[1]
+                if ($code -notin $state.errors -and $state.errors.Count -lt 20) { $state.errors += $code }
+                $system = $null
+                $target = ''
+                if ($line -match '\bNote:\s*1:\s*1304\s+2:\s*(.*?)(?:\s+3:.*)?$') {
+                    $target = $Matches[1]
+                } elseif ($line -match '\bError\s+1304\b\.?\s*Error writing to file:\s*(.*?)\.\s*Verify\b') {
+                    $target = $Matches[1]
+                } elseif ($line -match '\bNote:\s*1:\s*1310\s+2:\s*(\d{1,9})\s+3:\s*(.*?)(?:\s+4:.*)?$') {
+                    $system = [int]$Matches[1]
+                    $target = $Matches[2]
+                } elseif ($line -match '\bError\s+\d{4}\b.*?\bSystem error(?: code)?[:= ]+(\d{1,9})\b') {
+                    $system = [int]$Matches[1]
+                    if ($line -match '\bError\s+1310\b.*?(?:destination file|writing to file):?\s+(.*?)\.?\s+System error\b') { $target = $Matches[1] }
+                }
+                if ($null -ne $system -and $system -notin $state.systemErrors -and $state.systemErrors.Count -lt 12) { $state.systemErrors += $system }
+                if ($code -in 1304,1310) {
+                    if ($state.writeErrors.Count -ge 16) { $state.writeErrorsTruncated = $true; continue }
+                    $entry = @{code=$code;line=$number;rollback=$rollback;systemError=$system;target='unknown';manifestLine=$null;precedingOperation=$operation;precedingTarget=$affected}
+                    $target = $target.Trim().Trim('"').Replace('/','\')
+                    $prefix = ([string]$install).TrimEnd('\') + '\'
+                    if ($install -and $target.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) {
+                        $relative = $target.Substring($prefix.Length)
+                        if ($relative -notmatch '(^|\\)\.{1,2}(\\|$)|[:*?"<>|]|\\\\') {
+                            $entry.target = switch -Regex ($relative) {
+                                '^GEA Desktop\.exe$' { 'main-exe'; break }
+                                '^resources\\app\.asar$' { 'app-asar'; break }
+                                '\.(dll|exe|node|asar|pak|json|bin|dat|js|mjs|yml|yaml|tgz)$' { $Matches[1].ToLowerInvariant(); break }
+                                default { 'other' }
+                            }
+                            $entry.manifestLine = $inventory[$relative]
+                            if ($entry.manifestLine) {
+                                $key = [Text.Encoding]::UTF8.GetBytes($relative.ToLowerInvariant())
+                                $entry.relativePathSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($key)).ToLowerInvariant()
+                                foreach ($dll in 'd3dcompiler_47.dll','libEGL.dll','libGLESv2.dll','ffmpeg.dll','vk_swiftshader.dll','vulkan-1.dll','dxcompiler.dll','dxil.dll') {
+                                    if ($relative -eq $dll) { $entry.publicDll = $dll; break }
+                                }
+                            }
+                            if ($entry.target -notin $state.affected) { $state.affected += $entry.target }
+                        }
+                    }
+                    $state.writeErrors += $entry
+                    continue
+                }
+            }
+            if ($line -match 'Return value 3|\bError\s+\d{3,4}\b|Note: 1: 1[23]\d\d\b') {
+                if ($affected -and $affected -notin $state.precedingTargets) { $state.precedingTargets += $affected }
+                if ($operation -and $operation -notin $state.precedingOperations) { $state.precedingOperations += $operation }
+                if ($line -match 'GEA Desktop\.exe\b' -and 'main-exe' -notin $state.affected) { $state.affected += 'main-exe' }
+                if ($line -match 'app\.asar\b' -and 'app-asar' -notin $state.affected) { $state.affected += 'app-asar' }
+            }
         }
-        if ($line -match 'Return value 3|\bError\s+\d{3,4}\b|Note: 1: 1[23]\d\d\b') {
-            if ($affected -and $affected -notin $state.precedingTargets) { $state.precedingTargets += $affected }
-            if ($operation -and $operation -notin $state.precedingOperations) { $state.precedingOperations += $operation }
-            if ($line -match 'GEA Desktop\.exe\b' -and 'main-exe' -notin $state.affected) { $state.affected += 'main-exe' }
-            if ($line -match 'app\.asar\b' -and 'app-asar' -notin $state.affected) { $state.affected += 'app-asar' }
-        }
+    } finally {
+        if ($reader) { $reader.Dispose() } else { $stream.Dispose() }
     }
     $state.status = 'observed'
     return $state

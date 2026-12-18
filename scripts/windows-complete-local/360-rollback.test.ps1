@@ -28,10 +28,13 @@ try {
     $manifest.Add('runtime.dll', (Get-FileHash $draft).Hash.ToLowerInvariant())
     if ([GeaUpdate.RollbackFiles]::Matches($dir, $manifest)) { throw 'Missing runtime accepted' }
     [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'])
+    Refused { [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'], $true) }
     [IO.File]::WriteAllText($library, 'stale')
     Refused { [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll']) }
     if ([GeaUpdate.RollbackFiles]::Matches($dir, $manifest) -or [IO.File]::ReadAllText($library) -ne 'stale') { throw 'Mismatched runtime accepted or modified' }
+    Refused { [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'], $true) }
     [IO.File]::WriteAllText($library, 'draft')
+    [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'], $true)
     [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'])
     if (![GeaUpdate.RollbackFiles]::Matches($dir, $manifest)) { throw 'Complete payload rejected' }
     [IO.File]::Delete($library)

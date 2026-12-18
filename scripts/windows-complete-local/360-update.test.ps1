@@ -133,6 +133,19 @@ try {
     if (($stages | ConvertTo-Json -Depth 8) -match 'private') { throw 'unsafe-rollback-marker' }
     if ($diagnosis.version -ne $candidate.version -or $diagnosis.inventorySha256 -ne $candidate.inventorySha256 -or
         $errors[0].relativePathSha256 -notmatch '^[a-f0-9]{64}$' -or $errors[0].publicDll -or $errors[4].relativePathSha256) { throw 'unverified-target-published' }
+    Set-Content $path @(
+        'MSI (s) (10:18): Note: 1: 1304 2: D:\GEA\resources\private file.dll 3: private',
+        'Error 1304. Error writing to file: D:\GEA\GEA Desktop.exe. Verify that you have access to that directory.',
+        'Error 1304. Error writing to file: D:\GEA\..\private.dll. Verify that you have access to that directory.',
+        'Note: 1: 1304 2: C:\private\private.dll',
+        'Note: 1: 1310 2: 0 3: D:\GEA\libEGL.dll'
+    )
+    $writer = [IO.File]::Open($path, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try { $openLog = Get-GeaMsiObservation $path $recovery 99 $candidate } finally { $writer.Dispose() }
+    $writes = $openLog.writeErrors
+    if ($writes.Count -ne 5 -or $writes[0].code -ne 1304 -or $writes[0].manifestLine -ne 7 -or $null -ne $writes[0].systemError -or
+        $writes[1].manifestLine -ne 3 -or $writes[1].target -ne 'main-exe' -or $writes[4].code -ne 1310 -or
+        $writes[2].target -ne 'unknown' -or $writes[3].manifestLine -or ($writes | ConvertTo-Json -Depth 4) -match 'private|D:|C:') { throw 'open-msi-write-evidence' }
     Set-Content $path 'Note: 1: 1310 2: 0 3: D:\GEA\libEGL.dll'
     $valid = Get-GeaMsiObservation $path $recovery 99 $candidate
     if ($valid.writeErrors[0].publicDll -cne 'libEGL.dll' -or $valid.writeErrors[0].manifestLine -ne 9) { throw 'public-dll-not-bound' }

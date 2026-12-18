@@ -225,6 +225,26 @@ function CheckInterruption {
     if (!$repair.WaitForExit(180000) -or $repair.ExitCode -ne 0) {throw 'Incomplete payload repair failed'}
     AssertApp 'missing-file-repaired'
     CloseSample
+    $before=(Get-Item $journal).LastWriteTimeUtc
+    $originalCompiler=Join-Path $env:RUNNER_TEMP 'fixture-original-compiler.dll'
+    [IO.File]::Move($compilerPath,$originalCompiler)
+    [IO.File]::WriteAllText($compilerPath,'mismatch-fixture')
+    $mismatch=StartUpdate
+    if (!$mismatch.WaitForExit(120000) -or $mismatch.ExitCode -ne 1603 -or (State).launch -or
+        (Get-Item $journal).LastWriteTimeUtc -ne $before -or [IO.File]::ReadAllText($compilerPath) -ne 'mismatch-fixture') {
+        throw 'Unexpected MSI, relaunch or change after mismatch'
+    }
+    Record mismatch-refused @{unchanged=$true;launched=$false}
+    [IO.File]::Delete($compilerPath)
+    $missing=StartUpdate
+    if (!$missing.WaitForExit(180000) -or $missing.ExitCode -ne 0 -or (Get-FileHash $compilerPath).Hash -ne $compilerDigest) {
+        throw 'Missing runtime was not repaired'
+    }
+    AssertHost
+    node "$PSScriptRoot/resume-check.mjs" verify
+    if ($LASTEXITCODE -or (Test-Path $pending) -or (Command)) { throw 'Incomplete repair after mismatch' }
+    Record missing-runtime-repaired @{verified=$true}
+    CloseSample
     $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
     Record stale-rejected $stale.ExitCode
@@ -277,16 +297,26 @@ function TestFailedMigration {
     if (!$reserve.WaitForExit(180000) -or $reserve.ExitCode -ne 0 -or !(Get-ItemPropertyValue $marker Active)) {throw 'Could not arm interrupted fixture'}
     [IO.File]::Move($main,(Join-Path $PWD 'interrupted-original.exe'))
     Record simulated-interruption @{missing=!(Test-Path $main);saved=$true}
-    foreach ($mode in 'manual','update') {
+    . (Join-Path $PSScriptRoot '360-ui.ps1')
+    . (Join-Path $PSScriptRoot '360-shortcut.ps1')
+    Initialize-Gea360Ui
+    foreach ($mode in 'manual','interactive','update') {
         $sequence=@(Get-Content -LiteralPath $events).Count
-        $entry=if ($mode -eq 'manual') { Start-Process $setup -ArgumentList '/S' -PassThru } else { StartUpdate }
+        $entry=if ($mode -eq 'manual') { Start-Process $setup -ArgumentList '/S' -PassThru }
+        elseif ($mode -eq 'interactive') { Start-Process $setup -PassThru }
+        else { StartUpdate }
+        if ($mode -eq 'interactive') {
+            $notice=Confirm-GeaShortcutNotice $entry
+            if ($notice -ne 'install-failure') {throw 'Installer failure notice missing'}
+            Record interactive-install-failure @{confirmed=$true}
+        }
         if (!$entry.WaitForExit(720000) -or $entry.ExitCode -ne 1603) {throw "Expected rollback $mode"}
         $steps=@(Get-Content -LiteralPath $events | Select-Object -Skip $sequence)
         if (!($steps -match ' legacy-backup-verified$') -or !($steps -match ' legacy-restore-verified$') -or
             !(Select-String -LiteralPath $journal -SimpleMatch 'GEA_MIGRATION_TEST_ROLLBACK' -Quiet) -or
             !(Select-String -LiteralPath $journal -Pattern 'Action ended .+ InstallExecute\. Return value 1' -Quiet)) {throw "Unproven transaction $mode"}
         if ($mode -eq 'update') { AssertHost }
-        elseif ((State).launch -or @($steps -match ' legacy-restore-verified$').Count -ne 2) {throw 'Missing interrupted restore or unexpected relaunch'}
+        elseif ((State).launch -or @($steps -match ' legacy-restore-verified$').Count -ne $(if ($mode -eq 'manual') { 2 } else { 1 })) {throw 'Missing interrupted restore or unexpected relaunch'}
         $rollbackKey=Get-Item -LiteralPath $marker -ErrorAction Stop
         try { $markerPresent=$rollbackKey.GetValueNames() -contains 'Active' }
         finally { $rollbackKey.Close() }
@@ -299,7 +329,6 @@ function TestFailedMigration {
         Record "transaction-rollback-$mode" @{msi=1603;installationExecuted=$true;inventoryMatches=$true;shortcutMatches=$true;client=(State)}
         Move-Item -LiteralPath $journal -Destination (Join-Path $env:RUNNER_TEMP "transaction-$mode.log")
     }
-    . (Join-Path $PSScriptRoot '360-ui.ps1')
     $exe=$main
     $ready=Wait-Gea360Ui ${function:Invoke-Gea360UiAction} @('workspace','recovery','failed') 150
     if ($ready.state -ne 'workspace') { throw 'Old workspace unavailable after rollback' }

@@ -282,7 +282,7 @@ Section
   ClearErrors
   ${GetOptions} $2 "/S" $3
   ${If} ${Errors}
-    StrCpy $msiUi "/qb!"
+    StrCpy $msiUi "/passive"
   ${EndIf}
   StrCpy $busyRetries 0
   ${Do}

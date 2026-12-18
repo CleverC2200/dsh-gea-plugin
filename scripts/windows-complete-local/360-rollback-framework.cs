@@ -56,6 +56,18 @@ public static class FrameworkRollback {
                 candidate = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes("incoming"))).Replace("-", "").ToLowerInvariant();
             var files = new Dictionary<string, string> { { "GEA Desktop.exe", "" }, { nested, "" }, { prior, "" }, { "runtime.dll", candidate } };
             string digest = RollbackFiles.Save(root, archive, files, long.MaxValue, step => stage = step);
+            stage = "deny-other-library";
+            var errors = new List<string>();
+            File.Delete(owned);
+            bool denied = false;
+            try {
+                RollbackFiles.Restore(root, archive, digest, files, new Dictionary<string, string>(), errors.Add,
+                    step => { if (step == "publish") throw new UnauthorizedAccessException(); });
+            } catch (UnauthorizedAccessException) { denied = true; }
+            if (!denied || errors.Count != 1 || !errors[0].StartsWith("legacy-restore-error publish other access-denied ") ||
+                File.Exists(owned) || File.ReadAllText(main) != content) throw new InvalidDataException();
+            RollbackFiles.Restore(root, archive, digest, files);
+            if (File.ReadAllText(owned) != "old payload") throw new InvalidDataException();
             stage = "interrupt";
             File.Move(main, Path.Combine(root, "prior.exe"));
             stage = "move-tree";

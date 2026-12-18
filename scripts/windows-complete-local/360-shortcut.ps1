@@ -33,10 +33,12 @@ function Confirm-GeaShortcutNotice($Process) {
             if ($window.Current.IsOffscreen) { continue }
             $nodes = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
             $words = @($nodes | ForEach-Object { $_.Current.Name }) -join ' '
-            if ($words -notmatch '快捷方式.*重新运行同一安装包修复') { continue }
+            $failure = $words -match 'GEA 安装未完成（错误 [0-9]+）'
+            if (!$failure -and $words -notmatch '快捷方式.*重新运行同一安装包修复') { continue }
             $button = Find-Gea360UiControl '^(确定|OK)$' $nodes
             if (!$button -or !(Invoke-Gea360UiControl $button)) { throw 'repair-notice-unconfirmed' }
-            return
+            if ($failure) { return 'install-failure' }
+            return 'shortcut-failure'
         }
         Start-Sleep -Milliseconds 300
     }
@@ -59,8 +61,10 @@ function Invoke-GeaShortcutInstall([string]$Installer, [string]$InstallDir, [str
             Start-Sleep -Milliseconds 100
         }
         $null = New-Item -ItemType Directory -Path $fixture.menu
-        Confirm-GeaShortcutNotice $process
-        if (!$process.WaitForExit(30000) -or $process.ExitCode -ne 1603) { throw 'shortcut-failure-not-reported' }
+        $notice = Confirm-GeaShortcutNotice $process
+        if (!$process.WaitForExit(30000)) { throw 'shortcut-failure-not-reported' }
+        if ($notice -eq 'install-failure') { throw 'install-before-shortcut-failed' }
+        if ($process.ExitCode -ne 1603) { throw 'shortcut-failure-not-reported' }
     } catch {
         try {
             if ($process.HasExited) { $evidence.exitCode = $process.ExitCode }
