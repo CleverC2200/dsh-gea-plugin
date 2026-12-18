@@ -8,7 +8,7 @@ permissions:
 jobs:
   guest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 245
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,7 +32,7 @@ jobs:
       - name: Prepare Microsoft Windows 11 Enterprise LTSC evaluation
         run: |
           sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage python3-pil tesseract-ocr tesseract-ocr-eng
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --retry-all-errors --retry 3 --max-time 480 -o windows.iso 'https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso'
           echo '67cec5865eaa037a72ddc633a717a10a2bed50778862267223ddb9c60ef5da68  windows.iso' | sha256sum -c -
@@ -45,62 +45,80 @@ jobs:
           curl --fail --silent --show-error --retry-all-errors --retry 3 --max-time 240 -o previous.exe https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/1dd85d67b7039ed85c5b1df53bdf8fa86dea6ca2/desktop/Synear-GEA-0.2.0-rc.2.20261211.2-win-x64-signed.exe
           echo '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283  previous.exe' | sha256sum -c -
           sha256sum replay.exe
-      - name: Check protection for administrator-owned previous installation
+      - name: Install signed previous version as administrator
+        id: protected
+        run: python3 scripts/windows-complete-local/powercut/guest.py base-owner
+      - name: Upgrade protected installation as standard user
+        if: always() && !cancelled() && steps.protected.outcome == 'success'
+        id: owner_normal
+        run: python3 scripts/windows-complete-local/powercut/guest.py owner-normal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-owner-normal-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/owner-normal-*.png
+          retention-days: 5
+      - name: Disconnect power during standard user migration
+        if: always() && !cancelled() && steps.protected.outcome == 'success'
         id: owner
-        run: |
-          python3 scripts/windows-complete-local/powercut/guest.py base-owner
-          python3 scripts/windows-complete-local/powercut/guest.py owner
+        run: python3 scripts/windows-complete-local/powercut/guest.py owner
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:
           name: evidence-owner-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/power.jsonl
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/owner-*.png
           retention-days: 5
-      - name: Create a clean Windows installation with signed previous release
-        if: always() && !cancelled() && steps.owner.outcome != 'skipped'
+      - name: Disconnect power after commit before shortcut handoff
+        if: always() && !cancelled() && steps.protected.outcome == 'success'
+        id: owner_after
+        run: python3 scripts/windows-complete-local/powercut/guest.py owner-after
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-owner-after-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/owner-after-*.png
+          retention-days: 5
+      - name: Create same user installation
+        if: always() && !cancelled() && steps.protected.outcome != 'skipped'
         id: base
         run: python3 scripts/windows-complete-local/powercut/guest.py base
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:
           name: evidence-base-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/power.jsonl
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/base-*.png
           retention-days: 5
-      - name: Cold restart before MSI file transfer
-        if: always() && steps.base.outcome == 'success' && !cancelled()
-        run: python3 scripts/windows-complete-local/powercut/guest.py before
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && !cancelled()
-        with:
-          name: evidence-before-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/power.jsonl
-          retention-days: 5
-      - name: Cold restart during MSI file transfer
-        if: always() && steps.base.outcome == 'success' && !cancelled()
+      - name: Disconnect power during ordinary update
+        if: always() && !cancelled() && steps.base.outcome == 'success'
+        id: during
         run: python3 scripts/windows-complete-local/powercut/guest.py during
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:
           name: evidence-during-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/power.jsonl
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/during-*.png
           retention-days: 5
-      - name: Cold restart repeat MSI file transfer
-        if: always() && steps.base.outcome == 'success' && !cancelled()
-        run: python3 scripts/windows-complete-local/powercut/guest.py repeat
+      - name: Disconnect power before MSI file transfer
+        if: always() && !cancelled() && steps.base.outcome == 'success'
+        id: before
+        run: python3 scripts/windows-complete-local/powercut/guest.py before
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:
-          name: evidence-repeat-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/power.jsonl
-          retention-days: 5
-      - name: Cold restart after MSI file transfer
-        if: always() && steps.base.outcome == 'success' && !cancelled()
-        run: python3 scripts/windows-complete-local/powercut/guest.py after
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && !cancelled()
-        with:
-          name: evidence-after-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/power.jsonl
+          name: evidence-before-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/before-*.png
           retention-days: 5
   candidate:
     if: contains(github.event.head_commit.message, '[power]')

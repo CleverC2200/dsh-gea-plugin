@@ -1,6 +1,7 @@
 . "$PSScriptRoot\common.ps1"
 try {
     Boot
+    powercfg.exe /change monitor-timeout-ac 0 | Out-Null
     SendPolicy
     $tools=New-Item -Type Directory 'C:\GeaTest'
     Copy-Item "$PSScriptRoot\observe.ps1","$PSScriptRoot\common.ps1","$PSScriptRoot\previous.exe","$PSScriptRoot\replay.exe","$PSScriptRoot\manifest.txt" -Destination $tools
@@ -14,6 +15,7 @@ try {
         & icacls.exe 'C:\GEA' /grant 'GeaTest:(OI)(CI)M' | Out-Null
         if ($LASTEXITCODE) {throw 'test-folder'}
         Set-Content C:\GeaTest\seeded (BootId)
+        Set-Content C:\GeaTest\protected 'standard-user'
         Seed
         return
     }

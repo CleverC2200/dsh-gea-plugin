@@ -54,7 +54,7 @@ function Diagnostic {
     }
     foreach($line in Get-Content -LiteralPath $events -ErrorAction SilentlyContinue | Select-Object -Last 14) {
         $line=([string]$line).TrimStart([char]0)
-        if ($line -match '^\d{4}-.* (armed|registration-error|owner-mismatch|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
+        if ($line -match '^\d{4}-.* (user-install|shortcuts-ready|shortcuts-incomplete|shortcut-error|progress-error|armed|registration-error|owner-mismatch|resume|window-or-host-not-ready|install-exit|launch-update|finished|launch-previous|previous-window|update-window|waiting-for-engine|error)') {Send recovery @{stage=[string]$line}}
     }
 }
 
@@ -117,8 +117,41 @@ function Seed {
         Copy-Item 'C:\GEA\resources\app.asar' "$dir\resources\app.asar"
         if ($i -eq 2) {Copy-Item 'C:\GEA\7zip-installer-LICENSE.txt' $dir}
     }
+    if (Test-Path 'C:\GeaTest\protected') {
+        & icacls.exe 'C:\GEA' /deny 'GeaTest:(OI)(CI)(WD,AD,DC,DE,WA,WEA)' | Out-Null
+        if ($LASTEXITCODE) {throw 'old-access'}
+        & net.exe localgroup Administrators GeaTest /delete | Out-Null
+        if ($LASTEXITCODE) {throw 'standard-user'}
+    }
     Send baseline-ready @{hash=$hash;pending=(Test-Path $plan)}
     $wire.Close()
     shutdown.exe /s /t 5 /d p:0:0
 
+}
+
+$script:seenTitle=''
+$script:seenConsent=$false
+$script:probeTime=[datetime]::MinValue
+function WatchProgress {
+    if ((Get-Date) -lt $script:probeTime) {return}
+    $script:probeTime=(Get-Date).AddMilliseconds(500)
+    if (Get-Process consent -ErrorAction SilentlyContinue) {
+        if (!$script:seenConsent) {Send consent @{detected=$true}}
+        $script:seenConsent=$true
+    }
+    $p=Get-Process -Name GEA-Recovery -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
+    if ($p -and $p.MainWindowTitle -like 'Synear GEA*' -and $script:seenTitle -ne $p.MainWindowTitle) {
+        $script:seenTitle=[string]$p.MainWindowTitle
+        Send window @{title=$script:seenTitle;responding=$p.Responding;pid=$p.Id}
+    }
+}
+function CheckLinks {
+    $shell=New-Object -ComObject WScript.Shell
+    $desktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+    $menu=Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk'
+    $links=foreach ($linkPath in $desktop,$menu) {
+        (Test-Path $linkPath) -and $shell.CreateShortcut($linkPath).TargetPath -eq $exe
+    }
+    Send shortcuts @{desktop=$links[0];programs=$links[1]}
+    return ($links[0] -and $links[1])
 }

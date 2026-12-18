@@ -9,11 +9,12 @@ import shutil
 import socket
 import subprocess
 import time
+from PIL import Image
 
 root = pathlib.Path(__file__).resolve().parent
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_REF_NAME") != "codex/gea-powercut-1215":
     raise SystemExit("Dedicated isolated runner required")
-work = pathlib.Path(os.environ["RUNNER_TEMP"]) / ("guest-owner" if sys.argv[1] in ("base-owner","owner") else "guest")
+work = pathlib.Path(os.environ["RUNNER_TEMP"]) / ("guest-owner" if sys.argv[1]=="base-owner" or sys.argv[1].startswith("owner") else "guest")
 work.mkdir(exist_ok=True)
 os.chdir(work)
 password = ""
@@ -37,7 +38,7 @@ def record(action, data):
     with evidence.open("a") as stream:
         print(line,file=stream)
 
-def screen():
+def screen(capture=None):
     try:
         with socket.socket(socket.AF_UNIX) as monitor:
             monitor.settimeout(3)
@@ -45,6 +46,11 @@ def screen():
             monitor.recv(8192)
             monitor.sendall(b"screendump display.ppm\n")
             time.sleep(1)
+        if capture is not None:
+            with Image.open("display.ppm") as frame:
+                w,h=frame.size
+                frame.crop((max(0,w//2-295), max(0,h//2-174), min(w,w//2+295),min(h,h//2+174))).save(work.parent / capture)
+            return
         info=subprocess.run(["tesseract","display.ppm","stdout"],capture_output=True,text=True,timeout=12).stdout
         print("Guest display:", (info.replace(password,"[private]") if password else info)[:420],flush=True)
     except Exception as exc:
@@ -83,6 +89,8 @@ def run(phase,scenario,image):
     boot=None
     ready=False
     result=None
+    windows=[]
+    warm=scenario=="owner-normal" and phase=="arm"
     try:
         while proc.poll() is None:
             if serial.exists():
@@ -92,16 +100,23 @@ def run(phase,scenario,image):
                     if not line.startswith(b"GEA "): continue
                     event=json.loads(line[4:])
                     record(event["action"],event)
+                    if event["action"]=="consent": raise RuntimeError("Unexpected consent process")
+                    if event["action"]=="window" and event["data"]["responding"]:
+                        title=event["data"]["title"]
+                        windows.append(title)
+                        if len(windows)==1 or "Copying application" in title or "Preparing installation" in title:
+                            screen(scenario+"-"+phase+"-"+str(len(windows))+".png")
                     if event["action"]=="boot": boot=event["data"]
                     if event["action"]=="baseline-ready": ready=True
                     if event["action"]=="cut" and phase=="arm":
+                        if not windows: raise RuntimeError("No progress window before interruption")
                         proc.kill()
                         code=proc.wait(timeout=10)
                         record("cut-power",dict(signal=code,phase=phase,disk=disk))
                         assert code==-9
                         assert event["data"]["phase"]==scenario and event["data"]["ownerAlive"] and boot
                         return boot
-                    if event["action"]=="result" and phase=="cold":
+                    if event["action"]=="result" and (phase=="cold" or warm):
                         result=event["data"]
                     if event["action"]=="relogin" and phase=="relogin":
                         return boot,event["data"]
@@ -120,10 +135,14 @@ def run(phase,scenario,image):
                 screen()
             if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
             if phase=="arm" and elapsed>320 and boot is None: raise TimeoutError('startup')
-            if phase=="cold" and elapsed>1720: raise TimeoutError('startup')
+            if phase=="cold" and elapsed>2060: raise TimeoutError('startup')
             if elapsed>2100: raise TimeoutError(phase)
             time.sleep(.1)
-        if phase=="cold" and result and proc.returncode==0:
+        if (phase=="cold" or warm) and result and proc.returncode==0:
+            if not windows: raise RuntimeError("Missing recovery window")
+            record("ui",dict(scenario=scenario,responsive=windows))
+            if not warm and not any("Resuming update" in t for t in windows): raise RuntimeError("Resume title missing")
+            if scenario!="owner-after" and not any("Copying application" in t for t in windows): raise RuntimeError("Copy stage missing")
             record("clean-shutdown",dict(scenario=scenario))
             return boot,result
         if phase=="install" and ready and proc.returncode==0:
@@ -142,7 +161,7 @@ if sys.argv[1] in ("base","base-owner"):
     sys.exit(0)
 failed=[]
 for scenario in [sys.argv[1]]:
-    assert scenario in ("owner","before","repeat","during","after")
+    assert scenario in ("owner","owner-normal","owner-after","before","during")
     try:
         overlay=scenario+".qcow2"
         subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)
@@ -152,18 +171,22 @@ for scenario in [sys.argv[1]]:
         (sector/"phase.txt").write_text(scenario+"\n")
         subprocess.run(["genisoimage","-quiet","-V","INITUPDATE","-J","-r","-o",scenario+".iso",scenario],check=True)
         original=os.stat(overlay).st_ino
-        oldboot=run("arm",scenario,overlay)
-        time.sleep(5)
-        assert os.stat(overlay).st_ino==original
-        boot,app=run("cold",scenario,overlay)
-        reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and boot["power"])
-        live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and app["resumed"] and not app["pending"] and not app["entry"]
+        if scenario=="owner-normal":
+            boot,app=run("arm",scenario,overlay)
+            reboot=None
+        else:
+            oldboot=run("arm",scenario,overlay)
+            time.sleep(5)
+            assert os.stat(overlay).st_ino==original
+            boot,app=run("cold",scenario,overlay)
+            reboot=bool(boot and boot["time"]!=oldboot["time"] and boot["volume"]==oldboot["volume"] and boot["user"]==oldboot["user"] and set(boot["power"]) >= {41,6008})
+        live=app["windows"]==1 and app["updated"]==1 and app["host"]==1 and app["version"]=="0.2.0-rc.2.20261215.907" and app["ready"] and (app["resumed"]==(scenario!="owner-normal")) and not app["pending"] and not app["entry"]
         integrity=app["checked"]==15507 and not app["mismatches"] and not app["unreadable"]
-        if scenario=="owner":
-            live=app["windows"]==1 and app["host"]==1 and app["updated"]==0 and app["resumed"] and app["preserved"] and not app["pending"] and not app["entry"]
-            integrity=app["mainHash"]=="2E32A22F6A027E1F861166E95E54D8FC202CBAA1ECFE9625D4FEF823221F539C" and app["archiveHash"]=="F7D12312C63B335002FDABBDE49CC2BF99ACE37C26AD52273A5B4CD336483B78"
+        live=live and app["links"] and app["closed"] and app["location"] and not app["consent"]
+        if scenario.startswith("owner"):
+            integrity=integrity and app["userOwned"] and app["protected"] and app["originalExe"]=="2E32A22F6A027E1F861166E95E54D8FC202CBAA1ECFE9625D4FEF823221F539C" and app["originalArchive"]=="F7D12312C63B335002FDABBDE49CC2BF99ACE37C26AD52273A5B4CD336483B78"
         record("conclusion",dict(phase=scenario,reboot=reboot,live=live,integrity=integrity))
-        if not (reboot and live and integrity):
+        if not ((reboot or scenario=="owner-normal") and live and integrity):
             failed.append(scenario)
         else:
             newboot,check=run("relogin",scenario,overlay)
