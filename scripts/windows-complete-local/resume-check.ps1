@@ -138,6 +138,7 @@ function ResumeAfterLogon {
     Until 'Windows dispatched recovery' { (Test-Path $events) -and (Select-String -Path $events -Pattern ' resume$' -Quiet) } 120
     Until 'recovery result' { Select-String -Path $events -Pattern ' finished [0-9]+$| error ' -Quiet } 730
     if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'Recovery failed'}
+    Until 'progress window closed' { !(Get-Process 'GEA-Recovery' -ErrorAction SilentlyContinue) } 30
     Until 'Windows consumed login entry' { !(Command) } 90
     Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
 }
@@ -238,6 +239,11 @@ try {
         $p=StartUpdate
         $helper=WaitChild $p 'GEA-Recovery.exe'
         WaitArmed
+        Until 'responsive progress window' {
+            $helper.Refresh()
+            $helper.MainWindowHandle -ne 0 -and $helper.Responding -and $helper.MainWindowTitle -like 'Synear GEA*'
+        } 40
+        Record progress-window @{visible=$true;responsive=$true}
         Until 'busy installer' { Select-String -Path $events -Pattern ' install-exit 1618$' -Quiet } 45
         $p.Kill()
         $p.WaitForExit()
@@ -262,6 +268,11 @@ try {
         $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
         if (!$stale.WaitForExit(45000) -or $stale.ExitCode -ne 1605 -or (Test-Path $journal)) {throw 'Wrong pending source accepted'}
         Set-ItemProperty -LiteralPath $pending -Name Source -Value $setup
+        Set-ItemProperty -LiteralPath $pending -Name UserInstall -Value "$dest.unrelated"
+        $redirect=Start-Process $setup -ArgumentList '/S --gea-replay' -PassThru
+        if (!$redirect.WaitForExit(45000) -or $redirect.ExitCode -ne 1605 -or (Test-Path $journal) -or (Test-Path "$dest.unrelated")) {throw 'Unrelated migration path accepted'}
+        Set-ItemProperty -LiteralPath $pending -Name UserInstall -Value ''
+        Record rejected-redirect $redirect.ExitCode
         Remove-Item -LiteralPath $location,$registration -Recurse
         Record migration-interrupted @{legacy=(Test-Path $location);uninstaller=(Test-Path $uninstaller);rejected=$stale.ExitCode}
     }

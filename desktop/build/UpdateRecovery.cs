@@ -36,7 +36,7 @@ namespace GeaUpdate {
             return 0;
         }
 
-        static void Record(string stage) {
+        internal static void Record(string stage) {
             try {
                 using (var file = new FileStream(Log, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
                 using (var writer = new StreamWriter(file)) {
@@ -160,16 +160,18 @@ namespace GeaUpdate {
             return true;
         }
 
-        static int Apply(string installer, string dir, bool resume) {
+        static int Apply(string installer, string dir, bool resume, UpdateProgress view) {
             bool interrupted = false;
             for (int i = 0; i < 90; i++) {
+                view.BeginInstall();
                 using (var task = Process.Start(new ProcessStartInfo(installer, resume ? "/S --gea-replay" : "/S --gea-apply") {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
                 })) {
                     var started = task.StartTime;
-                    task.WaitForExit();
+                    while (!task.WaitForExit(600)) view.ReadInstaller();
                     Record("install-exit " + task.ExitCode);
                     if (task.ExitCode == 0) return 0;
+                    view.Current = UpdateProgress.Stage.Waiting;
                     if (!EngineFinished(task.Id, started)) return 1618;
                     if (task.ExitCode != 1618) {
                         if (task.ExitCode != 1 && task.ExitCode >= 0) return task.ExitCode;
@@ -183,7 +185,7 @@ namespace GeaUpdate {
             return 1618;
         }
 
-        static int Run(string installer, string dir, bool resume) {
+        static int Run(string installer, string dir, bool resume, UpdateProgress view) {
             if (!Local(installer) || !Local(dir) || (!Registered(dir) && !resume)) return 1605;
             string command = "\"" + installer + "\" /S --gea-resume";
             if (command.Length > 260) return 206;
@@ -192,8 +194,13 @@ namespace GeaUpdate {
             int code = 0;
             using (var pending = resume ? Registry.CurrentUser.OpenSubKey(Pending) : Registry.CurrentUser.CreateSubKey(Pending)) {
                 if (pending == null) return 1605;
+                string original = dir;
+                bool relocate = false;
                 if (resume) {
-                    if ((string)pending.GetValue("Version") != Payload.Version || (string)pending.GetValue("Target") != dir ||
+                    original = (string)pending.GetValue("Target");
+                    relocate = (string)pending.GetValue("UserInstall") == UserInstall.Destination;
+                    if (original != dir && !(relocate && dir == UserInstall.Destination && Registered(dir))) return 1605;
+                    if ((string)pending.GetValue("Version") != Payload.Version ||
                         (string)pending.GetValue("Source") != installer) return 1605;
                     if (!Registered(dir) && !InterruptedMigration(dir)) return 1605;
                     Record("resume");
@@ -207,31 +214,53 @@ namespace GeaUpdate {
                     string legacyVersion = Read(Legacy, "InstallLocation") == null ? null :
                         Read(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + LegacyId, "DisplayVersion");
                     pending.SetValue("LegacyVersion", legacyVersion ?? "");
+                    relocate = !String.IsNullOrEmpty(legacyVersion) && !CanReplace(exe, archive) && UserInstall.Available(dir);
+                    pending.SetValue("UserInstall", relocate ? UserInstall.Destination : "");
                     code = RegFlushKey(pending.Handle);
                     if (code == 0) code = Arm(installer, dir, command);
                     Record(code == 0 ? "armed" : "registration-error " + code);
+                }
+                if (relocate && code == 0) {
+                    view.Migrating = true;
+                    Record("user-install");
+                    try {
+                        Directory.CreateDirectory(UserInstall.Destination);
+                        if (!Local(UserInstall.Destination)) code = 5;
+                        else dir = UserInstall.Destination;
+                    } catch (UnauthorizedAccessException) { code = 5; }
+                    catch (IOException) { code = 5; }
                 }
                 bool updated = Complete(dir);
                 if (!updated && code == 0) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
-                    if (!CanReplace(exe, archive)) {
+                    if (!CanReplace(Path.Combine(dir, "GEA Desktop.exe"), Path.Combine(dir, @"resources\app.asar"))) {
                         Record("owner-mismatch");
                         code = 5;
                     } else {
-                        code = Apply(installer, dir, resume);
+                        code = Apply(installer, dir, resume || relocate, view);
                     }
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
+                if (!updated && relocate) dir = original;
                 bool previous = !updated && code != 0 && Registered(dir) &&
                     (Read(Install, "Version") ?? "") == (string)pending.GetValue("PreviousVersion") &&
                     Hash(exe) == (string)pending.GetValue("PreviousExe") && Hash(archive) == (string)pending.GetValue("PreviousArchive");
                 if (!updated && !previous) return code == 0 ? 1603 : code;
+                bool linked = true;
+                if (updated && relocate) {
+                    view.Current = UpdateProgress.Stage.Shortcuts;
+                    try { linked = UserInstall.Connect(original); }
+                    catch (Exception ex) { Record("shortcut-error " + ex.GetType().Name); linked = false; }
+                    Record(linked ? "shortcuts-ready" : "shortcuts-incomplete");
+                }
+                view.Current = updated ? UpdateProgress.Stage.Opening : UpdateProgress.Stage.Previous;
                 if (!Launch(dir, updated)) {
                     Record("window-or-host-not-ready");
                     return 1603;
                 }
+                if (!linked) return 1603;
                 if (updated) code = 0;
                 Record(updated ? "update-window" : "previous-window");
             }
@@ -242,15 +271,18 @@ namespace GeaUpdate {
             return code;
         }
 
+        [STAThread]
         static int Main(string[] args) {
             try {
                 if (args.Length != 3 || (args[2] != "begin" && args[2] != "resume")) return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
                     try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
                     try {
-                        int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume");
-                        Record("finished " + result);
-                        return result;
+                        using (var view = new UpdateProgress(args[2] == "resume")) {
+                            int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume", view);
+                            Record("finished " + result);
+                            return result;
+                        }
                     }
                     finally { gate.ReleaseMutex(); }
                 }

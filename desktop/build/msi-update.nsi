@@ -246,6 +246,15 @@ Section
     SetErrorLevel 1618
     Quit
   ${EndIf}
+  ${If} $options == "GEA_RECOVER=1"
+    ReadRegStr $8 HKCU "Software\Synear GEA\PendingUpdate" "UserInstall"
+    ${If} $8 != ""
+      ${If} $8 != "$LOCALAPPDATA\GEA-Desktop"
+        Call Refuse
+      ${EndIf}
+      StrCpy $INSTDIR "$8"
+    ${EndIf}
+  ${EndIf}
   Call CheckPath
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
