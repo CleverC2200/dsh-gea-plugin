@@ -652,10 +652,6 @@ function TestSameLengthDamageRecovery {
     if(Test-Path -LiteralPath (Join-Path $dest 'coordinator-loss-draft.txt')) { throw 'Previous coordinator draft still present' }
     $target=Join-Path $dest 'version'
     $intact=(Get-FileHash -LiteralPath $target).Hash
-    $metadata=Get-Item -LiteralPath $target
-    $timestamp=$metadata.LastWriteTimeUtc
-    $attributes=$metadata.Attributes
-    $length=$metadata.Length
     $beforeNative=@(GetMsiProducts) | ConvertTo-Json -Compress
     $shortcut=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
     $shortcutHash=(Get-FileHash -LiteralPath $shortcut).Hash
@@ -663,14 +659,9 @@ function TestSameLengthDamageRecovery {
     if(Test-Path -LiteralPath $draft) { throw 'Occupied damage fixture user data' }
     [IO.File]::WriteAllText($draft,'preserved during single-byte interrupted repair')
     $draftHash=(Get-FileHash -LiteralPath $draft).Hash
-    $bytes=[IO.File]::ReadAllBytes($target)
-    if(!$bytes.Length) { throw 'Damage fixture is empty' }
-    $bytes[0]=$bytes[0]-bxor 1
-    [IO.File]::WriteAllBytes($target,$bytes)
-    [IO.File]::SetLastWriteTimeUtc($target,$timestamp)
-    [IO.File]::SetAttributes($target,$attributes)
-    $damaged=Get-Item -LiteralPath $target
-    if($damaged.Length-ne $length -or $damaged.LastWriteTimeUtc-ne $timestamp -or $damaged.Attributes-ne $attributes -or (Get-FileHash -LiteralPath $target).Hash-eq $intact) { throw 'Damage injection was not same length and metadata' }
+    . "$PSScriptRoot/360-payload-damage.ps1"
+    $damage=Invoke-GeaSingleByteDamage -Root $dest -ExpectedFile (Join-Path $PWD 'payload/version') -Manifest (Join-Path $PWD 'candidate/manifest.txt')
+    if($damage.intactHash-ine $intact) { throw 'Damage receipt does not match the observed intact marker' }
     $outer=StartUpdate
     $helper=WaitChild $outer 'GEA-Recovery.exe'
     WaitArmed
@@ -825,13 +816,40 @@ function TestFailedMigration {
 try {
     if ($env:CASE -eq 'rollback') { TestFailedMigration; return }
     if ($env:CASE -eq 'committed') {
-        TestCommitted
-        TestPreCommitCoordinatorLoss
-        TestSameLengthDamageRecovery
-        . "$PSScriptRoot/360-standard-user.ps1"
-        $standard=Invoke-GeaStandardUserCase -SyntheticUser -CaseRoot (Join-Path $env:RUNNER_TEMP ('gea-t6-standard-'+[guid]::NewGuid().ToString('N'))) -OldTarget $dest -CandidateSource $setup -ExpectedVersion $version -Manifest (Join-Path $PWD 'candidate/manifest.txt') -DesktopShortcut (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk') -ProgramsShortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk') -SeedBaselineSource (Package '0.2.0-rc.2.20261211.2') -TimeoutSeconds 240
-        Record t6-standard-user (Get-GeaStandardPublicEvidence $standard)
-        if ($standard.status -ne 'passed') { throw ('Standard user fixture unconfirmed: '+$standard.reason) }
+        $failedGroups=[Collections.Generic.List[string]]::new()
+        $baselinePassed=$false
+        try {
+            TestCommitted
+            TestPreCommitCoordinatorLoss
+            $baselinePassed=$true
+            Record committed-group @{group='existing-recovery';status='passed'}
+        } catch {
+            $failedGroups.Add('existing-recovery')
+            Record committed-group @{group='existing-recovery';status='failed';errorType=$_.Exception.GetType().Name;errorCode=$_.Exception.HResult;line=$_.InvocationInfo.ScriptLineNumber}
+        }
+        if($baselinePassed) {
+            try {
+                TestSameLengthDamageRecovery
+                Record committed-group @{group='single-byte-recovery';status='passed'}
+            } catch {
+                $failedGroups.Add('single-byte-recovery')
+                Record committed-group @{group='single-byte-recovery';status='failed';errorType=$_.Exception.GetType().Name;errorCode=$_.Exception.HResult;line=$_.InvocationInfo.ScriptLineNumber}
+            }
+        } else {
+            $failedGroups.Add('single-byte-recovery')
+            Record committed-group @{group='single-byte-recovery';status='not-run';reason='existing-recovery-prerequisite-failed'}
+        }
+        try {
+            . "$PSScriptRoot/360-standard-user.ps1"
+            $standard=Invoke-GeaStandardUserCase -SyntheticUser -CaseRoot (Join-Path $env:RUNNER_TEMP ('gea-t6-standard-'+[guid]::NewGuid().ToString('N'))) -OldTarget $dest -CandidateSource $setup -ExpectedVersion $version -Manifest (Join-Path $PWD 'candidate/manifest.txt') -DesktopShortcut (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk') -ProgramsShortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk') -SeedBaselineSource (Package '0.2.0-rc.2.20261211.2') -TimeoutSeconds 240
+            Record t6-standard-user (Get-GeaStandardPublicEvidence $standard)
+            if($standard.status-ne 'passed') { throw 'Standard user fixture is unconfirmed' }
+            Record committed-group @{group='standard-user';status='passed'}
+        } catch {
+            $failedGroups.Add('standard-user')
+            Record committed-group @{group='standard-user';status='failed';errorType=$_.Exception.GetType().Name;errorCode=$_.Exception.HResult;line=$_.InvocationInfo.ScriptLineNumber}
+        }
+        if($failedGroups.Count) { throw ('Committed groups failed: '+($failedGroups-join ',')) }
         return
     }
     if ($env:CASE -eq 'small') { CheckInterruption; return }

@@ -82,6 +82,7 @@ public static class GeaStandardToken {
     }
     [DllImport("kernel32.dll")] static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
     public static bool Ready(string root, string version, int pid) {
+        root=System.IO.Path.GetFullPath(root).TrimEnd(System.IO.Path.DirectorySeparatorChar);
         string digest;
         using(var sha=System.Security.Cryptography.SHA256.Create()) digest=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(root.ToUpperInvariant()))).Replace("-", "");
         string value;
@@ -210,7 +211,9 @@ function Invoke-GeaStandardUserCase {
             foreach($c in ('G!a9'+[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))).ToCharArray()) { $secret.AppendChar($c) }
             $secret.MakeReadOnly()
             $account=New-LocalUser -Name $name -Password $secret -Description "GEA isolated unsigned $($env:GITHUB_RUN_ID)/$($env:GITHUB_RUN_ATTEMPT)" -AccountExpires ([datetime]::Now.AddHours(1))
-            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+            if(!@(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value-eq $account.SID.Value }).Count) {
+                Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
+            }
             $request=Join-Path $CaseRoot 'request.json'
             $script=Join-Path $CaseRoot '360-standard-user.ps1'
             Copy-Item -LiteralPath $PSCommandPath -Destination $script
@@ -328,7 +331,7 @@ function Invoke-GeaStandardUserCase {
         $result.registration.after=$after.registration
         $result.shortcuts.after=$after.shortcuts
         $result.pending=$after.pending
-        $result.newTarget=$after.registration.hkcu.location
+        $result.newTarget=if($after.registration.hkcu.location){[IO.Path]::GetFullPath($after.registration.hkcu.location).TrimEnd([IO.Path]::DirectorySeparatorChar)}else{$null}
         $result.expectedVersion=$ExpectedVersion
         $result.registeredVersionMatches=($after.registration.hkcu.version-eq $ExpectedVersion)
         $result.manifest=if($result.newTarget){Measure-GeaStandardManifest $result.newTarget $Manifest -SystemCompiler:($after.registration.hkcu.compilerSource-eq 'system')}else{@{status='not-run'}}
@@ -339,6 +342,7 @@ function Invoke-GeaStandardUserCase {
         $result.status='unknown';$result.reason='retained-evidence-requires-readiness-verification'
         if ($worker.HasExited -and $worker.ExitCode-eq 0 -and $result.oldPreserved -and $result.registeredVersionMatches -and
             $result.manifest.status-eq 'matched' -and !$after.pending.exists -and $result.userDataPreserved -and
+            $result.newTarget-ieq (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop') -and
             @($after.registration.msi | Where-Object { $_.mainPath-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 1 -and
             @($after.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 0) {
             $candidate=@($observed.Values | Where-Object { $_.visible -and $_.sameUser -and $_.sameSession -and !$_.isElevated -and $_.path-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') })
