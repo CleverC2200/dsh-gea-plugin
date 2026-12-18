@@ -144,11 +144,19 @@ export async function recoveryCompilation({ folder, unpacked, version, incoming,
       fileURLToPath(new URL("../../desktop/build/ManagedInstallation.cs", import.meta.url)),
       config,
       fileURLToPath(new URL("../../desktop/build/UpdateRecovery.cs", import.meta.url)),
+      fileURLToPath(new URL("../../desktop/build/InstallationReadiness.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/UpdateInstallation.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/InstallShortcuts.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/WindowsCompiler.cs", import.meta.url)),
     ],
   };
+}
+
+export async function compileRecovery(options, sign) {
+  const { helper, compiler, args } = await recoveryCompilation(options);
+  execFileSync(compiler, args, { stdio: "inherit" });
+  if (sign) await sign({ hash: "sha256", path: helper });
+  return helper;
 }
 
 export async function buildUpdateWrapper({
@@ -161,16 +169,21 @@ export async function buildUpdateWrapper({
   sign,
   incoming,
   obsolete,
+  readyGate,
 }) {
-  const { helper, msiVersion, compiler, args } = await recoveryCompilation({
-    folder,
-    unpacked,
-    version,
-    incoming,
-    obsolete,
-  });
-  execFileSync(compiler, args, { stdio: "inherit" });
-  if (sign) await sign({ hash: "sha256", path: helper });
+  const msiVersion = installerVersion(version);
+  const helper =
+    readyGate ??
+    (await compileRecovery(
+      {
+        folder,
+        unpacked,
+        version,
+        incoming,
+        obsolete,
+      },
+      sign,
+    ));
   const template = await readFile(
     new URL("../../desktop/build/msi-update.nsi", import.meta.url),
     "utf8",
@@ -215,7 +228,7 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
   const { stringify } = await import("yaml");
   const manifest = join(folder, "inventory.txt");
   await writeApplicationManifest(unpacked, manifest);
-  const { file, upgradeCode, incoming, obsolete } = await packageMsi({
+  const { file, upgradeCode, incoming, obsolete, readyGate } = await packageMsi({
     desktop,
     folder,
     application: unpacked,
@@ -223,6 +236,8 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
     manifest,
     legacy,
     update: true,
+    prepareReadyGate: ({ incoming, obsolete }) =>
+      compileRecovery({ folder, unpacked, version, incoming, obsolete }, sign),
   });
   if (sign) await sign({ hash: "sha256", path: file });
   const artifact =
@@ -246,6 +261,7 @@ export async function packageWindowsUpdate({ desktop, version, output, folder, l
     file,
     makensis,
     sign,
+    readyGate,
     incoming,
     obsolete,
   });

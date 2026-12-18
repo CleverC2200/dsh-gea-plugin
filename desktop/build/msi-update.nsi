@@ -248,10 +248,14 @@ Section
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ${If} $6 != ""
-    ${If} $options == "GEA_FRESH=1"
-      Call Refuse
+  ${If} $6 == ""
+    ClearErrors
+    ${GetOptions} $4 "--gea-apply" $5
+    ${If} ${Errors}
+      StrCpy $6 "install"
     ${EndIf}
+  ${EndIf}
+  ${If} $6 != ""
     Call ExtractRecovery
     ClearErrors
     ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." "$6"' $1
@@ -313,7 +317,8 @@ Section
   StrCpy $busyRetries 0
   ${Do}
     ClearErrors
-    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" $msiUi /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
+    ReadEnvStr $2 "GEA_INSTALL_BROKER"
+    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" $msiUi /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" GEA_READY_BROKER="$2" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
     ${If} ${Errors}
       StrCpy $1 1619
     ${EndIf}
@@ -332,6 +337,7 @@ Section
     Call FailureRecord
   ${EndIf}
   ${If} $options != "GEA_FRESH=1"
+  ${AndIf} $1 != 0
   ${AndIf} $1 != 3010
   ${AndIf} $1 != 1641
     StrCpy $3 "settle"
@@ -377,13 +383,18 @@ Section
   ${ElseIf} $1 != 0
     Call ShortcutFailure
   ${EndIf}
-  SetOutPath "$INSTDIR"
-  ${GetParameters} $2
   ClearErrors
-  ${GetOptions} $2 "--force-run" $3
-  ${IfNot} ${Errors}
-    Exec '"$INSTDIR\GEA Desktop.exe" --updated'
+  ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." gate-commit' $1
+  ${If} ${Errors}
+  ${OrIf} $1 != 0
+    SetErrorLevel 1603
+    Quit
+  ${EndIf}
+  ${If} $options != "GEA_FRESH=1"
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." settle' $1
     ${If} ${Errors}
+    ${OrIf} $1 != 0
       SetErrorLevel 1603
       Quit
     ${EndIf}

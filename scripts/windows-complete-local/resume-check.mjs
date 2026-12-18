@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
-import { buildUpdateWrapper } from "./windows-update.mjs";
+import { buildUpdateWrapper, compileRecovery } from "./windows-update.mjs";
 import { packageMsi, verifyInstalledFiles } from "./360-msi.mjs";
 if (
   process.env.RUNNER_ENVIRONMENT !== "github-hosted" ||
@@ -35,12 +35,30 @@ if (process.argv[2] === "snapshot") {
       : "0.2.0-rc.2.20261215.914"
     : (process.env.DSH_DESKTOP_BUILD_VERSION ??
       JSON.parse(await readFile(join(desktop, "package.json"))).version);
+  const fixture = await readFile("fixture.cs", "utf8");
+  if (rollbackNext)
+    await writeFile(join(application, "GEA Desktop.exe"), "invalid candidate executable");
+  else {
+    const source = join(folder + "-fixture.cs");
+    await writeFile(source, fixture.replaceAll("@DESKTOP_VERSION@", version));
+    execFileSync(
+      join(process.env.WINDIR, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
+      [
+        "/nologo",
+        "/target:winexe",
+        "/r:System.Windows.Forms.dll",
+        "/out:" + join(application, "GEA Desktop.exe"),
+        source,
+      ],
+      { stdio: "inherit" },
+    );
+  }
   const legacy = JSON.parse(await readFile(new URL("./windows-predecessors.json", import.meta.url)))
     .slice(-2)
     .map((row, i) => ({ ...row, path: process.argv[2 + i] }));
   await mkdir(folder);
   await writeApplicationManifest(application, manifest);
-  const { file, incoming, obsolete } = await packageMsi({
+  const { file, incoming, obsolete, readyGate } = await packageMsi({
     desktop,
     folder,
     application,
@@ -48,7 +66,9 @@ if (process.argv[2] === "snapshot") {
     manifest,
     legacy,
     update: true,
-    rollbackFixture: process.env.CASE === "rollback" || rollbackNext,
+    rollbackFixture: process.env.CASE === "rollback",
+    prepareReadyGate: ({ incoming, obsolete }) =>
+      compileRecovery({ folder, unpacked: application, version, incoming, obsolete }),
   });
   const require = createRequire(join(desktop, "package.json"));
   require("app-builder-lib");
@@ -62,6 +82,7 @@ if (process.argv[2] === "snapshot") {
     makensis: nsis,
     incoming,
     obsolete,
+    readyGate,
   });
   if (process.env.CASE === "logon") {
     const path = join(folder, "update.nsi");

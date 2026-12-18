@@ -23,6 +23,8 @@ else {
   process.env.DSH_HOME = join(appData, testing ? "Synear GEA Test" : "Synear GEA", "DSH");
   process.env.GEA_WARNING_HOME ||= join(process.env.DSH_HOME, "warning");
   process.env.GEA_DESKTOP_VERSION = app.getVersion();
+  if (process.env.GEA_INSTALL_READINESS)
+    require("./installation-readiness.cjs").installationReadiness(app, app.getVersion());
   const { startCompanyDesktop } = require("./company-desktop.mjs");
   void startCompanyDesktop({
     app,

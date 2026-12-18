@@ -115,7 +115,7 @@ export async function prepareMigration(
   project,
   obsolete,
   version,
-  { rollbackFixture = false, incoming = [] } = {},
+  { rollbackFixture = false, incoming = [], readyGate } = {},
 ) {
   let xml = await readFile(project, "utf8");
   const insert = (anchor, body) => {
@@ -215,6 +215,26 @@ export async function prepareMigration(
       ${[...legacyInstallerFiles, ...source.files].map(removeFile).join("\n      ")}
     </Component>`;
   });
+  if (readyGate) {
+    const source = readyGate
+      .replaceAll("&", "&amp;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("<", "&lt;");
+    insert(
+      "</Product>",
+      `
+    <Condition Message="GEA requires Windows Installer rollback">NOT RollbackDisabled</Condition>
+    <Property Id="GEA_READY_BROKER" Secure="yes"/>
+    <Binary Id="GeaReadinessHelper" SourceFile="${source}"/>
+    <CustomAction Id="GeaStopCandidate" BinaryKey="GeaReadinessHelper" ExeCommand='"[GEA_READY_BROKER]" "[APPLICATIONFOLDER]." "gate-stop"' Execute="rollback" Impersonate="yes" Return="check"/>
+    <CustomAction Id="GeaCheckCandidate" BinaryKey="GeaReadinessHelper" ExeCommand='"[GEA_READY_BROKER]" "[APPLICATIONFOLDER]." "gate"' Execute="deferred" Impersonate="yes" Return="check"/>
+    <InstallExecuteSequence>
+      <Custom Action="GeaStopCandidate" After="RemoveExistingProducts">NOT (REMOVE ~= "ALL")</Custom>
+      <Custom Action="GeaCheckCandidate" After="GeaStopCandidate">NOT (REMOVE ~= "ALL")</Custom>
+      <InstallExecuteAgain After="GeaCheckCandidate">NOT (REMOVE ~= "ALL")</InstallExecuteAgain>
+    </InstallExecuteSequence>`,
+    );
+  }
   insert(
     "</Product>",
     `

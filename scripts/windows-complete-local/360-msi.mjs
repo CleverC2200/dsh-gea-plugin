@@ -109,6 +109,7 @@ export async function packageMsi({
   legacy,
   update = false,
   rollbackFixture = false,
+  prepareReadyGate,
 }) {
   if (update && !legacy?.length) throw Error("INVALID_LEGACY_SOURCES");
   const require = createRequire(join(desktop, "package.json"));
@@ -121,6 +122,7 @@ export async function packageMsi({
   const migrate = Boolean(legacy);
   let obsolete;
   let incoming;
+  let readyGate;
   try {
     if (migrate) {
       incoming = await inventory(manifest);
@@ -130,6 +132,7 @@ export async function packageMsi({
         incoming.map((line) => line.slice(66)),
       );
     }
+    if (prepareReadyGate) readyGate = await prepareReadyGate({ incoming, obsolete });
     await rename(application, shortPath);
     [file] = await build({
       projectDir: desktop,
@@ -143,6 +146,7 @@ export async function packageMsi({
                 prepareMigration(project, obsolete, update ? version : undefined, {
                   rollbackFixture,
                   incoming,
+                  readyGate,
                 }),
             }
           : {}),
@@ -170,7 +174,7 @@ export async function packageMsi({
     await rm(scratch, { recursive: true });
   }
   if (file !== join(folder, name)) throw Error("UNEXPECTED_MSI_ARTIFACT");
-  return { file, upgradeCode, obsolete, incoming };
+  return { file, upgradeCode, obsolete, incoming, readyGate };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

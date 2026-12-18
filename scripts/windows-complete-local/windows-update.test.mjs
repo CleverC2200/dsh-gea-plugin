@@ -150,6 +150,7 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
       .sort(),
     [
       "InstallShortcuts.cs",
+      "InstallationReadiness.cs",
       "ManagedInstallation.cs",
       "Payload.cs",
       "RollbackFiles.cs",

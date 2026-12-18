@@ -71,7 +71,35 @@ class Desktop {
         }
         var current=System.Diagnostics.Process.GetCurrentProcess();
         System.Diagnostics.Process.Start(Application.ExecutablePath, "dsh-desktop-host/lib/index.js " + current.Id);
-        Application.Run(new Form { Text = String.Join(" ", args) + " Ready" });
+        var form = new Form { Text = String.Join(" ", args) + " Ready" };
+        string nonce = Environment.GetEnvironmentVariable("GEA_INSTALL_READINESS");
+        if (nonce != null) {
+            var worker = new System.Threading.Thread(() => {
+                try {
+                    using (var pipe = new System.IO.Pipes.NamedPipeServerStream("SynearGEAReady-"+nonce, System.IO.Pipes.PipeDirection.InOut)) {
+                        while (true) {
+                            pipe.WaitForConnection();
+                            var reader = new System.IO.StreamReader(pipe, System.Text.Encoding.UTF8, false, 1024, true);
+                            var writer = new System.IO.StreamWriter(pipe, new System.Text.UTF8Encoding(false), 1024, true) { AutoFlush = true };
+                            string command = reader.ReadLine();
+                            if (command == "status|"+nonce) writer.WriteLine("ready|@DESKTOP_VERSION@");
+                            else if (command == "commit|"+nonce) writer.WriteLine("commit");
+                            else if (command == "stop|"+nonce) {
+                                writer.WriteLine("stop");
+                                pipe.WaitForPipeDrain();
+                                form.BeginInvoke(new Action(() => Application.Exit()));
+                                break;
+                            }
+                            pipe.WaitForPipeDrain();
+                            pipe.Disconnect();
+                        }
+                    }
+                } catch { }
+            });
+            worker.IsBackground = true;
+            form.Shown += (sender, evt) => worker.Start();
+        }
+        Application.Run(form);
     }
 }
 '@ | Set-Content fixture.cs
@@ -276,6 +304,29 @@ public static class GeaShaderFixture {
     Record system-shader-compiled @{status='passed'}
 }
 
+function GetMsiProducts {
+    if (!('Gea.ReadinessProductLookup' -as [type])) {
+        Add-Type -Namespace Gea -Name ReadinessProductLookup -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("msi.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling=true)]
+public static extern uint MsiEnumRelatedProductsW(string code, uint reserved, uint index, System.Text.StringBuilder product);
+[System.Runtime.InteropServices.DllImport("msi.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling=true)]
+public static extern int MsiQueryProductStateW(string product);
+[System.Runtime.InteropServices.DllImport("msi.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling=true)]
+public static extern uint MsiGetProductInfoW(string product, string property, System.Text.StringBuilder value, ref uint length);
+'@
+    }
+    for ($i=0; $i -lt 256; $i++) {
+        $product=[Text.StringBuilder]::new(39)
+        $code=[Gea.ReadinessProductLookup]::MsiEnumRelatedProductsW('{7E98AC80-167F-59F5-BF5A-36E69C34FFED}',0,$i,$product)
+        if ($code -eq 259) { return }
+        if ($code -ne 0) { throw 'Cannot enumerate real MSI products' }
+        $value=[Text.StringBuilder]::new(256)
+        [uint32]$length=256
+        if ([Gea.ReadinessProductLookup]::MsiGetProductInfoW($product.ToString(),'VersionString',$value,[ref]$length) -ne 0) { throw 'Cannot query real MSI version' }
+        [ordered]@{productCode=$product.ToString();state=[Gea.ReadinessProductLookup]::MsiQueryProductStateW($product.ToString());version=$value.ToString()}
+    }
+    throw 'Too many related products'
+}
 function TestManagedPredecessorRollback {
     $oldOnly=Join-Path $dest 'old-managed-only.dll'
     if ([IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor') { throw 'Missing managed predecessor fixture' }
@@ -286,6 +337,8 @@ function TestManagedPredecessorRollback {
     [IO.File]::WriteAllText($history,'original history')
     $desk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
     $shortcutHash=(Get-FileHash $desk).Hash
+    $oldMsi=@(GetMsiProducts)
+    if ($oldMsi.Count -ne 1 -or $oldMsi[0].state -ne 5) { throw 'Expected real installed predecessor MSI' }
     $previousExeHash=(Get-FileHash $main).Hash
     $previousAsarHash=(Get-FileHash $asar).Hash
     $failedPackage=Join-Path $PWD 'successor-rollback/replay.exe'
@@ -300,6 +353,8 @@ function TestManagedPredecessorRollback {
     if ((Get-ItemProperty $registry).Version -ne $version -or [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or
         [IO.File]::ReadAllText($draft) -ne 'original draft' -or [IO.File]::ReadAllText($history) -ne 'original history' -or
         (Get-FileHash $desk).Hash -ne $shortcutHash) { throw 'Managed predecessor or original user data lost' }
+    $restoredMsi=@(GetMsiProducts)
+    if (($oldMsi | ConvertTo-Json -Compress) -ne ($restoredMsi | ConvertTo-Json -Compress)) { throw 'Native MSI registration not restored' }
     AssertHost
     $restoredPid=(Get-Process 'GEA Desktop' | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}).Id
     CloseSample -Previous
@@ -312,7 +367,7 @@ function TestManagedPredecessorRollback {
         [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or [IO.File]::ReadAllText($draft) -ne 'original draft' -or
         [IO.File]::ReadAllText($history) -ne 'original history') { throw 'Restored predecessor changed after shortcut reopen' }
     CloseSample -Previous
-    Record msi-predecessor-rollback @{oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true;previousPid=$restoredPid;pid=$client.Id}
+    Record msi-predecessor-rollback @{nativeMsiRestored=$true;candidateCannotStart=$true;oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true;previousPid=$restoredPid;pid=$client.Id}
     Remove-Item -LiteralPath $draft,$history
 }
 function CheckInterruption {

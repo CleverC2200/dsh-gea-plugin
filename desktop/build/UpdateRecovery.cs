@@ -197,6 +197,7 @@ namespace GeaUpdate {
                     if (action == "protect") return 1605;
                     throw new InvalidDataException();
                 }
+                if (action == "settle" && !InstallationReadiness.Confirmed(dir)) return 1603;
                 if (Settle(dir, action, ref phase)) return 0;
             } catch (Exception ex) {
                 if (phase != null) Record(RollbackFiles.Diagnostic(phase, null, ex));
@@ -261,6 +262,7 @@ namespace GeaUpdate {
 
         static bool Launch(string dir, bool updated) {
             string exe = Path.Combine(dir, "GEA Desktop.exe");
+            if (updated) return InstallationReadiness.Confirmed(dir);
             if (Visible(exe)) return true;
             Record(updated ? "launch-update" : "launch-previous");
             using (var process = Process.Start(new ProcessStartInfo(exe, updated ? "--updated" : "") {
@@ -300,9 +302,14 @@ namespace GeaUpdate {
         }
 
         static int Apply(string installer, string dir, UpdateInstallation transaction, Action<string> persist) {
-            return transaction.Apply(() => Process.Start(new ProcessStartInfo(installer, "/S --gea-apply") {
+            using (var broker = new InstallationReadiness.Broker(dir, Record))
+            return transaction.Apply(() => {
+                var start = new ProcessStartInfo(installer, "/S --gea-apply /D=" + dir) {
                     UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installer)
-                }), () => Complete(dir), persist);
+                };
+                start.EnvironmentVariables["GEA_INSTALL_BROKER"] = broker.Name;
+                return Process.Start(start);
+            }, () => Complete(dir), persist);
         }
 
         static int Parent() {
@@ -353,8 +360,8 @@ namespace GeaUpdate {
                 Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record);
         }
 
-        static int Run(string installer, string dir, bool resume) {
-            if (!Local(installer) || !Local(dir) || !Registered(dir)) return 1605;
+        static int Run(string installer, string dir, bool resume, bool fresh) {
+            if (!Local(installer) || (!fresh && (!Local(dir) || !Registered(dir)))) return 1605;
             using (var worker = new Mutex(false, @"Local\SynearGEAInstallWorker")) {
                 try {
                     if (!worker.WaitOne(0)) {
@@ -402,6 +409,9 @@ namespace GeaUpdate {
                     Record("armed");
                 }
                 bool updated = Complete(dir);
+                if (updated && !InstallationReadiness.Confirmed(dir)) {
+                    if (InstallationReadiness.Probe(dir, Record) != 0 || InstallationReadiness.Finish(dir, true, Record) != 0) return 1603;
+                }
                 if (!updated) {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
@@ -409,6 +419,8 @@ namespace GeaUpdate {
                     if (code == 1618 || code == 3010 || code == 1641) return code;
                     updated = Complete(dir);
                 }
+                if (updated && !InstallationReadiness.Confirmed(dir)) return 1603;
+                if (updated && code != 0) return 1603;
                 if (updated && Read(Rollback, "Active") != null &&
                     (code != 0 || Protect(dir, "settle") != 0 || !Complete(dir))) return 1603;
                 if (Read(Rollback, "RestoreRequired") != null) return 1603;
@@ -439,6 +451,15 @@ namespace GeaUpdate {
         static int Main(string[] args) {
             try {
                 if (args.Length != 3) return 87;
+                if (args[2] == "gate" || args[2] == "gate-stop" || args[2] == "gate-commit") {
+                    string directory = Path.GetFullPath(args[1]).TrimEnd('\\');
+                    if (!Local(directory)) return 1603;
+                    if (args[2] == "gate-stop") return InstallationReadiness.Request(args[0], true);
+                    if (args[2] == "gate-commit") return InstallationReadiness.Finish(directory, true, Record);
+                    if (!Complete(directory)) return 1603;
+                    int ready = InstallationReadiness.Request(args[0], false);
+                    return ready == 0 && !Complete(directory) ? 1603 : ready;
+                }
                 if (args[2] == "system-compiler") return WindowsCompiler.Ready(Record) ? 0 : 1157;
                 if (args[2] == "protect" || args[2] == "settle" || args[2] == "failed")
                     return GuardWrite(() => Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]));
@@ -452,11 +473,11 @@ namespace GeaUpdate {
                         return EnsureShortcuts() ? 0 : 1603;
                     });
                 }
-                if (args[2] != "begin" && args[2] != "resume") return 87;
+                if (args[2] != "begin" && args[2] != "resume" && args[2] != "install") return 87;
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
                     try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
                     try {
-                        int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume");
+                        int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume", args[2] == "install");
                         Record("finished " + result);
                         return result;
                     }

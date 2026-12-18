@@ -5,6 +5,7 @@ import type {} from "@deepseek-ai/dsh-client-connection";
 import type {} from "@deepseek-ai/dsh-client-modules";
 import type {} from "@deepseek-ai/dsh-cmdline";
 import { startPluginUpdateChecks } from "./plugin-update-checks.ts";
+import { openCompanyInstallation } from "../../desktop/company-installation.mjs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -196,6 +197,36 @@ export function mountPluginUpdates(
       },
       options.testRestart,
     ),
+  );
+  routes.push(
+    ctx.connection.fetch.register({
+      path: "/api/gea/plugin-updates/installation-ready",
+      methods: ["POST"],
+      requestBody: "buffered",
+      fetch: async () => {
+        let confirmed = false;
+        if (bootReady && !stopped && process.env.GEA_INSTALL_READINESS) {
+          const installation = await openCompanyInstallation(ctx.profileContext.dir);
+          const host = await readHostPluginModules(ctx);
+          const proofs = host.map((proof) => {
+            const observed = observations.get(proof.name);
+            const page = observed ? pages.get(observed.binding.pageIdentity) : undefined;
+            return {
+              ...proof,
+              client:
+                observed &&
+                page &&
+                page.nonce === observed.binding.nonce &&
+                page.expires > Date.now()
+                  ? observed
+                  : { kind: "unverified" as const, reason: "CLIENT_OBSERVATION_MISSING" },
+            };
+          });
+          confirmed = installation !== null && (await installation.confirmRuntime(proofs));
+        }
+        return Response.json({ ready: confirmed, desktopVersion: process.env.GEA_DESKTOP_VERSION });
+      },
+    }),
   );
   for (const action of [
     "status",

@@ -70,6 +70,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
               to: ".",
               filter: [
                 "official-main.cjs",
+                "installation-readiness.cjs",
                 "company-desktop.mjs",
                 "company-installation.mjs",
                 "company-repair.mjs",
