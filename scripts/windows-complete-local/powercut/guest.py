@@ -142,7 +142,10 @@ def run(phase,scenario,image):
             if not windows: raise RuntimeError("Missing recovery window")
             record("ui",dict(scenario=scenario,responsive=windows))
             if not warm and not any("Resuming update" in t for t in windows): raise RuntimeError("Resume title missing")
-            if scenario!="owner-after" and not any("Copying application" in t for t in windows): raise RuntimeError("Copy stage missing")
+            if scenario in ("owner-after","owner-again"):
+                if any("Installing the update" in t or "Copying application" in t for t in windows):
+                    raise RuntimeError("Repeated installation on resume")
+            elif not any("Copying application" in t for t in windows): raise RuntimeError("Copy stage missing")
             record("clean-shutdown",dict(scenario=scenario))
             return boot,result
         if phase=="install" and ready and proc.returncode==0:
@@ -161,7 +164,7 @@ if sys.argv[1] in ("base","base-owner"):
     sys.exit(0)
 failed=[]
 for scenario in [sys.argv[1]]:
-    assert scenario in ("owner","owner-normal","owner-after","before","during")
+    assert scenario in ("owner","owner-normal","owner-after","owner-again","before","during")
     try:
         overlay=scenario+".qcow2"
         subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)

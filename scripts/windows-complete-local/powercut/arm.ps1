@@ -32,7 +32,7 @@ while ((Get-Date) -lt $limit) {
         $copying=@($tail | Where-Object {$_ -match 'Executing op: FileCopy\('}).Count
         if ($size -gt $last+700000) { Send progress @{length=$size;copyOps=$copying};$last=$size }
         $cut=($copying -ge 3 -and $size -gt 950000 -and !(HasLog 'install-exit 0'))
-    } elseif ($armed -and $phase -in @('after','owner-after')) {
+    } elseif ($armed -and $phase -in @('after','owner-after','owner-again')) {
         $cut=HasLog 'install-exit 0'
     }
     if ($cut) {

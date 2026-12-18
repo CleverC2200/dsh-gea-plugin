@@ -48,6 +48,18 @@ jobs:
       - name: Install signed previous version as administrator
         id: protected
         run: python3 scripts/windows-complete-local/powercut/guest.py base-owner
+      - name: Disconnect power after commit before shortcut handoff
+        if: always() && !cancelled() && steps.protected.outcome == 'success'
+        id: owner_after
+        run: python3 scripts/windows-complete-local/powercut/guest.py owner-after
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && !cancelled()
+        with:
+          name: evidence-owner-after-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/power.jsonl
+            ${{ runner.temp }}/owner-after-*.png
+          retention-days: 5
       - name: Upgrade protected installation as standard user
         if: always() && !cancelled() && steps.protected.outcome == 'success'
         id: owner_normal
@@ -72,17 +84,17 @@ jobs:
             ${{ runner.temp }}/power.jsonl
             ${{ runner.temp }}/owner-*.png
           retention-days: 5
-      - name: Disconnect power after commit before shortcut handoff
+      - name: Repeat post-commit power failure
         if: always() && !cancelled() && steps.protected.outcome == 'success'
-        id: owner_after
-        run: python3 scripts/windows-complete-local/powercut/guest.py owner-after
+        id: owner_again
+        run: python3 scripts/windows-complete-local/powercut/guest.py owner-again
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && !cancelled()
         with:
-          name: evidence-owner-after-${{ github.run_attempt }}
+          name: evidence-owner-again-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/power.jsonl
-            ${{ runner.temp }}/owner-after-*.png
+            ${{ runner.temp }}/owner-again-*.png
           retention-days: 5
       - name: Create same user installation
         if: always() && !cancelled() && steps.protected.outcome != 'skipped'

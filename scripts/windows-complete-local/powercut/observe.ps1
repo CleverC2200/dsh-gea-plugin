@@ -43,6 +43,10 @@ try {
         $json=$state|ConvertTo-Json -Compress
         if ($last -ne $json -or $tick%10 -eq 0) {Send observation $state; $last=$json}
         if ($state.ready -and ($state.resumed -or $media) -and $v -eq $version -and $windows.Count -eq 1 -and $hosts.Count -eq 1 -and $started.Count -eq 1 -and !$pending -and !$runonce) {break}
+        if ($tick%10 -eq 0 -and (Test-Path $events)) {
+            $stage=[string](Get-Content $events -Tail 1 -ErrorAction SilentlyContinue)
+            if ($stage -match ' (resume|armed|user-install|install-exit|shortcuts-ready|registration-unconfirmed|finished|error|shortcut-error|progress-error|launch-update|update-window|owner-mismatch|waiting-for-engine)( [a-zA-Z0-9.-]+)?$') {Send status @{last=[string]$Matches[0]}}
+        }
         if ($tick -gt 12 -and !$state.ready -and (HasLog ' finished [1-9]')) {break}
         if (!$pending -and (HasLog 'previous-window')) {break}
         $tick++
