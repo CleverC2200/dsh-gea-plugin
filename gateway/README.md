@@ -1,5 +1,7 @@
 # 个人记忆 HTTP 网关
 
+网关启动时读取可选环境变量 `MEMORY_RECALL_MAX_TOKENS`，默认值为 `3072`。它限制每次 Hindsight Recall 返回的事实文本总 token 数，原句、补查和标签回退使用同一值。只接受正整数，填空值或无效值会阻止启动。需要恢复原预算时设置为 `512` 并重新启动网关。检索深度仍为 `low`，网关每轮最终最多交付 5 条、正文合计不超过 6000 字符。
+
 合同见 [protocol](../docs/memory/protocol.md)。网关使用 Python 标准库与 SQLite，无 pip 依赖。运行需要 Python 3.9+；旧服务器系统 Python 3.6 不可直接运行，部署票负责固定容器版本与资源限制。
 
 服务器运行于 POSIX 环境，同一 SQLite 只启动一个 ThreadingHTTPServer。启动时持有元数据旁的内核独占锁，新进程获得所有权后恢复前任中断的任务；进程死亡和容器 PID 复用不会使旧 processing 永久存活。锁文件需与 SQLite 同目录持久保留，不能在运行中移除或让不同容器使用不同的锁路径访问同一 SQLite。
