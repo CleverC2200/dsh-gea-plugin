@@ -169,11 +169,11 @@ def run(phase,scenario,image):
                 raise RuntimeError("No visible verification")
             if not ("verified-files 15507" in stages and "launch-update" in stages and stages.index("verified-files 15507") < stages.index("launch-update")):
                 raise RuntimeError("Launch before verification")
-            if not app["verified"]:
+            if not result["verified"]:
                 raise RuntimeError("Missing inventory verification before launch")
-            if scenario=="owner-damage" and not app["repaired"]:
+            if scenario=="owner-damage" and not result["repaired"]:
                 raise RuntimeError("Expected automatic repair")
-            if scenario=="owner-after" and not app["repaired"]:
+            if scenario=="owner-after" and not result["repaired"]:
                 if any("Installing the update" in t or "Copying application" in t for t in windows):
                     raise RuntimeError("Repeated installation on resume")
             elif not any("Copying application" in t for t in windows): raise RuntimeError("Copy stage missing")

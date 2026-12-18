@@ -45,7 +45,7 @@ function Diagnostic {
     $len=(Get-Item $journal -ErrorAction SilentlyContinue).Length
     Send diagnostic @{bytes=$len;pending=(Test-Path $plan);entry=[bool](Command);target=(Status)}
     if ($len) {
-        if ((Status) -ne $version) {FailureTrace}
+        if ((Status) -ne $version -or (HasLog ' finished [1-9]')) {FailureTrace}
         $lines=@(Get-Content $journal -TotalCount 250 -ErrorAction SilentlyContinue)+(Get-Content $journal -Tail 500 -ErrorAction SilentlyContinue)
         $codes=foreach($line in $lines) {
             if ($line -match "MainEngineThread is returning \d+|[Pp]olicy value '[A-Za-z]+' is \d+|[Aa]ction ended [\d:]+: [a-zA-Z0-9_]+\. Return value 3|[Ee]rror \d{4}|Installation success or error status: \d+|This installation is forbidden by system policy|not permitted by software restriction policy|Installation forbidden by system policy") {$Matches[0]}
