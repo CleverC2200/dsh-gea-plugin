@@ -1,5 +1,12 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '360-matrix.ps1')
+foreach ($service in 'BluetoothUserService_b3603','cbdhsvc_360ab','CaptureService_ab360','Svc_12360ab') {
+    if (Test-GeaGuardService $service 'C:\Windows\System32\svchost.exe') { throw 'windows-service-suffix-is-not-guard' }
+}
+foreach ($service in '360Safe','360rp','ZhuDongFangYu','QH360Cloud_12345') {
+    if (!(Test-GeaGuardService $service '')) { throw 'missing-guard-service' }
+}
+if (!(Test-GeaGuardService 'Other_b3603' '"C:\Program Files\360\360safe\service.exe"')) { throw 'missing-guard-service-path' }
 $sample = @{status='partial'; stages=@{native=@{acceptance=@{downloadUrl='http://127.0.0.1:1234/private';pid=742};hops=@(@{candidateFeedUrl='https://example.invalid?secret';draft=$true})}}}
 $output = ConvertTo-GeaPublicReceipt $sample
 $restored = $output | ConvertFrom-Json

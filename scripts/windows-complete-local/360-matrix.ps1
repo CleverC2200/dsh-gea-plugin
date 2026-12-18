@@ -587,3 +587,8 @@ public static extern int MsiGetComponentPathExW(string product,string component,
     $state.status = 'passed'
     Write-GeaCheckpoint 'msi-removed'
 }
+
+function Test-GeaGuardService([string]$Name, [string]$Path) {
+    $baseName = $Name -replace '_[0-9a-f]{4,16}$',''
+    return $baseName -match '360|ZhuDongFangYu' -or $Path -match '\\360safe\\'
+}

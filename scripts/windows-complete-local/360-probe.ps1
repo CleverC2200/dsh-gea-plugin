@@ -171,7 +171,7 @@ function Get-GeaProbeGuardState {
         Where-Object { $_ } | ForEach-Object { Join-Path $_ '360\360safe' } |
         Where-Object { Test-Path -LiteralPath $_ })
     $processes = @(Get-Process -Name 'ZhuDongFangYu', '360Tray', '360Safe' -ErrorAction SilentlyContinue)
-    $services = @(Get-CimInstance Win32_Service | Where-Object { $_.Name -match '360|ZhuDongFangYu' -or $_.PathName -match '\\360safe\\' })
+    $services = @(Get-CimInstance Win32_Service | Where-Object { Test-GeaGuardService $_.Name $_.PathName })
     $drivers = @(Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -match '^360|^QH' -or $_.PathName -match '\\360safe\\' })
     return @{
         componentsPresent = [bool]($roots.Count -or $processes.Count -or $services.Count -or $drivers.Count)
