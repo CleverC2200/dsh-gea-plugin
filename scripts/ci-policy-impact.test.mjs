@@ -79,6 +79,9 @@ test("Win11 normal harness changes select only the corresponding offline guards"
       "scripts/windows-complete-local/win11-normal/normal-first.ps1",
     ])
       assert.ok(plan.reasons[fixture.own.repo + "/" + file].includes(regression), file);
+    assert.ok(
+      plan.files.includes("scripts/windows-complete-local/win11-normal/first-command.test.mjs"),
+    );
     assert.equal(plan.browser, false);
     assert.equal(plan.runtime, false);
   }

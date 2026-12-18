@@ -85,7 +85,8 @@
     "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs",
     "scripts/windows-complete-local/win11-normal/source-tree.test.mjs",
     "scripts/windows-complete-local/win11-normal/host.test.mjs",
-    "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs"
+    "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs",
+    "scripts/windows-complete-local/win11-normal/first-command.test.mjs"
   ],
   "browserFixtures": [
     "scripts/quality-prepared-inputs.test.mjs",
@@ -214,6 +215,9 @@
       "dependencies": false
     },
     "scripts/windows-complete-local/win11-normal/host.test.mjs": {
+      "dependencies": false
+    },
+    "scripts/windows-complete-local/win11-normal/first-command.test.mjs": {
       "dependencies": false
     },
     "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs": {
@@ -1012,7 +1016,8 @@
         "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs",
         "scripts/windows-complete-local/win11-normal/source-tree.test.mjs",
         "scripts/windows-complete-local/win11-normal/host.test.mjs",
-        "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs"
+        "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs",
+        "scripts/windows-complete-local/win11-normal/first-command.test.mjs"
       ]
     },
     {

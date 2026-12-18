@@ -198,6 +198,42 @@ class Win11HostTest(unittest.TestCase):
         self.assertIn('file=diagnostic.img,if=none,id=diag,format=raw,cache=none',args)
         self.assertIn('order=c,once=d',args)
         self.assertFalse(any(value.startswith('usb-storage,') for value in args))
+    def test_first_command_diagnostics_are_bound_without_accepting_missing_guest(self):
+        import json
+        context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        first={**context,'schema':'gea-win11-first-command/v1','stage':'policy','status':'blocked','exitCode':11,'errorType':None,'errorCode':None,'nativeErrorCode':None,'effectivePolicy':'Restricted'}
+        record={**context,'schema':'gea-win11-startup/v1','phase':'first-command','observerPolicy':'Restricted','signatureStatus':'Valid','first':first,'exitCode':None,'errorType':None,'errorCode':None,'nativeErrorCode':None,'stderrClass':'none'}
+        state=host.SerialEvidence(context)
+        for phase in ('diag-ready','media-wait','media-verified','launcher-starting'):
+            boot={**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':phase,'code':0,'pwshExitCode':None}
+            state.feed(('GEA_WIN11_BOOT '+json.dumps(boot)+'\n').encode())
+        state.feed(('GEA_WIN11_STARTUP '+json.dumps(record)+'\n').encode())
+        self.assertIsNone(state.stop_reason())
+        returned={**record,'phase':'launcher-returned','exitCode':11}
+        state.feed(('GEA_WIN11_STARTUP '+json.dumps(returned)+'\n').encode())
+        self.assertEqual(state.stop_reason(),'script-policy-rejected')
+        self.assertEqual(state.rejected,0)
+        self.assertIsNone(state.guest)
+        for change in ({'nonce':'c'*32},{'exitCode':True},{'stderrClass':'PRIVATE_PATH'},{'first':{**first,'errorType':'PRIVATE_PATH'}},{'first':{**first,'status':'passed'}}):
+            with self.assertRaises(ValueError):host.verify_startup({**returned,**change},context)
+        native={**returned,'first':None,'exitCode':-1073741515,'stderrClass':'runtime-loader'}
+        host.verify_startup(native,context)
+        self.assertEqual(native['exitCode'],-1073741515)
+        state.feed(('GEA_WIN11_STARTUP '+json.dumps(returned)+'\n').encode())
+        self.assertEqual(state.stop_reason(),'serial-protocol-invalid')
+    def test_iso_readback_rejects_namespace_and_content_tamper(self):
+        from unittest.mock import patch, MagicMock
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder);(root/'pwsh').mkdir();(root/'pwsh/pwsh.exe').write_bytes(b'abc')
+            with patch.object(host.subprocess,'check_output',return_value=b'/PWSH\n/PWSH/PWSH.EXE\n'):
+                with self.assertRaisesRegex(ValueError,'namespace'):host.verify_iso('test.iso',root)
+            (root/('x'*65)).write_bytes(b'abc')
+            with self.assertRaisesRegex(ValueError,'source-name'):host.verify_iso('test.iso',root)
+            (root/('x'*65)).unlink()
+            import io
+            process=MagicMock();process.__enter__.return_value=process;process.stdout=io.BytesIO(b'abd');process.wait.return_value=0
+            with patch.object(host.subprocess,'check_output',return_value=b'/pwsh\n/pwsh/pwsh.exe\n'),patch.object(host.subprocess,'Popen',return_value=process):
+                with self.assertRaisesRegex(ValueError,'content'):host.verify_iso('test.iso',root)
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)
