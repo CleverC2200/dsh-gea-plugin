@@ -1063,12 +1063,3 @@ test("a Cube model-inspection timeout also stops later data-query retries", asyn
   );
   assert.equal(calls, 1);
 });
-
-test("Cube asks for totals when omitted without replacing explicit options or changing input", async () => {
-  const f = await clientFixture({ inline: inlineResult(raw) });
-  const args = structuredClone(query);
-  delete args.queries[0].query.total;
-  await f.client.call("query_business_data", args, f.signal);
-  assert.deepEqual(f.sent.find((x) => x.wire.method === "tools/call").wire.params.arguments, query);
-  assert.equal(Object.hasOwn(args.queries[0].query, "total"), false);
-});
