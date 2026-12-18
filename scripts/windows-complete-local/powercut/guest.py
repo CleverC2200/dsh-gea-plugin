@@ -104,6 +104,7 @@ def run(phase,scenario,image):
     ready=False
     result=None
     windows=[]
+    stages=[]
     capture_later=None
     warm=scenario=="owner-normal" and phase=="arm"
     try:
@@ -115,6 +116,7 @@ def run(phase,scenario,image):
                     if not line.startswith(b"GEA "): continue
                     event=json.loads(line[4:])
                     record(event["action"],event)
+                    if event["action"]=="recovery": stages.append(event["data"]["stage"].split(" ",1)[1])
                     if event["action"]=="consent": raise RuntimeError("Unexpected consent process")
                     if event["action"]=="window" and event["data"]["responding"]:
                         title=event["data"]["title"]
@@ -165,6 +167,8 @@ def run(phase,scenario,image):
             if not warm and not any("Resuming update" in t for t in windows): raise RuntimeError("Resume title missing")
             if not any("Verifying application" in t for t in windows):
                 raise RuntimeError("No visible verification")
+            if not ("verified-files 15507" in stages and "launch-update" in stages and stages.index("verified-files 15507") < stages.index("launch-update")):
+                raise RuntimeError("Launch before verification")
             if not app["verified"]:
                 raise RuntimeError("Missing inventory verification before launch")
             if scenario=="owner-damage" and not app["repaired"]:
