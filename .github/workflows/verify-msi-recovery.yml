@@ -55,8 +55,5 @@ jobs:
         if: always()
         with:
           name: msi-evidence-${{ matrix.case }}
-          path: |
-            resume.jsonl
-            ${{ runner.temp }}/gea-native-managed-inventory/fixture.json
-            ${{ runner.temp }}/gea-native-managed-inventory/*.log
+          path: resume.jsonl
           retention-days: 5
