@@ -85,17 +85,17 @@ jobs:
             ${{ runner.temp }}/power.jsonl
             ${{ runner.temp }}/owner-*.png
           retention-days: 5
-      - name: Repeat post-commit power failure
+      - name: Interrupt after writing a damaged test resource
         if: always() && !cancelled() && steps.protected.outcome == 'success' && contains(github.event.head_commit.message, '[handoff]')
-        id: owner_again
-        run: python3 scripts/windows-complete-local/powercut/guest.py owner-again
+        id: owner_damage
+        run: python3 scripts/windows-complete-local/powercut/guest.py owner-damage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always() && !cancelled() && steps.owner_again.outcome != 'skipped'
+        if: always() && !cancelled() && steps.owner_damage.outcome != 'skipped'
         with:
-          name: evidence-owner-again-${{ github.run_attempt }}
+          name: evidence-owner-damage-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/power.jsonl
-            ${{ runner.temp }}/owner-again-*.png
+            ${{ runner.temp }}/owner-damage-*.png
           retention-days: 5
       - name: Create same user installation
         if: contains(github.event.head_commit.message, '[ordinary]')

@@ -32,10 +32,25 @@ while ((Get-Date) -lt $limit) {
         $copying=@($tail | Where-Object {$_ -match 'Executing op: FileCopy\('}).Count
         if ($size -gt $last+700000) { Send progress @{length=$size;copyOps=$copying};$last=$size }
         $cut=($copying -ge 3 -and $size -gt 950000 -and !(HasLog 'install-exit 0'))
-    } elseif ($armed -and $phase -in @('after','owner-after','owner-again')) {
+    } elseif ($armed -and $phase -in @('after','owner-after','owner-damage')) {
         $cut=HasLog 'install-exit 0'
     }
     if ($cut) {
+        if ($phase -eq 'owner-damage') {
+            if ($env:COMPUTERNAME -ne 'GEA-VM' -or $env:USERNAME -ne 'GeaTest' -or !(Test-Path 'C:\GeaTest\protected')) {throw 'test-guest-required'}
+            $sample=Join-Path $env:LOCALAPPDATA 'GEA-Desktop\resources.pak'
+            if ((Status) -ne $version -or !(Test-Path -LiteralPath $sample)) {throw 'missing sample'}
+            $stream=[IO.File]::Open($sample,'Open','ReadWrite','None')
+            try {
+                $length=$stream.Length
+                $value=$stream.ReadByte()
+                if ($value -lt 0) {throw 'unexpected sample'}
+                $stream.Position=0
+                $stream.WriteByte($value -bxor 1)
+                $stream.Flush($true)
+            } finally {$stream.Dispose()}
+            Send damaged-fixture @{length=$length;changedBytes=1}
+        }
         Send cut @{registration=(Registration);phase=$phase;writeOperations=$copying;logBytes=$size;ownerAlive=(!$process.HasExited);armed=$armed}
         Start-Sleep -Seconds 30
         throw 'cut-missed'

@@ -121,7 +121,7 @@ def run(phase,scenario,image):
                         windows.append(title)
                         if "Copying application" in title:
                             capture_later=time.monotonic()+36
-                        if len(windows)==1 or "Copying application" in title or "Preparing installation" in title:
+                        if len(windows)==1 or "Copying application" in title or "Preparing installation" in title or "Verifying application" in title or "Repairing an incomplete" in title:
                             screen(scenario+"-"+phase+"-"+str(len(windows))+".png")
                     if event["action"]=="boot": boot=event["data"]
                     if event["action"]=="baseline-ready": ready=True
@@ -156,14 +156,20 @@ def run(phase,scenario,image):
                 screen()
             if phase=="relogin" and elapsed>400: raise TimeoutError("relogin")
             if phase=="arm" and elapsed>320 and boot is None: raise TimeoutError('startup')
-            if phase=="cold" and elapsed>2060: raise TimeoutError('startup')
-            if elapsed>2100: raise TimeoutError(phase)
+            if phase=="cold" and elapsed>2950: raise TimeoutError('startup')
+            if elapsed>3150: raise TimeoutError(phase)
             time.sleep(.1)
         if (phase=="cold" or warm) and result and proc.returncode==0:
             if not windows: raise RuntimeError("Missing recovery window")
             record("ui",dict(scenario=scenario,responsive=windows))
             if not warm and not any("Resuming update" in t for t in windows): raise RuntimeError("Resume title missing")
-            if scenario in ("owner-after","owner-again"):
+            if not any("Verifying application" in t for t in windows):
+                raise RuntimeError("No visible verification")
+            if not app["verified"]:
+                raise RuntimeError("Missing inventory verification before launch")
+            if scenario=="owner-damage" and not app["repaired"]:
+                raise RuntimeError("Expected automatic repair")
+            if scenario=="owner-after" and not app["repaired"]:
                 if any("Installing the update" in t or "Copying application" in t for t in windows):
                     raise RuntimeError("Repeated installation on resume")
             elif not any("Copying application" in t for t in windows): raise RuntimeError("Copy stage missing")
@@ -185,7 +191,7 @@ if sys.argv[1] in ("base","base-owner"):
     sys.exit(0)
 failed=[]
 for scenario in [sys.argv[1]]:
-    assert scenario in ("owner","owner-normal","owner-after","owner-again","before","during")
+    assert scenario in ("owner","owner-normal","owner-after","owner-damage","before","during")
     try:
         overlay=scenario+".qcow2"
         subprocess.run(["qemu-img","create","-f","qcow2","-F","qcow2","-b","system.qcow2",overlay],check=True)

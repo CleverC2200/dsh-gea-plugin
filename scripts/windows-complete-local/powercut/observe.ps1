@@ -27,7 +27,7 @@ try {
         Send relogin @{unchanged=$unchanged;clients=$clients.Count;pending=(Test-Path $plan);entry=[bool](Command);version=(Status)}
         return
     }
-    $limit=(Get-Date).AddMinutes(28)
+    $limit=(Get-Date).AddMinutes(43)
     $tick=0
     $last=''
     do {
@@ -84,6 +84,8 @@ try {
         $state.originalExe=(Get-FileHash 'C:\GEA\GEA Desktop.exe').Hash
         $state.originalArchive=(Get-FileHash 'C:\GEA\resources\app.asar').Hash
     }
+    $state.verified=[bool](HasLog ' verified-files 15507$')
+    $state.repaired=(HasLog ' payload-damaged$') -and (HasLog ' repair-start$')
     Send result $state
     if ($state.ready) {Set-Content $receipt (Get-FileHash $events).Hash}
     $wire.Close()
