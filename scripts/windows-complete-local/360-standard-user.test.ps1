@@ -180,8 +180,8 @@ $mediaTest=Join-Path $tempRoot ('gea-media-contract-'+[guid]::NewGuid().ToString
 $null=New-Item -ItemType Directory $mediaTest
 try {
     $files=@()
-    foreach($role in @('guest','standard','candidate','manifest','msi','baseline','pwsh')) {
-        $name=$role+'.bin';[IO.File]::WriteAllText((Join-Path $mediaTest $name),$role)
+    foreach($role in @('guest','standard','candidate','manifest','msi','baseline','pwsh','bootstrap')) {
+        $name=if($role-eq 'bootstrap'){'normal-launch.cmd'}else{$role+'.bin'};[IO.File]::WriteAllText((Join-Path $mediaTest $name),$role)
         $files+=@{role=$role;path=$name;sha256=(Get-FileHash (Join-Path $mediaTest $name)).Hash.ToLowerInvariant()}
     }
     $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='ebb4103ce028722079adf410207b26826b778cb9';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}

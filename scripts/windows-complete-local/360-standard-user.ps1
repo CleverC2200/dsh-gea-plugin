@@ -418,7 +418,7 @@ function Test-GeaWin11MediaContract {
     $roles=@{}
     $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach($row in $Manifest.files) {
-        if($row.role-notin @('guest','standard','candidate','manifest','msi','baseline','pwsh','pwsh-resource','metadata') -or
+        if($row.role-notin @('guest','standard','candidate','manifest','msi','baseline','pwsh','pwsh-resource','metadata','bootstrap') -or
             $row.sha256-cnotmatch '^[a-f0-9]{64}$' -or $row.path-match '[:\\]' -or [IO.Path]::IsPathRooted($row.path) -or
             @($row.path-split '/' | Where-Object { !$_ -or $_-in @('.','..') }).Count -or !$names.Add($row.path)) { throw 'win11-media-file-invalid' }
         $path=Join-Path $Root $row.path
@@ -431,7 +431,8 @@ function Test-GeaWin11MediaContract {
             $roles[$row.role]=$path
         } elseif(!$row.path.StartsWith('pwsh/',[StringComparison]::OrdinalIgnoreCase)) { throw 'win11-runtime-path-invalid' }
     }
-    foreach($role in @('guest','standard','candidate','manifest','msi','baseline','pwsh')) { if(!$roles.ContainsKey($role)) { throw 'win11-media-role-missing' } }
+    foreach($role in @('guest','standard','candidate','manifest','msi','baseline','pwsh','bootstrap')) { if(!$roles.ContainsKey($role)) { throw 'win11-media-role-missing' } }
+    if([IO.Path]::GetFileName($roles.bootstrap)-ne 'normal-launch.cmd') { throw 'win11-bootstrap-name-invalid' }
     if($roles.metadata -and [IO.Path]::GetFileName($roles.metadata)-ne 'prepared.json') { throw 'win11-metadata-name-invalid' }
     foreach($file in Get-ChildItem -LiteralPath $Root -Recurse -File -Force) {
         $relative=[IO.Path]::GetRelativePath($Root,$file.FullName).Replace('\','/')
