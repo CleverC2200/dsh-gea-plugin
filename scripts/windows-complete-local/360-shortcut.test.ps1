@@ -70,6 +70,11 @@ try {
     $null = New-Item -ItemType Directory -Path $menuLink
     if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $release, $state, $reader)) { throw 'Transient conflict did not recover' }
     if ($events -notcontains 'shortcut menu recovered') { throw 'Retry completion not observable' }
+    $events.Clear()
+    [IO.File]::WriteAllText($menuLink, 'same-target-user-binary-flag')
+    if (!(Repair) -or [IO.File]::ReadAllText($menuLink) -ne 'same-target-user-binary-flag' -or
+        $events -notcontains 'shortcut menu custom-preserved') { throw 'Same-target binary customization not diagnosed as preserved' }
+
     if (($events -join ' ') -match '[:\\/]|gea-shortcut-|canonical|Synear GEA') { throw 'Private diagnostic content' }
     Write-Output 'portable-shortcut-behavior passed (Shell OS adapter; real file IO)'
 } finally { [IO.Directory]::Delete($root, $true) }

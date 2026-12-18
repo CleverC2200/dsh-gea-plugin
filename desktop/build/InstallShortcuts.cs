@@ -141,7 +141,7 @@ namespace GeaUpdate {
                         if (baseline == null) {
                             if (Digest(before) != Digest(File.ReadAllBytes(source))) return "custom-preserved";
                             WriteOwnership(ledger, current.Identity(), Digest(before));
-                        }
+                        } else if (baseline != current.Identity() || baselineHash != Digest(before)) return "custom-preserved";
                         return null;
                     }
                     if (valid && String.Equals(current.Target, expected.Target, StringComparison.OrdinalIgnoreCase)) return "custom-preserved";
