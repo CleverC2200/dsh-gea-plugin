@@ -517,6 +517,29 @@ function CheckInterruption {
     $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
     Record stale-rejected $stale.ExitCode
+    $installed=Get-ItemProperty -LiteralPath $registry
+    $retained=$installed.RecoverySource
+    $digest=$installed.RecoverySourceDigest
+    if (!$retained -or $retained -eq $setup -or !(Test-Path -LiteralPath $retained) -or
+        (Get-FileHash -LiteralPath $retained).Hash.ToLowerInvariant() -cne $digest -or (Command)) { throw 'Invalid registered completed source fixture' }
+    $productBefore=@(GetMsiProducts) | ConvertTo-Json -Compress
+    $payloadBefore=(Get-FileHash -LiteralPath $asar).Hash
+    $exeBefore=(Get-FileHash -LiteralPath $main).Hash
+    $journalBefore=(Get-Item -LiteralPath $journal).LastWriteTimeUtc
+    $sequence=@(Get-Content -LiteralPath $events).Count
+    $resumeCommand="`"$retained`" /S --gea-resume"
+    $null=New-Item -Path $login -Force
+    Set-ItemProperty -LiteralPath $login -Name $key -Value $resumeCommand
+    $completed=Start-Process -FilePath $retained -ArgumentList '/S --gea-resume' -PassThru
+    if (!$completed.WaitForExit(120000) -or $completed.ExitCode -ne 0 -or (Test-Path $pending) -or (Command) -or (State).launch -or
+        (Get-Item -LiteralPath $journal).LastWriteTimeUtc -ne $journalBefore -or
+        (Get-FileHash -LiteralPath $asar).Hash -ne $payloadBefore -or (Get-FileHash -LiteralPath $main).Hash -ne $exeBefore -or
+        ((@(GetMsiProducts) | ConvertTo-Json -Compress) -cne $productBefore)) { throw 'Completed retained source did not clean its entry without reinstall' }
+    $completedSteps=@(Get-Content -LiteralPath $events | Select-Object -Skip $sequence)
+    if (!($completedSteps -match ' completed-resume-entry-cleared no-reinstall$')) { throw 'Completed entry cleanup was not proven by production helper' }
+    node "$PSScriptRoot/resume-check.mjs" verify
+    if ($LASTEXITCODE) { throw 'Completed entry changed managed inventory' }
+    Record completed-entry-idempotent @{nativeCode=[int]$completed.ExitCode;source='registered-retained-source';sourceDigest=$digest;pending='absent';runOnce='cleared';installer='not-run';payload='unchanged';msi='unchanged';processes='none';priorStaleCode=[int]$stale.ExitCode}
     TestManagedPredecessorRollback
     TestManagedPredecessorRollback 'host-failure' 'host-not-ready' $false
     TestManagedPredecessorRollback 'page-failure' 'page-not-ready' $false

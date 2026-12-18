@@ -35,6 +35,17 @@ namespace GeaUpdate {
             return 0;
         }
 
+        public int ResumeCompletedRecovery(Func<bool> verify, Action clearProjection, Action clearEntry) {
+            if (!Continue()) {
+                record("completed-resume-entry-unverified retain-entry");
+                return 1618;
+            }
+            if (!verify()) return 1605;
+            bool closed = CompleteRecovery(clearProjection, () => { }, clearEntry);
+            record(closed ? "completed-resume-entry-cleared no-reinstall" : "completed-resume-entry-deferred no-reinstall");
+            return 0;
+        }
+
         public bool CompleteRecovery(Action clearProjection, Action clearPending, Action clearEntry) {
             if (!Continue()) return false;
             clearProjection();

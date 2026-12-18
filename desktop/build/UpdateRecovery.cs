@@ -656,11 +656,8 @@ namespace GeaUpdate {
                 string installedDigest = Read(Install, "RecoverySourceDigest");
                 if (!Registered(dir) || Read(Install, "Version") != Payload.Version || installer != installedSource ||
                     String.IsNullOrEmpty(installedDigest) || Hash(installer) != installedDigest) return 1605;
-                if (!transaction.Continue()) { Record("completed-resume-entry-deferred no-reinstall"); return 0; }
-                if (!Complete(dir)) return 1605;
-                bool closed = transaction.CompleteRecovery(() => ClearStartup(dir, installedDigest), () => { }, () => ClearLogin("\"" + installer + "\" /S --gea-resume"));
-                Record(closed ? "completed-resume-entry-cleared no-reinstall" : "completed-resume-entry-deferred no-reinstall");
-                return 0;
+                return transaction.ResumeCompletedRecovery(() => Complete(dir), () => ClearStartup(dir, installedDigest),
+                    () => ClearLogin("\"" + installer + "\" /S --gea-resume"));
             }
             if (source != null) {
                 string digest = Read(Pending, "SourceDigest");
