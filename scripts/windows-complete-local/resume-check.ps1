@@ -645,6 +645,62 @@ function TestCommitted {
     if ((Get-Item $journal).LastWriteTimeUtc -ne $commit) {throw 'Duplicate installation on resume'}
     CloseSample
 }
+function TestSameLengthDamageRecovery {
+    . "$PSScriptRoot/360-standard-user.ps1"
+    $target=Join-Path $dest 'version'
+    $intact=(Get-FileHash -LiteralPath $target).Hash
+    $metadata=Get-Item -LiteralPath $target
+    $timestamp=$metadata.LastWriteTimeUtc
+    $attributes=$metadata.Attributes
+    $length=$metadata.Length
+    $beforeNative=@(GetMsiProducts) | ConvertTo-Json -Compress
+    $shortcut=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+    $shortcutHash=(Get-FileHash -LiteralPath $shortcut).Hash
+    $draft=Join-Path $dest 't6-damage-preserved-draft.txt'
+    if(Test-Path -LiteralPath $draft) { throw 'Occupied damage fixture user data' }
+    [IO.File]::WriteAllText($draft,'preserved during single-byte interrupted repair')
+    $draftHash=(Get-FileHash -LiteralPath $draft).Hash
+    $bytes=[IO.File]::ReadAllBytes($target)
+    if(!$bytes.Length) { throw 'Damage fixture is empty' }
+    $bytes[0]=$bytes[0]-bxor 1
+    [IO.File]::WriteAllBytes($target,$bytes)
+    [IO.File]::SetLastWriteTimeUtc($target,$timestamp)
+    [IO.File]::SetAttributes($target,$attributes)
+    $damaged=Get-Item -LiteralPath $target
+    if($damaged.Length-ne $length -or $damaged.LastWriteTimeUtc-ne $timestamp -or $damaged.Attributes-ne $attributes -or (Get-FileHash -LiteralPath $target).Hash-eq $intact) { throw 'Damage injection was not same length and metadata' }
+    $outer=StartUpdate
+    $helper=WaitChild $outer 'GEA-Recovery.exe'
+    WaitArmed
+    $inner=WaitChild $helper 'replay.exe'
+    $point=Join-Path $env:TEMP "Synear-GEA-$version-preengine-$($inner.Id).ready"
+    Until 'single-byte repair preengine interruption' {Test-Path -LiteralPath $point} 90
+    if([Environment]::TickCount-[int](Get-Content -LiteralPath $point -Raw)-gt 5000) { throw 'Missed single-byte controlled preengine interval' }
+    $outer.Kill()
+    $helper.Kill()
+    $outer.WaitForExit()
+    $helper.WaitForExit()
+    if(!$inner.WaitForExit(720000) -or $inner.ExitCode-ne 1603) { throw 'Interrupted repair did not settle naturally' }
+    if((@(GetMsiProducts) | ConvertTo-Json -Compress)-ne $beforeNative -or (Get-FileHash -LiteralPath $draft).Hash-ne $draftHash -or !(Test-Path $pending)) { throw 'Interrupted repair lost native registration, user data or recovery state' }
+    Record t6-damage-interrupted @{sameLength=$true;sameTimestamp=$true;sameAttributes=$true;changedOneByte=$true;coordinatorOnlyInterrupted=$true;msiNotKilled=$true;realRestart=$false;nativeRegistrationPreserved=$true;userDataPreserved=$true}
+    ResumeAfterLogon
+    Until 'repaired candidate visible' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path-eq $main -and $_.MainWindowHandle-ne 0}).Count-eq 1 } 120
+    AssertHost
+    node "$PSScriptRoot/resume-check.mjs" verify
+    if($LASTEXITCODE -or (Get-FileHash -LiteralPath $target).Hash-ne $intact -or (Get-FileHash -LiteralPath $draft).Hash-ne $draftHash -or (Get-FileHash -LiteralPath $shortcut).Hash-ne $shortcutHash -or (Test-Path $pending) -or (Command)) { throw 'Native repair did not restore exact files, data and original entry' }
+    $after=Get-GeaStandardRegistration
+    if($after.hkcu.location.TrimEnd('\')-ine $dest -or $after.hkcu.version-ne $version -or
+        @($after.msi | Where-Object { $_.mainPath-ieq $main }).Count-ne 1 -or
+        ((@(GetMsiProducts) | ConvertTo-Json -Compress)-ne $beforeNative)) { throw 'Repaired MSI registration or real component target mismatched' }
+    $prior=@(Get-Process 'GEA Desktop' | Where-Object {$_.Path-eq $main -and $_.MainWindowHandle-ne 0})[0]
+    $priorPid=$prior.Id
+    CloseSample
+    Start-Process -FilePath $shortcut
+    Until 'original shortcut cold reopen after exact repair' { @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path-eq $main -and $_.Id-ne $priorPid -and $_.MainWindowHandle-ne 0}).Count-eq 1 } 120
+    AssertHost
+    Record t6-damage-recovered @{realMsiRepair=$true;fullManifest=$true;exactPath=$true;nativeRegistration=$true;oldEntryPreserved=$true;userDataPreserved=$true;originalShortcutColdReopened=$true;realRestart=$false}
+    CloseSample -Previous
+    Remove-Item -LiteralPath $draft
+}
 function TestPreCommitCoordinatorLoss {
     $mainHash=(Get-FileHash $main).Hash
     $archiveHash=(Get-FileHash $asar).Hash
@@ -766,6 +822,7 @@ try {
     if ($env:CASE -eq 'committed') {
         TestCommitted
         TestPreCommitCoordinatorLoss
+        TestSameLengthDamageRecovery
         . "$PSScriptRoot/360-standard-user.ps1"
         $standard=Invoke-GeaStandardUserCase -SyntheticUser -CaseRoot (Join-Path $env:RUNNER_TEMP ('gea-t6-standard-'+[guid]::NewGuid().ToString('N'))) -OldTarget $dest -CandidateSource $setup -ExpectedVersion $version -Manifest (Join-Path $PWD 'candidate/manifest.txt') -DesktopShortcut (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk') -ProgramsShortcut (Join-Path ([Environment]::GetFolderPath('Programs')) 'Synear GEA.lnk') -SeedBaselineSource (Package '0.2.0-rc.2.20261211.2') -TimeoutSeconds 240
         Record t6-standard-user (Get-GeaStandardPublicEvidence $standard)
