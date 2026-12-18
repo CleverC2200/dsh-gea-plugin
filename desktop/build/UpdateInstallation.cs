@@ -35,6 +35,15 @@ namespace GeaUpdate {
             return 0;
         }
 
+        public bool CompleteRecovery(Action clearProjection, Action clearPending, Action clearEntry) {
+            if (!Continue()) return false;
+            clearProjection();
+            if (!Continue()) return false;
+            clearPending();
+            clearEntry();
+            return true;
+        }
+
         public bool Continue() {
             if (Remaining > 0) return true;
             record("install-budget-exhausted finalization retain-recovery");

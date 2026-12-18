@@ -17,15 +17,24 @@ namespace GeaUpdate {
                 throw new InvalidDataException("GEA_INSTALL_SOURCE_REPARSE");
         }
 
-        public static bool Release(string source, string root, string digest) {
+        public static bool Release(string source, string root, string digest, Func<int> available = null) {
+            if (available != null && available() <= 0) return false;
             if (String.IsNullOrEmpty(source) || String.IsNullOrEmpty(digest)) return false;
             string parent = Path.GetDirectoryName(Path.GetFullPath(source));
             if (!String.Equals(Path.GetDirectoryName(parent), Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase) ||
                 Path.GetFileName(parent) != digest) return false;
             Plain(source);
+            if (!Directory.Exists(parent)) return !File.Exists(source);
             var entries = Directory.GetFileSystemEntries(parent);
+            if (entries.Length == 0 && !File.Exists(source)) {
+                if (available != null && available() <= 0) return false;
+                Directory.Delete(parent, false);
+                return true;
+            }
             if (entries.Length != 1 || !File.Exists(source) || Digest(source) != digest) return false;
+            if (available != null && available() <= 0) return false;
             File.Delete(source);
+            if (available != null && available() <= 0) return false;
             Directory.Delete(parent, false);
             return true;
         }

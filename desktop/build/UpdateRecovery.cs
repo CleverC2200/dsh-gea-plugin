@@ -507,6 +507,15 @@ namespace GeaUpdate {
             if (state != null && state.Target == dir && state.SourceDigest == digest) File.Delete(path);
         }
 
+        static void ClearLogin(string command, string original = null) {
+            using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
+                if (login == null) return;
+                string value = login.GetValue(LoginName) as string;
+                if (value == command ||
+                    original != null && value == "\"" + original + "\" /S --gea-resume") login.DeleteValue(LoginName, false);
+            }
+        }
+
         static void Progress(RegistryKey pending, string phase) {
             pending.SetValue("Phase", phase);
             pending.Flush();
@@ -529,18 +538,23 @@ namespace GeaUpdate {
             return false;
         }
 
-        static void RegisterSource(string source, string digest) {
+        static void RegisterSource(string source, string digest, string version = null) {
+            if (String.IsNullOrEmpty(source) || String.IsNullOrEmpty(version) && version != null ||
+                !System.Text.RegularExpressions.Regex.IsMatch(digest ?? "", "^[a-f0-9]{64}$")) return;
+            if (version != null) using (var existing = Registry.CurrentUser.OpenSubKey(@"Software\Synear GEA\InstallerSources\" + digest))
+                if (existing != null) return;
             using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Synear GEA\InstallerSources\" + digest)) {
                 key.SetValue("Source", source);
-                key.SetValue("Version", Payload.Version);
+                key.SetValue("Version", version ?? Payload.Version);
                 key.Flush();
             }
         }
 
-        static void PruneSources(string current, string root) {
+        static bool PruneSources(string current, string root, Func<int> available) {
             using (var catalog = Registry.CurrentUser.OpenSubKey(@"Software\Synear GEA\InstallerSources", true)) {
-                if (catalog == null) return;
+                if (catalog == null) return true;
                 foreach (string digest in catalog.GetSubKeyNames()) {
+                    if (available() <= 0) { Record("source-cleanup-deferred budget-exhausted"); return false; }
                     if (digest == current) continue;
                     try {
                         string source, version;
@@ -549,13 +563,18 @@ namespace GeaUpdate {
                             source = key.GetValue("Source") as string;
                             version = key.GetValue("Version") as string;
                         }
-                        if (!RetainedSourceReferenced(version) && InstallerSource.Release(source, root, digest)) {
+                        bool referenced = RetainedSourceReferenced(version);
+                        if (available() <= 0) { Record("source-cleanup-deferred budget-exhausted"); return false; }
+                        if (!referenced && InstallerSource.Release(source, root, digest, available)) {
+                            if (available() <= 0) { Record("source-cleanup-deferred budget-exhausted"); return false; }
                             catalog.DeleteSubKey(digest, false);
                             Record("unreferenced-source-released");
                         }
                     } catch (Exception ex) { Record("unreferenced-source-retained " + ex.GetType().Name); }
+                    if (available() <= 0) { Record("source-cleanup-deferred budget-exhausted"); return false; }
                 }
             }
+            return true;
         }
 
         static void BindPreviousSnapshot(RegistryKey pending, string dir) {
@@ -623,6 +642,7 @@ namespace GeaUpdate {
         }
 
         static int Run(string installer, string dir, bool resume, bool fresh, bool interactive) {
+            var transaction = new UpdateInstallation(TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(5), Engines, Record);
             bool explicitResume = resume;
             bool manualInvocation = fresh;
             string original = Read(Pending, "MigrationOrigin") ?? dir;
@@ -630,6 +650,18 @@ namespace GeaUpdate {
             bool relocate = migration != null;
             if (relocate && migration != UserInstall.Destination) return 1605;
             string source = Read(Pending, "Source");
+            if (resume && source == null) {
+                using (var unresolved = Registry.CurrentUser.OpenSubKey(Pending)) if (unresolved != null) return 1605;
+                string installedSource = Read(Install, "RecoverySource");
+                string installedDigest = Read(Install, "RecoverySourceDigest");
+                if (!Registered(dir) || Read(Install, "Version") != Payload.Version || installer != installedSource ||
+                    String.IsNullOrEmpty(installedDigest) || Hash(installer) != installedDigest) return 1605;
+                if (!transaction.Continue()) { Record("completed-resume-entry-deferred no-reinstall"); return 0; }
+                if (!Complete(dir)) return 1605;
+                bool closed = transaction.CompleteRecovery(() => ClearStartup(dir, installedDigest), () => { }, () => ClearLogin("\"" + installer + "\" /S --gea-resume"));
+                Record(closed ? "completed-resume-entry-cleared no-reinstall" : "completed-resume-entry-deferred no-reinstall");
+                return 0;
+            }
             if (source != null) {
                 string digest = Read(Pending, "SourceDigest");
                 if ((digest == null ? source != installer : Hash(installer) != digest) ||
@@ -669,7 +701,6 @@ namespace GeaUpdate {
             string exe = Path.Combine(dir, "GEA Desktop.exe");
             string archive = Path.Combine(dir, @"resources\app.asar");
             int code = 0;
-            var transaction = new UpdateInstallation(TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(5), Engines, Record);
             using (var pending = resume ? Registry.CurrentUser.OpenSubKey(Pending, true) : Registry.CurrentUser.CreateSubKey(Pending)) {
                 if (pending == null) return 1605;
                 Action<string> persist = value => {
@@ -889,21 +920,18 @@ namespace GeaUpdate {
                 if (!transaction.Continue()) return 1618;
             }
             if (!transaction.Continue()) return 1618;
-            using (var login = Registry.CurrentUser.OpenSubKey(Login, true)) {
-                if (login != null && ((string)login.GetValue(LoginName) == command ||
-                    (string)login.GetValue(LoginName) == "\"" + source + "\" /S --gea-resume")) login.DeleteValue(LoginName, false);
-            }
             string completedDigest = Read(Pending, "SourceDigest");
-            if (!transaction.Continue()) return 1618;
-            Registry.CurrentUser.DeleteSubKey(Pending, false);
-            ClearStartup(dir, completedDigest);
-            if (code == 0 && Read(Rollback, "Active") == null && transaction.Continue()) {
-                PruneSources(Read(Install, "RecoverySourceDigest"), sourceRoot);
-                if (previousSource != Read(Install, "RecoverySource") && File.Exists(previousSource) && !RetainedSourceReferenced(previousSourceVersion)) {
-                        try { Record(InstallerSource.Release(previousSource, sourceRoot, previousSourceDigest) ? "previous-source-released" : "previous-source-retained"); }
-                        catch (Exception ex) { Record("previous-source-retained " + ex.GetType().Name); }
-                }
-            }
+            try {
+                if (!String.IsNullOrEmpty(previousSourceVersion) && previousSource != Read(Install, "RecoverySource") && previousSourceDigest != completedDigest)
+                    RegisterSource(previousSource, previousSourceDigest, previousSourceVersion);
+            } catch (Exception ex) { Record("previous-source-cleanup-deferred " + ex.GetType().Name); }
+            if (!transaction.CompleteRecovery(() => ClearStartup(dir, completedDigest),
+                () => Registry.CurrentUser.DeleteSubKey(Pending, false), () => ClearLogin(command, source))) return 1618;
+            if (code == 0) try {
+                if (Read(Rollback, "Active") == null &&
+                    !PruneSources(Read(Install, "RecoverySourceDigest"), sourceRoot, () => transaction.Remaining))
+                    Record("installation-complete source-cleanup-deferred");
+            } catch (Exception ex) { Record("installation-complete source-cleanup-deferred " + ex.GetType().Name); }
             return code;
         }
 
