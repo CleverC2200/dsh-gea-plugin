@@ -1,3 +1,4 @@
+from functools import partial
 import threading
 import time
 import test_recall
@@ -30,6 +31,28 @@ class SelectionHTTPTests(test_recall.RecallHTTPFixture):
             with self.subTest(query=query):
                 self.assertTrue(self.recall(query, recall_status=True).get('skipped'))
         self.assertEqual(test_recall.RecallUpstream.queries, [])
+
+    def test_review_is_limited_to_authenticated_production_scope(self):
+        calls = []
+        def review(payload, **kwargs):
+            calls.append(payload)
+            return {'selected': []}
+        self.gateway.recall_reviewer = review
+        request = self.request
+        facts = [
+            {'key': 'supplier-first', 'category': 'habit', 'title': '供应商初审', 'content': '供应商初审我先核对资质。'},
+            {'key': 'supplier-second', 'category': 'habit', 'title': '供应商复审', 'content': '供应商复审我先核对记录。'},
+        ]
+        for environment in ('production', 'test'):
+            self.request = partial(request, environment=environment)
+            if environment == 'test':
+                self.assertEqual(self.enabled()[0], 200)
+            self.assertEqual(len(self.save(facts)), 2)
+        for environment, expected_calls in [('test', 0), ('production', 1), ('test', 1)]:
+            status, response = request('recall', {'query': '我发现破包后先联系供应商吗？'}, environment=environment)
+            self.assertEqual(status, 200)
+            self.assertEqual(response['result']['scope']['environment'], environment)
+            self.assertEqual(len(calls), expected_calls)
 
     def test_shared_title_prefix_stays_disputed_in_original_backend_order(self):
         self.save([

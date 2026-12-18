@@ -2615,7 +2615,7 @@ class Gateway:
             payload.pop('tags')
             payload.pop('tags_match')
 
-    def review_recall(self, payload, deadline):
+    def review_recall(self, reviewer, payload, deadline):
         started = time.monotonic()
         completed = threading.Event()
         allowed = {candidate['id'] for group in payload['groups'] for candidate in group['candidates']}
@@ -2627,7 +2627,7 @@ class Gateway:
             return self.upstream(url, headers, body=body, method=method, timeout=remaining)
         def run():
             try:
-                result.append(self.recall_reviewer(payload, deadline=deadline, request=request))
+                result.append(reviewer(payload, deadline=deadline, request=request))
             except Exception:
                 result.append(None)
             finally:
@@ -2651,6 +2651,7 @@ class Gateway:
         return set(value['selected']), set(value.get('partial', []))
 
     def recall(self, scope, instructions):
+        reviewer = self.recall_reviewer if scope['environment'] == 'production' else None
         deadline = self.recall_deadline.get() or time.monotonic() + self.timeout
         read_deadline = deadline - min(0.05, self.timeout / 8)
         request_query, restrictions, global_denial = instructions
@@ -3008,7 +3009,7 @@ class Gateway:
             reliable_ids = {item['id'] for row, item, hit in reliable}
             if complete and not directory and not identity_topics:
                 complete = recall_answered(query, requirement, reliable)
-            if (not denied and not SENSITIVE_TEXT.search(request_query) and (self.recall_reviewer or self.recall_diagnostics)
+            if (not denied and not SENSITIVE_TEXT.search(request_query) and (reviewer or self.recall_diagnostics)
                 and not directory and not identity_topics and candidates and not complete
                 and (len(groups) == 1 or query != request_query)):
                 disputed = [candidate for candidate in candidates if candidate[1]['id'] not in reliable_ids and not name_only(candidate[0], candidate[1], query)
@@ -3020,7 +3021,7 @@ class Gateway:
             for event in diagnostics:
                 emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=group_index))
         review_limited_groups = set()
-        if disputed_groups and self.recall_reviewer:
+        if disputed_groups and reviewer:
             review_slots = [1] * min(len(disputed_groups), 6)
             remaining = 6 - len(review_slots)
             while remaining:
@@ -3048,7 +3049,7 @@ class Gateway:
                     values.append({'id': identifier, 'title': candidate[1]['title'], 'content': candidate[1]['content']})
                 payload['groups'].append({'id': 'g' + str(review_group.group), 'query': review_group.query, 'candidates': values})
             try:
-                accepted, partial_evidence = self.review_recall(payload, deadline)
+                accepted, partial_evidence = self.review_recall(reviewer, payload, deadline)
                 accepted = accepted - {
                     'g' + str(group.group) + 'c' + str(index)
                     for group in disputed_groups for index, item in enumerate(group.disputed)
@@ -3088,7 +3089,7 @@ class Gateway:
                             event = recall_diagnostic(candidate[2], None, False, 'coverage', 'scope_mismatch', self.recall_ranking_source)
                             emit_recall_diagnostic(self.recall_diagnostics, dict(event, group=index))
                 selected_groups[index] = eligible
-        if not denied and not self.recall_reviewer and time.monotonic() < deadline:
+        if not denied and not reviewer and time.monotonic() < deadline:
             linked = linked_question_evidence(request_query, bank_id(scope, state['bankGeneration']), rows, candidate_groups)
         else:
             linked = []
@@ -3131,7 +3132,7 @@ class Gateway:
                           'truncated' if len(group) > len(available) else
                           'recheck_limit' if index in topic_recheck_limited else
                           'review_limit' if index in review_limited_groups else
-                          'review_disabled' if disputed and not self.recall_reviewer else
+                          'review_disabled' if disputed and not reviewer else
                           'review_unavailable' if disputed and review_error else
                           'review_rejected' if disputed and not group else 'no_evidence')
                 event = recall_diagnostic({}, None, False, 'coverage', reason, self.recall_ranking_source)
