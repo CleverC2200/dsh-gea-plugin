@@ -136,6 +136,7 @@ if ($Step -eq 'prepare') {
     } else {
         $old=Package '0.2.0-rc.2.20261211.2'
         $new=Package '0.2.0-rc.2.20261214.1'
+        if ($env:CASE -eq 'rollback') { & "$PSScriptRoot/360-managed-inventory.ps1" }
         InstallBase $old
         SmallPayload
         Record build-start (Get-PSDrive D).Free
