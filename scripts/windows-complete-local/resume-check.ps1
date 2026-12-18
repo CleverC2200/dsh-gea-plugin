@@ -197,9 +197,10 @@ function AssertApp($phase) {
     }
     if ($LASTEXITCODE) {throw 'payload changed'}
 }
-function CloseSample {
+function CloseSample([switch]$Previous) {
     $windows=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0})
-    if ($windows.Count -ne 1 -or $windows[0].MainWindowTitle -notmatch 'updated Ready') {throw 'Unexpected sample window'}
+    $title=if ($Previous) { ' Ready' } else { '--updated Ready' }
+    if ($windows.Count -ne 1 -or $windows[0].MainWindowTitle -cne $title) {throw 'Unexpected sample window'}
     $null=$windows[0].CloseMainWindow()
     if (!$windows[0].WaitForExit(10000)) {throw 'Sample remained open'}
 }
@@ -256,6 +257,8 @@ function TestManagedPredecessorRollback {
     [IO.File]::WriteAllText($history,'original history')
     $desk=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
     $shortcutHash=(Get-FileHash $desk).Hash
+    $previousExeHash=(Get-FileHash $main).Hash
+    $previousAsarHash=(Get-FileHash $asar).Hash
     $failedPackage=Join-Path $PWD 'successor-rollback/replay.exe'
     $failedHelper=Join-Path $PWD 'successor-rollback/GEA-Recovery.exe'
     $reserve=Start-Process $failedHelper -ArgumentList "`"$failedPackage`" `"$dest`" protect" -PassThru
@@ -269,14 +272,18 @@ function TestManagedPredecessorRollback {
         [IO.File]::ReadAllText($draft) -ne 'original draft' -or [IO.File]::ReadAllText($history) -ne 'original history' -or
         (Get-FileHash $desk).Hash -ne $shortcutHash) { throw 'Managed predecessor or original user data lost' }
     AssertHost
-    CloseSample
+    $restoredPid=(Get-Process 'GEA Desktop' | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}).Id
+    CloseSample -Previous
     Start-Process $desk
     AssertHost
     $client=Get-Process 'GEA Desktop' | Where-Object {$_.Path -eq $main -and $_.MainWindowHandle -ne 0}
-    if ($client.MainWindowTitle -notmatch ' Ready$') { throw 'Original shortcut did not reopen restored predecessor' }
-    $null=$client.CloseMainWindow()
-    if (!$client.WaitForExit(10000)) { throw 'Restored predecessor remained open' }
-    Record msi-predecessor-rollback @{oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true}
+    if ($client.MainWindowTitle -cne ' Ready' -or $client.Id -eq $restoredPid) { throw 'Original shortcut did not reopen restored predecessor' }
+    if ((Get-FileHash $desk).Hash -ne $shortcutHash -or (Get-ItemProperty $registry).Version -ne $version -or
+        (Get-FileHash $main).Hash -ne $previousExeHash -or (Get-FileHash $asar).Hash -ne $previousAsarHash -or
+        [IO.File]::ReadAllText($oldOnly) -ne 'managed predecessor' -or [IO.File]::ReadAllText($draft) -ne 'original draft' -or
+        [IO.File]::ReadAllText($history) -ne 'original history') { throw 'Restored predecessor changed after shortcut reopen' }
+    CloseSample -Previous
+    Record msi-predecessor-rollback @{oldOnlyRestored=$true;draftPreserved=$true;historyPreserved=$true;originalShortcut=$true;host=$true;window=$true;previousPid=$restoredPid;pid=$client.Id}
     Remove-Item -LiteralPath $draft,$history
 }
 function CheckInterruption {
