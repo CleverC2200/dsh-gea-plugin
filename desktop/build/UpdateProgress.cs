@@ -159,7 +159,8 @@ namespace GeaUpdate {
                         detail.Text = stage == Stage.Verifying ? T("已校验  ", "Verified  ") + Verified.ToString("N0") + " / " + Total.ToString("N0")
                             : stage == Stage.Copying ? T("已处理的文件操作  ", "File operations  ") + copies.ToString("N0")
                             : stage == Stage.Previous ? T("原有文件仍可使用。", "Your previous version is still available.")
-                            : Repairing && stage != Stage.Opening ? T("正在修复更新，完成后将再次校验。", "Repairing files before checking again.")
+                            : stage == Stage.Opening ? T("正在启动工作台和后台服务", "Starting the workspace and background services")
+                            : Repairing ? T("正在修复更新，完成后将再次校验。", "Repairing files before checking again.")
                             : Migrating ? T("正在为当前 Windows 用户安装", "Installing for the current Windows user")
                             : T("正在为此电脑更新 GEA", "Updating GEA on this computer");
                         target.Text = T("目标版本  ", "Version  ") + Payload.Version;

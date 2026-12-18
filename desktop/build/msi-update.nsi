@@ -178,7 +178,7 @@ Section
     ${EndIf}
     StrCpy $INSTDIR "$0"
     ${If} $1 == "@DISPLAY@"
-      StrCpy $options "REINSTALL=ALL REINSTALLMODE=amus"
+      StrCpy $options "REINSTALL=ALL REINSTALLMODE=vamus"
     ${EndIf}
   ${ElseIf} $1 != ""
     Call Refuse
