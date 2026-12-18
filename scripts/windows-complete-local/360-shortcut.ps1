@@ -112,5 +112,29 @@ function Invoke-GeaShortcutRepair([string]$Installer, [string]$InstallDir, [stri
         !(Get-Content -LiteralPath $fixture.events | Select-Object -Skip $seen | Select-String ' shortcut desktop recovered$' -Quiet)) { throw 'shortcut-repair-failed' }
     Assert-GeaShortcutTarget $fixture $Version
     if ((Get-FileHash -LiteralPath $asar).Hash -ne $before -or (Get-FileHash -LiteralPath $fixture.menu).Hash -ne $menuBefore) { throw 'payload-or-menu-changed' }
-    return @{status='passed'; version=$Version; desktopRestored=$true; transientFailureRecovered=$true; menuPreserved=$true; payloadRestored=$true}
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($path in $fixture.desktop,$fixture.menu) {
+        $other = if ($path -eq $fixture.desktop) { $fixture.menu } else { $fixture.desktop }
+        $otherHash = (Get-FileHash -LiteralPath $other).Hash
+        foreach ($damage in '', 'invalid managed shortcut fixture') {
+            [IO.File]::WriteAllText($path, $damage)
+            $repair = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru
+            if (!$repair.WaitForExit(600000) -or $repair.ExitCode -ne 0) { throw 'damaged-managed-shortcut-repair-failed' }
+            Assert-GeaShortcutTarget $fixture $Version
+            if ((Get-FileHash -LiteralPath $other).Hash -ne $otherHash) { throw 'repair-changed-other-entry' }
+        }
+        $original = [IO.File]::ReadAllBytes($path)
+        try {
+            $custom = $shell.CreateShortcut($path)
+            $custom.Arguments = '--user-custom-shortcut-fixture'
+            $custom.WorkingDirectory = $InstallDir
+            $custom.Description = 'User customized entry'
+            $custom.Save()
+            $hash = (Get-FileHash -LiteralPath $path).Hash
+            $repair = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru
+            if (!$repair.WaitForExit(600000) -or $repair.ExitCode -ne 0 -or
+                (Get-FileHash -LiteralPath $path).Hash -ne $hash) { throw 'repair-changed-custom-entry' }
+        } finally { [IO.File]::WriteAllBytes($path, $original) }
+    }
+    return @{status='passed'; version=$Version; desktopRestored=$true; transientFailureRecovered=$true; menuPreserved=$true; payloadRestored=$true; ownedInvalidLinksRestored=$true; sameTargetCustomPropertiesPreserved=$true}
 }

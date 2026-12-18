@@ -5,39 +5,139 @@ try {
     $source = Join-Path $root 'source.lnk'
     $desktop = Join-Path $root 'Desktop'
     $menu = Join-Path $root 'Programs'
+    $state = Join-Path $root 'state'
     $null = New-Item -ItemType Directory -Path $desktop,$menu
     $deskLink = Join-Path $desktop 'Synear GEA.lnk'
     $menuLink = Join-Path $menu 'Synear GEA.lnk'
-    [IO.File]::WriteAllText($source, 'original-target')
+    [IO.File]::WriteAllText($source, 'canonical')
     $events = [Collections.Generic.List[string]]::new()
     $record = [Action[string]]{ param($eventText) $events.Add($eventText) }
-    $null = New-Item -ItemType Directory -Path $deskLink
-    if ([GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record)) { throw 'Failed creation reported success' }
-    if ([IO.File]::ReadAllText($menuLink) -ne 'original-target') { throw 'Other shortcut was not created' }
-    if ($events[-1] -ne 'shortcut-failed rerun-same-installer' -or $events -notcontains 'shortcut desktop failed occupied') { throw 'No actionable diagnosis' }
-    if (($events -join ' ') -match '[:\\/]|gea-shortcut-|original-target|Synear GEA') { throw 'Private diagnostic content' }
-    [IO.Directory]::Delete($deskLink)
-    [IO.File]::WriteAllText($menuLink, 'custom-target')
-    if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record)) { throw 'Repair failed' }
-    if ([IO.File]::ReadAllText($deskLink) -ne 'original-target' -or [IO.File]::ReadAllText($menuLink) -ne 'custom-target') { throw 'Missing shortcut not restored or existing shortcut changed' }
+    $reader = [Func[string,GeaUpdate.ShortcutDetails]]{
+        param($path)
+        $text = [IO.File]::ReadAllText($path)
+        if ($text -eq 'broken' -or !$text) { return $null }
+        $target = if ($text.StartsWith('old')) { 'E:\\Previous GEA\\GEA Desktop.exe' } else { 'D:\\New GEA\\GEA Desktop.exe' }
+        $arguments = if ($text -eq 'custom') { '--user-custom' } else { '' }
+        return [GeaUpdate.ShortcutDetails]::new($target, $arguments, '', '', '', '', 1)
+    }
+    function Repair { [GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record, $state, $reader) }
+    if (!(Repair)) { throw 'Missing shortcuts not created' }
+    [IO.File]::WriteAllText($deskLink, 'broken')
+    if (!(Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'canonical') { throw 'Nonempty damaged managed shortcut falsely accepted' }
     [IO.File]::Delete($menuLink)
-    $null = New-Item -ItemType Directory -Path $menuLink
+    [IO.File]::WriteAllText($menuLink, 'custom')
+    [IO.Directory]::Delete($state, $true)
+    if (!(Repair) -or [IO.File]::ReadAllText($menuLink) -ne 'custom') { throw 'Usable same-target custom arguments not preserved successfully' }
+    [IO.File]::WriteAllText($deskLink, 'broken')
+    $ownership = @(Get-ChildItem -LiteralPath $state -Recurse -File | Where-Object Name -eq 'identity')
+    [IO.File]::WriteAllText($ownership[0].FullName, 'truncated')
+    if ((Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'broken') { throw 'Malformed ownership granted overwrite permission' }
+    [IO.File]::Delete($deskLink)
+    [IO.Directory]::Delete($state, $true)
+    [IO.File]::WriteAllText($deskLink, 'broken')
+    if ((Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'broken') { throw 'Unknown corrupt file overwritten' }
+    [IO.File]::Delete($deskLink)
+    if (!(Repair)) { throw 'Conflict removal did not permit retry' }
+    [IO.File]::WriteAllText($deskLink, '')
+    if (!(Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'canonical') { throw 'Owned empty shortcut not repaired' }
+    $backups = @(Get-ChildItem -LiteralPath $state -Recurse -Filter '*.lnk')
+    if (!$backups.Count -or @($backups | Where-Object Length -eq 0).Count -ne 1) { throw 'Recoverable original missing' }
+    [IO.File]::Delete($deskLink)
+    $null = New-Item -ItemType Directory -Path $deskLink
+    if ((Repair) -or ![IO.Directory]::Exists($deskLink) -or [IO.File]::ReadAllText($menuLink) -ne 'custom') { throw 'Directory conflict damaged other shortcut' }
+    [IO.Directory]::Delete($deskLink)
+    if (!(Repair)) { throw 'Directory conflict retry failed' }
+    [IO.File]::WriteAllText($source, 'old')
+    [IO.File]::Delete($deskLink)
+    [IO.File]::Delete($menuLink)
+    if (!(Repair)) { throw 'Old-path installation failed' }
+    [IO.File]::WriteAllText($deskLink, 'old-custom-binary-flag')
+    [IO.File]::WriteAllText($source, 'canonical')
+    if ((Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'old-custom-binary-flag') { throw 'Unknown valid binary customization overwritten during migration' }
+    [IO.File]::WriteAllText($deskLink, 'old')
+    if (!(Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'canonical' -or [IO.File]::ReadAllText($menuLink) -ne 'canonical') { throw 'Registered old target did not migrate' }
+    [IO.Directory]::Delete($state, $true)
+    [IO.File]::WriteAllText($deskLink, 'old')
+    if ((Repair) -or [IO.File]::ReadAllText($deskLink) -ne 'old') { throw 'Unproven old target overwritten' }
+    [IO.File]::WriteAllText($deskLink, 'canonical')
+    if (!(Repair)) { throw 'Equivalent legal target rejected' }
     $release = [Action[string]]{
         param($eventText)
         $events.Add($eventText)
-        if ($eventText -eq 'shortcut menu retry occupied' -and [IO.Directory]::Exists($menuLink)) { [IO.Directory]::Delete($menuLink) }
+        if ($eventText -eq 'shortcut menu retry occupied') { [IO.Directory]::Delete($menuLink) }
     }
-    if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $release)) { throw 'Transient creation failure did not recover' }
-    if ([IO.File]::ReadAllText($menuLink) -ne 'original-target' -or $events -notcontains 'shortcut menu recovered') { throw 'Missing retry evidence' }
     [IO.File]::Delete($menuLink)
-    [IO.File]::WriteAllText($source, '')
-    if ([GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record) -or [IO.File]::Exists($menuLink)) { throw 'Empty shortcut published on upgrade' }
-    [IO.File]::WriteAllText($source, 'updated-target')
-    if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record)) { throw 'Missing menu not restored on resume' }
-    if ([IO.File]::ReadAllText($deskLink) -ne 'original-target' -or [IO.File]::ReadAllText($menuLink) -ne 'updated-target') { throw 'Upgrade changed original desktop or restored wrong menu' }
-} finally {
-    [IO.Directory]::Delete($root, $true)
-}
+    $null = New-Item -ItemType Directory -Path $menuLink
+    if (![GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $release, $state, $reader)) { throw 'Transient conflict did not recover' }
+    if ($events -notcontains 'shortcut menu recovered') { throw 'Retry completion not observable' }
+    if (($events -join ' ') -match '[:\\/]|gea-shortcut-|canonical|Synear GEA') { throw 'Private diagnostic content' }
+    Write-Output 'portable-shortcut-behavior passed (Shell OS adapter; real file IO)'
+} finally { [IO.Directory]::Delete($root, $true) }
+if ($IsWindows) {
+    $root = [IO.Directory]::CreateTempSubdirectory('gea-real-shortcut-').FullName
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $desktop = Join-Path $root 'Desktop with spaces'
+        $menu = Join-Path $root 'Programs'
+        $state = Join-Path $root 'ownership'
+        $source = Join-Path $root 'source.lnk'
+        $null = New-Item -ItemType Directory -Path $desktop,$menu
+        $target = Join-Path $root 'Old installation\GEA Desktop.exe'
+        $newTarget = Join-Path $root 'New installation with spaces\GEA Desktop.exe'
+        $null = New-Item -ItemType Directory -Path (Split-Path $target),(Split-Path $newTarget)
+        Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination $target
+        Copy-Item -LiteralPath $target -Destination $newTarget
+        $link = $shell.CreateShortcut($source)
+        $link.TargetPath = $target
+        $link.Save()
+        $events = [Collections.Generic.List[string]]::new()
+        $record = [Action[string]]{ param($eventText) $events.Add($eventText) }
+        function RepairReal { [GeaUpdate.InstallShortcuts]::Ensure($source, $desktop, $menu, $record, $state) }
+        if (!(RepairReal)) { throw 'Real links not created' }
+        $links = @((Join-Path $desktop 'Synear GEA.lnk'),(Join-Path $menu 'Synear GEA.lnk'))
+        foreach ($path in $links) {
+            $other = if ($path -eq $links[0]) { $links[1] } else { $links[0] }
+            $otherHash = (Get-FileHash -LiteralPath $other).Hash
+            foreach ($damage in '', 'nonempty invalid link') {
+                [IO.File]::WriteAllText($path, $damage)
+                if (!(RepairReal) -or $shell.CreateShortcut($path).TargetPath -ne $target) { throw 'Real damaged owned link not repaired' }
+                if ((Get-FileHash -LiteralPath $other).Hash -ne $otherHash) { throw 'Other entry damaged' }
+            }
+            $original = [IO.File]::ReadAllBytes($path)
+            $custom = $shell.CreateShortcut($path)
+            $custom.Arguments = '/c exit 0'
+            $custom.WorkingDirectory = $root
+            $custom.Description = 'user description'
+            $custom.Hotkey = 'CTRL+ALT+G'
+            $custom.WindowStyle = 7
+            $custom.Save()
+            $hash = (Get-FileHash -LiteralPath $path).Hash
+            if (!(RepairReal) -or (Get-FileHash -LiteralPath $path).Hash -ne $hash) { throw 'Real custom properties overwritten' }
+            [IO.File]::WriteAllBytes($path, $original)
+            $lock = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+            try { if (RepairReal) { throw 'Locked shortcut falsely accepted' } } finally { $lock.Dispose() }
+            if (!(RepairReal)) { throw 'Retry after lock release failed' }
+        }
+        $link = $shell.CreateShortcut($source)
+        $link.TargetPath = $newTarget
+        $link.Save()
+        if (!(RepairReal)) { throw 'Real registered path migration failed' }
+        foreach ($path in $links) {
+            if ($shell.CreateShortcut($path).TargetPath -ne $newTarget) { throw 'Real link retained wrong target' }
+        }
+        $customName = Join-Path $desktop 'My GEA.lnk'
+        Copy-Item -LiteralPath $source -Destination $customName
+        $hash = (Get-FileHash -LiteralPath $customName).Hash
+        if (!(RepairReal) -or (Get-FileHash -LiteralPath $customName).Hash -ne $hash) { throw 'Custom name changed' }
+        [IO.Directory]::Delete($state, $true)
+        [IO.File]::WriteAllText($links[0], 'unknown ordinary file')
+        if ((RepairReal) -or [IO.File]::ReadAllText($links[0]) -ne 'unknown ordinary file') { throw 'Unowned file changed' }
+        Write-Output 'windows-real-lnk passed (COM targets, properties, repair, lock, migration; no GEA launch)'
+    } finally {
+        [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
+        [IO.Directory]::Delete($root, $true)
+    }
+} else { Write-Output 'windows-real-lnk not-run (requires Windows COM; not GEA window/Host proof)' }
 & {
     . (Join-Path $PSScriptRoot '360-update.ps1')
     . (Join-Path $PSScriptRoot '360-shortcut.ps1')
