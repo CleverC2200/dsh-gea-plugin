@@ -44,7 +44,7 @@
       <AutoLogon><Enabled>true</Enabled><Username>GeaSetup</Username><LogonCount>1</LogonCount><Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password></AutoLogon>
       <OOBE><HideEULAPage>true</HideEULAPage><HideLocalAccountScreen>true</HideLocalAccountScreen><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen><HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE><ProtectYourPC>1</ProtectYourPC></OOBE>
       <FirstLogonCommands>
-        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>GEA isolated normal session</Description><CommandLine>cmd.exe /c for %i in (D E F G H) do if exist %i:\normal-launch.cmd call %i:\normal-launch.cmd</CommandLine></SynchronousCommand>
+        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>GEA isolated normal session</Description><CommandLine>cmd.exe /c for %i in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %i:\GEA-BOOT.CMD call %i:\GEA-BOOT.CMD</CommandLine></SynchronousCommand>
       </FirstLogonCommands>
     </component>
   </settings>

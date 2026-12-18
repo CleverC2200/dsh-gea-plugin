@@ -4,8 +4,8 @@ import test from "node:test";
 const file = new URL("./answer-bootstrap.cmd", import.meta.url);
 test("answer bootstrap has a bounded native diagnostic contract and leaves script policy and standard-user gates intact", async () => {
   const source = await readFile(file, "utf8");
-  assert.ok(source.includes("\r\n"));
-  assert.ok(!source.replaceAll("\r\n", "").includes("\n"));
+  assert.ok(source.endsWith("\n"));
+  assert.ok(!source.includes("\r"));
   for (const key of ["HEAD", "RUN", "ATTEMPT", "NONCE", "MEDIA_SHA256"])
     assert.equal(source.split(`@${key}@`).length, 2);
   assert.match(source, /WindowsPowerShell\\v1\.0\\powershell\.exe/);
@@ -22,7 +22,7 @@ test("answer bootstrap has a bounded native diagnostic contract and leaves scrip
   assert.match(source, /IsInRole/);
   assert.match(source, /bootCount-ne 1/);
   assert.match(source, /normal-launch\.cmd/);
-  assert.ok(source.split("\r\n").every((line) => line.length < 8191));
+  assert.ok(source.split("\n").every((line) => line.length < 8191));
 });
 test("native bootstrap uses real Windows account and executable path separators", async () => {
   const source = await readFile(file, "utf8");

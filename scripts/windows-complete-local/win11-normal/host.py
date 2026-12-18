@@ -80,6 +80,76 @@ def verify_policy(policy, manifest, require_safe=False):
         raise ValueError('policy-bypass-not-acceptable')
 
 
+def verify_bootstrap(value, manifest):
+    if set(value) != {'schema', 'head', 'run', 'attempt', 'nonce', 'bootCount', 'phase', 'code', 'pwshExitCode'} or value['schema'] != 'gea-win11-bootstrap/v1' or any(value[key] != manifest[key] for key in ('head', 'run', 'attempt', 'nonce')):
+        raise ValueError('bootstrap-binding-invalid')
+    if type(value['bootCount']) is not int or value['bootCount'] < 0 or value['bootCount'] > 99 or type(value['code']) is not int:
+        raise ValueError('bootstrap-code-invalid')
+    if value['phase'] not in ('diag-ready', 'media-wait', 'media-verified', 'launcher-starting', 'launcher-returned', 'failed'):
+        raise ValueError('bootstrap-phase-invalid')
+    if value['phase'] == 'failed':
+        if value['code'] not in (10, 20, 21, 22, 30) or value['pwshExitCode'] is not None:
+            raise ValueError('bootstrap-failure-invalid')
+    elif value['code'] != 0 or value['bootCount'] < 1:
+        raise ValueError('bootstrap-state-invalid')
+    if value['phase'] == 'launcher-returned':
+        if type(value['pwshExitCode']) is not int or not -2147483648 <= value['pwshExitCode'] <= 2147483647:
+            raise ValueError('bootstrap-exit-invalid')
+    elif value['pwshExitCode'] is not None:
+        raise ValueError('bootstrap-unexpected-exit')
+
+
+class SerialChannel:
+    def __init__(self, path, now):
+        self.path = path
+        self.stream = None
+        self.waiting_since = now
+        self.connections = 0
+        self.eof = 0
+        self.errors = 0
+
+    def pump(self, evidence, now):
+        if self.stream is None and pathlib.Path(self.path).exists():
+            candidate = socket.socket(socket.AF_UNIX)
+            try:
+                candidate.connect(self.path)
+                candidate.setblocking(False)
+                self.stream = candidate
+                self.connections += 1
+            except OSError:
+                candidate.close()
+                self.errors += 1
+        if self.stream is None:
+            return
+        for _ in range(16):
+            try:
+                data = self.stream.recv(65536)
+                if not data:
+                    self.eof += 1
+                    self.close()
+                    self.waiting_since = now
+                    return
+                evidence.feed(data)
+            except BlockingIOError:
+                return
+            except OSError:
+                self.errors += 1
+                self.close()
+                self.waiting_since = now
+                return
+
+    def unavailable(self, now):
+        return self.stream is None and now-self.waiting_since > 30
+
+    def summary(self):
+        return dict(connections=self.connections, eofCount=self.eof, errorCount=self.errors)
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+
+
 def protocol_json(data):
     def unique(items):
         row = {}
@@ -106,6 +176,7 @@ class SerialEvidence:
         self.guest = None
         self.early = None
         self.launch = []
+        self.bootstrap = []
 
     def feed(self, data):
         self.bytes += len(data)
@@ -124,8 +195,19 @@ class SerialEvidence:
                 continue
             self.protocol_started = True
             try:
-                if line.startswith(b'GEA_WIN11_POLICY '):
+                if line.startswith(b'GEA_WIN11_BOOT '):
+                    value = protocol_json(line[len(b'GEA_WIN11_BOOT '):])
+                    verify_bootstrap(value, self.manifest)
+                    phases = ('diag-ready', 'media-wait', 'media-verified', 'launcher-starting', 'launcher-returned')
+                    if value['phase'] != 'failed' and (len(self.bootstrap) >= len(phases) or value['phase'] != phases[len(self.bootstrap)]):
+                        raise ValueError('bootstrap-order-invalid')
+                    if self.bootstrap and self.bootstrap[-1]['phase'] in ('failed', 'launcher-returned'):
+                        raise ValueError('bootstrap-after-terminal')
+                    self.bootstrap.append(value)
+                elif line.startswith(b'GEA_WIN11_POLICY '):
                     value = protocol_json(line[len(b'GEA_WIN11_POLICY '):])
+                    if self.bootstrap and self.bootstrap[-1]['phase'] != 'launcher-starting':
+                        raise ValueError('policy-before-bootstrap-launch')
                     verify_policy(value, self.manifest)
                     if self.policy is not None or self.launch or self.guest is not None or self.early is not None:
                         raise ValueError('duplicate-policy')
@@ -171,6 +253,10 @@ class SerialEvidence:
     def stop_reason(self):
         if self.rejected:
             return 'serial-protocol-invalid'
+        if self.bootstrap and self.bootstrap[-1]['bootCount'] > 1:
+            return 'bootstrap-reentry'
+        if self.bootstrap and self.bootstrap[-1]['phase'] == 'failed':
+            return 'bootstrap-failed'
         if self.early is not None:
             return 'guest-early-failure'
         if self.guest is not None and self.guest['status'] != 'passed':
@@ -179,6 +265,8 @@ class SerialEvidence:
             if self.policy and self.policy['effective'] in ('Restricted', 'AllSigned') and self.launch[-1]['exitCode'] != 0:
                 return 'script-policy-rejected'
             return 'file-returned-without-receipt'
+        if self.bootstrap and self.bootstrap[-1]['phase'] == 'launcher-returned' and self.guest is None:
+            return 'bootstrap-returned-without-guest'
         return None
 
 
@@ -220,7 +308,7 @@ def observe_screen():
 
 
 def qemu_arguments(manifest):
-    return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '4', '-m', '7680', '-display', 'none', '-vga', 'std', '-nic', 'none', '-rtc', 'base=localtime', '-monitor', 'unix:console,server=on,wait=off', '-chardev', 'socket,id=serial0,path=serial.sock,server=on,wait=off', '-serial', 'chardev:serial0', '-smbios', 'type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid='+manifest['vmId']+',serial=GEA-WIN11-'+manifest['nonce'], '-drive', 'file=system.qcow2,if=ide,index=0,format=qcow2,cache=none', '-drive', 'file=../windows.iso,if=ide,index=1,media=cdrom,readonly=on,format=raw', '-drive', 'file=answer.iso,if=ide,index=2,media=cdrom,readonly=on,format=raw', '-drive', 'file=media.iso,if=ide,index=3,media=cdrom,readonly=on,format=raw', '-boot', 'order=c,once=d', '-global', 'driver=cfi.pflash01,property=secure,value=on', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd', '-drive', 'if=pflash,format=raw,unit=1,file=vars.fd', '-chardev', 'socket,id=chrtpm,path=tpm.sock', '-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
+    return ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,smm=on', '-cpu', 'host', '-smp', '4', '-m', '7680', '-display', 'none', '-vga', 'std', '-nic', 'none', '-rtc', 'base=localtime', '-monitor', 'unix:console,server=on,wait=off', '-chardev', 'socket,id=serial0,path=serial.sock,server=on,wait=off', '-serial', 'chardev:serial0', '-smbios', 'type=1,manufacturer=QEMU,product=GEA-WIN11-NORMAL,uuid='+manifest['vmId']+',serial=GEA-WIN11-'+manifest['nonce'], '-drive', 'file=system.qcow2,if=ide,index=0,format=qcow2,cache=none', '-drive', 'file=../windows.iso,if=ide,index=1,media=cdrom,readonly=on,format=raw', '-drive', 'file=answer.iso,if=ide,index=2,media=cdrom,readonly=on,format=raw', '-drive', 'file=media.iso,if=ide,index=3,media=cdrom,readonly=on,format=raw', '-boot', 'order=c,once=d', '-global', 'driver=cfi.pflash01,property=secure,value=on', '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd', '-drive', 'if=pflash,format=raw,unit=1,file=vars.fd', '-chardev', 'socket,id=chrtpm,path=tpm.sock', '-tpmdev', 'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0', '-device', 'qemu-xhci,id=diag-usb', '-drive', 'file=diagnostic.img,if=none,id=diag,format=raw,cache=none']
 
 
 def api(suffix):
@@ -273,6 +361,28 @@ def download(url, target, sha):
         raise ValueError('asset-digest-mismatch')
 
 
+def create_diagnostic(work, manifest):
+    image = work/'diagnostic.img'
+    with image.open('xb') as stream:
+        stream.truncate(32*1024*1024)
+    subprocess.run(['mformat', '-i', str(image), '-T', '65536', '-v', 'GEA_DIAG', '::'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    marker = work/('GEA_DIAG_'+manifest['nonce']+'.tag')
+    marker.write_text(manifest['mediaSha256']+'\n', encoding='ascii')
+    subprocess.run(['mcopy', '-i', str(image), str(marker), '::'+marker.name], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return image
+
+
+def render_bootstrap(manifest):
+    text = (ROOT/'answer-bootstrap.cmd').read_bytes().decode('utf-8')
+    for key, field in [('HEAD', 'head'), ('RUN', 'run'), ('ATTEMPT', 'attempt'), ('NONCE', 'nonce'), ('MEDIA_SHA256', 'mediaSha256')]:
+        if text.count('@'+key+'@') != 1:
+            raise ValueError('bootstrap-template-invalid')
+        text = text.replace('@'+key+'@', manifest[field])
+    if re.search(r'@[A-Z_]+@', text):
+        raise ValueError('bootstrap-context-unresolved')
+    return text.replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')
+
+
 def build_media(tmp, work):
     assets = json.loads((ROOT/'assets.json').read_text())
     if digest(tmp/'windows.iso') != assets['iso']['sha256']:
@@ -316,6 +426,10 @@ def build_media(tmp, work):
     template = (ROOT/'answer.xml').read_text()
     (answer/'Autounattend.xml').write_text(template.replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
     os.chmod(answer/'Autounattend.xml', 0o600)
+    bootstrap = render_bootstrap(manifest)
+    (answer/'GEA-BOOT.CMD').write_bytes(bootstrap)
+    manifest['answerBootstrapSha256'] = hashlib.sha256(bootstrap).hexdigest()
+    create_diagnostic(work, manifest)
     subprocess.run(['genisoimage', '-quiet', '-J', '-r', '-V', 'GEA_WIN11', '-o', str(work/'media.iso'), str(media)], check=True)
     subprocess.run(['genisoimage', '-quiet', '-J', '-r', '-V', 'GEA_SETUP', '-o', str(work/'answer.iso'), str(answer)], check=True)
     return manifest, prepared
@@ -350,26 +464,28 @@ def run_guest(tmp):
             raise ValueError('tpm-start-failed')
         time.sleep(.05)
     proc = subprocess.Popen(qemu_arguments(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    result = dict(schema='gea-win11-host/v1', head=manifest['head'], run=manifest['run'], attempt=manifest['attempt'], nonce=manifest['nonce'], vmId=manifest['vmId'], productSource=PRODUCT, status='unknown', host=dict(offline=True, qemuStarts=1, normalShutdown=False, setupRestartsPossible=True, forcedStop=False, freeMiBBefore=free, freeMiBMinimum=free, pid=proc.pid, logicalDiskGiB=84, qemuExitCode=None, currentPhase='vm-starting', phases=[], screenState='unknown', monitorState='unknown'), inputs=prepared, mediaSha256=manifest['mediaSha256'], files=manifest['files'], guest=None, guestPolicy=None, guestEarly=None)
+    result = dict(schema='gea-win11-host/v1', head=manifest['head'], run=manifest['run'], attempt=manifest['attempt'], nonce=manifest['nonce'], vmId=manifest['vmId'], productSource=PRODUCT, status='unknown', host=dict(offline=True, qemuStarts=1, normalShutdown=False, setupRestartsPossible=True, forcedStop=False, freeMiBBefore=free, freeMiBMinimum=free, pid=proc.pid, logicalDiskGiB=84, qemuExitCode=None, currentPhase='vm-starting', phases=[], screenState='unknown', monitorState='unknown', diagnosticAttached=False), inputs=prepared, mediaSha256=manifest['mediaSha256'], files=manifest['files'], answerBootstrapSha256=manifest['answerBootstrapSha256'], bootstrap=[], bootstrapOffline=None, guest=None, guestPolicy=None, guestEarly=None)
     receipt_path = tmp/'receipt.json'
     evidence = SerialEvidence(manifest)
-    serial = None
     start = time.monotonic()
+    channel = SerialChannel('serial.sock', 0)
     pressed = 0
     last_observation = -60
     stop = None
     oobe_since = None
     first_logon_at = None
+    login_screen_at = None
 
     def save(phase, heartbeat=False):
         result['host']['currentPhase'] = phase
         result['host']['qemuExitCode'] = proc.poll()
-        result['host']['serial'] = evidence.summary()
+        result['host']['serial'] = {**evidence.summary(), **channel.summary()}
         result['host']['freeMiBMinimum'] = min(result['host']['freeMiBMinimum'], shutil.disk_usage(work).free//1048576)
         result['host']['diskAllocatedMiB'] = pathlib.Path('system.qcow2').stat().st_blocks*512//1048576
         result['guest'] = evidence.guest
         result['guestPolicy'] = evidence.policy
         result['guestEarly'] = evidence.early
+        result['bootstrap'] = evidence.bootstrap
         if heartbeat:
             event = dict(phase=phase, elapsedSeconds=int(time.monotonic()-start), screenState=result['host']['screenState'], monitorState=result['host']['monitorState'], serialBytes=evidence.bytes, serialLines=evidence.lines, diskAllocatedMiB=result['host']['diskAllocatedMiB'])
             result['host']['phases'].append(event)
@@ -378,37 +494,18 @@ def run_guest(tmp):
         receipt_path.write_text(json.dumps(result))
 
     def consume():
-        nonlocal serial
-        if serial is None and pathlib.Path('serial.sock').exists():
-            candidate = socket.socket(socket.AF_UNIX)
-            try:
-                candidate.connect('serial.sock')
-                candidate.setblocking(False)
-                serial = candidate
-            except OSError:
-                candidate.close()
-        if serial is not None:
-            for _ in range(16):
-                try:
-                    data = serial.recv(65536)
-                    if not data:
-                        break
-                    evidence.feed(data)
-                except BlockingIOError:
-                    break
-                except OSError:
-                    break
+        channel.pump(evidence, time.monotonic()-start)
 
     save('vm-starting', heartbeat=True)
     while proc.poll() is None:
         elapsed = time.monotonic()-start
         consume()
-        if evidence.policy is not None and first_logon_at is None:
+        if (evidence.bootstrap or evidence.policy is not None) and first_logon_at is None:
             first_logon_at = elapsed
         stop = evidence.stop_reason()
         if stop:
             break
-        if serial is None and elapsed > 30:
+        if channel.unavailable(elapsed):
             stop = 'serial-channel-unavailable'
             break
         if 2 < elapsed < 32 and int(elapsed) > pressed:
@@ -426,15 +523,30 @@ def run_guest(tmp):
                 result['host']['monitorState'] = 'unavailable'
             result['host']['screenState'] = observe_screen()
             screen = result['host']['screenState']
+            if not result['host']['diagnosticAttached'] and screen == 'setup-installing' and pathlib.Path('system.qcow2').stat().st_blocks*512 > 256*1048576:
+                try:
+                    reply = monitor('device_add usb-storage,drive=diag,bus=diag-usb.0,removable=on,id=diag-storage')
+                except OSError:
+                    stop = 'diagnostic-media-attach-failed'
+                    break
+                if b'error' in reply.lower() or b'failed' in reply.lower():
+                    stop = 'diagnostic-media-attach-failed'
+                    break
+                result['host']['diagnosticAttached'] = True
+            if screen == 'login' and login_screen_at is None:
+                login_screen_at = elapsed
             if screen.startswith('oobe-'):
                 if oobe_since is None:
                     oobe_since = elapsed
             else:
                 oobe_since = None
-            phase = 'guest-case-running' if evidence.launch else 'first-logon-policy' if evidence.policy else screen if screen != 'unknown' else 'setup-observing'
+            phase = 'guest-case-running' if evidence.launch else 'first-logon-policy' if evidence.policy else 'bootstrap-observing' if evidence.bootstrap else screen if screen != 'unknown' else 'setup-observing'
             save(phase, heartbeat=True)
         if oobe_since is not None and elapsed-oobe_since > 300:
             stop = 'oobe-input-required'
+            break
+        if login_screen_at is not None and first_logon_at is None and elapsed-login_screen_at > 900:
+            stop = 'bootstrap-not-observed'
             break
         if first_logon_at is not None and elapsed-first_logon_at > 1200:
             stop = 'guest-receipt-timeout'
@@ -452,7 +564,7 @@ def run_guest(tmp):
         try:
             verify_guest(evidence.guest, manifest)
             verify_policy(evidence.policy or {}, manifest, require_safe=True)
-            valid = evidence.rejected == 0 and not evidence.buffer and evidence.early is None
+            valid = evidence.rejected == 0 and not evidence.buffer and evidence.early is None and len(evidence.bootstrap) >= 4 and all(row['bootCount'] == 1 and row['code'] == 0 for row in evidence.bootstrap)
         except (ValueError, TypeError, KeyError):
             valid = False
     if proc.poll() == 0 and valid:
@@ -465,8 +577,10 @@ def run_guest(tmp):
         stop = stop or 'vm-exited-without-verified-guest'
     result['host']['stopReason'] = stop
     save(stop, heartbeat=True)
-    if serial is not None:
-        serial.close()
+    channel.close()
+    from offline import read_bootstrap
+    result['bootstrapOffline'] = read_bootstrap(work/'diagnostic.img', manifest, proc.poll())
+    receipt_path.write_text(json.dumps(result))
     if proc.poll() is not None and emulator.poll() is None:
         emulator.terminate()
         emulator.wait(timeout=10)

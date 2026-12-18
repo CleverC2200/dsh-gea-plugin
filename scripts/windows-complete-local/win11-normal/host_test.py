@@ -132,10 +132,10 @@ class Win11HostTest(unittest.TestCase):
         commands=tree.findall('.//{urn:schemas-microsoft-com:unattend}FirstLogonCommands/{urn:schemas-microsoft-com:unattend}SynchronousCommand')
         self.assertEqual(len(commands),1)
         text=commands[0].find('{urn:schemas-microsoft-com:unattend}CommandLine').text
-        self.assertIn('normal-launch.cmd',text)
+        self.assertIn('GEA-BOOT.CMD',text)
         self.assertLessEqual(len(text),1024)
         launcher=(folder/'normal-launch.cmd').read_text()
-        self.assertIn("$s.Open();$s.WriteLine('');$s.WriteLine('GEA_WIN11_POLICY '",launcher)
+        self.assertNotIn("$s.Open();$s.WriteLine('');",launcher)
         self.assertLess(launcher.index('Get-ExecutionPolicy -List'),launcher.index('-File'))
         self.assertLess(launcher.index('-File'),launcher.index('GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%'))
         self.assertNotRegex(launcher,r'(?i)(?:^|\s)-executionpolicy\b')
@@ -144,6 +144,60 @@ class Win11HostTest(unittest.TestCase):
         express=tree.findall('.//{urn:schemas-microsoft-com:unattend}settings[@pass="oobeSystem"]/{urn:schemas-microsoft-com:unattend}component[@name="Microsoft-Windows-Shell-Setup"]/{urn:schemas-microsoft-com:unattend}OOBE/{urn:schemas-microsoft-com:unattend}ProtectYourPC')
         self.assertEqual([value.text for value in express],['1'])
         self.assertEqual(len(tree.findall('.//{urn:schemas-microsoft-com:unattend}ProtectYourPC')),1)
+    def test_bootstrap_is_bound_and_does_not_substitute_for_guest_success(self):
+        import json
+        context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        state=host.SerialEvidence(context)
+        for phase in ('diag-ready','media-wait','media-verified','launcher-starting'):
+            record={**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':phase,'code':0,'pwshExitCode':None}
+            state.feed(b'GEA_WIN11_BOOT '+json.dumps(record).encode()+b'\n')
+        self.assertEqual(state.summary()['rejectedLines'],0)
+        self.assertEqual(len(state.bootstrap),4)
+        self.assertIsNone(state.guest)
+        self.assertIsNone(state.policy)
+        self.assertIsNone(state.stop_reason())
+        wrong={**record,'head':'c'*40}
+        state.feed(b'GEA_WIN11_BOOT '+json.dumps(wrong).encode()+b'\n')
+        self.assertEqual(state.stop_reason(),'serial-protocol-invalid')
+    def test_bootstrap_reentry_and_media_failure_never_launch_the_case(self):
+        import json
+        context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
+        for changes,reason in [({'bootCount':2,'phase':'failed','code':30},'bootstrap-reentry'),({'phase':'failed','code':20},'bootstrap-failed')]:
+            state=host.SerialEvidence(context)
+            record={**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':'diag-ready','code':0,'pwshExitCode':None,**changes}
+            state.feed(b'GEA_WIN11_BOOT '+json.dumps(record).encode()+b'\n')
+            self.assertEqual(state.stop_reason(),reason)
+            self.assertIsNone(state.guest)
+    def test_serial_channel_reconnects_after_eof_without_resetting_evidence(self):
+        import socket
+        with tempfile.TemporaryDirectory() as folder:
+            path=str(pathlib.Path(folder)/'serial.sock')
+            server=socket.socket(socket.AF_UNIX);server.bind(path);server.listen(2)
+            class Evidence:
+                def __init__(self):self.data=b''
+                def feed(self,value):self.data+=value
+            evidence=Evidence();channel=host.SerialChannel(path,0)
+            try:
+                channel.pump(evidence,0);first,_=server.accept();first.sendall(b'first');first.close()
+                channel.pump(evidence,1)
+                self.assertEqual(channel.summary()['eofCount'],1)
+                self.assertFalse(channel.unavailable(20))
+                channel.pump(evidence,21);second,_=server.accept();second.sendall(b'second')
+                channel.pump(evidence,22);second.close()
+                self.assertEqual(evidence.data,b'firstsecond')
+                self.assertEqual(channel.summary()['connections'],2)
+            finally:channel.close();server.close()
+    def test_answer_context_and_diagnostic_backend_preserve_existing_boot_media(self):
+        context={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32,'mediaSha256':'c'*64}
+        script=host.render_bootstrap(context)
+        self.assertIn(b'set "GEA_BOOT_HEAD='+b'b'*40+b'"',script)
+        self.assertNotIn(b'@MEDIA_SHA256@',script)
+        self.assertIn(b'\r\n',script)
+        args=host.qemu_arguments({'vmId':'530d7de1-a330-4b8c-b3f6-6eadb07b5f92','nonce':'a'*32})
+        self.assertIn('file=system.qcow2,if=ide,index=0,format=qcow2,cache=none',args)
+        self.assertIn('file=diagnostic.img,if=none,id=diag,format=raw,cache=none',args)
+        self.assertIn('order=c,once=d',args)
+        self.assertFalse(any(value.startswith('usb-storage,') for value in args))
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)
