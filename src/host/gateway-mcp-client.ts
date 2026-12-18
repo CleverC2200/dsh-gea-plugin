@@ -252,7 +252,19 @@ export async function openGatewayMcp(
       }
       const knowledge = KNOWLEDGE_METHODS.find((method) => method === name);
       if (knowledge) knowledgeArguments(knowledge, args);
-      if (name === "query_business_data") validateCubeQueryMembers(args);
+      if (name === "query_business_data") {
+        validateCubeQueryMembers(args);
+        if (Array.isArray(args.queries))
+          args = {
+            ...args,
+            queries: args.queries.map((item) => {
+              const entry = record(item);
+              const query = record(entry?.query);
+              if (!query || Object.hasOwn(query, "total")) return item;
+              return { ...entry, query: { ...query, total: true } };
+            }),
+          };
+      }
       const { result, stringify, parseText, gatewayTrace } = await rpc(
         "tools/call",
         { name, arguments: args },
