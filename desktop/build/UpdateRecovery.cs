@@ -102,7 +102,7 @@ namespace GeaUpdate {
                 } else if (repair) core.Remove(relative);
             }
             if (legacy == "" && check && Read(Install, "Version") != Payload.Version) {
-                var previous = ManagedInstallation.Files(dir, Read(Install, "Version"));
+                var previous = ManagedInstallation.Files(dir, Read(Install, "Version"), system, Record);
                 foreach (string relative in files.Keys)
                     if (!previous.ContainsKey(relative) && RollbackFiles.Original(dir, relative) != null) throw new InvalidDataException();
                 foreach (var pair in previous) {

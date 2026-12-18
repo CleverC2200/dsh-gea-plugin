@@ -204,14 +204,48 @@ function TestSystemCompiler {
     $target='D:\GEA Fresh'
     if (Test-Path -LiteralPath $target) {throw 'System fixture occupied'}
     foreach ($mode in 'fresh','repair','upgrade') {
+        if ($mode -eq 'upgrade') {
+            $userDirectory=Join-Path $target 'AppData'
+            if (Test-Path $userDirectory) { throw 'Occupied synthetic user data directory' }
+            $null=New-Item -ItemType Directory $userDirectory
+            [IO.File]::WriteAllText((Join-Path $userDirectory 'synthetic-draft.txt'), 'original user draft')
+            [IO.File]::WriteAllText((Join-Path $target 'synthetic-user-note.txt'), 'original user note')
+        }
         $package=if ($mode -eq 'upgrade') {Join-Path $PWD 'successor\replay.exe'} else {$setup}
-        $proc=Start-Process $package -ArgumentList "/S /D=$target" -PassThru
-        if (!$proc.WaitForExit(180000) -or $proc.ExitCode -ne 0) {throw "System fixture $mode failed $($proc.ExitCode)"}
+        $expectedVersion=if ($mode -eq 'upgrade') { '0.2.0-rc.2.20261215.914' } else { $version }
+        $phaseRecovery=Join-Path $env:TEMP "Synear-GEA-$expectedVersion-recovery.log"
+        $phaseJournal=Join-Path $env:TEMP "Synear-GEA-$expectedVersion.log"
+        $offset=if (Test-Path $phaseRecovery) { @(Get-Content -LiteralPath $phaseRecovery).Count } else { 0 }
+        $finished=$false
+        $proc=$null
+        Record system-compiler-start @{phase=$mode;version=$expectedVersion}
+        try {
+            $proc=Start-Process $package -ArgumentList "/S /D=$target" -PassThru
+            $finished=$proc.WaitForExit(180000)
+            if (!$finished -or $proc.ExitCode -ne 0) {throw "System fixture $mode failed $($proc.ExitCode)"}
+        } finally {
+            Record system-compiler-result @{phase=$mode;version=$expectedVersion;exited=$finished;exitCode=if($finished){$proc.ExitCode}else{$null};localCompilerPresent=(Test-Path "$target\d3dcompiler_47.dll")}
+            if (Test-Path $phaseRecovery) {
+                Get-Content -LiteralPath $phaseRecovery | Select-Object -Skip $offset | ForEach-Object {
+                    if ($_ -match '^[0-9T:.Z-]+ [a-zA-Z0-9. -]+$') { Record system-compiler-recovery @{phase=$mode;version=$expectedVersion;event=$_} }
+                }
+            }
+            if (Test-Path $phaseJournal) {
+                Select-String -LiteralPath $phaseJournal -Pattern 'MainEngineThread is returning (\d+)' | ForEach-Object {
+                    Record system-compiler-msi @{phase=$mode;version=$expectedVersion;code=$_.Matches[0].Groups[1].Value}
+                }
+            }
+        }
         $compiler=Assert-GeaSystemCompiler $target
         if (!(Test-Path "$target\version") -or (Get-FileHash "$target\resources\app.asar").Hash -ne $expected) {throw 'Broken system fixture'}
         $compiler.versionInstalled=(Get-ItemProperty $registry).Version
         $expectedVersion=if ($mode -eq 'upgrade') { '0.2.0-rc.2.20261215.914' } else { $version }
         if ($compiler.versionInstalled -ne $expectedVersion) { throw 'Unexpected system fixture version' }
+        if ($mode -eq 'upgrade') {
+            if ([IO.File]::ReadAllText((Join-Path $target 'AppData/synthetic-draft.txt')) -ne 'original user draft' -or
+                [IO.File]::ReadAllText((Join-Path $target 'synthetic-user-note.txt')) -ne 'original user note') { throw 'System upgrade changed non-managed user data' }
+            $compiler.userDataPreserved=$true
+        }
         Record "system-compiler-$mode" $compiler
         if ($mode -eq 'fresh') { Remove-Item -LiteralPath "$target\version" -Force }
     }

@@ -63,7 +63,8 @@ namespace GeaUpdate {
             return parts[parts.Length - 1];
         }
 
-        public static Dictionary<string, string> Files(string root, string version) {
+        public static Dictionary<string, string> Files(string root, string version, bool systemCompiler, Action<string> record) {
+            record("managed-scope-stage products");
             Dictionary<string, string> result = null;
             for (uint index = 0; index < 256; index++) {
                 var product = new StringBuilder(39);
@@ -73,24 +74,37 @@ namespace GeaUpdate {
                 uint length = 32767;
                 var package = new StringBuilder((int)length + 1);
                 Check(MsiGetProductInfo(product.ToString(), "LocalPackage", package, ref length));
+                record("managed-scope-stage package");
                 uint database;
                 Check(MsiOpenDatabase(package.ToString(), IntPtr.Zero, out database));
                 try {
+                    record("managed-scope-stage registration");
                     var properties = new Dictionary<string, string>(StringComparer.Ordinal);
                     foreach (var row in Rows(database, "SELECT `Property`, `Value` FROM `Property`", 2)) properties.Add(row[0], row[1]);
                     if (!String.Equals(properties["ProductCode"], product.ToString(), StringComparison.OrdinalIgnoreCase) ||
                         !String.Equals(properties["UpgradeCode"], UpgradeCode, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
                     bool registeredVersion = false;
-                    foreach (var row in Rows(database, "SELECT `Root`, `Key`, `Name`, `Value` FROM `Registry`", 4))
-                        if (row[0] == "1" && row[1] == InstallerKey && row[2] == "Version" && row[3] == version) registeredVersion = true;
+                    bool declaredSystem = false;
+                    foreach (var row in Rows(database, "SELECT `Root`, `Key`, `Name`, `Value` FROM `Registry`", 4)) {
+                        if (row[0] != "1" || row[1] != InstallerKey) continue;
+                        if (row[2] == "Version" && row[3] == version) registeredVersion = true;
+                        if (row[2] == "CompilerSource" && row[3] == "system") declaredSystem = true;
+                    }
                     if (!registeredVersion) continue;
                     if (result != null) throw new InvalidDataException();
-                    var componentRows = Rows(database, "SELECT `Component`, `ComponentId`, `KeyPath` FROM `Component`", 3);
+                    record("managed-scope-stage tables");
+                    var componentRows = Rows(database, "SELECT `Component`, `ComponentId`, `KeyPath`, `Condition`, `Directory_` FROM `Component`", 5);
                     var fileRows = Rows(database, "SELECT `File`, `Component_`, `FileName` FROM `File`", 3);
                     var keys = new Dictionary<string, string[]>();
-                    foreach (var row in fileRows) keys.Add(row[0], row);
+                    var componentFileCounts = new Dictionary<string, int>();
+                    foreach (var row in fileRows) {
+                        keys.Add(row[0], row);
+                        if (!componentFileCounts.ContainsKey(row[1])) componentFileCounts.Add(row[1], 0);
+                        componentFileCounts[row[1]]++;
+                    }
                     var targets = new Dictionary<string, string>();
                     var fileKeyComponents = new HashSet<string>();
+                    record("managed-scope-stage components");
                     foreach (var component in componentRows) {
                         string[] key;
                         if (!keys.TryGetValue(component[2], out key)) continue;
@@ -99,12 +113,26 @@ namespace GeaUpdate {
                         var target = new StringBuilder(32768);
                         uint capacity = 32767;
                         int state = MsiGetComponentPath(product.ToString(), component[1], target, ref capacity);
-                        if (state == 2) continue;
-                        if (state != 3) throw new InvalidDataException();
+                        bool compiler = String.Equals(LongName(key[2]), "d3dcompiler_47.dll", StringComparison.OrdinalIgnoreCase);
+                        bool excludedCompiler = systemCompiler && declaredSystem && compiler && component[4] == "APPLICATIONFOLDER" &&
+                            componentFileCounts[component[0]] == 1 &&
+                            component[3] == "NOT (GEA_FRESH = \"1\" OR GEA_COMPILER_SOURCE = \"system\")" &&
+                            RollbackFiles.Original(root, "d3dcompiler_47.dll") == null;
+                        if (state == 2 || (excludedCompiler && (state == -7 || state == -1))) {
+                            if (compiler) record("managed-component compiler excluded " + state.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                            continue;
+                        }
+                        if (state != 3) {
+                            record("managed-component " + (compiler ? "compiler" : "other") + " rejected " + state.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                            throw new InvalidDataException();
+                        }
                         string prefix = root.TrimEnd('\\') + "\\";
                         string path = target.ToString();
                         if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                            !String.Equals(Path.GetFileName(path), LongName(key[2]), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+                            !String.Equals(Path.GetFileName(path), LongName(key[2]), StringComparison.OrdinalIgnoreCase)) {
+                            record("managed-scope-rejected target");
+                            throw new InvalidDataException();
+                        }
                         RollbackMarker.ValidatePath(path.Substring(prefix.Length));
                         targets.Add(component[0], Path.GetDirectoryName(path));
                     }
@@ -121,10 +149,12 @@ namespace GeaUpdate {
                         string path = Path.Combine(directory, name);
                         names.Add(path.Substring(root.TrimEnd('\\').Length + 1));
                     }
+                    record("managed-scope-stage capture");
                     result = Capture(root, names);
+                    record("managed-scope-verified");
                 } finally { MsiCloseHandle(database); }
             }
-            if (result == null) throw new InvalidDataException();
+            if (result == null) { record("managed-scope-rejected unregistered"); throw new InvalidDataException(); }
             return result;
         }
 
