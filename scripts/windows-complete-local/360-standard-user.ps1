@@ -384,6 +384,15 @@ if ($ChildRequest) {
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
     if ($identity.User.Value-ne $request.sid -or $identity.Name -notmatch '\\GeaT6[a-f0-9]{12}$' -or $request.run-ne $env:GITHUB_RUN_ID -or $request.head-ne $env:GITHUB_SHA) { throw 'synthetic-child-identity-mismatch' }
     if ((Get-FileHash -LiteralPath $request.arguments.CandidateSource).Hash-ne $request.sourceHash -or (Get-FileHash -LiteralPath $request.arguments.Manifest).Hash-ne $request.manifestHash) { throw 'synthetic-child-input-mismatch' }
+    $profileRoot=[Environment]::GetFolderPath('UserProfile')
+    $localRoot=[Environment]::GetFolderPath('LocalApplicationData')
+    if(!$profileRoot -or !$localRoot -or !$localRoot.StartsWith($profileRoot+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'synthetic-child-profile-unconfirmed' }
+    $env:USERPROFILE=$profileRoot
+    $env:LOCALAPPDATA=$localRoot
+    $env:APPDATA=[Environment]::GetFolderPath('ApplicationData')
+    $env:TEMP=Join-Path $localRoot 'Temp'
+    $env:TMP=$env:TEMP
+    $null=New-Item -ItemType Directory -Path $env:TEMP -Force
     $childArguments=$request.arguments
     if ($request.arguments.SeedBaselineSource -and (Get-FileHash -LiteralPath $request.arguments.SeedBaselineSource).Hash-ne $request.baselineHash) { throw 'synthetic-child-baseline-mismatch' }
     $report=Invoke-GeaStandardUserCase @childArguments
