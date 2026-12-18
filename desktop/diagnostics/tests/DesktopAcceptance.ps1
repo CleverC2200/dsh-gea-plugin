@@ -81,7 +81,24 @@ try {
  $windows=@();foreach($window in @($shell.Windows())){try{$items=$window.Document.SelectedItems();$selected=@();for($index=0;$index -lt $items.Count;$index++){$selected+=@($items.Item($index).Path)};$windows+=@{name=$window.Name;url=$window.LocationURL;hwnd=$window.HWND;selectedCount=$items.Count;selected=$selected;focused=$window.Document.FocusedItem.Path}}catch{$windows+=@{error=$_.Exception.Message}}}
  [ordered]@{expected=$archive[0].FullName;verified=$folderVerified;selected=$archiveSelected;explorer=$explorer;windows=$windows;session=[Diagnostics.Process]::GetCurrentProcess().SessionId}|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $OutputDirectory 'explorer-result.json') -Encoding UTF8
  Assert $folderVerified 'ARCHIVE_NOT_LOCATED_IN_EXPLORER'
- $result=[ordered]@{passed=$true;elevated=$false;defaultLaunchWithoutArguments=$true;nativeWindow=$true;zipReadable=$true;groups=$manifest.groups.Count;partial=$manifest.partial;privacyCanariesAbsent=$true;clipboardSummary=$true;explorerLocatedArchive=$true;explorerSelectedArchive=$archiveSelected;cancelWindow=$true;closeWaitsForCancellation=$true;embeddedResources=$assembly.GetManifestResourceNames().Length}
+ $null=$process.CloseMainWindow()
+ Assert ($process.WaitForExit(15000)) 'FIRST_UI_STILL_RUNNING'
+ $process.Dispose()
+ $selected=Join-Path $fixture 'sensitive-fixture-selected folder'
+ New-Item -ItemType Directory -Path $selected|Out-Null
+ $start.Arguments='"'+$selected+'"'
+ $process=[Diagnostics.Process]::Start($start)
+ Wait-For {$process.Refresh();$process.MainWindowHandle -ne [IntPtr]::Zero}
+ Wait-For {$null -ne (Find '日志包已保存')}
+ $second=@(Get-ChildItem -LiteralPath $desktop -Filter 'GEA日志采集-*.zip'|Where-Object{$_.FullName -notin $before -and $_.FullName -ne $archive[0].FullName})
+ Assert ($second.Count -eq 1) 'SELECTED_ARCHIVE_MISSING'
+ $zip=[IO.Compression.ZipFile]::OpenRead($second[0].FullName)
+ try {
+  $reader=[IO.StreamReader]::new($zip.GetEntry('诊断数据/performance/install-locations.txt').Open())
+  try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
+  Assert ($text -notmatch 'sensitive-fixture-' -and ($text|ConvertFrom-Json).records.source -contains 'selected') 'SELECTED_FOLDER_UNAVAILABLE'
+ }finally{$zip.Dispose()}
+ $result=[ordered]@{passed=$true;customFolder=$true;elevated=$false;defaultLaunchWithoutArguments=$true;nativeWindow=$true;zipReadable=$true;groups=$manifest.groups.Count;partial=$manifest.partial;privacyCanariesAbsent=$true;clipboardSummary=$true;explorerLocatedArchive=$true;explorerSelectedArchive=$archiveSelected;cancelWindow=$true;closeWaitsForCancellation=$true;embeddedResources=$assembly.GetManifestResourceNames().Length}
  $result|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $OutputDirectory 'ordinary-ui-result.json') -Encoding UTF8
  Copy-Item -LiteralPath $archive[0].FullName -Destination (Join-Path $OutputDirectory 'acceptance-report.zip')
 } catch {

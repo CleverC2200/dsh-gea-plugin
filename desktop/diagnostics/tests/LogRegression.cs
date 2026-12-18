@@ -47,6 +47,16 @@ internal static class LogRegression {
             return record.Contains("\"new\"") && record.Contains("\"absent\"") && !record.Contains("private") &&
                 package.Contains("0.2.0-rc.2.20261214.1") && package.Contains("e3b0c44298fc1c149afbf4c8996fb924");
         });
+        Check(failures, "custom-install-folder-local-only", delegate {
+            string root = Directory.CreateDirectory(Path.Combine(args[0], "private-folder")).FullName;
+            string target = Directory.CreateDirectory(Path.Combine(root, "private-install")).FullName;
+            var plan = CollectionPlan.Discover(root, root);
+            plan.SelectedFolder = target;
+            plan.Save();
+            return InstallationSurvey.LocalFolder(CollectionPlan.Load(root).SelectedFolder) &&
+                !InstallationSurvey.LocalFolder(@"\\private-server\share") && !InstallationSurvey.LocalFolder(Path.GetPathRoot(root)) &&
+                !Privacy.Json.Serialize(InstallationSurvey.Inspect(target, "selected")).Contains("private-");
+        });
         Check(failures, "open-file-survey-is-read-only", delegate {
             string root = Directory.CreateDirectory(Path.Combine(args[0], "busy")).FullName;
             string path = Path.Combine(root, "d3dcompiler_47.dll");

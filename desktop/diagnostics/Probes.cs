@@ -17,6 +17,7 @@ namespace GeaDiagnostics {
         public string[] AppRoots;
         public string[] Profiles;
         public bool Fixture;
+        public string SelectedFolder;
         public string InstallerLogs;
         public string UpdaterCache;
         public string UserTemp;

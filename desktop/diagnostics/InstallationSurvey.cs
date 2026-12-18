@@ -84,6 +84,13 @@ namespace GeaDiagnostics {
             catch (Exception) { return null; }
         }
 
+        internal static bool LocalFolder(string path) {
+            try {
+                return !String.IsNullOrEmpty(path) && Regex.IsMatch(path, @"^[A-Za-z]:\\") &&
+                    InstallerEvidence.Physical(path) && Directory.Exists(path) && new DirectoryInfo(path).Parent != null;
+            } catch (Exception) { return false; }
+        }
+
         internal static object Inspect(string path, string source) {
             if (!InstallerEvidence.Physical(path)) return new { source, state = "skipped" };
             var target = new DirectoryInfo(path);
@@ -132,15 +139,23 @@ namespace GeaDiagnostics {
                     } catch (Exception e) { coverage.Add(new { source = label, state = "unavailable", code = ErrorCode(e) }); }
                 }
             }
+            if (plan.SelectedFolder != null) {
+                try {
+                    if (!InstallationSurvey.LocalFolder(plan.SelectedFolder)) throw new InvalidDataException();
+                    records.Add(InstallationSurvey.Inspect(plan.SelectedFolder, "selected"));
+                    seen.Add(plan.SelectedFolder);
+                } catch (Exception e) { coverage.Add(new { source = "selected", state = "unavailable", code = ErrorCode(e) }); }
+            }
             foreach (string path in InstallationSurvey.Fallbacks(local)) {
                 try {
                     if (!seen.Add(path) || !InstallerEvidence.Physical(path)) continue;
                     if (InstallerEvidence.Directories(path).Length <= 1 && !File.Exists(Path.Combine(path, "GEA Desktop.exe")) &&
                         !File.Exists(Path.Combine(path, "Uninstall GEA Desktop.exe")) && !path.StartsWith(local + "\\", StringComparison.OrdinalIgnoreCase)) continue;
-                    records.Add(InstallationSurvey.Inspect(path, "known-location"));
+                    string source = path.StartsWith(local + "\\", StringComparison.OrdinalIgnoreCase) ? "local-appdata" : "drive-root";
+                    records.Add(InstallationSurvey.Inspect(path, source + "-" + Path.GetFileName(path)));
                 } catch (Exception e) { coverage.Add(new { source = "known-location", state = "unavailable", code = ErrorCode(e) }); }
             }
-            Json("install-locations", new { capturedUtc = DateTime.UtcNow.ToString("o"), scope = "registered-and-common-local-paths", records });
+            Json("install-locations", new { capturedUtc = DateTime.UtcNow.ToString("o"), scope = "registered-and-common-local-paths", folderSupplied = plan.SelectedFolder != null, records });
         }
 
         void Packages() {

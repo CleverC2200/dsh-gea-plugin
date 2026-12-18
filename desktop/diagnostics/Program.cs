@@ -25,7 +25,15 @@ namespace GeaDiagnostics {
                 bool created; string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
                 using (var single = new Mutex(true, "Local\\GEA.Diagnostics." + sid, out created)) {
                     if (!created) { MessageBox.Show("日志采集工具已经打开，请使用原来的窗口。", "GEA日志采集", MessageBoxButtons.OK, MessageBoxIcon.Information); return 0; }
-                    Application.Run(new DiagnosticWindow(acceptance));
+                    var window = new DiagnosticWindow(acceptance);
+                    if (args.Length == 1) {
+                        if (!InstallationSurvey.LocalFolder(args[0])) {
+                            MessageBox.Show("请选择本机固定磁盘中的安装文件夹，或直接双击工具自动采集。", "GEA日志采集", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return 2;
+                        }
+                        window.SelectedFolder = Path.GetFullPath(args[0]);
+                    }
+                    Application.Run(window);
                 }
                 return 0;
             } catch (Exception error) {
@@ -40,6 +48,7 @@ namespace GeaDiagnostics {
         readonly ProgressBar progress = new ProgressBar();
         readonly Button primary = new Button();
         readonly Button secondary = new Button();
+        internal string SelectedFolder { get; set; }
         readonly string acceptance;
         readonly CancellationTokenSource cancel = new CancellationTokenSource();
         CollectionResult result;
@@ -51,7 +60,7 @@ namespace GeaDiagnostics {
             AutoScaleMode = AutoScaleMode.Dpi; Font = new Font("Microsoft YaHei UI", 10F); BackColor = Color.White; FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = false;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(30), ColumnCount = 1, RowCount = 7 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 12)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 12)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
             root.Controls.Add(new Label { Text = "GEA日志采集  " + BuildInfo.Version, Font = new Font(Font.FontFamily, 20F, FontStyle.Bold), Dock = DockStyle.Fill, ForeColor = Color.FromArgb(155, 20, 33) }, 0, 0);
             root.Controls.Add(new Label { Text = "安装卡住时请保留弹窗。电脑已重启可直接采集，无需重装。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
             var list = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2, Padding = new Padding(0, 9, 0, 0) };
@@ -62,7 +71,7 @@ namespace GeaDiagnostics {
             status.Text = "正在准备收集。"; status.Dock = DockStyle.Fill; status.Font = new Font(Font, FontStyle.Bold); root.Controls.Add(status, 0, 3);
             progress.Dock = DockStyle.Fill; root.Controls.Add(progress, 0, 4);
             detail.Text = "无需选择日志目录。普通收集不需要管理员权限。"; detail.Dock = DockStyle.Fill; detail.Padding = new Padding(0, 9, 0, 0); detail.ForeColor = Color.FromArgb(80, 80, 80); root.Controls.Add(detail, 0, 5);
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0) };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 4, 0, 0) };
             primary.Text = "取消收集"; primary.AutoSize = true; primary.MinimumSize = new Size(112, 34); primary.Click += Primary;
             secondary.Text = "复制摘要"; secondary.AutoSize = true; secondary.MinimumSize = new Size(100, 34); secondary.Visible = false;
             secondary.Click += delegate { if (result != null) { try { Clipboard.SetText(result.Summary); detail.Text = "摘要已复制。请将日志包一起发给技术支持。"; } catch (System.Runtime.InteropServices.ExternalException) { detail.Text = "暂时无法复制，请直接发送生成的 ZIP 文件。"; } } };
@@ -83,6 +92,10 @@ namespace GeaDiagnostics {
             CollectionPlan plan = null;
             try {
                 plan = Collection.Create(acceptance);
+                if (SelectedFolder != null) {
+                    plan.SelectedFolder = SelectedFolder;
+                    plan.Save();
+                }
                 result = await Task.Run(() => Collection.Collect(plan, delegate(string text, int percent) {
                     if (!IsDisposed) BeginInvoke(new Action(delegate { status.Text = text; progress.Value = Math.Max(0, Math.Min(100, percent)); }));
                 }, cancel.Token));
