@@ -150,13 +150,17 @@ function WaitArmed {
     Until 'startup entry and recovery log' { Test-GeaRecoveryArmed (Command) ('"'+$setup+'" /S --gea-resume') $events } 40
 }
 function ResumeAfterLogon {
+    . (Join-Path $PSScriptRoot '360-recovery-log.ps1')
     $cmd=Command
     if ($cmd -ne ('"'+$setup+'" /S --gea-resume')) {throw 'unexpected logon command'}
-    Record logon-command @{action='windows-startup';sourcePresent=(Test-Path $setup)}
+    $offset=Get-GeaRecoveryLogOffset $events
+    Record logon-command @{action='windows-startup';sourcePresent=(Test-Path $setup);recoveryLogOffset=$offset}
     $dispatcher=Start-Process -FilePath "$env:SystemRoot\System32\runonce.exe" -ArgumentList '/AlternateShellStartup' -PassThru
-    Until 'Windows dispatched recovery' { (Test-Path $events) -and (Select-String -Path $events -Pattern ' resume$' -Quiet) } 120
-    Until 'recovery result' { Select-String -Path $events -Pattern ' finished [0-9]+$| error ' -Quiet } 1000
-    if (!(Select-String -Path $events -Pattern ' finished 0$' -Quiet)) {throw 'Recovery failed'}
+    Until 'Windows dispatched recovery' { (Get-GeaRecoveryAttempt $events $offset).Resumed } 120
+    Until 'recovery result' { (Get-GeaRecoveryAttempt $events $offset).Completed } 1000
+    $attempt=Get-GeaRecoveryAttempt $events $offset
+    Record recovery-attempt @{offset=$offset;resumed=$attempt.Resumed;completed=$attempt.Completed;code=$attempt.Code;failure=$attempt.Failure}
+    if (!$attempt.Resumed -or !$attempt.Completed -or !$attempt.Succeeded) {throw 'Recovery failed'}
     Until 'Windows consumed login entry' { !(Command) } 90
     Record windows-dispatch @{started=$true;removed=!(Command);exited=$dispatcher.HasExited}
 }
