@@ -21,6 +21,20 @@ try {
     [IO.File]::WriteAllText($exe, 'old')
     [IO.File]::WriteAllText($asar, 'original')
     [IO.File]::WriteAllText($draft, 'draft')
+    $manifest = [Collections.Generic.Dictionary[string,string]]::new()
+    $manifest.Add('GEA Desktop.exe', (Get-FileHash $exe).Hash.ToLowerInvariant())
+    $manifest.Add([IO.Path]::Combine('resources','app.asar'), (Get-FileHash $asar).Hash.ToLowerInvariant())
+    $library = Join-Path $dir 'runtime.dll'
+    $manifest.Add('runtime.dll', (Get-FileHash $draft).Hash.ToLowerInvariant())
+    if ([GeaUpdate.RollbackFiles]::Matches($dir, $manifest)) { throw 'Missing runtime accepted' }
+    [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'])
+    [IO.File]::WriteAllText($library, 'stale')
+    Refused { [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll']) }
+    if ([GeaUpdate.RollbackFiles]::Matches($dir, $manifest) -or [IO.File]::ReadAllText($library) -ne 'stale') { throw 'Mismatched runtime accepted or modified' }
+    [IO.File]::WriteAllText($library, 'draft')
+    [GeaUpdate.RollbackFiles]::CheckReusable($dir, 'runtime.dll', $manifest['runtime.dll'])
+    if (![GeaUpdate.RollbackFiles]::Matches($dir, $manifest)) { throw 'Complete payload rejected' }
+    [IO.File]::Delete($library)
     $scope = [Collections.Generic.Dictionary[string,string]]::new()
     $scope.Add('GEA Desktop.exe', '')
     $scope.Add([IO.Path]::Combine('resources','app.asar'), (Get-FileHash $draft).Hash.ToLowerInvariant())

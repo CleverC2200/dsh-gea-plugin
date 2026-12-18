@@ -20,6 +20,8 @@ InstallDir "$LOCALAPPDATA\Programs\Synear GEA"
 !define LEGACY_UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${LEGACY_ID}"
 Var options
 Var current
+Var msiUi
+Var busyRetries
 
 Function Refuse
   SetErrorLevel 1605
@@ -123,6 +125,19 @@ Function CheckPath
   ${EndIf}
 FunctionEnd
 
+Function FailureRecord
+  System::Call 'kernel32::GetCurrentProcessId() i.r2'
+  System::Call 'kernel32::GetTickCount() i.r3'
+  StrCpy $4 "$LOCALAPPDATA\synear-gea-desktop-updater\installer-logs"
+  ClearErrors
+  CreateDirectory "$4"
+  FileOpen $0 "$4\install-failure-$2-$3-$7.log" w
+  ${IfNot} ${Errors}
+    FileWrite $0 "@DISPLAY@|$2|$7|$8$\r$\n"
+    FileClose $0
+  ${EndIf}
+FunctionEnd
+
 Function ShortcutFailure
   ClearErrors
   FileOpen $0 "$TEMP\Synear-GEA-@DISPLAY@-recovery.log" a
@@ -131,16 +146,9 @@ Function ShortcutFailure
     FileWrite $0 "shortcut-install-failed $1 rerun-same-installer$\r$\n"
     FileClose $0
   ${EndIf}
-  System::Call 'kernel32::GetCurrentProcessId() i.r2'
-  System::Call 'kernel32::GetTickCount() i.r3'
-  StrCpy $4 "$LOCALAPPDATA\synear-gea-desktop-updater\installer-logs"
-  ClearErrors
-  CreateDirectory "$4"
-  FileOpen $0 "$4\install-failure-$2-$3-shortcut.log" w
-  ${IfNot} ${Errors}
-    FileWrite $0 "@DISPLAY@|$2|shortcut|-$\r$\n"
-    FileClose $0
-  ${EndIf}
+  StrCpy $7 "shortcut"
+  StrCpy $8 "-"
+  Call FailureRecord
   ${GetParameters} $2
   ClearErrors
   ${GetOptions} $2 "/S" $3
@@ -269,10 +277,33 @@ Section
       Quit
     ${EndIf}
   ${EndIf}
+  StrCpy $msiUi "/qn"
+  ${GetParameters} $2
   ClearErrors
-  ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" /qn /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
+  ${GetOptions} $2 "/S" $3
   ${If} ${Errors}
-    StrCpy $1 1619
+    StrCpy $msiUi "/qb!"
+  ${EndIf}
+  StrCpy $busyRetries 0
+  ${Do}
+    ClearErrors
+    ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\Synear-GEA.msi" $msiUi /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 APPLICATIONFOLDER="$INSTDIR" $options /L*v "$TEMP\Synear-GEA-@DISPLAY@.log"' $1
+    ${If} ${Errors}
+      StrCpy $1 1619
+    ${EndIf}
+    ${If} $1 != 1618
+    ${OrIf} $busyRetries >= 2
+      ${ExitDo}
+    ${EndIf}
+    IntOp $busyRetries $busyRetries + 1
+    Sleep 5000
+  ${Loop}
+  ${If} $1 != 0
+  ${AndIf} $1 != 3010
+  ${AndIf} $1 != 1641
+    StrCpy $7 "stage"
+    StrCpy $8 $1
+    Call FailureRecord
   ${EndIf}
   ${If} $options != "GEA_FRESH=1"
   ${AndIf} $1 != 3010
@@ -296,6 +327,16 @@ Section
     ${EndIf}
   ${EndIf}
   ${If} $1 != 0
+    ${If} $msiUi != "/qn"
+      ${If} $1 == 3010
+      ${OrIf} $1 == 1641
+        MessageBox MB_OK|MB_ICONINFORMATION "GEA 需要重启 Windows 才能完成安装。请先保存工作。"
+      ${ElseIf} $1 == 1618
+        MessageBox MB_OK|MB_ICONEXCLAMATION "Windows 正在安装其他程序。请等待安装结束后重新运行 GEA 安装包。"
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "GEA 安装未完成（错误 $1）。请保留原安装目录和安装日志 Synear-GEA-@DISPLAY@.log，联系 IT。"
+      ${EndIf}
+    ${EndIf}
     SetErrorLevel $1
     Quit
   ${EndIf}

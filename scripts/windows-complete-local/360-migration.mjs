@@ -105,11 +105,17 @@ export function installerVersion(version) {
   return [year, month, day * 1000 + serial].join(".");
 }
 
+export function immutableRuntime(entry) {
+  return (
+    entry === "Fa05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb d3dcompiler_47.dll"
+  );
+}
+
 export async function prepareMigration(
   project,
   obsolete,
   version,
-  { rollbackFixture = false } = {},
+  { rollbackFixture = false, incoming = [] } = {},
 ) {
   let xml = await readFile(project, "utf8");
   const insert = (anchor, body) => {
@@ -117,6 +123,18 @@ export async function prepareMigration(
     xml = xml.replace(anchor, () => body + "\n" + anchor);
   };
   if (version) {
+    for (const entry of incoming.filter(immutableRuntime)) {
+      const name = entry.slice(66);
+      const declaration =
+        /<Component>(\s*<File Name="([^"]+)" Source="\$\(var\.appDir\)\\([^"\\]+)" ReadOnly="yes" KeyPath="yes"[^>]*\/>\s*<\/Component>)/g;
+      let count = 0;
+      xml = xml.replace(declaration, (original, body, file, source) => {
+        if (file !== name || source !== name) return original;
+        count++;
+        return '<Component NeverOverwrite="yes">' + body;
+      });
+      if (count !== 1) throw Error("MSI_TEMPLATE_DRIFT");
+    }
     const product = /(<Product [^>]* Version=")[^"]+"/;
     const upgrade =
       /<MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage=(?:'[^']*'|"[^"]*")/;

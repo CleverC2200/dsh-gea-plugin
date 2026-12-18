@@ -6,7 +6,12 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import catalog from "./windows-predecessors.json" with { type: "json" };
-import { installerVersion, legacyInstallerFiles, migrationFiles } from "./360-migration.mjs";
+import {
+  immutableRuntime,
+  installerVersion,
+  legacyInstallerFiles,
+  migrationFiles,
+} from "./360-migration.mjs";
 import { packageMsi, parseInventory } from "./360-msi.mjs";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { certumWindowsCertificate, createCompanyWindowsSigner } from "./signing.mjs";
@@ -87,7 +92,9 @@ export async function historicalLayouts(basePaths) {
 }
 
 export function rollbackInventory(incoming, obsolete) {
-  const lines = incoming.map((line) => "P|" + line.slice(1, 65) + "|" + line.slice(66));
+  const lines = incoming.map(
+    (line) => (immutableRuntime(line) ? "I|" : "P|") + line.slice(1, 65) + "|" + line.slice(66),
+  );
   for (const { version, files } of obsolete) {
     const old = catalog.find((row) => row.version === version);
     assert.ok(old, "UNKNOWN_PREDECESSOR");

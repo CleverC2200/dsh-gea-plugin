@@ -74,6 +74,18 @@ namespace GeaUpdate {
             return Current(Resolve(root, relative, false));
         }
 
+        public static void CheckReusable(string root, string relative, string expected) {
+            string current = Original(root, relative);
+            if (current != null && current != expected) throw new InvalidDataException();
+        }
+
+        public static bool Matches(string root, IDictionary<string, string> manifest) {
+            if (manifest.Count == 0) return false;
+            foreach (var pair in manifest)
+                if (String.IsNullOrEmpty(pair.Value) || Original(root, pair.Key) != pair.Value) return false;
+            return true;
+        }
+
         static string Current(string path) {
             if (!Exists(path, false)) return null;
             using (var stream = File.OpenRead(path)) return Digest(stream);

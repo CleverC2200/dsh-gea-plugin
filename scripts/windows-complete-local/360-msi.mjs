@@ -142,6 +142,7 @@ export async function packageMsi({
               msiProjectCreated: (project) =>
                 prepareMigration(project, obsolete, update ? version : undefined, {
                   rollbackFixture,
+                  incoming,
                 }),
             }
           : {}),

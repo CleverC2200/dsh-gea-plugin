@@ -50,6 +50,14 @@ $setup=if ($SignedCandidate) {
     $path
 } else {Join-Path $PWD 'candidate\replay.exe'}
 $registry='HKCU:\Software\Synear GEA\Installer'
+$compilerPath=Join-Path $dest 'd3dcompiler_47.dll'
+$compilerDigest='A05F99734F7C4822FEFC12B367AF21FD0976ED6608752FB1E1E80B6ECE7ECBBB'
+function AssertPreservedRuntime {
+    $file=Get-Item -LiteralPath $compilerPath
+    if ($file.LastWriteTimeUtc -ne [datetime]::new(2020,1,2,3,4,6,[DateTimeKind]::Utc) -or
+        (Get-FileHash $compilerPath).Hash -ne $compilerDigest) { throw 'Unchanged runtime was replaced' }
+    Record runtime-preserved @{originalTimestamp=$true;sha256=$compilerDigest}
+}
 function SmallPayload {
     $null=New-Item -Type Directory 'payload/resources'
     @'
@@ -71,6 +79,9 @@ class Desktop {
     if ($LASTEXITCODE) { throw 'Window fixture' }
     Set-Content payload/resources/app.asar 'test'
     Set-Content payload/version 'marker'
+    if ((Get-FileHash $compilerPath).Hash -ne $compilerDigest) { throw 'Unexpected baseline compiler' }
+    Copy-Item -LiteralPath $compilerPath -Destination payload
+    [IO.File]::SetLastWriteTimeUtc($compilerPath,[datetime]::new(2020,1,2,3,4,6,[DateTimeKind]::Utc))
 }
 if ($Step -eq 'prepare') {
     if ($SignedCandidate) {
@@ -79,12 +90,13 @@ if ($Step -eq 'prepare') {
     } else {
         $old=Package '0.2.0-rc.2.20261211.2'
         $new=Package '0.2.0-rc.2.20261214.1'
+        InstallBase $old
         SmallPayload
         Record build-start (Get-PSDrive D).Free
         node "$PSScriptRoot/resume-check.mjs" $old $new
         if ($LASTEXITCODE) {throw 'Package failed'}
         Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
-        InstallBase $old
+        AssertPreservedRuntime
     }
     foreach($i in 1..3){
         $dir="$dest.new-{$([guid]::NewGuid())}"
@@ -171,6 +183,7 @@ function AssertApp($phase) {
     if ($SignedCandidate) {
         node "$PSScriptRoot/360-msi.mjs" verify $SignedCandidate.version $SignedCandidate.inventorySha256
     } else {
+        AssertPreservedRuntime
         node "$PSScriptRoot/resume-check.mjs" verify
     }
     if ($LASTEXITCODE) {throw 'payload changed'}
@@ -206,6 +219,11 @@ function CheckInterruption {
     if (!$second.WaitForExit(120000) -or $second.ExitCode -ne 0) {throw 'Reopen failed'}
     AssertApp 'already-complete'
     if ((Get-Item $journal).LastWriteTimeUtc -ne $before) {throw 'Reinstalled complete target'}
+    CloseSample
+    Remove-Item -LiteralPath "$dest\version" -Force
+    $repair=StartUpdate
+    if (!$repair.WaitForExit(180000) -or $repair.ExitCode -ne 0) {throw 'Incomplete payload repair failed'}
+    AssertApp 'missing-file-repaired'
     CloseSample
     $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
@@ -275,6 +293,7 @@ function TestFailedMigration {
         if ((Get-FileHash -LiteralPath $desk).Hash -ne $original -or (Get-FileHash -LiteralPath $main).Hash -ne $before -or
             (Get-FileHash -LiteralPath $asar).Hash -ne $baseline -or (Test-Path $pending) -or (Command) -or
             $markerPresent) {throw "Previous version not restored $mode"}
+        AssertPreservedRuntime
         node "$PSScriptRoot/resume-check.mjs" previous
         if ($LASTEXITCODE) {throw 'Previous payload differed'}
         Record "transaction-rollback-$mode" @{msi=1603;installationExecuted=$true;inventoryMatches=$true;shortcutMatches=$true;client=(State)}

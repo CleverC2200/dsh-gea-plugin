@@ -239,3 +239,33 @@ test("only the rollback fixture fails after the install script ran", async (t) =
     /GeaRollbackTest|GEA_MIGRATION_TEST_ROLLBACK/,
   );
 });
+
+test("MSI and recovery agree on immutable runtime bytes and reject template drift", async (t) => {
+  const { rollbackInventory } = await import("./windows-update.mjs");
+  const version = "0.2.0-rc.2.20261218.901";
+  const hash = "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb";
+  const name = "d3dcompiler_47.dll";
+  const incoming = ["F" + hash + " " + name, "F" + hash + " resources\\" + name];
+  const project = await createProject(t);
+  await assert.rejects(prepareMigration(project, [], version, { incoming }), /MSI_TEMPLATE_DRIFT/);
+  const template = (await readFile(project, "utf8")).replace(
+    "</ComponentGroup>",
+    '<Component>\n  <File Name="' +
+      name +
+      '" Source="$(var.appDir)\\' +
+      name +
+      '" ReadOnly="yes" KeyPath="yes" Id="compiler"/></Component></ComponentGroup>',
+  );
+  await writeFile(project, template);
+  await prepareMigration(project, [], version, { incoming });
+  assert.match(await readFile(project, "utf8"), /<Component NeverOverwrite="yes">/);
+  assert.equal(
+    rollbackInventory(incoming, []),
+    "I|" + hash + "|" + name + "\nP|" + hash + "|resources\\" + name,
+  );
+  const newer = ["F" + "a".repeat(64) + " " + name];
+  await writeFile(project, template);
+  await prepareMigration(project, [], version, { incoming: newer });
+  assert.doesNotMatch(await readFile(project, "utf8"), /NeverOverwrite/);
+  assert.match(rollbackInventory(newer, []), /^P\|/);
+});

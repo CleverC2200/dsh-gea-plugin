@@ -48,9 +48,10 @@ namespace GeaUpdate {
         }
 
         static bool Complete(string dir) {
-            return Registered(dir) && Read(Install, "Version") == Payload.Version &&
-                Hash(Path.Combine(dir, "GEA Desktop.exe")) == Payload.Exe &&
-                Hash(Path.Combine(dir, @"resources\app.asar")) == Payload.Archive;
+            if (!Registered(dir) || Read(Install, "Version") != Payload.Version) return false;
+            var manifest = Scope(dir, "", false);
+            return manifest["GEA Desktop.exe"] == Payload.Exe && manifest[@"resources\app.asar"] == Payload.Archive &&
+                RollbackFiles.Matches(dir, manifest);
         }
 
         const string Rollback = @"Software\Synear GEA\InstallerRollback";
@@ -64,7 +65,10 @@ namespace GeaUpdate {
                 string line;
                 while ((line = lines.ReadLine()) != null) {
                     var parts = line.Split('|');
-                    if (parts[0] == "P") files.Add(parts[2], parts[1]);
+                    if (parts[0] == "P" || parts[0] == "I") {
+                        if (check && parts[0] == "I") RollbackFiles.CheckReusable(dir, parts[2], parts[1]);
+                        files.Add(parts[2], parts[1]);
+                    }
                     else if (parts[1] == legacy) {
                         if (parts[0] == "F") files.Add(parts[2], "");
                         else if (parts[0] == "V") {
@@ -99,11 +103,11 @@ namespace GeaUpdate {
             return Path.Combine(folder, "Synear-GEA-rollback-" + id.ToString("N") + ".zip");
         }
 
-        static void Settle(string dir, string action, ref string phase) {
+        static bool Settle(string dir, string action, ref string phase) {
             phase = "marker";
             string marker = Read(Rollback, "Active");
             bool required = RollbackFiles.RequiresRestore(marker, Read(Rollback, "RestoreRequired"));
-            if (marker == null && action == "protect") return;
+            if (marker == null && action == "protect") return false;
             if (marker == null) throw new InvalidDataException();
             string[] parts = marker.Split('|');
             if ((parts.Length != 6 && parts.Length != 8) || !String.Equals(parts[1], dir, StringComparison.OrdinalIgnoreCase))
@@ -120,6 +124,14 @@ namespace GeaUpdate {
             } else if (!required && action != "failed" && Complete(dir)) {
                 if (Hash(file) != parts[5]) throw new InvalidDataException();
                 Record("legacy-backup-committed");
+            } else if (!required && parts.Length == 8 && parts[2] != Payload.Version &&
+                Read(Install, "Version") == Payload.Version && Read(Legacy, "InstallLocation") == null &&
+                Read(Uninstall, "DisplayVersion") == null) {
+                if (action != "protect" || parts[6] != Payload.Exe || parts[7] != Payload.Archive ||
+                    Hash(file) != parts[5]) throw new InvalidDataException();
+                Scope(dir, "", true);
+                Record("legacy-backup-retained");
+                return true;
             } else {
                 phase = "marker";
                 using (var key = Registry.CurrentUser.OpenSubKey(Rollback, true)) {
@@ -149,6 +161,7 @@ namespace GeaUpdate {
             try { File.Delete(file); }
             catch (IOException) { Record("legacy-backup-retained"); }
             catch (UnauthorizedAccessException) { Record("legacy-backup-retained"); }
+            return false;
         }
 
         static void VerifyRegistration(string dir, string[] parts) {
@@ -163,7 +176,7 @@ namespace GeaUpdate {
                     if (action == "protect") return 1605;
                     throw new InvalidDataException();
                 }
-                Settle(dir, action, ref phase);
+                if (Settle(dir, action, ref phase)) return 0;
             } catch (Exception ex) {
                 if (phase != null) Record(RollbackFiles.Diagnostic(phase, null, ex));
                 Record("legacy-restore-failed " + ex.GetType().Name + " retain-backup");
