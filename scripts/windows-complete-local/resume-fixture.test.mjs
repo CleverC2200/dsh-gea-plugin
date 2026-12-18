@@ -224,3 +224,23 @@ test("single-byte repair accepts only its own exact preserved draft and keeps th
   await assert.rejects(verifyDamageRetryFiles(app, manifest), /PAYLOAD_MISMATCH/);
   assert.deepEqual(await readFile(manifest), originalManifest);
 });
+
+test("isolated native inventory fixture creates 15000 real files matching its source manifest", async (t) => {
+  const { createManagedInventoryPayload } = await import("./360-managed-inventory.mjs");
+  const root = await mkdtemp(join(tmpdir(), "gea-native-inventory-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = join(root, "seed.exe");
+  await writeFile(executable, "verified synthetic executable");
+  const app = join(root, "app");
+  await createManagedInventoryPayload(app, executable);
+  assert.equal(await readFile(join(app, "old-managed-only.dll"), "utf8"), "managed predecessor");
+  assert.equal(
+    await readFile(join(app, "resources", "库存", "file-14999.dll"), "utf8"),
+    "managed inventory fixture 14999\n",
+  );
+  const manifest = join(root, "manifest.txt");
+  await writeApplicationManifest(app, manifest);
+  assert.equal(await verifyInstalledFiles(app, manifest), 15000);
+  await writeFile(join(app, "resources", "库存", "file-14999.dll"), "tampered inventory fixture");
+  await assert.rejects(verifyInstalledFiles(app, manifest), /PAYLOAD_MISMATCH/);
+});
