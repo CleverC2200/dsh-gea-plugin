@@ -258,7 +258,14 @@ test("MSI and recovery agree on immutable runtime bytes and reject template drif
   );
   await writeFile(project, template);
   await prepareMigration(project, [], version, { incoming });
-  assert.match(await readFile(project, "utf8"), /<Component NeverOverwrite="yes">/);
+  const layout = await readFile(project, "utf8");
+  assert.match(
+    layout,
+    /<Component NeverOverwrite="yes"><Condition>NOT \(GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"\)<\/Condition>/,
+  );
+  assert.match(layout, /RegistrySearch Id="FindCompilerSource".*Name="CompilerSource"/);
+  assert.match(layout, /<Condition>GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"<\/Condition>/);
+  assert.match(layout, /Name="CompilerSource" Type="string" Value="system"/);
   assert.equal(
     rollbackInventory(incoming, []),
     "I|" + hash + "|" + name + "\nP|" + hash + "|resources\\" + name,
@@ -266,6 +273,6 @@ test("MSI and recovery agree on immutable runtime bytes and reject template drif
   const newer = ["F" + "a".repeat(64) + " " + name];
   await writeFile(project, template);
   await prepareMigration(project, [], version, { incoming: newer });
-  assert.doesNotMatch(await readFile(project, "utf8"), /NeverOverwrite/);
+  assert.doesNotMatch(await readFile(project, "utf8"), /NeverOverwrite|CompilerSource/);
   assert.match(rollbackInventory(newer, []), /^P\|/);
 });

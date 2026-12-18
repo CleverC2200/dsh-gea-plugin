@@ -159,11 +159,19 @@ Function ShortcutFailure
   Quit
 FunctionEnd
 
-Function ExtractRecovery
+Function ExtractHelper
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=GEA-Recovery.exe "@RECOVERY@"
   File /oname=GEA-Recovery.exe.config "@RECOVERY@.config"
+FunctionEnd
+
+Function ExtractRecovery
+  Call ExtractHelper
+  Call PrepareShortcut
+FunctionEnd
+
+Function PrepareShortcut
   StrCpy $OUTDIR "$INSTDIR"
   StrCpy $2 0
   ${Do}
@@ -265,7 +273,25 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=Synear-GEA.msi "@MSI@"
-  ${If} $options != "GEA_FRESH=1"
+  ${If} $options == "GEA_FRESH=1"
+    Call ExtractHelper
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." system-compiler' $1
+    ${If} ${Errors}
+    ${OrIf} $1 != 0
+      StrCpy $7 "stage"
+      StrCpy $8 "1157"
+      Call FailureRecord
+      ${GetParameters} $2
+      ClearErrors
+      ${GetOptions} $2 "/S" $3
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "GEA 安装前无法验证 Windows 图形组件。请联系 IT 检查系统文件及安装日志（错误 1157）。"
+      ${EndIf}
+      SetErrorLevel 1157
+      Quit
+    ${EndIf}
+  ${Else}
     Call ExtractRecovery
     ClearErrors
     ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." protect' $1
@@ -341,7 +367,7 @@ Section
     Quit
   ${EndIf}
   ${If} $options == "GEA_FRESH=1"
-    Call ExtractRecovery
+    Call PrepareShortcut
   ${EndIf}
   ClearErrors
   ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." shortcuts' $1

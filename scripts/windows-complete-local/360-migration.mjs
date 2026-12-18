@@ -125,15 +125,29 @@ export async function prepareMigration(
   if (version) {
     for (const entry of incoming.filter(immutableRuntime)) {
       const name = entry.slice(66);
+      const system = 'GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"';
       const declaration =
         /<Component>(\s*<File Name="([^"]+)" Source="\$\(var\.appDir\)\\([^"\\]+)" ReadOnly="yes" KeyPath="yes"[^>]*\/>\s*<\/Component>)/g;
       let count = 0;
       xml = xml.replace(declaration, (original, body, file, source) => {
         if (file !== name || source !== name) return original;
         count++;
-        return '<Component NeverOverwrite="yes">' + body;
+        return `<Component NeverOverwrite="yes"><Condition>NOT (${system})</Condition>${body}`;
       });
       if (count !== 1) throw Error("MSI_TEMPLATE_DRIFT");
+      insert(
+        "</Product>",
+        `<Property Id="GEA_COMPILER_SOURCE" Secure="yes">
+      <RegistrySearch Id="FindCompilerSource" Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="CompilerSource" Type="raw" Win64="yes"/>
+    </Property>`,
+      );
+      insert(
+        "</ComponentGroup>",
+        `<Component Id="GeaSystemCompiler" Guid="A8C2CC31-D2D5-41DF-B89D-7F001E5240E9">
+      <Condition>${system}</Condition>
+      <RegistryValue Root="HKCU" Key="Software\\Synear GEA\\Installer" Name="CompilerSource" Type="string" Value="system" KeyPath="yes"/>
+    </Component>`,
+      );
     }
     const product = /(<Product [^>]* Version=")[^"]+"/;
     const upgrade =

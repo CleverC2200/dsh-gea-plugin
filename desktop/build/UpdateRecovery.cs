@@ -5,6 +5,8 @@ using System.IO;
 using System.Management;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyProduct("Synear GEA")]
@@ -47,9 +49,41 @@ namespace GeaUpdate {
             return location != null && String.Equals(location.TrimEnd('\\'), dir, StringComparison.OrdinalIgnoreCase);
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetModuleFileName(IntPtr module, StringBuilder name, int size);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Ansi)]
+        static extern IntPtr GetProcAddress(IntPtr module, string export);
+
+        [DllImport("kernel32.dll")]
+        static extern bool FreeLibrary(IntPtr module);
+
+        static bool SystemCompilerReady() {
+            const uint requireSignedTarget = 0x80;
+            const uint searchSystem32 = 0x800;
+            string file = Path.Combine(Environment.SystemDirectory, "d3dcompiler_47.dll");
+            if (!Environment.Is64BitProcess || !File.Exists(file) || !Local(file)) return false;
+            IntPtr module = LoadLibraryEx(file, IntPtr.Zero, requireSignedTarget | searchSystem32);
+            if (module == IntPtr.Zero) {
+                Record("system-compiler-load-error " + Marshal.GetLastWin32Error());
+                return false;
+            }
+            try {
+                var actual = new StringBuilder(32768);
+                return GetModuleFileName(module, actual, actual.Capacity) > 0 &&
+                    String.Equals(actual.ToString(), file, StringComparison.OrdinalIgnoreCase) &&
+                    FileVersionInfo.GetVersionInfo(file).CompanyName == "Microsoft Corporation" &&
+                    GetProcAddress(module, "D3DCompile") != IntPtr.Zero &&
+                    GetProcAddress(module, "D3DDisassemble") != IntPtr.Zero;
+            } finally { FreeLibrary(module); }
+        }
+
         static bool Complete(string dir) {
             if (!Registered(dir) || Read(Install, "Version") != Payload.Version) return false;
-            var manifest = Scope(dir, "", false);
+            var manifest = Scope(dir, "", false, launching: true);
             return manifest["GEA Desktop.exe"] == Payload.Exe && manifest[@"resources\app.asar"] == Payload.Archive &&
                 RollbackFiles.Matches(dir, manifest);
         }
@@ -61,11 +95,18 @@ namespace GeaUpdate {
             if (core == null) core = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             bool known = legacy == "";
+            bool system = known && Read(Install, "CompilerSource") == "system";
             using (var lines = new StreamReader(typeof(Recovery).Assembly.GetManifestResourceStream("Rollback.txt"))) {
                 string line;
                 while ((line = lines.ReadLine()) != null) {
                     var parts = line.Split('|');
                     if (parts[0] == "P" || parts[0] == "I") {
+                        if (parts[0] == "I" && system) {
+                            if (parts[2] != "d3dcompiler_47.dll") throw new InvalidDataException();
+                            if ((check || launching) && (RollbackFiles.Original(dir, parts[2]) != null || !SystemCompilerReady()))
+                                throw new InvalidDataException();
+                            continue;
+                        }
                         if (check && parts[0] == "I") RollbackFiles.CheckReusable(dir, parts[2], parts[1], launching);
                         files.Add(parts[2], parts[1]);
                     }
@@ -362,6 +403,7 @@ namespace GeaUpdate {
         static int Main(string[] args) {
             try {
                 if (args.Length != 3) return 87;
+                if (args[2] == "system-compiler") return SystemCompilerReady() ? 0 : 1157;
                 if (args[2] == "protect" || args[2] == "settle" || args[2] == "failed")
                     return Protect(Path.GetFullPath(args[1]).TrimEnd('\\'), args[2]);
                 if (args[2] == "shortcuts") {

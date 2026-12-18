@@ -415,6 +415,10 @@ function Invoke-GeaDesktop {
             }
             return
         }
+        if ($Qualification -and $Phase -ne 'old' -and !$upgrade -and $IsWindows -and $exe -and (Get-Command Get-GeaLoadedCompiler -ErrorAction SilentlyContinue)) {
+            $result.compilerModules = Get-GeaLoadedCompiler $exe
+            if ($result.compilerModules.local -or $result.compilerModules.unexpected) { throw 'unexpected-compiler-module' }
+        }
         if ($UpdatedPid -and $snapshot.pid -ne $UpdatedPid) {
             $result.status = 'unexpected-successor'
             return

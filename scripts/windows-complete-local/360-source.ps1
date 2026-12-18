@@ -130,3 +130,31 @@ function Test-GeaSourceBootstrap {
     $result.status = 'passed'
     Save-GeaReport
 }
+
+function Assert-GeaSystemCompiler([string]$Directory) {
+    $registration = Get-ItemProperty 'HKCU:\Software\Synear GEA\Installer'
+    if ($registration.CompilerSource -cne 'system' -or $registration.InstallLocation.TrimEnd('\') -ne $Directory -or
+        (Test-Path -LiteralPath (Join-Path $Directory 'd3dcompiler_47.dll'))) { throw 'unexpected-compiler-layout' }
+    $path = Join-Path ([Environment]::SystemDirectory) 'd3dcompiler_47.dll'
+    $identity = Get-GeaCompilerIdentity $path
+    if ($identity.signature -ne 'Valid' -or $identity.signer -notmatch '^Microsoft (Windows|Corporation)$') { throw 'untrusted-system-compiler' }
+    $identity.source = 'system'
+    return $identity
+}
+
+function Get-GeaLoadedCompiler([string]$Executable) {
+    $observed = @{system=0;local=0;unexpected=0;unreadable=0}
+    $system = Join-Path ([Environment]::SystemDirectory) 'd3dcompiler_47.dll'
+    $local = Join-Path (Split-Path $Executable) 'd3dcompiler_47.dll'
+    foreach ($child in @(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object Path -eq $Executable)) {
+        try {
+            foreach ($module in $child.Modules) {
+                if ($module.ModuleName -ne 'd3dcompiler_47.dll') { continue }
+                if ($module.FileName -eq $system) { $observed.system++ }
+                elseif ($module.FileName -eq $local) { $observed.local++ }
+                else { $observed.unexpected++ }
+            }
+        } catch { $observed.unreadable++ }
+    }
+    return $observed
+}

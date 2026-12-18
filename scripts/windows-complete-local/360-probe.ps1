@@ -331,9 +331,13 @@ function Assert-GeaProbeInstalled([string]$Name, [string]$Version, [string]$ExeH
         $report.stages[$Name].publisherVerified = $true
     } elseif ($Candidate -and $Name -in 'verify-new','verify-new-after-360') {
         if ($signedUpdate -and ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1)) { throw 'installed-client-signature-invalid' }
-        $dll = Get-GeaCompilerIdentity (Join-Path $install 'd3dcompiler_47.dll')
-        $report.stages[$Name].compiler = $dll
-        if ($dll.signature -ne 'Valid' -or $dll.sha256 -ne 'A05F99734F7C4822FEFC12B367AF21FD0976ED6608752FB1E1E80B6ECE7ECBBB') { throw 'compiler-origin-not-verified' }
+        if ($Qualification -and !$upgrade) {
+            $report.stages[$Name].compiler = Assert-GeaSystemCompiler $install
+        } else {
+            $dll = Get-GeaCompilerIdentity (Join-Path $install 'd3dcompiler_47.dll')
+            $report.stages[$Name].compiler = $dll
+            if ($dll.signature -ne 'Valid' -or $dll.sha256 -ne 'A05F99734F7C4822FEFC12B367AF21FD0976ED6608752FB1E1E80B6ECE7ECBBB') { throw 'compiler-origin-not-verified' }
+        }
     } elseif ($signature.Status -ne 'Valid' -or !$report.stages[$Name].publisherVerified) { throw 'installed-signature-invalid' }
     $report.stages[$Name].status = 'passed'
     Save-GeaReport

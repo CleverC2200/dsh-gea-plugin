@@ -14,8 +14,9 @@ if (
   !["small", "committed", "rollback", "logon"].includes(process.env.CASE)
 )
   throw Error("Isolated Windows only");
+const next = process.env.CASE === "small" && process.argv[4] === "next";
 const desktop = resolve("runtime"),
-  folder = resolve("candidate"),
+  folder = resolve(next ? "successor" : "candidate"),
   application = resolve("payload");
 const manifest = join(folder, "manifest.txt");
 const snapshot = join(folder, "previous.txt");
@@ -26,9 +27,10 @@ if (process.argv[2] === "snapshot") {
 } else if (process.argv[2] === "verify") {
   console.log("Verified files", await verifyInstalledFiles("D:\\GEA", manifest));
 } else {
-  const version =
-    process.env.DSH_DESKTOP_BUILD_VERSION ??
-    JSON.parse(await readFile(join(desktop, "package.json"))).version;
+  const version = next
+    ? "0.2.0-rc.2.20261215.914"
+    : (process.env.DSH_DESKTOP_BUILD_VERSION ??
+      JSON.parse(await readFile(join(desktop, "package.json"))).version);
   const legacy = JSON.parse(await readFile(new URL("./windows-predecessors.json", import.meta.url)))
     .slice(-2)
     .map((row, i) => ({ ...row, path: process.argv[2 + i] }));

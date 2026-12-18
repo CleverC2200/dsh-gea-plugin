@@ -95,6 +95,10 @@ if ($Step -eq 'prepare') {
         Record build-start (Get-PSDrive D).Free
         node "$PSScriptRoot/resume-check.mjs" $old $new
         if ($LASTEXITCODE) {throw 'Package failed'}
+        if ($env:CASE -eq 'small') {
+            node "$PSScriptRoot/resume-check.mjs" $old $new next
+            if ($LASTEXITCODE) {throw 'Successor package failed'}
+        }
         Record build-end @{wrap=(Get-FileHash $setup).Hash;free=(Get-PSDrive D).Free}
         AssertPreservedRuntime
     }
@@ -194,6 +198,48 @@ function CloseSample {
     $null=$windows[0].CloseMainWindow()
     if (!$windows[0].WaitForExit(10000)) {throw 'Sample remained open'}
 }
+function TestSystemCompiler {
+    . (Join-Path $PSScriptRoot '360-source.ps1')
+    $msi=Join-Path $PWD "candidate\Synear-GEA-$version.msi"
+    $uninstall=Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "/x `"$msi`" /qn /norestart" -PassThru
+    if (!$uninstall.WaitForExit(180000) -or $uninstall.ExitCode -ne 0 -or (Test-Path $main)) {throw 'Bundled fixture uninstall failed'}
+    $target='D:\GEA Fresh'
+    if (Test-Path -LiteralPath $target) {throw 'System fixture occupied'}
+    foreach ($mode in 'fresh','repair','upgrade') {
+        $package=if ($mode -eq 'upgrade') {Join-Path $PWD 'successor\replay.exe'} else {$setup}
+        $proc=Start-Process $package -ArgumentList "/S /D=$target" -PassThru
+        if (!$proc.WaitForExit(180000) -or $proc.ExitCode -ne 0) {throw "System fixture $mode failed $($proc.ExitCode)"}
+        $compiler=Assert-GeaSystemCompiler $target
+        if (!(Test-Path "$target\version") -or (Get-FileHash "$target\resources\app.asar").Hash -ne $expected) {throw 'Broken system fixture'}
+        $compiler.versionInstalled=(Get-ItemProperty $registry).Version
+        $expectedVersion=if ($mode -eq 'upgrade') { '0.2.0-rc.2.20261215.914' } else { $version }
+        if ($compiler.versionInstalled -ne $expectedVersion) { throw 'Unexpected system fixture version' }
+        Record "system-compiler-$mode" $compiler
+        if ($mode -eq 'fresh') { Remove-Item -LiteralPath "$target\version" -Force }
+    }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class GeaShaderFixture {
+    [DllImport("d3dcompiler_47.dll", ExactSpelling=true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int D3DCompile(byte[] input, UIntPtr size, string name, IntPtr macros, IntPtr include,
+        string entry, string target, uint flags, uint effectFlags, out IntPtr output, out IntPtr error);
+    public static void Compile() {
+        byte[] shader = System.Text.Encoding.ASCII.GetBytes("float4 main() : SV_Target { return float4(1,0,0,1); }");
+        IntPtr result, error;
+        int code = D3DCompile(shader, (UIntPtr)shader.Length, null, IntPtr.Zero, IntPtr.Zero,
+            "main", "ps_5_0", 0, 0, out result, out error);
+        if (result != IntPtr.Zero) Marshal.Release(result);
+        if (error != IntPtr.Zero) Marshal.Release(error);
+        if (code != 0 || result == IntPtr.Zero) throw new InvalidOperationException();
+    }
+}
+'@
+    [GeaShaderFixture]::Compile()
+    Record system-shader-compiled @{status='passed'}
+}
+
 function CheckInterruption {
     $outer=StartUpdate
     $helper=WaitChild $outer 'GEA-Recovery.exe'
@@ -248,6 +294,7 @@ function CheckInterruption {
     $stale=Start-Process $setup -ArgumentList '/S --gea-resume' -PassThru
     if (!$stale.WaitForExit(30000) -or $stale.ExitCode -ne 1605 -or (Test-Path $pending)) {throw 'Stale activation'}
     Record stale-rejected $stale.ExitCode
+    TestSystemCompiler
 }
 function TestCommitted {
     $outer=StartUpdate
