@@ -20,7 +20,15 @@ namespace GeaUpdate {
         const string Legacy = @"Software\6a6743eb-e8a2-51c1-bd58-37428caebe5c";
         static string Log { get { return Path.Combine(Path.GetTempPath(), "Synear-GEA-" + Payload.Version + "-recovery.log"); } }
 
-        static void Record(string stage) {
+        static UpdateProgress view;
+        internal static void Record(string stage) {
+            if (view != null) {
+                if (stage.StartsWith("phase-verifying-files")) view.Current = UpdateProgress.Stage.Verifying;
+                else if (stage.StartsWith("phase-repairing-shortcuts")) view.Current = UpdateProgress.Stage.Shortcuts;
+                else if (stage.StartsWith("phase-verifying-readiness")) view.Current = UpdateProgress.Stage.Opening;
+                else if (stage.StartsWith("installed-pending-reboot")) view.Current = UpdateProgress.Stage.Reboot;
+                else if (stage.StartsWith("waiting-for-engine")) view.Current = UpdateProgress.Stage.Waiting;
+            }
             try { File.AppendAllText(Log, DateTime.UtcNow.ToString("o") + " " + stage + Environment.NewLine); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -53,7 +61,7 @@ namespace GeaUpdate {
             if (!Registered(dir) || Read(Install, "Version") != Payload.Version) return false;
             var manifest = Scope(dir, "", false, launching: true);
             return manifest["GEA Desktop.exe"] == Payload.Exe && manifest[@"resources\app.asar"] == Payload.Archive &&
-                RollbackFiles.Matches(dir, manifest);
+                InstalledFiles.Verify(dir, manifest, view == null ? null : view.VerifiedFiles);
         }
 
         const string Rollback = @"Software\Synear GEA\InstallerRollback";
@@ -742,6 +750,7 @@ namespace GeaUpdate {
                     string installed = Read(Install, "Version") ?? "";
                     if (resume && installed != Payload.Version && installed != (string)pending.GetValue("PreviousVersion")) return 1605;
                     restart.Arm();
+                    if (view != null) view.BeginInstall();
                     code = Apply(retained, dir, transaction, persist, interactive);
                     if (code == 3010 || code == 1641) {
                         restart.Installed(code);
@@ -898,11 +907,18 @@ namespace GeaUpdate {
                 using (var gate = new Mutex(false, @"Local\SynearGEAUpdateRecovery")) {
                     try { if (!gate.WaitOne(0)) return 1618; } catch (AbandonedMutexException) { }
                     try {
+                        using (view = new UpdateProgress(args[2] == "resume" || args[2] == "resume-startup", Hash(args[0]) ?? "")) {
                         int result = Run(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'), args[2] == "resume" || args[2] == "resume-startup", args[2] == "install" || args[2] == "install-ui", args[2] == "install-ui");
+                        if (result != 0) {
+                            view.Current = result == 3010 || result == 1641 ? UpdateProgress.Stage.Reboot : result == 1618 ? UpdateProgress.Stage.Pending : UpdateProgress.Stage.Failed;
+                            Record("progress-terminal " + result);
+                            Thread.Sleep(2000);
+                        }
                         Record("finished " + result);
                         return result;
+                        }
                     }
-                    finally { gate.ReleaseMutex(); }
+                    finally { view = null; gate.ReleaseMutex(); }
                 }
             } catch (TimeoutException) {
                 Record("readiness-unresolved TimeoutException retain-recovery");

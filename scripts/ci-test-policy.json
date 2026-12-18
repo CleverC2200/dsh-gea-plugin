@@ -200,6 +200,11 @@
   "rules": [
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^(?:desktop/windows-restart-feedback(?:\\.test)?\\.mjs|scripts/windows-complete-local/(?:restart-first-frame|360-progress)(?:\\.test)?\\.mjs)$",
+      "tests": ["desktop/windows-restart-feedback.test.mjs", "scripts/windows-complete-local/restart-first-frame.test.mjs", "scripts/windows-complete-local/360-progress.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^scripts/windows-complete-local/resume-fixture(?:\\.test)?\\.mjs$",
       "tests": ["scripts/windows-complete-local/resume-fixture.test.mjs"]
     },
@@ -969,7 +974,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|InstallationReadiness|ReadinessChannel|InstallerSource|RebootContinuation|UpdateRecovery|UpdateInstallation|ManagedInstallation|RollbackFiles|WindowsCompiler)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/(?:360-[^/]+|resume-check\\.(?:ps1|mjs)|windows-update(?:\\.test)?\\.mjs|windows-predecessors\\.json|build\\.mjs)|desktop/build/(?:(?:InstallShortcuts|InstallationReadiness|ReadinessChannel|InstallerSource|RebootContinuation|UpdateProgress|InstalledFiles|UserInstall|UpdateRecovery|UpdateInstallation|ManagedInstallation|RollbackFiles|WindowsCompiler)\\.cs|installer-extract\\.nsh|msi-update\\.nsi)|\\.github/workflows/verify-msi-recovery\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/360-msi.test.mjs",
         "scripts/windows-complete-local/360-native.test.mjs",
