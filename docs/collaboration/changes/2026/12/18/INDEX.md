@@ -5,6 +5,7 @@
 |---|---|---|---|
 | CHANGE-20261218-warning-receipts-h | 产销协同预警 | 待发布 | [修复预警执行记录分页与查询回执](CHANGE-20261218-warning-receipts-h.md) |
 | CHANGE-20261218-mps-v9-g | MPS | 待发布 | [兼容 MPS 需求与产能更新](CHANGE-20261218-mps-v9-g.md) |
+| CHANGE-20261218-mps-split-g | MPS | 待发布 | [兼容 MPS 拆分修复](CHANGE-20261218-mps-split-g.md) |
 | CHANGE-20261218-mps-catalog-g | MPS | 待发布 | [兼容按评估月分类的 MPS 工作台](CHANGE-20261218-mps-catalog-g.md) |
 | CHANGE-20261218-memory-safety | 个人记忆 | 待发布 | [保护敏感输入并恢复复核故障时的可用证据](CHANGE-20261218-memory-safety.md) |
 | CHANGE-20261218-memory-release | 个人记忆 | 待发布 | [改进个人记忆的提取、连续追问和写入恢复](CHANGE-20261218-memory-release.md) |
