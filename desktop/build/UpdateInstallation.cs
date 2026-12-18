@@ -25,6 +25,22 @@ namespace GeaUpdate {
             get { return (int)Math.Max(0, Math.Min(Int32.MaxValue, (budget - elapsed.Elapsed).TotalMilliseconds)); }
         }
 
+        public int Complete(Func<int> verify, Func<int> commit, Func<int> settle) {
+            foreach (var step in new[] { verify, commit, settle }) {
+                if (!Continue()) return 1618;
+                int code = step();
+                if (code != 0) return code;
+                if (!Continue()) return 1618;
+            }
+            return 0;
+        }
+
+        public bool Continue() {
+            if (Remaining > 0) return true;
+            record("install-budget-exhausted finalization retain-recovery");
+            return false;
+        }
+
         bool Wait(Process process, string stage) {
             int remaining = Remaining;
             if (remaining > 0 && process.WaitForExit(remaining)) return true;
