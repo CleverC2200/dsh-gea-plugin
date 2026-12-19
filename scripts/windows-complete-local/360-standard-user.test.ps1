@@ -72,9 +72,32 @@ foreach($pair in @(
     if($boot.stderrKind-cne $pair[1] -or $boot.nativeWorkerStderrKind-cne $pair[1] -or $boot.stderrShape.lines-ne 1 -or
         ($boot|ConvertTo-Json -Depth 6)-match 'private|C:\\Users'){throw 'Diagnostic shape must identify both error layers without copying log text'}
 }
+$driveMessage='The specified drive root "C:\Users\GeaSetup\AppData\Local\Temp\" either does not exist, or it is not a folder.'+"`r`n"
+$drive=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText $driveMessage -WorkerExit 0
+if($drive.stderrKind-cne 'drive-root' -or $drive.nativeWorkerStderrKind-cne 'none' -or $drive.stderrShape.chars-ne 112 -or $drive.stderrShape.lines-ne 1 -or
+    !$drive.stderrShape.profileReference -or !$drive.stderrShape.tempReference -or ($drive | ConvertTo-Json)-match 'GeaSetup|specified drive root') { throw 'Unusable startup Temp drive was hidden or leaked' }
+if((Get-GeaStandardErrorKind ($driveMessage+'another failure'))-eq 'drive-root'){throw 'Only one exact drive diagnostic may use its dedicated category'}
+Write-Output 'PASS a Temp drive startup failure with exit zero remains a private error'
 $blank=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText ([string][char]65279) -WorkerExit 0
 if($blank.stderrKind-ne 'bom-only' -or !$blank.stderrShape.bom -or $blank.nativeWorkerStderrKind-ne 'none'){throw 'An outer BOM must never become an empty error stream'}
 Write-Output 'PASS worker and credential startup categories and shape never suppress or expose stderr'
+$privateProfile=Join-Path $tempRoot ('gea credential '+[guid]::NewGuid().ToString('N'))
+$ownedTemp=Join-Path $privateProfile 'AppData/Local/Temp'
+$null=New-Item -ItemType Directory -Path $ownedTemp -Force
+try {
+    $parentTemp=$env:TEMP
+    $parentTmp=$env:TMP
+    Assert-GeaCredentialTemp $privateProfile $ownedTemp $ownedTemp $ownedTemp
+    foreach($index in 0..2) {
+        $paths=@($ownedTemp,$ownedTemp,$ownedTemp)
+        $paths[$index]=$tempRoot
+        $blocked=$false
+        try { Assert-GeaCredentialTemp $privateProfile $paths[0] $paths[1] $paths[2] } catch { $blocked=$true }
+        if(!$blocked) {throw 'An unrelated startup temporary directory was accepted'}
+    }
+    if($env:TEMP-cne $parentTemp -or $env:TMP-cne $parentTmp -or @(Get-ChildItem -LiteralPath $ownedTemp -Force).Count){throw 'Startup verification changed parent environment or left probe files'}
+    Write-Output 'PASS credential startup requires owned and writable TEMP, TMP and runtime temp without changing the parent'
+} finally { Remove-Item -LiteralPath $privateProfile -Recurse -Force }
 $missingExit=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText '' -WorkerExit $null
 if($null-ne $missingExit.workerExit -or $missingExit.stderrKind-cne 'none') {throw 'Unavailable worker exit must remain null and an empty error stream must bind correctly'}
 Write-Output 'PASS null process exit is not a successful worker code'
