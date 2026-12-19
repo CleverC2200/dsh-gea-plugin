@@ -206,6 +206,7 @@ test("official plugin detail keeps diagnostics without a separate update window"
         subscribe: () => () => {},
         open: async (version) => {
           window.nativeOpenCalls.push(version);
+          if (window.rejectOpen) throw Error("temporary-test-failure");
         },
         check: async () => {
           window.nativeUpdateCalls.push("check");
@@ -534,8 +535,27 @@ test("official plugin detail keeps diagnostics without a separate update window"
   phase = "unknown";
   sourceMissing = true;
   await page.goto(base + "/?retry-install");
-  await restart.click();
-  assert.deepEqual(await page.evaluate(() => window.nativeOpenCalls), ["0.2.0-rc.2.20261105.1"]);
+  await footer.getByText(/Could not install the client update/).waitFor();
+  assert.ok((await footer.innerText()).includes(desktopVersion));
+  const retryLabel = { name: "Retry client update", exact: true };
+  await settings.getByRole("button", retryLabel).waitFor();
+  await page.evaluate(() => {
+    window.rejectOpen = true;
+  });
+  await footer.getByRole("button", retryLabel).click();
+  await footer.getByRole("alert").waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeOpenCalls), [desktopVersion]);
+  assert.ok(!(await footer.innerText()).includes("temporary-test-failure"));
+  await page.evaluate(() => {
+    window.rejectOpen = false;
+    window.fixture.locale("zh");
+  });
+  await footer.getByText(/安装客户端更新失败，请重试安装/).waitFor();
+  await footer.getByRole("button", { name: "重试客户端更新", exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.nativeOpenCalls), [
+    desktopVersion,
+    desktopVersion,
+  ]);
   assert.deepEqual(await page.evaluate(() => window.nativeUpdateCalls), []);
   assert.equal(prepared, 0);
   assert.equal(updates, 2);
