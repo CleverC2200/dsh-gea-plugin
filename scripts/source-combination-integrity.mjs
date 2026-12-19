@@ -1,8 +1,15 @@
 import { readFile, readdir, realpath, lstat } from "node:fs/promises";
-import { readFile as readFileCallback } from "node:fs";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
+import {
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  lstatSync,
+  readFile as readFileCallback,
+} from "node:fs";
 import { promisify } from "node:util";
 import { join } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, hash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 
@@ -130,11 +137,38 @@ function sameDigests(actual, expected) {
 export const readSourceCombination = sourcePhase("read-combination", readCombination);
 
 async function readCombination(runtime, id, core, { readScope } = {}) {
+  const record = await readRecord(runtime, id, core, readScope);
+  verifyDependencies(record, await readDependencies(record, readScope));
+  return record.composition;
+}
+
+export async function readMergeRecords(runtime, ids, core, expectedManifests) {
+  const records = new Map(),
+    groups = new Map();
+  for (const id of ids) {
+    const record = await readRecord(runtime, id, core, undefined, expectedManifests);
+    records.set(id, record);
+    const key = JSON.stringify([
+      record.externalRoots.toSorted(),
+      record.externalLockFiles.toSorted(),
+    ]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  }
+  for (const group of groups.values()) {
+    const observed = await readDependencies(group[0]);
+    for (const record of group) verifyDependencies(record, observed);
+  }
+  return records;
+}
+
+async function readRecord(runtime, id, core, readScope, expectedManifests) {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw Error("INVALID_SOURCE_COMBINATION");
   const directory = join(runtime, "source-combinations", id);
-  const record = JSON.parse(
-    (await readBytes(join(directory, "combination.json"), readScope)).toString("utf8"),
-  );
+  const bytes = await readBytes(join(directory, "combination.json"), readScope);
+  if (expectedManifests && hash("sha256", bytes) !== expectedManifests[id])
+    throw Error("SOURCE_ARTIFACT_MANIFEST_MISMATCH");
+  const record = JSON.parse(bytes.toString("utf8"));
   if (record.composition.id !== id) throw Error("SOURCE_COMBINATION_ID_MISMATCH");
   if (
     core &&
@@ -180,8 +214,16 @@ async function readCombination(runtime, id, core, { readScope } = {}) {
     throw Object.assign(Error("SOURCE_COMBINATION_DIGEST_MISMATCH"), {
       mismatches: changedInputs(actual, record.files),
     });
+  return record;
+}
+
+async function readDependencies(record, readScope) {
   const external = await dependencyDigests(record.externalRoots, readScope);
   for (const file of record.externalLockFiles) external[file] = await fileDigest(file, readScope);
+  return external;
+}
+
+function verifyDependencies(record, external) {
   if (!sameDigests(external, record.externalFiles))
     throw Object.assign(Error("SOURCE_DEPENDENCY_DIGEST_MISMATCH"), {
       mismatches: changedInputs(external, record.externalFiles).map((entry) => ({
@@ -189,36 +231,45 @@ async function readCombination(runtime, id, core, { readScope } = {}) {
         kind: record.externalLockFiles.includes(entry.path) ? "lock" : "external-dependency",
       })),
     });
-  return record.composition;
 }
 
 export async function dependencyDigests(directories, readScope) {
   const files = {},
     visited = new Set(),
     pending = [];
+  const batch =
+    !readScope && process.platform === "linux" && process.env.GEA_TEST_SOURCE_CORE === "1";
+  let nextYield = performance.now() + 8;
+  async function pause() {
+    await yieldToLoop();
+    nextYield = performance.now() + 8;
+  }
   let linkCount = 0;
   function enqueue(file) {
+    if (batch && Object.hasOwn(files, file)) return;
     files[file] = null;
     pending.push(file);
   }
+  const physicalPath = readScope ? (file) => readScope.resolve(file, { traverse: true }) : realpath;
   async function visit(directory) {
-    const physical = readScope
-      ? await readScope.resolve(directory, { traverse: true })
-      : await realpath(directory);
+    if (batch && performance.now() >= nextYield) await pause();
+    const physical = batch ? realpathSync.native(directory) : await physicalPath(directory);
     if (visited.has(physical)) return;
     visited.add(physical);
-    for (const entry of await readdir(physical, { withFileTypes: true })) {
+    const entries = batch
+      ? readdirSync(physical, { withFileTypes: true })
+      : await readdir(physical, { withFileTypes: true });
+    for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const file = join(physical, entry.name);
       if (entry.isFile()) enqueue(file);
       else if (entry.isDirectory()) await visit(file);
       else if (entry.isSymbolicLink()) {
         linkCount++;
-        const resolved = readScope
-          ? await readScope.resolve(file, { traverse: true })
-          : await realpath(file);
+        const resolved = batch ? realpathSync.native(file) : await physicalPath(file);
         files[file] = "link:" + resolved;
-        if ((await lstat(resolved)).isDirectory()) await visit(resolved);
+        if ((batch ? lstatSync(resolved) : await lstat(resolved)).isDirectory())
+          await visit(resolved);
         else enqueue(resolved);
       }
     }
@@ -236,12 +287,20 @@ export async function dependencyDigests(directories, readScope) {
   );
   return measureSourcePhase(
     "dependency-read-hash",
-    () =>
-      hashFiles(
+    async () => {
+      if (batch) {
+        for (const file of pending) {
+          if (performance.now() >= nextYield) await pause();
+          files[file] = hash("sha256", readFileSync(file));
+        }
+        return files;
+      }
+      return hashFiles(
         files,
         pending.map((file) => [file, file]),
         readScope,
-      ),
+      );
+    },
     () => ({ fileCount: pending.length }),
   );
 }

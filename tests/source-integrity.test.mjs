@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -15,6 +16,8 @@ import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
   dependencyDigests,
+  readMergeRecords,
+  withSourcePhaseObserver,
   readSourceCombination,
   resourceDigests,
 } from "../scripts/source-combination-integrity.mjs";
@@ -383,7 +386,6 @@ test("preparation observers retain failed phases and cannot mask public entry fa
     assert.equal(row.status, "failed");
     assert.ok(Number.isFinite(row.durationMs) && row.durationMs >= 0);
   }
-  const { withSourcePhaseObserver } = await import("../scripts/source-combination-integrity.mjs");
   const observer = () => {
     throw Error("observer unavailable");
   };
@@ -396,7 +398,6 @@ test("preparation observers retain failed phases and cannot mask public entry fa
 
 test("an asynchronously failing observer leaves complete public verification successful", async (t) => {
   const f = await fixture(t);
-  const { withSourcePhaseObserver } = await import("../scripts/source-combination-integrity.mjs");
   assert.deepEqual(
     await withSourcePhaseObserver(
       async () => {
@@ -407,4 +408,68 @@ test("an asynchronously failing observer leaves complete public verification suc
     f.composition,
   );
   await new Promise((done) => setImmediate(done));
+});
+
+test("merge scans identical dependency inputs once, verifies each manifest and rechecks the next operation", async (t) => {
+  const f = await fixture(t);
+  const id = randomUUID(),
+    copy = join(f.root, "source-combinations", id);
+  await cp(f.directory, copy, { recursive: true, verbatimSymlinks: true });
+  const file = join(copy, "combination.json");
+  const record = JSON.parse(await readFile(file));
+  record.composition.id = id;
+  record.externalRoots.reverse();
+  const save = () => writeFile(file, JSON.stringify(record));
+  await save();
+  const ids = [f.id, id];
+  const pins = {
+    [f.id]: hash(await readFile(join(f.directory, "combination.json"))),
+    [id]: hash(await readFile(file)),
+  };
+  const events = [];
+  const read = (expected) =>
+    withSourcePhaseObserver(
+      (row) => events.push(row),
+      () => readMergeRecords(f.root, ids, undefined, expected),
+    );
+  const records = await read(pins);
+  assert.deepEqual([...records.keys()], ids);
+  assert.equal(events.filter((row) => row.step === "dependency-read-hash").length, 1);
+  assert.equal(events.filter((row) => row.step === "resource-read-hash").length, 2);
+  const original = await readFile(f.dependencies[0]);
+  await writeFile(f.dependencies[0], Buffer.alloc(original.length, 1));
+  await assert.rejects(read(pins), /SOURCE_DEPENDENCY_DIGEST_MISMATCH/);
+  await writeFile(f.dependencies[0], original);
+  record.externalFiles[f.lock] = hash("wrong");
+  await save();
+  await assert.rejects(read(pins), /SOURCE_ARTIFACT_MANIFEST_MISMATCH/);
+  await assert.rejects(read(), /SOURCE_DEPENDENCY_DIGEST_MISMATCH/);
+  record.externalFiles[f.lock] = f.externalFiles[f.lock];
+  const other = join(f.root, "other.lock");
+  await writeFile(other, "own lock");
+  record.externalLockFiles.push(other);
+  record.externalFiles[other] = hash("own lock");
+  await save();
+  events.length = 0;
+  await read();
+  assert.equal(events.filter((row) => row.step === "dependency-read-hash").length, 2);
+  await writeFile(other, "new lock");
+  await assert.rejects(read(), /SOURCE_DEPENDENCY_DIGEST_MISMATCH/);
+});
+
+test("a dependency graph reads new bytes and follows retargeted links across independent passes", async (t) => {
+  const f = await fixture(t);
+  const link = join(f.a, "alias");
+  const target = f.dependencies[0];
+  await symlink(target, link);
+  const before = await dependencyDigests([f.a, f.b]);
+  assert.equal(before[link], "link:" + target);
+  const data = Buffer.alloc(128 * 1024 + 7, 42);
+  await writeFile(target, data);
+  const after = await dependencyDigests([f.a, f.b]);
+  assert.equal(after[target], hash(data));
+  assert.notEqual(before[target], after[target]);
+  await unlink(link);
+  await symlink(f.dependencies[1], link);
+  assert.equal((await dependencyDigests([f.a, f.b]))[link], "link:" + f.dependencies[1]);
 });
