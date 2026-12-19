@@ -197,7 +197,7 @@ function sourceIdentity(root, binding) {
     };
   });
 }
-function enumerate(root, binding) {
+function inventory(root) {
   const entries = [];
   const parents = (file) => {
     for (let path = dirname(join(root, file)); path !== root; path = dirname(path))
@@ -258,6 +258,11 @@ function enumerate(root, binding) {
     if (!Object.keys(files).length) refuse("missing generated tree: " + directory);
     return files;
   };
+  return { entries, add, tree };
+}
+
+function enumerate(root, binding) {
+  const { entries, add, tree } = inventory(root);
   for (const file of [
     "candidate-input.json",
     "candidate-group.json",
@@ -416,6 +421,53 @@ function tar(action, root, manifest, bundle) {
   );
   if (result.error || result.status !== 0) refuse(result.error?.message ?? result.stderr.trim());
 }
+export function transferSourceBuild({
+  root,
+  directory,
+  binding,
+  producerAttempt,
+  expectedSha256,
+  action,
+}) {
+  context(root, binding);
+  if (
+    !/^[1-9]\d*$/.test(producerAttempt) ||
+    Number(producerAttempt) > Number(binding.runAttempt) ||
+    !/^[0-9a-f]{64}$/.test(binding.selectionSha256) ||
+    !["export", "receive"].includes(action)
+  )
+    refuse("invalid build producer or selection");
+  const identity = {
+    schemaVersion: 1,
+    binding: { ...binding, runAttempt: producerAttempt },
+    sources: sourceIdentity(root, binding),
+  };
+  const file = join(directory, "manifest.json"),
+    bundle = join(directory, "build.tar");
+  const validate = (entries) => {
+    validateEntries(entries);
+    if (entries.some((entry) => entry.type !== "file" || !isQualityBuildOutput(entry.path)))
+      refuse("plugin outputs only");
+  };
+  if (action === "export") {
+    if (producerAttempt !== binding.runAttempt) refuse("current producer required");
+    const { entries, tree } = inventory(root);
+    for (const repo of binding.manifest.repositories) tree("candidate/" + repo.repo + "/lib");
+    tree("candidate/dsh-agent-manage/client");
+    validate(entries);
+    writeFileSync(file, JSON.stringify({ ...identity, entries }) + "\n", { flag: "wx" });
+    tar(action, root, file, bundle);
+  } else {
+    const bytes = readFileSync(file);
+    if (hash(bytes) !== expectedSha256) refuse("build manifest digest changed");
+    const { entries, ...observed } = JSON.parse(bytes);
+    if (JSON.stringify(identity) !== JSON.stringify(observed)) refuse("build inputs changed");
+    validate(entries);
+    tar(action, root, file, bundle);
+  }
+  return { producerAttempt, manifestSha256: fileHash(file) };
+}
+
 export function runPreparedTransport(args) {
   const { values, positionals } = parseArgs({
     args,

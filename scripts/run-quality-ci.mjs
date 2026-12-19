@@ -155,7 +155,29 @@ try {
     refuse("QUALITY_TEST_CONCURRENCY_REQUIRED");
   const testFileConcurrency = Number(values["test-file-concurrency"]);
   const sourceShard = sourceCheckShard();
-  delete process.env.GEA_SOURCE_CHECK_SHARD;
+  const buildDirectory = process.env.GEA_SOURCE_BUILD_DIR;
+  const exportBuild = process.env.GEA_SOURCE_BUILD_EXPORT === "true";
+  const producerAttempt = process.env.GEA_SOURCE_BUILD_ATTEMPT;
+  const expectedSha256 = process.env.GEA_SOURCE_BUILD_SHA256;
+  for (const key of [
+    "GEA_SOURCE_CHECK_SHARD",
+    "GEA_SOURCE_BUILD_DIR",
+    "GEA_SOURCE_BUILD_EXPORT",
+    "GEA_SOURCE_BUILD_ATTEMPT",
+    "GEA_SOURCE_BUILD_SHA256",
+  ])
+    delete process.env[key];
+  if (
+    (exportBuild &&
+      (!buildDirectory || sourceShard || process.env.GITHUB_JOB !== "dependency-policy")) ||
+    (buildDirectory &&
+      (!values["source-only"] ||
+        !values["prepare-inputs"] ||
+        values.stage !== "full" ||
+        values.phase !== "quality" ||
+        (!exportBuild && !sourceShard)))
+  )
+    refuse("SOURCE_BUILD_ROLE_REJECTED");
   if (sourceShard) {
     if (
       !values["source-only"] ||
@@ -897,42 +919,70 @@ try {
       if (values.stage === "full") stages.start("build");
     }
     if (building && values["prepare-inputs"]) {
-      if (fullWorkbench)
-        run("npm", ["run", "build:plugin"], preparedWorkbench, {
-          DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
-          APS_BUILD_MODE: "mock",
+      const transfer = async (action) => {
+        const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
+        finalGroup.verifyUnchanged();
+        return transferSourceBuild({
+          root: jobRoot,
+          directory: buildDirectory,
+          action,
+          binding: { ...executionPlan.binding, selectionSha256: executionPlan.selectionSha256 },
+          producerAttempt: exportBuild ? process.env.GITHUB_RUN_ATTEMPT : producerAttempt,
+          expectedSha256,
         });
-      else {
-        run(
-          process.execPath,
-          [
-            "node_modules/typescript/bin/tsc",
-            "-p",
-            "tsconfig.official.json",
-            "--noEmit",
-            "false",
-            "--emitDeclarationOnly",
-            "true",
-          ],
-          preparedWorkbench,
-        );
+      };
+      if (buildDirectory && !exportBuild) {
+        stages.record.sharedBuild = await transfer("receive");
+        console.log("Restored shared plugin build", stages.record.sharedBuild);
+      } else {
+        if (fullWorkbench)
+          run("npm", ["run", "build:plugin"], preparedWorkbench, {
+            DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
+            APS_BUILD_MODE: "mock",
+          });
+        else {
+          run(
+            process.execPath,
+            [
+              "node_modules/typescript/bin/tsc",
+              "-p",
+              "tsconfig.official.json",
+              "--noEmit",
+              "false",
+              "--emitDeclarationOnly",
+              "true",
+            ],
+            preparedWorkbench,
+          );
 
-        run(
-          process.execPath,
-          [
-            "node_modules/esbuild/bin/esbuild",
-            "src/sales-plan.ts",
-            "--bundle",
-            "--format=esm",
-            "--platform=node",
-            "--packages=external",
-            "--outfile=lib/sales-plan.js",
-          ],
-          preparedWorkbench,
-        );
+          run(
+            process.execPath,
+            [
+              "node_modules/esbuild/bin/esbuild",
+              "src/sales-plan.ts",
+              "--bundle",
+              "--format=esm",
+              "--platform=node",
+              "--packages=external",
+              "--outfile=lib/sales-plan.js",
+            ],
+            preparedWorkbench,
+          );
+        }
+        run("corepack", ["pnpm", "build"], manage.path);
+        run("corepack", ["pnpm", "build:plugin"]);
+        if (exportBuild) {
+          mkdirSync(buildDirectory);
+          const receipt = await transfer("export");
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            "manifest-sha256=" + receipt.manifestSha256 + "\n",
+          );
+          console.log("Published shared plugin build", receipt);
+          stages.finish();
+          process.exit(0);
+        }
       }
-      run("corepack", ["pnpm", "build"], manage.path);
-      run("corepack", ["pnpm", "build:plugin"]);
       if (
         profileTestsSelected ||
         plan.files.includes("scripts/page-interaction-package.test.mjs")

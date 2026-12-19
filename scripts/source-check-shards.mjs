@@ -195,6 +195,12 @@ export function aggregateSourceCheckShards(directory, { head, runId, runAttempt,
       ),
     "execution input",
   );
+  const { sharedBuild } = stages;
+  requireValue(
+    /^[a-f0-9]{64}$/.test(sharedBuild?.manifestSha256) &&
+      /^[1-9]\d*$/.test(sharedBuild?.producerAttempt),
+    "missing shared build",
+  );
   const buildSha256 = executionDigest(stages.artifacts);
   const comparable = (value) => {
     const contents = structuredClone(value);
@@ -209,6 +215,9 @@ export function aggregateSourceCheckShards(directory, { head, runId, runAttempt,
         same(record.stages.binding.executionPlan, record.plan) &&
         same(record.stages.binding.manifest, record.plan.binding.manifest) &&
         record.stages.binding.inputSha256 === record.plan.binding.inputSha256 &&
+        record.stages.sharedBuild &&
+        same(record.stages.sharedBuild, sharedBuild) &&
+        Number(sharedBuild.producerAttempt) <= Number(record.scope.runAttempt) &&
         executionDigest(record.stages.artifacts) === buildSha256 &&
         ["prepare", "build", "checks", "tests"].every(
           (name) => record.stages.stages[name]?.status === "passed",
@@ -231,6 +240,7 @@ export function aggregateSourceCheckShards(directory, { head, runId, runAttempt,
     files: verified.reduce((sum, result) => sum + result.files, 0),
     shards: verified.length,
     execution: "observed",
+    sharedBuild,
     producers: records.map(({ scope, plan }) => ({
       shard: scope.shard.id,
       runAttempt: scope.runAttempt,

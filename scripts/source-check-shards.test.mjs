@@ -122,6 +122,7 @@ function fixture(t, count = 2, attempts = {}) {
         inputSha256: workerPlan.binding.inputSha256,
       },
       artifacts,
+      sharedBuild: { producerAttempt: "1", manifestSha256: "b".repeat(64) },
       stages: Object.fromEntries(
         ["prepare", "build", "checks", "tests"].map((name) => [name, { status: "passed" }]),
       ),
@@ -144,6 +145,14 @@ function fixture(t, count = 2, attempts = {}) {
   };
   return { root, plan, change };
 }
+
+test("a worker cannot substitute or omit the shared build even with identical stage outputs", (t) => {
+  const f = fixture(t);
+  f.change("quality-stages.json", (record) => (record.sharedBuild.manifestSha256 = "c".repeat(64)));
+  assert.throws(() => aggregateSourceCheckShards(f.root, expected), /worker preparation or build/);
+  f.change("quality-stages.json", (record) => delete record.sharedBuild);
+  assert.throws(() => aggregateSourceCheckShards(f.root, expected), /worker preparation or build/);
+});
 
 function firstAttemptProducers() {
   return {
@@ -650,4 +659,32 @@ test("a collapsed main matrix rechecks the original scope in its worker before s
     assert.equal(job.permissions["pull-requests"], "read");
     assert.equal(job.permissions.contents, "read");
   }
+});
+
+test("only a live shard matrix builds once and consumes the producer's exact artifact", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const producer = jobs["dependency-policy"];
+  const worker = jobs["source-checks"];
+  const builds = producer.steps.filter((step) => step.run?.endsWith("--phase affected-build"));
+  assert.equal(builds.length, 1);
+  assert.equal(builds[0].if, "needs.source-plan.outputs.parallel == 'true'");
+  const upload = producer.steps.find((step) => step.id === "build-upload");
+  assert.equal(upload.if, builds[0].if);
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(producer.outputs["build-id"], "${{ steps.build-upload.outputs.artifact-id }}");
+  assert.equal(producer.outputs["build-sha256"], "${{ steps.build.outputs.manifest-sha256 }}");
+  const download = worker.steps.find(
+    (step) => step.with?.["artifact-ids"] === "${{ needs.dependency-policy.outputs.build-id }}",
+  );
+  const check = worker.steps.find((step) => step.run?.endsWith("--phase affected-check"));
+  assert.equal(download.if, builds[0].if + " && steps.reuse.outputs.hit != 'true'");
+  assert.ok(worker.steps.indexOf(download) < worker.steps.indexOf(check));
+  assert.equal(
+    check.env.GEA_SOURCE_BUILD_SHA256,
+    "${{ needs.dependency-policy.outputs.build-sha256 }}",
+  );
+  assert.equal(
+    check.env.GEA_SOURCE_BUILD_ATTEMPT,
+    "${{ needs.dependency-policy.outputs.run-attempt }}",
+  );
 });

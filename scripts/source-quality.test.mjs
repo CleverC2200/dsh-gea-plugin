@@ -25,7 +25,8 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
     /sdk_cache:\s+description: [^\n]+\s+type: choice\s+options: \[reuse, cold\]\s+default: reuse/,
   );
   const steps = workflow.split(/(?=^      - )/m);
-  const restore = steps.find((step) => step.includes("id: sdk-cache"));
+  const restores = steps.filter((step) => step.includes("id: sdk-cache"));
+  assert.equal(restores.length, 2);
   const save = steps.find(
     (step) =>
       step.includes("uses: actions/cache/save@") &&
@@ -40,6 +41,7 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
       "github",
       "inputs",
       "success",
+      "needs",
       `return (${expression})`,
     )(
       {
@@ -50,13 +52,14 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
       { event_name: event },
       { sdk_cache: mode },
       () => true,
+      { "source-plan": { outputs: { parallel: "true" } } },
     );
   };
   for (const event of ["pull_request", "push", "workflow_dispatch"])
     for (const mode of [undefined, "reuse", "cold"])
       for (const hit of ["true", "false"]) {
         const reuse = event !== "workflow_dispatch" || mode !== "cold";
-        assert.equal(enabled(restore, event, mode, hit), reuse);
+        for (const restore of restores) assert.equal(enabled(restore, event, mode, hit), reuse);
         assert.equal(enabled(save, event, mode, hit), reuse && hit !== "true");
       }
   const prepare = steps.find((step) =>

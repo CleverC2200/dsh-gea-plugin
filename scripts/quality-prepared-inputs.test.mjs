@@ -928,3 +928,79 @@ test("runtime export and cold receive preserve the Workbench verification receip
   assert.equal(JSON.parse(verified.stdout).status, "prepared");
   assert.equal(readFileSync(join(prepared, "src/keep.ts"), "utf8"), "authored source\n");
 });
+
+test("shared source build transfers only plugin outputs from the exact producer and rejects substitution", async (t) => {
+  const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
+  const f = fixture(t);
+  const directory = join(f.root, "shared");
+  mkdirSync(directory);
+  const binding = {
+    ...f.binding,
+    platform: process.platform,
+    runId: process.env.GITHUB_RUN_ID || "123",
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT || "1",
+    selectionSha256: "c".repeat(64),
+  };
+  const options = { root: f.root, directory, binding, producerAttempt: binding.runAttempt };
+  const receipt = transferSourceBuild({ ...options, action: "export" });
+  const manifest = JSON.parse(readFileSync(join(directory, "manifest.json")));
+  assert.equal(manifest.entries.length, 5);
+  assert.ok(
+    manifest.entries.every((entry) => entry.path.startsWith("candidate/") && !entry.control),
+  );
+  f.clearOutputs();
+  const receive = (more = {}) =>
+    transferSourceBuild({
+      ...options,
+      action: "receive",
+      expectedSha256: receipt.manifestSha256,
+      ...more,
+    });
+  assert.throws(() => receive({ expectedSha256: "a".repeat(64) }), /digest changed/);
+  assert.throws(
+    () => receive({ producerAttempt: String(Number(binding.runAttempt) + 1) }),
+    /invalid build producer/,
+  );
+  assert.throws(
+    () => receive({ binding: { ...binding, selectionSha256: "e".repeat(64) } }),
+    /inputs changed/,
+  );
+  const bytes = readFileSync(join(directory, "build.tar"));
+  const damaged = Buffer.from(bytes);
+  const offset = damaged.indexOf("generated host");
+  assert.ok(offset > 0);
+  damaged[offset] ^= 1;
+  f.put("shared/build.tar", damaged);
+  assert.throws(() => receive(), /bytes changed/);
+  f.put("shared/build.tar", bytes);
+  assert.deepEqual(receive(), receipt);
+  assert.equal(
+    readFileSync(join(f.root, "candidate/dsh-gea-plugin/lib/host.js"), "utf8"),
+    "generated host\n",
+  );
+  assert.throws(() => receive(), /must be empty/);
+});
+
+test("a shared build refuses a link into the source tree", async (t) => {
+  const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
+  const f = fixture(t);
+  const binding = {
+    ...f.binding,
+    platform: process.platform,
+    runId: process.env.GITHUB_RUN_ID || "123",
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT || "1",
+    selectionSha256: "c".repeat(64),
+  };
+  symlinkSync("../package.json", join(f.root, "candidate/dsh-gea-plugin/lib/alias"));
+  assert.throws(
+    () =>
+      transferSourceBuild({
+        root: f.root,
+        directory: f.root,
+        binding,
+        producerAttempt: binding.runAttempt,
+        action: "export",
+      }),
+    /symlink/,
+  );
+});

@@ -335,7 +335,9 @@ if (phase === "plan" || phase === "event") {
       appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${result[key]}\n`);
   console.log(JSON.stringify(result));
 } else if (phase === "check") check(result);
-else if (["affected-plan", "affected-prepare", "affected-check"].includes(phase)) {
+else if (
+  ["affected-plan", "affected-prepare", "affected-check", "affected-build"].includes(phase)
+) {
   if (result.mode !== "code") throw Error("SOURCE_CODE_PHASE_REQUIRED");
   const reader = workingTree
     ? resolve(
@@ -350,7 +352,17 @@ else if (["affected-plan", "affected-prepare", "affected-check"].includes(phase)
             ? "scripts/source-checks.mjs"
             : "../dsh-agent-workbench/scripts/source-checks.mjs",
         );
-  if (phase === "affected-check")
+  if (phase === "affected-build") {
+    if (process.env.GITHUB_JOB !== "dependency-policy" || !process.env.GEA_SOURCE_BUILD_DIR)
+      throw Error("SOURCE_BUILD_PRODUCER_REQUIRED");
+    process.env.GEA_SOURCE_BUILD_EXPORT = "true";
+  } else if (
+    phase === "affected-check" &&
+    process.env.GEA_SOURCE_CHECK_SHARD &&
+    !process.env.GEA_SOURCE_BUILD_DIR
+  )
+    throw Error("SOURCE_BUILD_REQUIRED");
+  if (phase === "affected-check" || phase === "affected-build")
     process.env.GEA_PLUGIN_UPDATE_SDK = resolve("../../official-latest-standard");
   const startedAt = new Date().toISOString();
   if (phase === "affected-check") rmSync(".runtime/source-checks-result.json", { force: true });

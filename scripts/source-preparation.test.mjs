@@ -108,8 +108,16 @@ test("source workflow keeps historical checks before dependency preparation and 
     assert.ok(preflight < worker.indexOf(later), later);
   assert.match(worker.slice(0, preflight).split("path: source/official-core")[1], /fetch-depth: 0/);
   const producer = workflow.split("  dependency-policy:\n")[1].split("\n  source-checks:")[0];
-  assert.match(producer, /path: preparation\/official-core\n          fetch-depth: 1/);
-  assert.doesNotMatch(producer, /source-preparation\.mjs/);
+  assert.match(producer, /path: source\/official-core\n          fetch-depth: 0/);
+  const buildPreflight = producer.indexOf("node scripts/source-preparation.mjs --plan");
+  assert.ok(buildPreflight > producer.indexOf("path: source/official-core"));
+  for (const later of [
+    "Restore policies into",
+    "Prepare owned Core",
+    "Prepare or verify SDK",
+    "--phase affected-build",
+  ])
+    assert.ok(buildPreflight < producer.indexOf(later), later);
   assert.match(
     workflow.split("  dependency-policy:\n")[0],
     /scripts\/source-preparation\.test\.mjs/,
