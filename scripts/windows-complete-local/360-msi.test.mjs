@@ -343,3 +343,208 @@ test("per-user MSI explicitly declares limited installation privileges", async (
     /<Package Compressed="yes" InstallerVersion="500" InstallPrivileges="limited"\/>/,
   );
 });
+
+function msiCondition(source, props) {
+  const tokens = source.match(/"[^"]*"|~=|=|[()]|[a-zA-Z_][a-zA-Z_0-9]*/g);
+  let at = 0;
+  const accept = (token) => tokens[at] === token && ++at;
+  const value = () => {
+    const token = tokens[at++];
+    return token.startsWith('"') ? token.slice(1, -1) : (props[token] ?? "");
+  };
+  function term() {
+    if (accept("NOT")) return !term();
+    if (accept("(")) {
+      const nested = expression();
+      assert.ok(accept(")"));
+      return nested;
+    }
+    const left = value();
+    if (accept("=")) return left === value();
+    if (accept("~=")) return left.toLowerCase() === value().toLowerCase();
+    return Boolean(left);
+  }
+  function conjunction() {
+    let result = term();
+    while (accept("AND")) result = term() && result;
+    return result;
+  }
+  function expression() {
+    let result = conjunction();
+    while (accept("OR")) result = conjunction() || result;
+    return result;
+  }
+  const result = expression();
+  assert.equal(at, tokens.length);
+  return result;
+}
+
+function evaluateMigration(xml, registry, command) {
+  const props = { ...command };
+  const assignments = [
+    ...xml.matchAll(
+      /<SetProperty Id="(\w+)" Value="([^"]*)" (Before|After)="AppSearch" Sequence="(\w+)"(?: Action="\w+")?>([^<]+)<\/SetProperty>/g,
+    ),
+  ];
+  function apply(when) {
+    for (const [, id, formatted, timing, , condition] of assignments) {
+      if (timing === when && msiCondition(condition, props))
+        props[id] = formatted.replace(/\[(\w+)\]/g, (_, key) => props[key] ?? "");
+    }
+  }
+  apply("Before");
+  for (const [, id, search] of xml.matchAll(
+    /<Property Id="(\w+)" Secure="yes">\s*<RegistrySearch Id="(\w+)"/g,
+  )) {
+    if (Object.hasOwn(registry, search)) props[id] = registry[search];
+  }
+  apply("After");
+  const admission = xml.match(
+    /<Condition Message="A matching per-user GEA installation is required">([^<]+)<\/Condition>/,
+  )[1];
+  return msiCondition(admission, props) ? props.APPLICATIONFOLDER || "maintenance" : "blocked";
+}
+
+test("AppSearch cannot redirect a validated standard user update to the denied NSIS directory", async (t) => {
+  const project = await createProject(t);
+  const version = "0.2.0-rc.2.20261215.913";
+  const old = "C:\\Users\\fixture\\AppData\\Local\\GEA-T6env\\50447834487\\predecessor";
+  const destination = "C:\\Users\\fixture\\AppData\\Local\\GEA-Desktop";
+  const nsis = { FindGeaVersion: "0.2.0-rc.2.20261211.2", FindGeaLocation: old };
+  const pending = {
+    FindGeaMigrationTarget: destination,
+    FindGeaMigrationOrigin: old,
+    FindGeaMigrationPrepared: "1",
+    FindGeaPendingVersion: version,
+  };
+  const fresh = { APPLICATIONFOLDER: destination, GEA_FRESH: "1" };
+  await prepareMigration(project, [{ version: nsis.FindGeaVersion, files: ["old.dll"] }], version);
+  const xml = await readFile(project, "utf8");
+  assert.equal(evaluateMigration(xml, { ...nsis, ...pending }, fresh), destination);
+  assert.equal(evaluateMigration(xml, nsis, {}), old);
+  assert.equal(
+    evaluateMigration(xml, nsis, { APPLICATIONFOLDER: old.toUpperCase() }),
+    old.toUpperCase(),
+  );
+  assert.equal(evaluateMigration(xml, nsis, { APPLICATIONFOLDER: old + "\\" }), old + "\\");
+  assert.equal(
+    evaluateMigration(xml, { ...nsis, FindGeaLocation: old + "\\" }, { APPLICATIONFOLDER: old }),
+    old,
+  );
+  assert.equal(evaluateMigration(xml, nsis, fresh), "blocked");
+  assert.equal(evaluateMigration(xml, nsis, { APPLICATIONFOLDER: destination }), "blocked");
+  assert.equal(evaluateMigration(xml, { ...nsis, ...pending }, { GEA_FRESH: "1" }), "blocked");
+  assert.equal(evaluateMigration(xml, { ...nsis, ...pending }, {}), "blocked");
+  for (const invalid of [
+    { FindGeaMigrationPrepared: "0" },
+    { FindGeaPendingVersion: "stale" },
+    { FindGeaMigrationOrigin: "C:\\wrong" },
+    { FindGeaMigrationTarget: "C:\\wrong" },
+    { FindGeaVersion: "unknown" },
+  ])
+    assert.equal(evaluateMigration(xml, { ...nsis, ...pending, ...invalid }, fresh), "blocked");
+  assert.equal(
+    evaluateMigration(xml, nsis, {
+      ...fresh,
+      GEA_MIGRATION_TARGET: destination,
+      GEA_MIGRATION_ORIGIN: old,
+      GEA_MIGRATION_PREPARED: "1",
+      GEA_PENDING_VERSION: version,
+    }),
+    "blocked",
+  );
+  assert.equal(evaluateMigration(xml, {}, fresh), destination);
+  assert.equal(
+    evaluateMigration(
+      xml,
+      {},
+      { Installed: "1", REINSTALL: "ALL", APPLICATIONFOLDER: destination },
+    ),
+    destination,
+  );
+  assert.equal(evaluateMigration(xml, {}, { Installed: "1", REMOVE: "ALL" }), "maintenance");
+  assert.equal(
+    evaluateMigration(xml, {}, { WIX_UPGRADE_DETECTED: "product", APPLICATIONFOLDER: destination }),
+    destination,
+  );
+  assert.equal(
+    evaluateMigration(xml, nsis, { WIX_UPGRADE_DETECTED: "product", APPLICATIONFOLDER: old }),
+    "blocked",
+  );
+  assert.equal(
+    evaluateMigration(xml, {}, { ...fresh, WIX_UPGRADE_DETECTED: "product" }),
+    "blocked",
+  );
+});
+
+test("fresh install requires no old registration or incomplete migration, and legacy fallback never becomes a deletion path", async (t) => {
+  const project = await createProject(t);
+  await prepareMigration(project, [], "0.2.0-rc.2.20261215.913");
+  const xml = await readFile(project, "utf8");
+  const fresh = { GEA_FRESH: "1", APPLICATIONFOLDER: "C:\\GEA" };
+  assert.equal(evaluateMigration(xml, { FindGeaMigrationTarget: "C:\\GEA" }, fresh), "blocked");
+  assert.equal(evaluateMigration(xml, { FindGeaLocation: "D:\\old" }, fresh), "blocked");
+  assert.equal(
+    evaluateMigration(xml, { FindGeaVersion: "0.2.0-rc.2.20261207.3" }, fresh),
+    "blocked",
+  );
+  assert.equal(evaluateMigration(xml, {}, { ...fresh, ALLUSERS: "1" }), "blocked");
+  assert.equal(
+    evaluateMigration(xml, {}, { ...fresh, ALLUSERS: "2", MSIINSTALLPERUSER: "1" }),
+    "C:\\GEA",
+  );
+  assert.match(xml, /<Property Id="APPLICATIONFOLDER" Secure="yes"\/>/);
+  assert.match(
+    xml,
+    /<SetProperty Id="APPLICATIONFOLDER" Value="\[GEA_OLD_LOCATION\]" After="AppSearch" Sequence="both">NOT Installed AND NOT APPLICATIONFOLDER /,
+  );
+  assert.doesNotMatch(
+    xml,
+    /<RemoveFile [^>]+Directory="(?:GEA_OLD_LOCATION|GEA_MIGRATION_ORIGIN)"/,
+  );
+  const bare = await createProject(t);
+  await prepareMigration(bare, []);
+  const direct = await readFile(bare, "utf8");
+  const legacy = { FindGeaVersion: "0.2.0-rc.2.20261207.3", FindGeaLocation: "D:\\old" };
+  assert.equal(evaluateMigration(direct, legacy, {}), "D:\\old");
+  assert.equal(evaluateMigration(direct, legacy, fresh), "blocked");
+});
+
+test("after costing only the signed-off local migration directory may be written", async (t) => {
+  const project = await createProject(t);
+  await prepareMigration(project, [], "0.2.0-rc.2.20261215.913");
+  const xml = await readFile(project, "utf8");
+  assert.match(
+    xml,
+    /<SetProperty Id="GeaLocalDestination" Value="\[LocalAppDataFolder\]GEA-Desktop\\" After="CostFinalize" Sequence="execute">GEA_MIGRATION_TARGET<\/SetProperty>/,
+  );
+  const validation = xml.match(
+    /<Custom Action="GeaRejectMigrationTarget" Before="InstallValidate">([^<]+)<\/Custom>/,
+  );
+  assert.ok(validation);
+  const dest = "C:\\Users\\fixture\\AppData\\Local\\GEA-Desktop\\";
+  const props = {
+    GEA_MIGRATION_TARGET: dest.slice(0, -1),
+    GeaLocalDestination: dest,
+    GeaLocalDirectory: dest.slice(0, -1),
+    APPLICATIONFOLDER: dest.toUpperCase(),
+  };
+  assert.equal(msiCondition(validation[1], props), false);
+  assert.equal(
+    msiCondition(validation[1], { ...props, APPLICATIONFOLDER: dest.slice(0, -1) }),
+    false,
+  );
+  assert.equal(
+    msiCondition(validation[1], { ...props, APPLICATIONFOLDER: "D:\\original\\" }),
+    true,
+  );
+  assert.equal(
+    msiCondition(validation[1], {
+      ...props,
+      APPLICATIONFOLDER: "D:\\other\\",
+      GEA_MIGRATION_TARGET: "D:\\other",
+    }),
+    true,
+  );
+  assert.equal(msiCondition(validation[1], { Installed: "1", REMOVE: "ALL" }), false);
+});

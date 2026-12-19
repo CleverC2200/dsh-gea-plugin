@@ -216,6 +216,39 @@ export async function prepareMigration(
   const msi = version
     ? 'WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR GEA_FRESH = "1"'
     : "WIX_UPGRADE_DETECTED";
+  const pending = "Software\\Synear GEA\\PendingUpdate";
+  const searches = [
+    ["GEA_OLD_LOCATION", "FindGeaLocation", install, "InstallLocation"],
+    ["GEA_OLD_VERSION", "FindGeaVersion", uninstall, "DisplayVersion"],
+    ["GEA_MIGRATION_ORIGIN", "FindGeaMigrationOrigin", pending, "MigrationOrigin"],
+    ["GEA_MIGRATION_TARGET", "FindGeaMigrationTarget", pending, "MigrationTarget"],
+    ["GEA_MIGRATION_PREPARED", "FindGeaMigrationPrepared", pending, "MigrationPrepared"],
+    ["GEA_PENDING_VERSION", "FindGeaPendingVersion", pending, "Version"],
+  ];
+  const noMigration =
+    "NOT GEA_MIGRATION_TARGET AND NOT GEA_MIGRATION_ORIGIN AND NOT GEA_MIGRATION_PREPARED";
+  const sameLocation =
+    "(APPLICATIONFOLDER ~= GEA_OLD_LOCATION OR APPLICATIONFOLDER ~= GeaOldSlash OR GeaRequestedSlash ~= GEA_OLD_LOCATION)";
+  const inPlace = "(NOT GEA_FRESH AND " + noMigration + " AND " + sameLocation + ")";
+  const relocate = version
+    ? ' OR (GEA_FRESH = "1" AND GEA_MIGRATION_PREPARED = "1" AND GEA_PENDING_VERSION = "' +
+      version +
+      '" AND GEA_MIGRATION_ORIGIN AND GEA_MIGRATION_TARGET AND (GEA_MIGRATION_ORIGIN ~= GEA_OLD_LOCATION OR GeaOriginSlash ~= GEA_OLD_LOCATION) AND (APPLICATIONFOLDER ~= GEA_MIGRATION_TARGET OR APPLICATIONFOLDER ~= GeaTargetSlash) AND NOT ' +
+      sameLocation +
+      ")"
+    : "";
+  const legacyLocation = "GEA_OLD_LOCATION AND (" + inPlace + relocate + ")";
+  const fallback =
+    "NOT Installed AND NOT APPLICATIONFOLDER AND GEA_OLD_LOCATION AND GEA_OLD_VERSION AND NOT GEA_FRESH AND " +
+    noMigration;
+  const locations = searches
+    .map(
+      ([id, search, key, name]) => `<Property Id="${id}" Secure="yes">
+      <RegistrySearch Id="${search}" Root="HKCU" Key="${key}" Name="${name}" Type="raw" Win64="yes"/>
+    </Property>
+    <SetProperty Id="${id}" Value="[GeaUnset]" Before="AppSearch" Sequence="first">${id}</SetProperty>`,
+    )
+    .join("\n    ");
   const allowed = new Set(catalog.map((row) => row.version));
   const cleanup = sources.map((source, number) => {
     installerVersion(source.version);
@@ -264,13 +297,20 @@ export async function prepareMigration(
     "</Product>",
     `
     ${version ? '<Property Id="GEA_FRESH" Secure="yes"/>' : ""}
-    <Property Id="APPLICATIONFOLDER" Secure="yes">
-      <RegistrySearch Id="FindGeaLocation" Root="HKCU" Key="${install}" Name="InstallLocation" Type="raw" Win64="yes"/>
-    </Property>
-    <Property Id="GEA_OLD_VERSION" Secure="yes">
-      <RegistrySearch Id="FindGeaVersion" Root="HKCU" Key="${uninstall}" Name="DisplayVersion" Type="raw" Win64="yes"/>
-    </Property>
-    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND APPLICATIONFOLDER AND ((${nsis} AND (${sources.map(match).join(" OR ")})) OR (NOT GEA_OLD_VERSION AND (${msi}))))</Condition>
+    <Property Id="APPLICATIONFOLDER" Secure="yes"/>
+    ${locations}
+    <SetProperty Id="APPLICATIONFOLDER" Value="[GEA_OLD_LOCATION]" After="AppSearch" Sequence="both">${fallback}</SetProperty>
+    <SetProperty Id="GeaOldSlash" Value="[GEA_OLD_LOCATION]\\" After="AppSearch" Sequence="both">GEA_OLD_LOCATION</SetProperty>
+    <SetProperty Id="GeaRequestedSlash" Value="[APPLICATIONFOLDER]\\" After="AppSearch" Sequence="both">APPLICATIONFOLDER</SetProperty>
+    <SetProperty Id="GeaOriginSlash" Value="[GEA_MIGRATION_ORIGIN]\\" After="AppSearch" Sequence="both">GEA_MIGRATION_ORIGIN</SetProperty>
+    <SetProperty Id="GeaTargetSlash" Value="[GEA_MIGRATION_TARGET]\\" After="AppSearch" Sequence="both">GEA_MIGRATION_TARGET</SetProperty>
+    <SetProperty Id="GeaLocalDestination" Value="[LocalAppDataFolder]GEA-Desktop\\" After="CostFinalize" Sequence="execute">GEA_MIGRATION_TARGET</SetProperty>
+    <SetProperty Id="GeaLocalDirectory" Value="[LocalAppDataFolder]GEA-Desktop" After="CostFinalize" Sequence="execute">GEA_MIGRATION_TARGET</SetProperty>
+    <CustomAction Id="GeaRejectMigrationTarget" Error="GEA_MIGRATION_TARGET_MISMATCH"/>
+    <InstallExecuteSequence>
+      <Custom Action="GeaRejectMigrationTarget" Before="InstallValidate">NOT Installed AND GEA_MIGRATION_TARGET AND NOT (APPLICATIONFOLDER ~= GeaLocalDestination OR APPLICATIONFOLDER ~= GeaLocalDirectory)</Custom>
+    </InstallExecuteSequence>
+    <Condition Message="A matching per-user GEA installation is required">Installed OR ((NOT ALLUSERS OR (ALLUSERS = "2" AND MSIINSTALLPERUSER = "1")) AND APPLICATIONFOLDER AND ((${nsis} AND (${sources.map(match).join(" OR ")}) AND ${legacyLocation}) OR (NOT GEA_OLD_LOCATION AND ${noMigration} AND NOT GEA_OLD_VERSION AND (${msi}) AND (NOT GEA_FRESH OR (${nsis})))))</Condition>
     <Property Id="REINSTALLMODE" Value="amus"/>
     ${
       rollbackFixture
