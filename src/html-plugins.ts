@@ -5,8 +5,9 @@ import {
   businessIdentityKey,
   sessionConsumer,
   assertSessionResourceAvailable,
+  assertBusinessResourceAvailable,
 } from "./host/business-identity.ts";
-import type { HtmlPackage } from "@cleverc2200/dsh-agent-workbench";
+import type { HtmlPackage, PageViewGrant } from "@cleverc2200/dsh-agent-workbench";
 import { readFile, realpath } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -298,6 +299,181 @@ export async function registerHtmlPlugins(
     );
   register("/api/gea-html/compatibility", ["GET"], () => json(incompatible), false);
   for (const item of items) {
+    const freezeFor = (principal: string | undefined) =>
+      item.id === "inventory-aqkc" &&
+      item.gea.consumerCode === "base-safety-stock" &&
+      !item.mock &&
+      local?.pluginId !== item.id
+        ? createFreezeStatusScope(
+            business.sapFreezeStatus.bind(business),
+            business.config.sapFreezeStatus?.[business.status().environment],
+            principal,
+            undefined,
+            business.status().environment === "production"
+              ? business.authorizeSapOperator.bind(business)
+              : undefined,
+            business.status().environment,
+            business.sapFreezeChange.bind(business),
+            business.status().environment === "production"
+              ? business.sapDaily.bind(business)
+              : undefined,
+          )
+        : undefined;
+
+    const viewFreezes = new WeakMap<PageViewGrant["read"], ReturnType<typeof freezeFor>>();
+    const pageSql =
+      (
+        session: string | undefined,
+        grantSignal: AbortSignal,
+        access: unknown,
+        freezeStatus: ReturnType<typeof freezeFor>,
+      ) =>
+      async (parameters: any, requestSignal: AbortSignal) => {
+        return business.capture.run(session, "页面请求", async () => {
+          if (item.mock) throw Error("MOCK_DATA_ONLY");
+          const activeSignal = AbortSignal.any([requestSignal, grantSignal]);
+          activeSignal.throwIfAborted();
+          if (item.sqlConfig !== undefined) {
+            const result = await readConfiguredHtmlQuery(
+              { directory: item.htmlDirectory, manifest: item },
+              parameters,
+              business,
+              activeSignal,
+              item.gea.consumerCode,
+              true,
+            );
+            if (
+              freezeStatus &&
+              (business.status().environment === "production"
+                ? parameters?.queryId === "snapshot.turnover-stock"
+                : parameters?.queryId === "snapshot.page.base-stock" ||
+                  parameters?.queryId === "snapshot.freeze-stock")
+            )
+              freezeStatus.observeStock(
+                result as Parameters<typeof freezeStatus.observeStock>[0],
+                parameters.parameters?.offset === 0,
+              );
+            return result;
+          }
+          if (parameters?.queries !== undefined)
+            return readHtmlBatch(
+              parameters.queries,
+              (query: any) =>
+                local?.pluginId === item.id
+                  ? local.read(query, access, activeSignal)
+                  : business.pluginSql(
+                      { ...query, consumerCode: item.gea.consumerCode },
+                      activeSignal,
+                      false,
+                      undefined,
+                      false,
+                      true,
+                    ),
+              { compactRows: parameters.responseFormat === "rows" },
+            );
+          if (local?.pluginId === item.id) return local.read(parameters, access, activeSignal);
+          return business.pluginSql(
+            { ...parameters, consumerCode: item.gea.consumerCode },
+            activeSignal,
+            false,
+            undefined,
+            false,
+            true,
+          );
+        });
+      };
+    const openView = async (scope: string, caller: AbortSignal): Promise<PageViewGrant> => {
+      if (item.retired || item.capabilityContract.enabled === false)
+        throw Error("GEA_CAPABILITY_DISABLED");
+      const principal = businessIdentityKey(business);
+      if (
+        !principal ||
+        !business.status().authenticated ||
+        !scope ||
+        business.pageSessionScope() !== scope
+      )
+        throw Error("PAGE_IDENTITY_CHANGED");
+      const identity = AbortSignal.any([business.identitySignal(), lifetime.signal]);
+      const opening = AbortSignal.any([identity, caller]);
+      const consumer = item.gea.consumerCode;
+      const verify = () => {
+        identity.throwIfAborted();
+        if (scope !== business.pageSessionScope() || principal !== businessIdentityKey(business))
+          throw Error("PAGE_IDENTITY_CHANGED");
+        if (!item.mock) business.assertExecutionAllowed(consumer, "view");
+      };
+      verify();
+      if (business.updatePolicy) await business.checkUpdates(consumer);
+      if (!item.mock) await assertBusinessResourceAvailable(ctx, "gea-html-" + item.id, opening);
+      opening.throwIfAborted();
+      verify();
+      const credentials = item.mock ? undefined : await business.htmlLaunch(consumer, opening);
+      opening.throwIfAborted();
+      verify();
+      const access = item.mock
+        ? { principalId: "mock-browser", trusted: false, mode: "mock" }
+        : local?.pluginId === item.id
+          ? {
+              principalId: business.status().user!.id,
+              trusted: true,
+              mode: "local-database",
+              workspaceQuery: !!local.workspace,
+            }
+          : {
+              principalId: business.status().user!.id,
+              trusted: true,
+              gatewayScopeRef: credentials?.sessionId,
+              ...(credentials &&
+              "roleProfile" in credentials &&
+              typeof credentials.roleProfile === "object"
+                ? credentials.roleProfile
+                : {}),
+            };
+      const freeze = freezeFor(principal);
+      const readSql = pageSql(undefined, identity, access, freeze);
+      const read: PageViewGrant["read"] = async (method, parameters, signal) => {
+        const active = AbortSignal.any([identity, signal]);
+        active.throwIfAborted();
+        verify();
+        if (method === "access") return access;
+        if (item.mock) throw Error("MOCK_DATA_ONLY");
+        if (method === "sql") return readSql(parameters, active);
+        const input = parameters as Record<string, unknown>;
+        if (method === "sap-freeze-status" && freeze) return freeze.read(parameters, active);
+        if (item.id === "inventory-fc" && consumer === "branch-inventory") {
+          if (method === "branch-storage" && input?.operation === "load")
+            return business.branchStorage(input, active);
+          if (method === "branch-dms" && input?.operation === "resolve-target")
+            return business.branchDms(input, active);
+        }
+        if (method === "workspace" && local?.pluginId !== item.id) {
+          if (
+            item.id === "inventory-orderworkbench" &&
+            consumer === "order" &&
+            item.reportStore === "order" &&
+            input?.operation === "load"
+          )
+            return business.orderReport(input, active);
+          if (
+            item.id === "inventory-orderfulfillment" &&
+            consumer === "order01" &&
+            typeof input?.operation === "string" &&
+            [
+              "settings_get",
+              "capabilities",
+              "participants",
+              "status",
+              "lookup",
+              "lookup_batch",
+            ].includes(input.operation)
+          )
+            return business.orderSalesConfirmation(input, active);
+        }
+        throw Error("PAGE_VIEW_READ_ONLY");
+      };
+      if (freeze) viewFreezes.set(read, freeze);
+      return { signal: identity, referenceScope: item.mock ? "mock-browser" : principal, read };
+    };
     for (const page of item.pages)
       ctx.effect(() =>
         ctx.workbenchPages.registerBusinessPage(
@@ -312,7 +488,12 @@ export async function registerHtmlPlugins(
               tool: "gea_plugin_page_apply",
             },
           },
-          async (session: string, resourceId: string, signal: AbortSignal) => {
+          async (
+            session: string,
+            resourceId: string,
+            signal: AbortSignal,
+            view?: PageViewGrant,
+          ) => {
             return business.capture.run(session, "页面授权", async () => {
               if (business.updatePolicy) await business.checkUpdates(item.gea.consumerCode);
               lifetime.signal.throwIfAborted();
@@ -337,7 +518,7 @@ export async function registerHtmlPlugins(
               let authorizedAgent: Awaited<ReturnType<typeof pageAgent>> | undefined;
               if (!item.mock) {
                 const agent = ctx.agents?.get(session);
-                if (!agent) throw Error("PAGE_AGENT_MISSING");
+                if (!agent) throw Error("PAGE_AGENT_NOT_READY");
                 const preset = ctx.sessionProjections.stateOf(agent.session, "agentPreset");
                 if (typeof preset !== "string" || !preset)
                   throw Error("PAGE_AGENT_SESSION_MISMATCH");
@@ -406,7 +587,11 @@ export async function registerHtmlPlugins(
               business.touchPageIdentity(session, pageIdentity);
               let projection = business.currentPageIdentity(session);
               if (!item.mock && principalKey) sessionPrincipals.set(session, principalKey);
-              const grantSignal = AbortSignal.any([started!, lifetime.signal]);
+              const grantSignal = AbortSignal.any([
+                started!,
+                lifetime.signal,
+                ...(view ? [view.signal] : []),
+              ]);
               const modulePage = bindModulePage(business, session, item.id, grantSignal);
               const heartbeat = () => {
                 grantSignal.throwIfAborted();
@@ -414,26 +599,7 @@ export async function registerHtmlPlugins(
                 business.touchPageIdentity(session, pageIdentity);
                 projection = business.currentPageIdentity(session);
               };
-              const freezeStatus =
-                item.id === "inventory-aqkc" &&
-                item.gea.consumerCode === "base-safety-stock" &&
-                !item.mock &&
-                local?.pluginId !== item.id
-                  ? createFreezeStatusScope(
-                      business.sapFreezeStatus.bind(business),
-                      business.config.sapFreezeStatus?.[business.status().environment],
-                      principal,
-                      undefined,
-                      business.status().environment === "production"
-                        ? business.authorizeSapOperator.bind(business)
-                        : undefined,
-                      business.status().environment,
-                      business.sapFreezeChange.bind(business),
-                      business.status().environment === "production"
-                        ? business.sapDaily.bind(business)
-                        : undefined,
-                    )
-                  : undefined;
+              const freezeStatus = view ? viewFreezes.get(view.read) : freezeFor(principal);
               return {
                 signal: grantSignal,
                 referenceScope: item.mock ? "mock-browser" : principal!,
@@ -497,61 +663,7 @@ export async function registerHtmlPlugins(
                     });
                   },
                 }),
-                readSql: async (parameters: any, requestSignal: AbortSignal) => {
-                  return business.capture.run(session, "页面请求", async () => {
-                    if (item.mock) throw Error("MOCK_DATA_ONLY");
-                    const activeSignal = AbortSignal.any([requestSignal, grantSignal]);
-                    activeSignal.throwIfAborted();
-                    if (item.sqlConfig !== undefined) {
-                      const result = await readConfiguredHtmlQuery(
-                        { directory: item.htmlDirectory, manifest: item },
-                        parameters,
-                        business,
-                        activeSignal,
-                        item.gea.consumerCode,
-                        true,
-                      );
-                      if (
-                        freezeStatus &&
-                        (business.status().environment === "production"
-                          ? parameters?.queryId === "snapshot.turnover-stock"
-                          : parameters?.queryId === "snapshot.page.base-stock" ||
-                            parameters?.queryId === "snapshot.freeze-stock")
-                      )
-                        freezeStatus.observeStock(
-                          result as Parameters<typeof freezeStatus.observeStock>[0],
-                          parameters.parameters?.offset === 0,
-                        );
-                      return result;
-                    }
-                    if (parameters?.queries !== undefined)
-                      return readHtmlBatch(
-                        parameters.queries,
-                        (query: any) =>
-                          local?.pluginId === item.id
-                            ? local.read(query, access, activeSignal)
-                            : business.pluginSql(
-                                { ...query, consumerCode: item.gea.consumerCode },
-                                activeSignal,
-                                false,
-                                undefined,
-                                false,
-                                true,
-                              ),
-                        { compactRows: parameters.responseFormat === "rows" },
-                      );
-                    if (local?.pluginId === item.id)
-                      return local.read(parameters, access, activeSignal);
-                    return business.pluginSql(
-                      { ...parameters, consumerCode: item.gea.consumerCode },
-                      activeSignal,
-                      false,
-                      undefined,
-                      false,
-                      true,
-                    );
-                  });
-                },
+                readSql: pageSql(session, grantSignal, access, freezeStatus),
                 ...([
                   "inventory-aqkc",
                   "inventory-fc",
@@ -629,6 +741,7 @@ export async function registerHtmlPlugins(
               };
             });
           },
+          openView,
         ),
       );
   }
