@@ -1,0 +1,40 @@
+name: Compare signed installers
+on:
+  push:
+    branches: [codex/dsh-gea-compare-1219-56dd]
+    paths:
+      - .github/workflows/installer-comparison.yml
+      - scripts/windows-complete-local/installer-comparison.*
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        package: [dshrc2, gea, dsh, gea07]
+        environment: [guard]
+        include:
+          - package: dshrc2
+            environment: clean
+          - package: gea
+            environment: clean
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/windows-complete-local
+      - shell: pwsh
+        run: ./scripts/windows-complete-local/installer-comparison.ps1 ${{ matrix.package }} ${{ matrix.environment }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: observation-${{ matrix.package }}-${{ matrix.environment }}-${{ github.run_attempt }}
+          path: observation.json
+          retention-days: 5
+          if-no-files-found: error

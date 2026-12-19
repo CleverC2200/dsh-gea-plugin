@@ -1,0 +1,105 @@
+param([string]$Package,[string]$Mode)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$entry = (Get-Content "$PSScriptRoot/installer-comparison.json" -Raw | ConvertFrom-Json).$Package
+$dest = 'D:\GEA'
+$data = [ordered]@{
+    package=$Package; mode=$Mode; image=$env:ImageVersion; sha=$env:GITHUB_SHA
+    run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; destination=$dest
+    build=[Environment]::OSVersion.Version.ToString(); time=[DateTime]::UtcNow.ToString('o')
+    admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    session=(Get-Process -Id $PID).SessionId; result='incomplete'; events=@()
+}
+function Save-Stage($stage) {
+    $data.stage=$stage
+    $data | ConvertTo-Json -Depth 8 | Set-Content observation.json -Encoding utf8
+    Write-Host "$stage $([DateTime]::UtcNow.ToString('o'))"
+}
+function Read-Identity($file) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $file
+    [ordered]@{sha256=(Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant(); status=[string]$sig.Status; signer=$sig.SignerCertificate.GetNameInfo('SimpleName',$false); version=(Get-Item $file).VersionInfo.FileVersion}
+}
+function Get-Package($id,$url,$hash,$publisher) {
+    Save-Stage "fetch-$id"
+    $file=Join-Path $env:RUNNER_TEMP "$id.exe"
+    Invoke-WebRequest -Uri $url -OutFile $file -TimeoutSec 220 -MaximumRetryCount 1 -RetryIntervalSec 2
+    $info=Read-Identity $file
+    $data[$id]=$info
+    Save-Stage "verify-$id"
+    if ($info.sha256 -ne $hash -or $info.status -ne 'Valid' -or $info.signer -notmatch $publisher) { throw 'package identity mismatch' }
+    return $file
+}
+function Test-Guard {
+    return [bool]((Get-Process -Name ZhuDongFangYu -ErrorAction SilentlyContinue) -or (Get-Service -Name ZhuDongFangYu -ErrorAction SilentlyContinue | Where-Object Status -eq Running))
+}
+try {
+    Save-Stage 'preflight'
+    if (!$entry -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $dest) -or (Test-Guard)) { throw 'unexpected initial state' }
+    if ($Mode -eq 'guard') {
+        $guard=Get-Package guard 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373' '^Beijing Qihu Technology'
+        Save-Stage 'install-guard'
+        $q=Start-Process $guard -ArgumentList '/S' -PassThru
+        if (!$q.WaitForExit(300000) -or $q.ExitCode -notin 0,1) { throw 'guard installation incomplete' }
+        $data.guardExit=$q.ExitCode
+        for ($i=0;$i -lt 40 -and !(Test-Guard);$i++) { Start-Sleep -Seconds 2 }
+        $main=@($env:ProgramFiles,[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) | ForEach-Object { Join-Path $_ '360\360safe\360safe.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        $data.installedGuard=Read-Identity $main
+        if (!(Test-Guard) -or $data.installedGuard.status -ne 'Valid') { throw 'guard verification failed' }
+        Save-Stage 'guard-ready'
+    }
+    $publisher=if ($Package -like 'gea*') { '^思念食品有限公司$' } else { '^Hangzhou DeepSeek' }
+    $file=Get-Package installer $entry.url $entry.sha $publisher
+    $data.guardBefore=Test-Guard
+    if ($data.guardBefore -ne ($Mode -eq 'guard')) { throw 'guard state change' }
+    $data.drivers=@(Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -match '^(360|QH)' -and $_.State -eq 'Running' } | ForEach-Object Name | Sort-Object)
+    Save-Stage 'install'
+    $start=[DateTime]::UtcNow
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $proc=Start-Process $file -ArgumentList "/S /D=$dest" -PassThru
+    $data.installerPid=$proc.Id
+    $observed=@{}
+    $staging=$null
+    while (!$proc.WaitForExit(250) -and $timer.Elapsed.TotalSeconds -lt 300) {
+        if (!$staging) { $staging=Get-ChildItem 'D:\' -Directory -Filter 'GEA.new-*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
+        if ($staging) {
+            foreach ($name in 'chrome_200_percent.pak','d3dcompiler_47.dll','dxcompiler.dll','ffmpeg.dll',$entry.app) {
+                if (!$observed[$name] -and [IO.File]::Exists("$staging\$name")) {
+                    $observed[$name]=$true
+                    $data.events+=@{ms=$timer.ElapsedMilliseconds;present=$name}
+                }
+            }
+        }
+        foreach ($child in (Get-Process -Name 'dsh-7za','360Tray','360Safe' -ErrorAction SilentlyContinue)) {
+            $key="$($child.Id)-$([bool]$child.MainWindowHandle)"
+            if (!$observed[$key]) {
+                $observed[$key]=$true
+                $data.events+=@{ms=$timer.ElapsedMilliseconds;process=$child.ProcessName;id=$child.Id;visible=[bool]$child.MainWindowHandle;titleHints=@([regex]::Matches($child.MainWindowTitle,'(?i)拦截|阻止|允许|防护|风险|d3dcompiler_47|GEA|DeepSeek|7za') | ForEach-Object Value)}
+            }
+        }
+    }
+    $data.ms=$timer.ElapsedMilliseconds
+    $data.exited=$proc.HasExited
+    if ($proc.HasExited) { $data.exit=$proc.ExitCode }
+    $data.guardAfter=Test-Guard
+    Save-Stage 'installed-observation'
+    $data.errors=@()
+    foreach ($log in (Get-ChildItem "$env:LOCALAPPDATA\*-updater\installer-logs\extract-failure-*.log" -File -ErrorAction SilentlyContinue | Where-Object LastWriteTimeUtc -ge $start)) {
+        foreach ($line in (Get-Content $log.FullName -TotalCount 500)) {
+            $hits=@([regex]::Matches($line,'(?i)access (?:is )?denied|拒绝访问|can ?not open output file|无法打开输出文件|[a-z0-9_.-]{1,70}\.dll\s*$|7-Zip exit code [0-9]+|Windows error [0-9]+') | ForEach-Object Value)
+            if ($hits.Count) { $data.errors+=@{matches=$hits} }
+        }
+    }
+    foreach ($field in 'app','compiler') {
+        $name=if ($field -eq 'app') { $entry.app } else { 'd3dcompiler_47.dll' }
+        if (Test-Path "$dest\$name") { $data[$field]=Read-Identity "$dest\$name" }
+    }
+    $data.result=if (!$data.exited) { 'timeout' } elseif ($data.exit -ne 0) { 'installer-failed' } elseif ($data.app.sha256 -eq $entry.exe -and $data.compiler.sha256 -eq $entry.compiler -and $data.app.status -eq 'Valid' -and $data.compiler.status -eq 'Valid') { 'verified' } else { 'verification-failed' }
+    Save-Stage 'complete'
+    Write-Host ($data | ConvertTo-Json -Depth 8 -Compress)
+} catch {
+    $data.errorType=$_.Exception.GetType().Name
+    $data.line=$_.InvocationInfo.ScriptLineNumber
+    Save-Stage $data.stage
+    Write-Host ($data | ConvertTo-Json -Depth 8 -Compress)
+    exit 1
+}

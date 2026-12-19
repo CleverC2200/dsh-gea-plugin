@@ -1,0 +1,30 @@
+{
+  "dshrc2": {
+    "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/deepseek-harness-0.2.0-rc.2-win-x64.exe",
+    "sha": "d61cd8882f8b8a1251144320493ad27920d15139503eba2465b9579eee720cfc",
+    "app": "DeepSeek Harness.exe",
+    "exe": "df4e91fd91f6f1bee19a1990b0e167bfe06abf8353279d82bbb8e60edb6ba0d3",
+    "compiler": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb"
+  },
+  "dsh": {
+    "url": "https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.4-win-x64.exe",
+    "sha": "3fecf421897df50603e2a559ca900212b5274d629ab2621dba8c64478a5d2e0f",
+    "app": "DeepSeek Harness.exe",
+    "exe": "4223910850626b0d523d61d3196ff5404fe232597e6bc29e1e44fca19ce0f96e",
+    "compiler": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb"
+  },
+  "gea": {
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/7ba3781d9c8fd4da4297d36393b6e9c445566f34/desktop/Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe",
+    "sha": "28ec19376b9573dda1ac59facfaff13e50ac45097c8b232d7bb56924ba591a6d",
+    "app": "GEA Desktop.exe",
+    "exe": "761fe7b063cdf4ee76e7f8a5ccb069b3790dbac3302ce17f9b46ee3c9004fd50",
+    "compiler": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb"
+  },
+  "gea07": {
+    "url": "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/raw/255eaa9294db7c6375c56660f95cc900cf94c2f9/desktop/Synear-GEA-0.2.0-rc.2.20261207.3-win-x64-signed.exe",
+    "sha": "a3a341f383184ffd53ba09f3187534ac1f234626f9a4f6ab2d59587e9901876b",
+    "app": "GEA Desktop.exe",
+    "exe": "3cc56e402c87a5b5168bc105bcf2364fc293200ff3559a70cd4668509d7c0540",
+    "compiler": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb"
+  }
+}
