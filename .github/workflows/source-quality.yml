@@ -202,10 +202,15 @@ jobs:
             ${{ runner.temp }}/dependency-policy/receipt.json
             ${{ runner.temp }}/dependency-policy/policy-cache.jsonl
           if-no-files-found: error
+      - name: Source policy receipt ${{ steps.prepare.outputs.run-attempt }} ${{ steps.upload.outputs.artifact-id }} ${{ steps.prepare.outputs.receipt-sha256 }}
+        run: echo "Dependency policy and source checks completed"
 
   source-build:
-    needs: [source-plan, dependency-policy]
-    if: needs.source-plan.outputs.parallel == 'true' && needs.dependency-policy.result == 'success'
+    needs: source-plan
+    if: needs.source-plan.outputs.parallel == 'true'
+    permissions:
+      contents: read
+      actions: read
     outputs:
       build-id: ${{ steps.build-upload.outputs.artifact-id }}
       build-sha256: ${{ steps.build.outputs.manifest-sha256 }}
@@ -262,15 +267,21 @@ jobs:
           node --input-type=module -e "import { verifyOfficialSource } from '../dsh-agent-manage/scripts/prepare-official-sdk.mjs'; console.log(JSON.stringify(verifyOfficialSource(process.env.GITHUB_WORKSPACE + '/source/official-core', { coreHead: process.env.QUALITY_CORE_HEAD })))"
       - name: Check selected historical Core inputs before expensive preparation
         run: node scripts/source-preparation.mjs --plan .runtime/source-checks-plan.json --core "$GITHUB_WORKSPACE/source/official-core" --head "${{ needs.source-plan.outputs.core-sha }}" > ../../source-preparation.json
+      - name: Require the completed policy check for this source run
+        id: policy
+        timeout-minutes: 16
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/source-check-shards.mjs --await-policy
       - name: Download this run's native policy cache
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.dependency-policy.outputs.artifact-id }}
+          artifact-ids: ${{ steps.policy.outputs.artifact-id }}
           path: ${{ runner.temp }}/dependency-policy-input
       - name: Restore policies into this worker's private cache
         env:
-          DEPENDENCY_POLICY_PRODUCER_ATTEMPT: ${{ needs.dependency-policy.outputs.run-attempt }}
-          DEPENDENCY_POLICY_RECEIPT_SHA256: ${{ needs.dependency-policy.outputs.receipt-sha256 }}
+          DEPENDENCY_POLICY_PRODUCER_ATTEMPT: ${{ steps.policy.outputs.run-attempt }}
+          DEPENDENCY_POLICY_RECEIPT_SHA256: ${{ steps.policy.outputs.receipt-sha256 }}
         run: node scripts/dependency-policy.mjs --restore --gea "$PWD" --core "$GITHUB_WORKSPACE/source/official-core" --directory "$RUNNER_TEMP/dependency-policy-input" --cache "$PNPM_CONFIG_CACHE_DIR" > ../../dependency-policy-receipt.json
       - name: Enable build toolchain
         run: |

@@ -108,6 +108,8 @@ export function createExecutionPlan({
   const runtimeFiles = new Set(files.filter((file) => selection.runtimeFiles?.includes(file)));
   const runtimeLimit = Math.ceil(runtimeFiles.size / groups.length);
   const balanceLoad = concurrency === 3 && runtimeFiles.size > 0 && ordering.size > 0;
+  const spreadLongFiles = balanceLoad && runtimeLimit >= concurrency;
+  const loads = new Map(groups.map((group) => [group, 0]));
   const recovery = "tests/source-update-web.test.mjs";
   const isolateRecovery =
     concurrency === 3 &&
@@ -133,11 +135,14 @@ export function createExecutionPlan({
       eligible.find((entry) => !entry.files.length) ??
       [...eligible].sort(
         (left, right) =>
+          (spreadLongFiles ? loads.get(left) - loads.get(right) : 0) ||
           dispatchCost([...left.files, file], ordering, balanceLoad) -
             dispatchCost([...right.files, file], ordering, balanceLoad) ||
           Number(left.id) - Number(right.id),
       )[0];
     group.files.push(file);
+    if (spreadLongFiles)
+      loads.set(group, loads.get(group) + (ordering.get(file) ?? (maximum || 1)));
   }
   const shards = groups.map((group) => ({
     ...group,

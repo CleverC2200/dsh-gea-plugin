@@ -18,7 +18,7 @@ import {
 } from "./quality-hosted-run.mjs";
 
 export const sourceCheckWorkerLimit = 40;
-export const sourceCheckWorkerTarget = 27;
+export const sourceCheckWorkerTarget = 23;
 const shardIds = (count) => Array.from({ length: count }, (_, index) => String(index + 1));
 const requireValue = (condition, detail) => {
   if (!condition) throw Error("SOURCE_CHECK_SHARDS_REJECTED: " + detail);
@@ -59,7 +59,7 @@ export function sourceCheckMatrix(plan) {
     Math.max(
       1,
       Math.min(sourceCheckWorkerTarget, Math.ceil(runtime / 3)),
-      Math.ceil(runtime / 5),
+      Math.ceil(runtime / 6),
       Math.ceil((files.length - runtime) / 40),
     ),
   );
@@ -122,47 +122,66 @@ export function sourceSelectionMarkdown(selection, workers) {
   );
 }
 
-export function publishedSourceBuild(snapshot) {
+function publishedReceipt(snapshot, jobName, kind) {
   verifyHostedSnapshot(snapshot);
-  const matches = snapshot.jobs.filter((job) => job.name === "source-build");
+  const matches = snapshot.jobs.filter((job) => job.name === jobName);
   requireValue(
     snapshot.jobFilter === "latest" && matches.length === 1,
-    "unique build job required",
+    "unique " + kind + " job required",
   );
   const [job] = matches;
   if (["queued", "waiting", "pending", "in_progress"].includes(job.status) && !job.conclusion)
     return null;
-  const attempt = hostedProducerAttempt(snapshot, "source-build");
-  const steps = job.steps?.filter((step) => step.name.startsWith("Source build receipt "));
+  const attempt = hostedProducerAttempt(snapshot, jobName);
+  const prefix = "Source " + kind + " receipt ";
+  const steps = job.steps?.filter((step) => step.name.startsWith(prefix));
   requireValue(
     steps?.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success",
-    "completed build receipt required",
+    "completed " + kind + " receipt required",
   );
-  const match = /^Source build receipt ([1-9]\d*) ([1-9]\d*) ([a-f0-9]{64})$/.exec(steps[0].name);
+  const match = /^([1-9]\d*) ([1-9]\d*) ([a-f0-9]{64})$/.exec(steps[0].name.slice(prefix.length));
   requireValue(
     match && Number(match[1]) === attempt && Number.isSafeInteger(Number(match[2])),
-    "invalid build receipt",
+    "invalid " + kind + " receipt",
   );
-  return { producerAttempt: match[1], artifactId: match[2], manifestSha256: match[3] };
+  return { producerAttempt: match[1], artifactId: match[2], digest: match[3] };
 }
 
-export async function awaitSourceBuild(read, sleep = delay) {
-  for (let poll = 0; poll < 23; poll++) {
+export function publishedSourceBuild(snapshot) {
+  const published = publishedReceipt(snapshot, "source-build", "build");
+  if (!published) return null;
+  const { producerAttempt, artifactId, digest } = published;
+  return { producerAttempt, artifactId, manifestSha256: digest };
+}
+
+export function publishedDependencyPolicy(snapshot) {
+  const published = publishedReceipt(snapshot, "dependency-policy", "policy");
+  if (!published) return null;
+  const { producerAttempt, artifactId, digest } = published;
+  return { producerAttempt, artifactId, receiptSha256: digest };
+}
+
+async function awaitReceipt(read, extract, sleep, timeout) {
+  for (let poll = 0; poll < 30; poll++) {
     let snapshot;
     try {
       snapshot = await read();
     } catch (error) {
-      if (!/^HOSTED_API_READ_FAILED(?:$|: 5\d\d$|: 429$)/.test(error.message) || poll >= 22)
+      if (!/^HOSTED_API_READ_FAILED(?:$|: 5\d\d$|: 429$)/.test(error.message) || poll === 29)
         throw error;
     }
-    const receipt = snapshot && publishedSourceBuild(snapshot);
+    const receipt = snapshot && extract(snapshot);
     if (receipt) return receipt;
-    if (poll < 22)
+    if (poll < 29)
       await sleep(
-        Math.min(120000, 4000 * 2 ** Math.max(0, poll - 3)) + Math.floor(Math.random() * 2000),
+        Math.min(120000, 2500 * 2 ** Math.max(0, poll - 9)) + Math.floor(Math.random() * 1000),
       );
   }
-  throw Error("SOURCE_BUILD_TIMEOUT");
+  throw Error(timeout);
+}
+
+export function awaitSourceBuild(read, sleep = delay) {
+  return awaitReceipt(read, publishedSourceBuild, sleep, "SOURCE_BUILD_TIMEOUT");
 }
 
 export function verifySourceBuildOutput(producers, shared, env) {
@@ -330,6 +349,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       output: { type: "string" },
       aggregate: { type: "string" },
       "await-build": { type: "boolean" },
+      "await-policy": { type: "boolean" },
     },
   });
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -342,7 +362,25 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       token: process.env.GITHUB_TOKEN,
       jobFilter: "latest",
     });
-  if (values["await-build"]) {
+  if (values["await-policy"]) {
+    requireValue(
+      Object.keys(values).length === 1 &&
+        process.env.GITHUB_OUTPUT &&
+        process.env.GITHUB_JOB === "source-build",
+      "source-build job required",
+    );
+    const policy = await awaitReceipt(
+      readProducers,
+      publishedDependencyPolicy,
+      delay,
+      "SOURCE_POLICY_TIMEOUT",
+    );
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `artifact-id=${policy.artifactId}\nrun-attempt=${policy.producerAttempt}\nreceipt-sha256=${policy.receiptSha256}\n`,
+    );
+    console.log(JSON.stringify(policy));
+  } else if (values["await-build"]) {
     requireValue(
       Object.keys(values).length === 1 && process.env.GITHUB_OUTPUT && sourceCheckShard(),
       "worker required",

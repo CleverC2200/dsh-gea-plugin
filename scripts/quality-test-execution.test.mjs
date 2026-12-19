@@ -1025,3 +1025,32 @@ test("restart recovery runs alone only when every other profile still fits the o
     if (isolated) assert.equal(worker.id, "1");
   }
 });
+
+test("large three-slot batches separate long files even when one worker still has a free slot", () => {
+  const durations = [
+    155, 145, 144, 140, 135, 130, 128, 123, 120, 97, 88, 72, 60, 48, 45, 35, 28, 21, 20, 17, 15, 13,
+    11, 7,
+  ];
+  const files = durations.map((_, i) => "tests/case-" + i + ".test.mjs");
+  const selection = { files, required: files, runtimeFiles: files };
+  const plan = createExecutionPlan({
+    selection,
+    platformPlan: selection,
+    binding: {},
+    concurrency: 3,
+    shardCount: 4,
+    timings: {
+      source: { kind: "fixture" },
+      files: [],
+      orderingFiles: files.map((file, i) => ({ file, durationMs: durations[i] * 1000 })),
+    },
+  });
+  assert.equal(plan.estimates.estimatedMs, null);
+  assert.deepEqual(plan.required, files);
+  assert.deepEqual(plan.shards.flatMap((s) => s.files).sort(), files.toSorted());
+  for (const shard of plan.shards) {
+    assert.equal(shard.runtimeFiles.length, 6);
+    assert.equal(shard.files.filter((f) => files.slice(0, 4).includes(f)).length, 1);
+    assert.equal(shard.files.filter((f) => files.slice(0, 8).includes(f)).length, 2);
+  }
+});

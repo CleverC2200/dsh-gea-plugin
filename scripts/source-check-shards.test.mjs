@@ -14,6 +14,7 @@ import {
 import {
   aggregateSourceCheckShards,
   publishedSourceBuild,
+  publishedDependencyPolicy,
   awaitSourceBuild,
   verifySourceBuildOutput,
   sourceCheckShard,
@@ -198,22 +199,23 @@ test("source workers bind a bounded shard count and reject malformed assignment"
     assert.throws(() => sourceCheckShard(env), /shard/);
 });
 
-test("source matrices retain small runs, reserve room for long tests and expand at five profiles per worker", () => {
+test("source matrices retain small runs, reserve room for long tests and expand at six profiles per worker", () => {
   const files = Array.from({ length: 260 }, (_, i) => "tests/fixture-" + i + ".test.mjs");
   for (const [runtime, count] of [
     [4, 2],
     [30, 10],
-    [78, 26],
-    [81, 27],
-    [84, 27],
-    [124, 27],
-    [130, 27],
-    [135, 27],
-    [136, 28],
-    [140, 28],
-    [141, 29],
-    [200, 40],
-    [220, 40],
+    [66, 22],
+    [69, 23],
+    [70, 23],
+    [124, 23],
+    [131, 23],
+    [138, 23],
+    [139, 24],
+    [200, 34],
+    [216, 36],
+    [234, 39],
+    [235, 40],
+    [245, 40],
   ]) {
     const selected = files.slice(0, runtime);
     const matrix = sourceCheckMatrix({ joint: true, files: selected, runtimeFiles: selected });
@@ -221,7 +223,7 @@ test("source matrices retain small runs, reserve room for long tests and expand 
   }
   assert.equal(
     sourceCheckMatrix({ joint: true, files, runtimeFiles: files.slice(0, 124) }).shards.length,
-    27,
+    23,
   );
 });
 
@@ -692,15 +694,40 @@ test("a collapsed main matrix rechecks the original scope in its worker before s
   }
 });
 
-test("shared build and independent shard preparation run after policy, joining before execution", () => {
+test("shared build overlaps checkout only and requires policy success before installation", () => {
   const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
   const producer = jobs["source-build"],
     worker = jobs["source-checks"],
     gate = jobs["candidate-quality"];
-  assert.deepEqual(producer.needs, worker.needs);
+  assert.equal(producer.needs, "source-plan");
+  assert.equal(producer.if, "needs.source-plan.outputs.parallel == 'true'");
+  assert.deepEqual(producer.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(worker.needs, ["source-plan", "dependency-policy"]);
+  const barrier = producer.steps.findIndex((step) => step.id === "policy");
+  assert.ok(barrier > producer.steps.findIndex((step) => step.id === "affected"));
+  assert.equal(producer.steps[barrier].run, "node scripts/source-check-shards.mjs --await-policy");
+  assert.equal(producer.steps[barrier].if, undefined);
+  assert.equal(producer.steps[barrier]["continue-on-error"], undefined);
   assert.equal(
-    producer.if,
-    "needs.source-plan.outputs.parallel == 'true' && needs.dependency-policy.result == 'success'",
+    producer.steps[barrier + 1].with["artifact-ids"],
+    "${{ steps.policy.outputs.artifact-id }}",
+  );
+  assert.equal(
+    producer.steps[barrier + 2].env.DEPENDENCY_POLICY_PRODUCER_ATTEMPT,
+    "${{ steps.policy.outputs.run-attempt }}",
+  );
+  assert.equal(
+    producer.steps[barrier + 2].env.DEPENDENCY_POLICY_RECEIPT_SHA256,
+    "${{ steps.policy.outputs.receipt-sha256 }}",
+  );
+  assert.match(producer.steps[barrier + 2].run, /dependency-policy.mjs --restore/);
+  assert.ok(
+    producer.steps.findIndex((step) => step.name === "Enable build toolchain") > barrier + 2,
+  );
+  assert.ok(producer.steps.findIndex((step) => step.id === "build") > barrier + 2);
+  assert.equal(
+    jobs["dependency-policy"].steps.at(-1).name,
+    "Source policy receipt ${{ steps.prepare.outputs.run-attempt }} ${{ steps.upload.outputs.artifact-id }} ${{ steps.prepare.outputs.receipt-sha256 }}",
   );
   assert.equal(
     producer.steps.filter((step) => step.run?.endsWith("--phase affected-build")).length,
@@ -879,4 +906,128 @@ test("source matrices publish syntax evidence and require SDK, upstream and sign
       assert.match(step.run, /wait "\$apt_pid" \|\| status=\$\?/);
     }
   }
+});
+
+function policySnapshot() {
+  const snapshot = sourceBuildSnapshot();
+  const job = snapshot.jobs[0];
+  job.name = "dependency-policy";
+  job.steps[0].name = job.steps[0].name.replace("Source build", "Source policy");
+  return snapshot;
+}
+
+test("policy admission rejects unverified, stale and foreign outputs before the build", () => {
+  const valid = policySnapshot();
+  assert.deepEqual(publishedDependencyPolicy(valid), {
+    artifactId: "123",
+    producerAttempt: "1",
+    receiptSha256: "a".repeat(64),
+  });
+  for (const mutate of [
+    (j) => (j.conclusion = "failure"),
+    (j) => (j.conclusion = "skipped"),
+    (j) => (j.conclusion = "cancelled"),
+    (j) => (j.head_sha = "f".repeat(40)),
+    (j) => j.run_id++,
+    (j) => (j.steps[0].conclusion = "skipped"),
+    (j) => (j.steps[0].name = j.steps[0].name.replace("1 123", "2 123")),
+    (j) => (j.steps[0].name += "a"),
+    (j) => j.steps.push(j.steps[0]),
+    (j) => (j.steps = []),
+  ]) {
+    const snapshot = policySnapshot();
+    mutate(snapshot.jobs[0]);
+    assert.throws(() => publishedDependencyPolicy(snapshot));
+  }
+  const pending = policySnapshot();
+  Object.assign(pending.jobs[0], { status: "in_progress", conclusion: null });
+  assert.equal(publishedDependencyPolicy(pending), null);
+  const older = policySnapshot();
+  Object.assign(older.jobs[0], {
+    runner_id: 5,
+    started_at: "2026-10-26T01:00:01Z",
+    completed_at: "2026-10-26T01:00:20Z",
+  });
+  older.producerJobs = [
+    { attempt: 1, pagination: older.pagination, jobs: structuredClone(older.jobs) },
+  ];
+  older.run.run_attempt = older.expected.runAttempt = 2;
+  for (const job of older.jobs) job.run_attempt = 2;
+  assert.equal(publishedDependencyPolicy(older).producerAttempt, "1");
+  older.producerJobs[0].jobs[0].steps = [];
+  assert.throws(() => publishedDependencyPolicy(older));
+});
+
+test("short build waits stay responsive and transient failures cannot manufacture a receipt", async () => {
+  const pending = sourceBuildSnapshot();
+  Object.assign(pending.jobs[0], { status: "in_progress", conclusion: null });
+  const waits = [];
+  let polls = 0;
+  const receipt = await awaitSourceBuild(
+    async () => {
+      polls++;
+      if (polls === 1) throw Error("HOSTED_API_READ_FAILED: 503");
+      return polls <= 10 ? pending : sourceBuildSnapshot();
+    },
+    async (ms) => waits.push(ms),
+  );
+  assert.equal(receipt.artifactId, "123");
+  assert.equal(waits.length, 10);
+  assert.ok(waits.every((ms) => ms >= 2500 && ms < 3500));
+  await assert.rejects(
+    awaitSourceBuild(async () => {
+      throw Error("HOSTED_API_READ_FAILED: 403");
+    }),
+    /403/,
+  );
+});
+
+test("only the build job can resolve a verified policy receipt through the hosted CLI", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "policy-admission-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, "output");
+  const snapshot = policySnapshot();
+  const api = join(dir, "run.json");
+  const mock = join(dir, "mock.mjs");
+  const checkout = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  snapshot.run.head_sha = checkout;
+  for (const job of snapshot.jobs) job.head_sha = checkout;
+  writeFileSync(
+    mock,
+    `import { readFileSync } from "node:fs";
+const s=JSON.parse(readFileSync(${JSON.stringify(api)}));
+globalThis.fetch=async url=>Response.json(String(url).includes("/jobs?")?{total_count:s.jobs.length,jobs:s.jobs}:s.run);
+`,
+  );
+  const invoke = (job) => {
+    write(api, snapshot);
+    writeFileSync(output, "");
+    return spawnSync(
+      process.execPath,
+      ["--import", mock, "scripts/source-check-shards.mjs", "--await-policy"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_REPOSITORY: snapshot.expected.repository,
+          GITHUB_TOKEN: "",
+          GITHUB_RUN_ID: "42",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_OUTPUT: output,
+          GITHUB_JOB: job,
+        },
+      },
+    );
+  };
+  const ok = invoke("source-build");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(
+    readFileSync(output, "utf8"),
+    "artifact-id=123\nrun-attempt=1\nreceipt-sha256=" + "a".repeat(64) + "\n",
+  );
+  assert.notEqual(invoke("source-checks").status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
+  snapshot.jobs[0].conclusion = "failure";
+  assert.notEqual(invoke("source-build").status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
 });
