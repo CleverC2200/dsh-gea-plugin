@@ -42,10 +42,37 @@ $null=New-Item -ItemType Directory "$media/paused"
 Copy-Item successor/replay.exe "$media/paused/replay.exe"
 "namespace GeaUpdate { static class Catalog { public static readonly string[] Old = { $($all[913]) }; public static readonly string[] Next = { $($all[914]) }; } }" | Set-Content Catalog.cs
 $build=Join-Path $PWD 'gea/desktop/build'
-$sources=foreach($source in 'Catalog.cs',"$PSScriptRoot/Launcher.cs","$build/InstallationReadiness.cs","$build/ReadinessChannel.cs"){
+Copy-Item "$PSScriptRoot/channel.cjs","$PSScriptRoot/study.wxs" $media
+& $compiler /nologo /target:winexe "/out:$media\Update.exe" (Resolve-Path "$PSScriptRoot/Update.cs").ProviderPath
+if($LASTEXITCODE){throw 'engine'}
+Push-Location $media
+try {
+    & "$env:WIX\bin\candle.exe" -nologo study.wxs
+    if($LASTEXITCODE){throw 'wix-source'}
+    & "$env:WIX\bin\light.exe" -nologo -sval -out study.msi study.wixobj
+    if($LASTEXITCODE){throw 'wix-link'}
+    Remove-Item study.wxs,study.wixobj,study.wixpdb -ErrorAction SilentlyContinue
+}finally{Pop-Location}
+node "$media/channel.cjs" catalog
+if($LASTEXITCODE){throw 'catalog'}
+$key=[Security.Cryptography.RSA]::Create()
+try {
+    $key.FromXmlString([regex]::Match((Get-Content ChannelKey.cs -Raw),'<RSAKeyValue>.*?</RSAKeyValue>').Value)
+    foreach($policy in 'ordinary','required'){
+        $parts=[IO.File]::ReadAllText("$media/$policy.txt").Split('|')
+        if($parts.Count -ne 6 -or $parts[0] -cne 'study-win11-914' -or $parts[1] -ne '914' -or $parts[2] -cne $policy -or
+            $parts[3] -ine (Get-FileHash "$media/Update.exe").Hash -or $parts[4] -ine (Get-FileHash "$media/study.msi").Hash){throw 'catalog-source'}
+        $data=[Text.Encoding]::ASCII.GetBytes(($parts[0..4] -join '|'))
+        $signature=[Convert]::FromBase64String($parts[5])
+        if(!$key.VerifyData($data,$signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'catalog-invalid'}
+        $data[0]=$data[0] -bxor 1
+        if($key.VerifyData($data,$signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'tampering'}
+    }
+}finally{$key.Dispose()}
+$sources=foreach($source in 'Catalog.cs','ChannelKey.cs',"$PSScriptRoot/Channel.cs","$PSScriptRoot/Notice.cs","$PSScriptRoot/Launcher.cs","$build/InstallationReadiness.cs","$build/ReadinessChannel.cs"){
     (Resolve-Path -LiteralPath $source).ProviderPath
 }
-& $compiler /nologo /target:winexe /r:System.Management.dll "/out:$media\Launcher.exe" @sources
+& $compiler /nologo /target:winexe /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$media\Launcher.exe" @sources
 if($LASTEXITCODE){throw 'launcher'}
 $runtime=(Get-Command node).Source
 if((Get-AuthenticodeSignature $runtime).Status -ne 'Valid'){throw 'node-signature'}

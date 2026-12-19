@@ -20,10 +20,10 @@ from host import ROOT, SerialChannel, api, create_diagnostic, digest, download, 
 from observe import Lines
 
 CASES = ['locked', 'missing', 'interrupted', 'failed', 'restart']
-FILES = {'identity.json','products.ps1','Launcher.exe','node.exe','resume.cjs','installation-readiness.cjs','paused/replay.exe'}
+FILES = {'channel.cjs','ordinary.txt','required.txt','study.msi','Update.exe','identity.json','products.ps1','Launcher.exe','node.exe','resume.cjs','installation-readiness.cjs','paused/replay.exe'}
 FILES.update(f'{v}/{f}' for v in ('913','914') for f in ('GEA Desktop.exe','resources/app.asar','version','study.dll'))
 FILES.update(f'{v}/{f}' for v in ('old','next') for f in ('replay.exe','setup.msi'))
-STAGES = set('setup provisioned connected begin restarted baseline installed-msi installed-side before-msi before-side locked updating-msi updating-side updated-side updated-msi interrupted-side interrupted-msi removed armed reboot after-msi after-side repeat-side held servicing repair uninstall complete failed'.split())
+STAGES = set('check-required offline invalid corrupt resume latest cold channel-repair channel-uninstall reopened-msi setup provisioned connected begin restarted baseline installed-msi installed-side before-msi before-side locked updating-msi updating-side updated-side updated-msi interrupted-side interrupted-msi removed armed reboot after-msi after-side repeat-side held servicing repair uninstall complete failed'.split())
 
 
 def receive(tmp):
@@ -191,6 +191,26 @@ def smoke(vm):
             os.chdir(previous)
 
 
+def frame(nonce,line):
+    marker=nonce+' {'
+    if marker not in line:
+        return None
+    return json.loads('{'+line.split(marker,1)[1])
+
+
+def current(retry,cold):
+    for record in (retry,cold):
+        if not record or record.get('target')!=914 or record.get('native')!={'state':5,'version':914}:
+            return False
+        if not all(record.get(key) is True for key in ('checked','ready','bound','original','data')):
+            return False
+        app=record.get('opened') or {}
+        if app.get('version')!=914 or not app.get('window') or not app.get('host') or not app.get('child') or not app.get('process'):
+            return False
+    return all(retry.get(key) is True for key in ('retry','originalCache','repaired','fetched')) and all(
+        retry['opened'][key]!=cold['opened'][key] for key in ('process','child'))
+
+
 def drive(tmp, vm, case, log):
     base=tmp/'base'
     root=tmp/case
@@ -211,9 +231,9 @@ def drive(tmp, vm, case, log):
     last=start
     def record(line):
         nonlocal last
-        if not line.startswith(vm['nonce']+' {'):
+        row=frame(vm['nonce'],line)
+        if row is None:
             return
-        row=json.loads(line.split(' ',1)[1])
         if (set(row)!={'stage','case','ms','boot','facts'} or not bounded(row) or
                 row['stage'] not in STAGES or row['case'] not in ('base',case)):
             raise ValueError('frame')
@@ -264,6 +284,11 @@ def drive(tmp, vm, case, log):
             any(stages.index('reboot')<i<=stages.index('restarted') for i in resets) and
             marks[stages.index('restarted')]['boot']!=marks[stages.index('reboot')]['boot']))
     ok=proc.returncode==0 and ('provisioned' if fresh else 'complete') in stages and 'failed' not in stages and reboot
+    if not fresh:
+        facts={row['stage']:row['facts'] for row in marks}
+        channel=current(facts.get('resume'),facts.get('cold'))
+        log('channel',case,channel)
+        ok=ok and channel
     log('end',case,dict(exit=proc.returncode,complete=ok,restartVerified=reboot if case=='restart' else None))
     return ok
 

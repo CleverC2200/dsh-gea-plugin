@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24.14.1"
+      - name: Check latest version and channel evidence contracts
+        run: python3 -B scripts/windows-complete-local/win11-normal/comparison/checks.py
       - name: Check the receiver and transfer protocol
         run: |
           node --test scripts/windows-complete-local/360-transfer.test.mjs scripts/windows-complete-local/win11-normal/host.test.mjs scripts/windows-complete-local/win11-normal/pre-sign.test.mjs

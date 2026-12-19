@@ -9,7 +9,7 @@ $clock=[Diagnostics.Stopwatch]::StartNew()
 function Report([string]$Step,$Data=@{}){
     $script:phase=$Step
     $row=@{stage=$Step;ms=[long]$clock.ElapsedMilliseconds;boot=$boot;case=$case;facts=$Data}
-    $port.WriteLine($Nonce+' '+($row|ConvertTo-Json -Compress -Depth 6))
+    $port.WriteLine([char]10+$Nonce+' '+($row|ConvertTo-Json -Compress -Depth 6))
 }
 function EndMachine([string]$Action){
     Start-Sleep -Seconds 2
@@ -45,7 +45,7 @@ function Opened([string]$Arm,[int]$Wait=20){
     $result=@{version=0;window=$false;host=$false;process=0;child=0}
     do {
         $live=@(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object {
-            $_.MainWindowHandle -ne 0 -and $(if($Arm -eq 'msi'){$_.Path -eq "$target\GEA Desktop.exe"}else{$_.Path -in "$side\913\GEA Desktop.exe","$side\914\GEA Desktop.exe"})
+            $_.MainWindowHandle -ne 0 -and $(if($Arm -eq 'msi'){$_.Path -eq "$target\GEA Desktop.exe"}else{$_.Path -in "$side\913\GEA Desktop.exe","$side\914\GEA Desktop.exe","$side\registered\914\GEA Desktop.exe"})
         })
         if($live.Count -eq 1){
             $item=$live[0]
@@ -93,11 +93,87 @@ function TryLink([string]$Arm,[string]$Stage){
         $result.selection=[IO.File]::ReadAllText("$side\selection")
         $result.attempts=@(Get-Content "$side\events" | Where-Object {$_ -eq 'trying'}).Count
         $result.readyCount=@(Get-Content "$side\events" | Where-Object {$_ -eq 'ready'}).Count
+        $result.notice=@(Get-Content "$side\channel" -ErrorAction SilentlyContinue | Where-Object {$_ -eq 'temporary-notice'}).Count
         $result.both=(Test-Path "$side\913\GEA Desktop.exe") -and (Test-Path "$side\914\GEA Desktop.exe")
     }
     Report "$Stage-$Arm" $result
     CloseWindow $opened
     return $result
+}
+function TestService {
+    $marker=Join-Path $side 'listening'
+    if(Test-Path $marker){Remove-Item $marker}
+    [IO.File]::WriteAllText("$side\service",'ordinary')
+    $script:server=Start-Process "$PSScriptRoot\node.exe" -ArgumentList "`"$PSScriptRoot\channel.cjs`"" -PassThru -WindowStyle Hidden
+    $end=[datetime]::UtcNow.AddSeconds(10)
+    while(!(Test-Path $marker)){
+        if($server.HasExited -or [datetime]::UtcNow -gt $end){throw 'feed'}
+        Start-Sleep -Milliseconds 100
+    }
+}
+function DirectoryProduct {
+    $productId='{24062D3B-E36A-458F-810A-ABACDBD2C914}'
+    $state=[Gea.ReadinessProductLookup]::MsiQueryProductStateW($productId)
+    $value=[Text.StringBuilder]::new(256)
+    [uint32]$length=256
+    $rc=[Gea.ReadinessProductLookup]::MsiGetProductInfoW($productId,'VersionString',$value,[ref]$length)
+    $version=if($rc -eq 0 -and $value.ToString() -eq '26.12.15914'){914}else{0}
+    return @{state=$state;version=$version}
+}
+function ChannelOpen([string]$Stage,[string]$Mode){
+    [IO.File]::WriteAllText("$side\service",$Mode)
+    $log="$side\channel"
+    $offset=@(Get-Content $log).Count
+    $watch=[Diagnostics.Stopwatch]::StartNew()
+    $same=$shell.CreateShortcut($stable).TargetPath -eq $launcher -and (Get-FileHash $stable).Hash -eq $baseline.side
+    if(!$same){throw 'channel-entry'}
+    $proc=Start-Process $stable -PassThru
+    if($Stage -eq 'resume'){
+        $end=[datetime]::UtcNow.AddSeconds(12)
+        while(@(Get-Content $log | Select-Object -Skip $offset) -notcontains 'waiting'){
+            if([datetime]::UtcNow -gt $end){throw 'retry-missing'}
+            Start-Sleep -Milliseconds 100
+        }
+        [IO.File]::WriteAllText("$side\service",'required')
+    }
+    if($proc -and !$proc.WaitForExit(180000)){throw 'retry-timeout'}
+    $code=if($proc){$proc.ExitCode}else{$null}
+    $app=Opened side 3
+    $marks=@(Get-Content $log | Select-Object -Skip $offset)
+    $result=@{code=$code;elapsed=$watch.ElapsedMilliseconds;original=$same;opened=$app;native=(DirectoryProduct);data=(DataIntact)
+        target=[int][IO.File]::ReadAllText("$side\target");selection=[IO.File]::ReadAllText("$side\selection")
+        offline=$marks -contains 'offline';invalid=$marks -contains 'untrusted';checked=$marks -contains 'required'
+        fetched=$marks -contains 'package';engine=$marks -contains 'updater';installed=$marks -contains 'install-0';repaired=$marks -contains 'repair-0'
+        bound=$marks -contains 'registered';ready=$marks -contains 'ready';blocked=$marks -contains 'startup-failed'
+        retry=$marks -contains 'waiting';notice=$marks -contains 'blocked-notice'
+        originalCache=if(Test-Path "$side\downloads\Update.exe"){(Get-FileHash "$side\downloads\Update.exe").Hash -eq (Get-FileHash "$PSScriptRoot\Update.exe").Hash}else{$false}}
+    Report $Stage $result
+    CloseWindow $app
+    return $result
+}
+function ExerciseChannel {
+    $null=New-Item -Type Directory "$side\downloads" -Force
+    [IO.File]::WriteAllText("$side\downloads\Update.exe",'damaged cache')
+    [IO.File]::WriteAllText($block,'fail-914')
+    $first=ChannelOpen check-required required
+    if($first.opened.host -or !$first.checked -or !$first.notice -or !$first.blocked -or !$first.originalCache -or !$first.installed){throw 'required'}
+    $off=ChannelOpen offline offline
+    $invalid=ChannelOpen invalid invalid
+    if(!$off.offline -or !$invalid.invalid -or $off.opened.host -or $invalid.opened.host){throw 'deny'}
+    [IO.File]::WriteAllText("$side\downloads\Update.exe",'damaged again')
+    Remove-Item -LiteralPath "$side\registered\914\resources\app.asar" -Force
+    $bad=ChannelOpen corrupt corrupt
+    if(!$bad.invalid -or $bad.opened.host){throw 'invalid-package'}
+    Remove-Item -LiteralPath $block
+    $retried=ChannelOpen resume offline
+    $cold=ChannelOpen cold required
+    foreach($result in $retried,$cold){
+        if(!$result.checked -or !$result.ready -or !$result.bound -or !$result.data -or !$result.opened.host -or $result.opened.version -ne 914 -or $result.native.version -ne 914 -or $result.native.state -ne 5){throw 'latest'}
+    }
+    if(!$retried.retry -or !$retried.originalCache -or !$retried.repaired -or !$retried.fetched -or $retried.opened.process -eq $cold.opened.process){throw 'channel'}
+    Report latest @{version=914;ready=$true}
+    $code=InvokeTool "$env:SystemRoot\System32\msiexec.exe" '/x {24062D3B-E36A-458F-810A-ABACDBD2C914} /qn /norestart'
+    Report channel-uninstall @{code=$code;native=(DirectoryProduct);data=(DataIntact);body=[bool](Test-Path "$side\registered\914\GEA Desktop.exe");entry=[bool](Test-Path $stable)}
 }
 function InterruptMsi {
     $outer=Start-Process "$PSScriptRoot\paused\replay.exe" -ArgumentList '--updated /S --force-run' -PassThru
@@ -153,10 +229,16 @@ try{
         EndMachine /s
         return
     }
-    Report connected
-    $request=$port.ReadLine().Trim()
-    if($request -cnotmatch "^$Nonce (locked|missing|interrupted|failed|restart)$"){throw 'case'}
-    $case=$Matches[1]
+    $port.DiscardInBuffer()
+    $port.ReadTimeout=8000
+    foreach($attempt in 1..6){
+        Report connected @{attempt=$attempt}
+        try{$request=$port.ReadLine().Trim()}catch [TimeoutException]{continue}
+        if($request -cnotmatch "^$Nonce (locked|missing|interrupted|failed|restart)$"){throw 'case'}
+        $case=$Matches[1]
+        break
+    }
+    if($case -eq 'base'){throw 'no-selection'}
     Report begin @{admin=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}
     . "$PSScriptRoot/products.ps1"
     $target=Join-Path $env:LOCALAPPDATA 'Programs\GEA Study MSI'
@@ -175,6 +257,7 @@ try{
     if(Test-Path $journal){
         $baseline=Get-Content $journal -Raw | ConvertFrom-Json
         if($case -ne 'restart' -or $baseline.boot -eq $boot -or !(Test-Path $block)){throw 'boot'}
+        TestService
         Report restarted @{msi=(StateOfMsi)}
     }else{
         if((Test-Path $target) -or (Test-Path $side) -or (Test-Path $desktop) -or (Test-Path $registration) -or @(GetMsiProducts).Count){throw 'occupied'}
@@ -206,6 +289,7 @@ try{
             }
             Report locked @{handles=$locks.Count}
         }
+        TestService
         Report updating-side
         $watch=[Diagnostics.Stopwatch]::StartNew()
         $code=InvokeTool $launcher stage
@@ -261,6 +345,7 @@ try{
         $fixed=Opened msi 5
         Report repair @{code=$code;opened=$fixed;msi=(StateOfMsi);data=(DataIntact)}
         CloseWindow $fixed
+        $reopened=TryLink msi reopened
         if($code -eq 0){
             $item=@(GetMsiProducts)
             if($item.Count -ne 1){throw 'products'}
@@ -268,10 +353,12 @@ try{
             Report uninstall @{code=$code;msi=(StateOfMsi);exe=[bool](Test-Path "$target\GEA Desktop.exe");shortcut=[bool](Test-Path $desktop);data=(DataIntact)}
         }
     }
+    ExerciseChannel
     Report complete @{data=(DataIntact)}
     EndMachine /s
 }catch{
-    Report failed @{where=$phase;line=$_.InvocationInfo.ScriptLineNumber;code=$_.Exception.HResult;type=$_.Exception.GetType().Name}
+    $token=if($_.Exception.Message -cmatch '^[a-z-]{1,36}$'){$_.Exception.Message}else{'exception'}
+    Report failed @{where=$phase;line=$_.InvocationInfo.ScriptLineNumber;code=$_.Exception.HResult;type=$_.Exception.GetType().Name;reason=$token;inner=$_.Exception.GetBaseException().GetType().Name}
     EndMachine /s
     exit 1
 }finally{$port.Dispose()}
