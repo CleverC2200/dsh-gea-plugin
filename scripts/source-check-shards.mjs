@@ -18,7 +18,7 @@ import {
 } from "./quality-hosted-run.mjs";
 
 export const sourceCheckWorkerLimit = 40;
-export const sourceCheckWorkerTarget = 28;
+export const sourceCheckWorkerTarget = 27;
 const shardIds = (count) => Array.from({ length: count }, (_, index) => String(index + 1));
 const requireValue = (condition, detail) => {
   if (!condition) throw Error("SOURCE_CHECK_SHARDS_REJECTED: " + detail);

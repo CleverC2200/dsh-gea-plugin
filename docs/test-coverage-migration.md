@@ -12,6 +12,10 @@
 
 原身份、Session、页面动作、保存/重提回读、装载/更新/恢复测试保留。页面测试采用真实 React 页面、生产样式和现有 WorkbenchHostProvider；每例新 Context 与本地 HTTP 服务，同文件只共享不可变 bundle 和 Browser。外部响应是固定样本，不作为权限验证结果。
 
+## 分仓库存与认证分片
+
+分仓库存原 6 项分为迁移主流程（`branch-stock-web`）、拒绝和错误（`branch-stock-failure-web`）、空数据切换和缺失值（`branch-stock-empty-web`）。认证原 4 项的头像与恢复验证移到 `auth-avatar`，其余 2 项和后续新增的取消登录验证保留在 `auth`。各场景仍单独启动所需的 Profile 和浏览器。插件更新、重启与恢复保留单条连续会话。
+
 ## 第二批拆分与迁移
 
 `returned-resubmit-web.test.mjs` 的 17 项测试保留原测试体、断言和独立 Profile，分为七个文件；共享的取行与诊断输出函数移到原 `returned-review.mjs` 夹具。
@@ -50,7 +54,7 @@
 
 ## 并行执行
 
-source-quality 的联合检查按[测试执行合同](ci-test-execution.md)动态分片，常规 Profile 目标为 28 片，最多 40 个 job，单 job 资源和文件并发不变。适用集合少于两文件保持单 job；分片编号、总数、冻结输入、完整执行回执及汇总必须一致。40 个并发额度为账号共享额度，不保证本次同时获得全部位置。
+source-quality 的联合检查按[测试执行合同](ci-test-execution.md)动态分片，常规 Profile 目标为 27 片，最多 40 个 job，单 job 资源和文件并发不变。适用集合少于两文件保持单 job；分片编号、总数、冻结输入、完整执行回执及汇总必须一致。40 个并发额度为账号共享额度，不保证本次同时获得全部位置。
 
 同一轮的 Core 与 GEA 原生依赖策略校验先执行一次，只传递 pnpm 校验缓存和绑定回执。消费者使用不同 checkout 路径与私有缓存，由 pnpm 按锁内容和当前策略判断复用；每个 job 继续独立安装。准备失败阻止分片执行，回执必须匹配 run、attempt、源码、锁文件及运行平台。
 

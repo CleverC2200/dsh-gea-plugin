@@ -32,7 +32,7 @@
 
 每条记录可显式声明 `fixtures` 依赖。当前历史表和回执导出的逐文件 `fixtures` 均为空数组，不能据此声称测试没有共享依赖，或已经具备细粒度依赖保证。全局输入漂移后，测试正文和已声明 fixture 未变的记录仍可作为 `orderingFiles`，仅提示跨 job 分片安排，不成为当前耗时预测。测试正文、显式 fixture 改变或删除时撤销该提示；新文件不继承旧文件时长。刷新时须从同一冻结 run 的完整回执取样，并从该 run 的源码 HEAD 取摘要。
 
-多场景文件当前按[测试覆盖对应](test-coverage-migration.md)拆为独立入口，保持原case的私有Profile和Host。联合检查按每三个 Profile 文件分一片，到 28 片后按每五个 Profile 文件一片的需求继续扩容。其他文件每四十个分一片，取两者较大值，上限 40；小集合继续按实际文件数收缩，不将账号额度视为已保证的runner位置。
+多场景文件当前按[测试覆盖对应](test-coverage-migration.md)拆为独立入口，保持原case的私有Profile和Host。联合检查按每三个 Profile 文件分一片，到 27 片后按每五个 Profile 文件一片的需求继续扩容。其他文件每四十个分一片，取两者较大值，上限 40；小集合继续按实际文件数收缩，不将账号额度视为已保证的runner位置。三并发时，若剩余分片能容纳其余所有 Profile 文件且原单片上限不变，四次启动的 `source-update-web.test.mjs` 独占第一片。容量不足时沿用普通分配。
 
 此前一次历史拆分将当时 `returned-resubmit-web.test.mjs` 的 11 个用例分成三个测试文件。当前 17 项场景的七文件对应见[测试覆盖对应](test-coverage-migration.md)。它们共用 [`returned-review.mjs`](../tests/fixtures/returned-review.mjs) 的纯 fixture，每个 case 仍有独立状态、私有 runtime、完整源码组合校验与 window admission；测试函数体和业务断言保留。不能把原单文件 330486.690586ms 当成新文件已测耗时，新文件先记未知。Source 90000ms、Host 45000ms、容量下限与业务动作预算保持。
 

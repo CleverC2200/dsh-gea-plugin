@@ -202,8 +202,13 @@ test("source matrices retain small runs, reserve room for long tests and expand 
   for (const [runtime, count] of [
     [4, 2],
     [30, 10],
-    [84, 28],
-    [124, 28],
+    [78, 26],
+    [81, 27],
+    [84, 27],
+    [124, 27],
+    [130, 27],
+    [135, 27],
+    [136, 28],
     [140, 28],
     [141, 29],
     [200, 40],
@@ -215,7 +220,7 @@ test("source matrices retain small runs, reserve room for long tests and expand 
   }
   assert.equal(
     sourceCheckMatrix({ joint: true, files, runtimeFiles: files.slice(0, 124) }).shards.length,
-    28,
+    27,
   );
 });
 

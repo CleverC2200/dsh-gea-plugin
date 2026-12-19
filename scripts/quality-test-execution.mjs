@@ -108,18 +108,27 @@ export function createExecutionPlan({
   const runtimeFiles = new Set(files.filter((file) => selection.runtimeFiles?.includes(file)));
   const runtimeLimit = Math.ceil(runtimeFiles.size / groups.length);
   const balanceLoad = concurrency === 3 && runtimeFiles.size > 0 && ordering.size > 0;
+  const recovery = "tests/source-update-web.test.mjs";
+  const isolateRecovery =
+    concurrency === 3 &&
+    groups.length > 1 &&
+    runtimeFiles.has(recovery) &&
+    runtimeFiles.size - 1 <= runtimeLimit * (groups.length - 1);
+  const available = isolateRecovery ? groups.slice(1) : groups;
+  if (isolateRecovery) groups[0].files.push(recovery);
   for (const file of [...files].sort(
     (left, right) =>
       Number(ordering.has(left)) - Number(ordering.has(right)) ||
       (ordering.get(right) ?? 0) - (ordering.get(left) ?? 0) ||
       left.localeCompare(right),
   )) {
+    if (isolateRecovery && file === recovery) continue;
     const eligible = runtimeFiles.has(file)
-      ? groups.filter(
+      ? available.filter(
           (entry) =>
             entry.files.filter((assigned) => runtimeFiles.has(assigned)).length < runtimeLimit,
         )
-      : groups;
+      : available;
     const group =
       eligible.find((entry) => !entry.files.length) ??
       [...eligible].sort(

@@ -994,3 +994,34 @@ test("three-slot Profile routing balances total load without changing wall estim
   assert.equal(advisory.estimates.advisoryFiles, files.length);
   assert.deepEqual(createExecutionPlan(args), plan);
 });
+
+test("restart recovery runs alone only when every other profile still fits the original limit", () => {
+  const recovery = "tests/source-update-web.test.mjs";
+  for (const [count, shardCount, isolated] of [
+    [130, 27, true],
+    [130, 26, false],
+    [135, 27, false],
+    [4, 1, false],
+  ]) {
+    const runtimeFiles = [
+      recovery,
+      ...Array.from({ length: count - 1 }, (_, i) => `tests/profile-${i}.test.mjs`),
+    ];
+    const files = [...runtimeFiles, "scripts/check.test.mjs"];
+    const plan = createExecutionPlan({
+      selection: { files, runtimeFiles },
+      platformPlan: { files },
+      binding: {},
+      concurrency: 3,
+      shardCount,
+    });
+    assert.equal(plan.shards.length, shardCount);
+    assert.deepEqual(plan.shards.flatMap((shard) => shard.files).sort(), files.toSorted());
+    assert.ok(
+      plan.shards.every((shard) => shard.runtimeFiles.length <= Math.ceil(count / shardCount)),
+    );
+    const worker = plan.shards.find((shard) => shard.files.includes(recovery));
+    assert.equal(worker.files.length === 1, isolated);
+    if (isolated) assert.equal(worker.id, "1");
+  }
+});

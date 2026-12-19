@@ -33,58 +33,83 @@ const parent = resolve(".runtime/ticket-10"),
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const json = async (path) => JSON.parse(await fs.readFile(path, "utf8"));
 
+async function together(...tasks) {
+  const results = await Promise.allSettled(tasks);
+  const failures = results
+    .filter((result) => result.status === "rejected")
+    .map((result) => result.reason);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, "Independent update checks failed");
+  return results.map((result) => result.value);
+}
+
 test(
   "real profiles load merged component updates and keep history through restart and guarded recovery",
   { skip: process.env.GEA_TEST_SOURCE_CORE !== "1", timeout: 600000, sourceSetupCount: 4 },
   async (t) => {
     await fs.mkdir(parent, { recursive: true });
     let base, baseline, proposalA, proposalB;
-    const app = await measureSourceUpdate(t, "baseline", "profile-start", () =>
-      profile(t, {
-        normalStartup: true,
-        runtimeParent: parent,
-        preserveRuntime: true,
-        config: (endpoint) => ({
-          cubeMcpCodes: { production: "cube" },
-          analysis: {
-            mode: "model",
-            baseUrl: endpoint + "/v1",
-            model: "fixture",
-            apiKeyEnv: "GEA_TEST_MODEL_KEY",
-            agentCode: "branch-inventory",
-            contextWindow: 32768,
-            maxTokens: 2048,
+    const [app, browser] = await together(
+      measureSourceUpdate(t, "baseline", "profile-start", () =>
+        profile(t, {
+          normalStartup: true,
+          runtimeParent: parent,
+          preserveRuntime: true,
+          config: (endpoint) => ({
+            cubeMcpCodes: { production: "cube" },
+            analysis: {
+              mode: "model",
+              baseUrl: endpoint + "/v1",
+              model: "fixture",
+              apiKeyEnv: "GEA_TEST_MODEL_KEY",
+              agentCode: "branch-inventory",
+              contextWindow: 32768,
+              maxTokens: 2048,
+            },
+          }),
+          env: { GEA_TEST_MODEL_KEY: "fixture-key" },
+          beforeStart: async ({ runtime, config, credentialEnv }) => {
+            await fs.mkdir(join(runtime, "home/profiles/plugin-split-validation"), {
+              recursive: true,
+            });
+            base = await prepareSourcePlugins(
+              core,
+              runtime,
+              await readDeployment(config, { credentialEnv }),
+              {
+                sources: JSON.parse(await fs.readFile(process.env.GEA_TEST_SOURCE_INPUTS, "utf8")),
+              },
+            );
+            const baseRecordFile = join(
+                runtime,
+                "source-combinations",
+                base.id,
+                "combination.json",
+              ),
+              baseRecord = await json(baseRecordFile);
+            const workbenchVersion = baseRecord.composition.dependencies[workbench]
+              .split("-")[0]
+              .split(".")
+              .map(Number);
+            workbenchVersion[2]++;
+            const plannedWorkbench = workbenchVersion.join(".");
+
+            for (const accepted of Object.values(baseRecord.compatibility))
+              accepted.workbench.push(plannedWorkbench);
+            await fs.writeFile(baseRecordFile, JSON.stringify(baseRecord, null, 2));
+            await selectSourceCombination(runtime, base.id, core);
+            baseline = await readSourceUpdateBaseline(runtime, core);
           },
         }),
-        env: { GEA_TEST_MODEL_KEY: "fixture-key" },
-        beforeStart: async ({ runtime, config, credentialEnv }) => {
-          await fs.mkdir(join(runtime, "home/profiles/plugin-split-validation"), {
-            recursive: true,
-          });
-          base = await prepareSourcePlugins(
-            core,
-            runtime,
-            await readDeployment(config, { credentialEnv }),
-            {
-              sources: JSON.parse(await fs.readFile(process.env.GEA_TEST_SOURCE_INPUTS, "utf8")),
-            },
-          );
-          const baseRecordFile = join(runtime, "source-combinations", base.id, "combination.json"),
-            baseRecord = await json(baseRecordFile);
-          const workbenchVersion = baseRecord.composition.dependencies[workbench]
-            .split("-")[0]
-            .split(".")
-            .map(Number);
-          workbenchVersion[2]++;
-          const plannedWorkbench = workbenchVersion.join(".");
-
-          for (const accepted of Object.values(baseRecord.compatibility))
-            accepted.workbench.push(plannedWorkbench);
-          await fs.writeFile(baseRecordFile, JSON.stringify(baseRecord, null, 2));
-          await selectSourceCombination(runtime, base.id, core);
-          baseline = await readSourceUpdateBaseline(runtime, core);
-        },
-      }),
+      ),
+      measureSourceUpdate(t, "baseline", "browser-start", () =>
+        testBrowser(t, () =>
+          chromium.launch({
+            channel: "chrome",
+            headless: true,
+          }),
+        ),
+      ),
     );
     async function prepareChannel(runtime) {
       const channel = join(runtime, "simulated-channel");
@@ -110,13 +135,14 @@ test(
       await fs.writeFile(join(directory, "company-plugins.json"), metadataBytes);
       record.files["company-plugins.json"] = digest(metadataBytes);
       await fs.writeFile(join(directory, "combination.json"), JSON.stringify(record, null, 2));
+      const manifestSha256 = digest(await fs.readFile(join(directory, "combination.json")));
       for (const name of [gea, workbench]) {
         const actual = sourceComponent(record, plugins, name),
           artifact = join(channel, name === gea ? "gea.json" : "workbench.json"),
           bytes = JSON.stringify({
             combination: candidate.id,
             package: name,
-            manifestSha256: digest(await fs.readFile(join(directory, "combination.json"))),
+            manifestSha256,
           });
         await fs.writeFile(artifact, bytes);
         proposals.push({
@@ -195,15 +221,6 @@ test(
       assert.match(tools.map((value) => value.content).join("\n"), /100/);
       return { content: "本地分仓样本100件和30件，合计130件。" };
     });
-    const browser = await measureSourceUpdate(t, "baseline", "browser-start", () =>
-      testBrowser(t, () =>
-        chromium.launch({
-          channel: "chrome",
-          headless: true,
-        }),
-      ),
-    );
-
     const userFile = join(app.runtime, "workspace/user.txt");
     await fs.writeFile(userFile, "ticket10 retained data");
     const rows = [],
@@ -214,12 +231,6 @@ test(
         if (phase !== "baseline") {
           await measureSourceUpdate(t, phase, "previous-host-stop", () => app.stop());
           if (phase === "gea-updated" || phase === "both-updated") {
-            if (phase === "gea-updated") {
-              await measureSourceUpdate(t, phase, "channel-prepare", () =>
-                prepareChannel(app.runtime),
-              );
-              t.signal.throwIfAborted();
-            }
             const proposal = phase === "gea-updated" ? proposalA : proposalB;
             const result = await measureSourceUpdate(t, phase, "apply-update", async () => {
               const result = await applySourceUpdate(app.runtime, proposal, { core });
@@ -252,32 +263,44 @@ test(
             priorRows,
             "restart preserves existing Session rows",
           );
-          assert.deepEqual(
-            (await readSourceUpdateBaseline(app.runtime, core)).history,
-            history,
-            "startup keeps immutable release history",
-          );
         }
-        await measureSourceUpdate(t, phase, "login", () => app.login());
-        const context = await browser.newContext({
-          locale: "zh-CN",
-          viewport: { width: 1440, height: 1000 },
-        });
-        await context.addCookies(
-          app.cookie.split("; ").map((pair) => ({
-            name: pair.slice(0, pair.indexOf("=")),
-            value: pair.slice(pair.indexOf("=") + 1),
-            url: app.origin,
-          })),
-        );
-        const page = await context.newPage();
-        await page.clock.setFixedTime(new Date(branchStockAcceptance.fixedTime));
-        page.setDefaultTimeout(20000);
-        await measureSourceUpdate(t, phase, "page-navigation", () => page.goto(app.origin));
-        await measureSourceUpdate(t, phase, "page-open", () => openWorkbenchPage(page, "分仓库存"));
-        const frame = htmlFrameElement(page, "inventory-fc").contentFrame();
-        await openConfiguredReplenishment(frame);
-        await expect(frame.getByText("FC001", { exact: true }).first()).toBeVisible();
+        const prepareEvidence = () =>
+          phase === "baseline"
+            ? measureSourceUpdate(t, phase, "channel-prepare", () => prepareChannel(app.runtime))
+            : measureSourceUpdate(t, phase, "verify-history", async () => {
+                assert.deepEqual(
+                  (await readSourceUpdateBaseline(app.runtime, core)).history,
+                  history,
+                  "startup keeps immutable release history",
+                );
+              });
+        const openInventory = async () => {
+          await measureSourceUpdate(t, phase, "login", () => app.login());
+          const context = await browser.newContext({
+            locale: "zh-CN",
+            viewport: { width: 1440, height: 1000 },
+          });
+          await context.addCookies(
+            app.cookie.split("; ").map((pair) => ({
+              name: pair.slice(0, pair.indexOf("=")),
+              value: pair.slice(pair.indexOf("=") + 1),
+              url: app.origin,
+            })),
+          );
+          const page = await context.newPage();
+          await page.clock.setFixedTime(new Date(branchStockAcceptance.fixedTime));
+          page.setDefaultTimeout(20000);
+          await measureSourceUpdate(t, phase, "page-navigation", () => page.goto(app.origin));
+          await measureSourceUpdate(t, phase, "page-open", () =>
+            openWorkbenchPage(page, "分仓库存"),
+          );
+          const frame = htmlFrameElement(page, "inventory-fc").contentFrame();
+          await openConfiguredReplenishment(frame);
+          await expect(frame.getByText("FC001", { exact: true }).first()).toBeVisible();
+          return { context, page, frame };
+        };
+        const [, { context, page, frame }] = await together(prepareEvidence(), openInventory());
+        t.signal.throwIfAborted();
         if (!session) {
           const created = await app.remote("session/create", {
             cwd: join(app.runtime, "workspace"),
@@ -319,7 +342,13 @@ test(
         assert.equal(receipt.isError, false);
         assert.match(receipt.text, /100/);
         assert.match(JSON.stringify(priorRows), /合计130件/);
-        const actual = await readSourceUpdateBaseline(app.runtime, core);
+        const [actual] = await together(
+          readSourceUpdateBaseline(app.runtime, core),
+          page.screenshot({
+            path: join(parent, phase + ".png"),
+            fullPage: true,
+          }),
+        );
         assert.equal(
           actual.components[gea].version,
           ["gea-updated", "both-updated"].includes(phase)
@@ -349,10 +378,6 @@ test(
               .evaluateAll((scripts) => scripts.map((value) => value.textContent))
           ).includes(script),
         );
-        await page.screenshot({
-          path: join(parent, phase + ".png"),
-          fullPage: true,
-        });
         rows.push({
           phase,
           actual,
