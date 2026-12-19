@@ -353,6 +353,9 @@ public static class StandardReadyContract {
 $confirm=[Func[IO.Pipes.PipeStream,string,string,bool]]{param($pipe,$reply,$version) [GeaStandardToken]::ReadyResponse($pipe,$reply,$version)}
 if(![StandardReadyContract]::Run($true,$confirm) -or ![StandardReadyContract]::Run($false,$confirm)) { throw 'Ready observation must acknowledge fixture protocol and also retain exact no-ack production response support' }
 Write-Output 'PASS actual named-pipe readiness accepts exact version and acknowledges only the ack fixture protocol'
+$reject=Convert-GeaStandardInstallLogs -MsiText 'Action ended 01:23:45: GeaRejectMigrationTarget. Return value 3.' -RecoveryText ''
+if($reject.nativeTrace.returnValue3[0]-cne 'GeaRejectMigrationTarget'){throw 'Missing precise post-cost target guard projection'}
+Write-Output 'PASS post-cost migration refusal is classified without exposing a path'
 $mediaTest=Join-Path $tempRoot ('gea-media-contract-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory $mediaTest
 try {
@@ -361,7 +364,7 @@ try {
         $name=if($role-eq 'bootstrap'){'normal-launch.cmd'}else{$role+'.bin'};[IO.File]::WriteAllText((Join-Path $mediaTest $name),$role)
         $files+=@{role=$role;path=$name;sha256=(Get-FileHash (Join-Path $mediaTest $name)).Hash.ToLowerInvariant()}
     }
-    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='ebb4103ce028722079adf410207b26826b778cb9';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
+    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='b05ccccc7f67449e9d9c02381e79a060b7392ddc';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
     $facts=@{productType=1;build=26100;caption='Windows 11 Enterprise';name='GEA-VM';manufacturer='QEMU';model='GEA-WIN11-NORMAL';vmId=$mediaCase.vmId;serial=('GEA-WIN11-'+$mediaCase.nonce);x64=$true}
     $accepted=Test-GeaWin11MediaContract $mediaCase $mediaTest $facts
     if($accepted.head-ne $mediaCase.head) {throw 'Dedicated media lost its source binding'}
@@ -429,3 +432,8 @@ $win11Valid.installerEvidence.nativeMsiCode=0;$win11Valid.caseFacts.readyConfirm
 $rejected=$false;try{$null=Assert-GeaWin11NormalSuccess $win11Valid}catch{$rejected=$true}
 if(!$rejected){throw 'Missing real Ready confirmation must not pass final guest gate'}
 Write-Output 'PASS guest final gate requires real nonadmin facts, exact manifest, native success, Ready cold reopen and terminal cleanup'
+. "$PSScriptRoot/win11-normal/prepare.ps1"
+$rejected=$false
+try { $null=Assert-GeaMsiRouting @{AppSearch=@(@{Property='APPLICATIONFOLDER';Signature_='FindGeaLocation'})} } catch { $rejected=$_.Exception.Message-eq 'win11-msi-direct-target-search' }
+if(!$rejected){ throw 'A compiled MSI with AppSearch writing to APPLICATIONFOLDER was accepted' }
+Write-Output 'PASS compiled MSI audit refuses direct target overrides'

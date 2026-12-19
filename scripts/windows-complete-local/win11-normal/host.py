@@ -15,7 +15,7 @@ import uuid
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
-PRODUCT = 'ebb4103ce028722079adf410207b26826b778cb9'
+PRODUCT = 'b05ccccc7f67449e9d9c02381e79a060b7392ddc'
 BASELINE = '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283'
 
 
@@ -635,6 +635,9 @@ def build_media(tmp, work):
         raise ValueError('iso-digest-mismatch')
     media = tmp/'media'
     prepared = json.loads((media/'prepared.json').read_text(encoding='utf-8-sig'))
+    routing = prepared.get('msiRouting')
+    if not isinstance(routing, dict) or set(routing) != {'appSearch', 'regLocator', 'customAction', 'launchCondition', 'uiSequence', 'executeSequence'} or any(value is not True for value in routing.values()):
+        raise ValueError('msi-routing-unverified')
     if prepared['schema'] != 'gea-win11-prepared/v1' or prepared['productSource'] != PRODUCT or not prepared['unsigned'] or not prepared['limited'] or prepared['scope'] != 'per-user-non-managed' or prepared['version'] != '0.2.0-rc.2.20261215.913':
         raise ValueError('comparable-preparation-required')
     for name, env in [('head', 'GITHUB_SHA'), ('run', 'GITHUB_RUN_ID'), ('attempt', 'GITHUB_RUN_ATTEMPT')]:

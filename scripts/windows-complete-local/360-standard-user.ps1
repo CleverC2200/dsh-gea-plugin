@@ -464,7 +464,7 @@ function Get-GeaStandardMsiAction {
         'AppSearch','FindRelatedProducts','LaunchConditions','CostInitialize','FileCost','CostFinalize','MigrateFeatureStates',
         'RemoveExistingProducts','RemoveFiles','InstallFiles','RemoveRegistryValues','WriteRegistryValues','CreateFolders','RemoveFolders',
         'RegisterProduct','RegisterUser','RegisterComponents','ProcessComponents','PublishFeatures','PublishProduct','CreateShortcuts',
-        'RemoveShortcuts','InstallServices','StartServices','Rollback','GeaCheckCandidate','GeaStopCandidate','GeaRollbackTest')) {return $Name}
+        'RemoveShortcuts','InstallServices','StartServices','Rollback','GeaCheckCandidate','GeaStopCandidate','GeaRejectMigrationTarget','GeaRollbackTest')) {return $Name}
     return 'other'
 }
 
@@ -685,7 +685,7 @@ function Test-GeaWin11MediaContract {
     if($Manifest.schema-ne 'gea-win11-normal/v1' -or $Manifest.intent-ne 'normal-no-cut-no-reboot' -or
         $Manifest.repository-ne 'CleverC2200/dsh-gea-plugin' -or $Manifest.ref-ne 'codex/gea-360-signed-1215' -or
         $Manifest.bootstrapUser-ne 'GeaSetup' -or $Manifest.head-cnotmatch '^[a-f0-9]{40}$' -or
-        $Manifest.productSource-ne 'ebb4103ce028722079adf410207b26826b778cb9' -or
+        $Manifest.productSource-ne 'b05ccccc7f67449e9d9c02381e79a060b7392ddc' -or
         [string]$Manifest.run-notmatch '^[0-9]+$' -or [string]$Manifest.attempt-notmatch '^[0-9]+$' -or
         $Manifest.nonce-cnotmatch '^[a-f0-9]{32}$' -or $Manifest.version-notmatch '^0\.2\.0-rc\.2\.[0-9]{8}\.[0-9]+$') { throw 'win11-media-contract-invalid' }
     $uuid=[guid]::ParseExact($Manifest.vmId,'D')
