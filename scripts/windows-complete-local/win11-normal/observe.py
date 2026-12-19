@@ -1,3 +1,5 @@
+import hashlib
+import tempfile
 import json
 import os
 import pathlib
@@ -12,14 +14,17 @@ import zipfile
 from host import ROOT, SerialChannel, create_diagnostic, digest, download, monitor, observe_screen, qemu_arguments, verify_host, verify_iso
 
 GUARD = 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
-EXPECTED = [(group, stage) for group in 'AB' for stage in (
+EXPECTED = [(group, stage) for group in 'B' for stage in (
     'prepared', 'verified', 'returned', 'ready', 'minute1', 'minute2', 'minute3', 'minute4', 'minute5',
     'msi-before', 'msi-returned', 'msi-verified', 'msi-removed', 'terminal'
 ) if group == 'B' or stage != 'returned']
-PHASE = '(?:bootstrap|runtime|entry|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
+PHASE = '(?:bootstrap|runtime|entry|disk|processes|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
 FIELDS = {
     'step': PHASE,
-    'pulse': r'\d{1,10} \d{1,14} [01] [01] \d{1,2} \d{1,2}',
+    'pulse': r'\d{1,10} \d{1,14}',
+    'sample': r'[01] [01] \d{1,2} \d{1,2}',
+    'installer': r'\d{1,10}',
+    'result': r'-?\d{1,10}',
     'point': r'\d{1,2} [AB] [a-z0-9-]{1,16} [01] [01] -?\d{1,10}',
     'exit': r'-?\d{1,10}',
     'failed': PHASE + r' \d{1,4} -?\d{1,10}',
@@ -171,13 +176,55 @@ class Recorder:
         self.pending = None
 
     def qmp(self, line):
-        event = json.loads(line).get('event')
+        message = json.loads(line)
+        if message.get('id') == 'io' and isinstance(message.get('return'), list):
+            drives = []
+            for item in message['return']:
+                stats = item['stats']
+                drives.append([int(stats[key]) for key in ('rd_operations', 'wr_operations', 'flush_operations', 'rd_bytes', 'wr_bytes')])
+            self.log('io', drives)
+        event = message.get('event')
         if event in ('RESET', 'SHUTDOWN', 'STOP', 'RESUME', 'SUSPEND', 'GUEST_PANICKED', 'WATCHDOG', 'BLOCK_IO_ERROR'):
             self.log('vm', event)
             if self.guest and event == 'RESET':
                 self.bad = True
             if event == 'SHUTDOWN':
                 self.shutdown = True
+
+
+def display(previous, classify):
+    try:
+        with tempfile.TemporaryFile(dir='/dev/shm') as frame:
+            monitor('screendump /proc/'+str(os.getpid())+'/fd/'+str(frame.fileno()))
+            frame.seek(0)
+            pixels = frame.read(16777217)
+        if not pixels.startswith(b'P6') or len(pixels) > 16777216:
+            return previous, 'unavailable', None
+        current = hashlib.sha256(pixels).digest()
+        state = 'unclassified'
+        if classify:
+            result = subprocess.run(['tesseract','stdin','stdout','--psm','11'], input=pixels, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH':os.environ['PATH'],'OMP_THREAD_LIMIT':'1'}, timeout=4)
+            text = ' '.join(result.stdout.decode('utf8','replace').lower().split())
+            for word, label in [('stop code','stop-screen'), ('ran into a problem','stop-screen'),('needs to restart','restart'),('not responding','unresponsive'),('allow this app','consent'),('windows security','security'),('360','guard-text'),('search','desktop')]:
+                if word in text:
+                    state = label
+                    break
+        return current, state, current != previous
+    except (OSError,subprocess.SubprocessError):
+        return previous, 'unavailable', None
+
+
+def cpu(pid):
+    result = []
+    for task in pathlib.Path(f'/proc/{pid}/task').iterdir():
+        try:
+            name = (task/'comm').read_text()
+            if re.match(r'CPU [0-9]+/KVM',name):
+                stat = (task/'stat').read_text().rsplit(')',1)[1].split()
+                result.append([int(task.name),int(stat[11]),int(stat[12]),int(stat[40])])
+        except FileNotFoundError:
+            pass
+    return sorted(result)
 
 
 def run(tmp, vm, rec):
@@ -202,6 +249,8 @@ def run(tmp, vm, rec):
     ports = [SerialChannel(p, 0) for p in ['serial.sock', 'probe.sock', 'qmp']]
     readers = [Lines(lambda s: rec.line(1,s)), Lines(lambda s: rec.line(2,s)), Lines(rec.qmp)]
     previous = -60
+    frame = None
+    last_sample = -10
     attached = False
     pressed = 0
     qmp = 0
@@ -222,9 +271,16 @@ def run(tmp, vm, rec):
                 monitor('sendkey spc')
             except OSError:
                 pass
+        if rec.guest and now-last_sample >= 5:
+            last_sample = now
+            if ports[2].stream:
+                ports[2].stream.sendall(b'{"execute":"query-blockstats","id":"io"}\n')
+            rec.log('cpu', cpu(proc.pid))
+            frame, category, changed = display(frame, now-rec.last > 10 and now-previous >= 14)
+            rec.log('display', dict(category=category, changed=changed))
         if now-previous >= (15 if rec.guest else 45):
             previous = now
-            screen = observe_screen()
+            screen = observe_screen() if not rec.guest else category
             try:
                 status = monitor('info status')
                 state = next((s for s in ('running','paused','shutdown','suspended') if ('VM status: '+s).encode() in status), 'unknown')
@@ -246,7 +302,7 @@ def run(tmp, vm, rec):
         time.sleep(.15)
     rec.log('end', dict(exitCode=proc.poll(), shutdown=rec.shutdown, guestExit=rec.exit, complete=rec.done, sent=rec.sent, confirmed=rec.confirmed, invalid=rec.bad, tpmExit=emulator.poll()))
     if proc.poll() is not None:
-        for n in range(1,28):
+        for n in range(1,len(EXPECTED)+1):
             for ext in ('DAT','ACK'):
                 result = subprocess.run(['mtype','-i','diagnostic.img',f'::P{n}.{ext}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
                 if result.returncode == 0:

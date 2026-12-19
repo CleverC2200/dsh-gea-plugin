@@ -21,7 +21,7 @@ class ObservationTest(unittest.TestCase):
             self.r.line(2, 'n '+text.replace(' ', ' 1800000000000 ', 1))
 
     def test_roundtrip(self):
-        self.assertEqual(len(EXPECTED), 27)
+        self.assertEqual(len(EXPECTED), 14)
         for n, (group, stage) in enumerate(EXPECTED, 1):
             bit = int(group == 'B' and stage not in ('prepared', 'verified'))
             self.frame(f'point {n} {group} {stage} {bit} {bit} 0')
@@ -33,15 +33,15 @@ class ObservationTest(unittest.TestCase):
             self.assertEqual(self.r.confirmed, n-1)
             self.frame('step confirmed')
         self.assertFalse(self.r.bad)
-        self.assertEqual(self.r.confirmed, 27)
+        self.assertEqual(self.r.confirmed, 14)
 
     def test_missing(self):
-        self.frame('point 2 A verified 0 0 0')
+        self.frame('point 2 B verified 0 0 0')
         self.assertTrue(self.r.bad)
         self.assertIsNone(self.r.pending)
 
     def test_failed_upload(self):
-        self.frame('point 1 A prepared 0 0 0')
+        self.frame('point 1 B prepared 0 0 0')
         (self.tmp/'ack-1').write_text('failed')
         self.r.ack(self.channel)
         self.channel.stream.sendall.assert_not_called()
@@ -55,7 +55,7 @@ class ObservationTest(unittest.TestCase):
         lines = Lines(lambda s: self.r.line(1,s))
         lines.feed(b'wrong step 1800000000000 entry\nn pulse 1800000')
         self.assertIsNone(self.r.last)
-        lines.feed(b'000000 22 3000 1 0 0 0\r\n')
+        lines.feed(b'000000 22 3000\r\n')
         self.assertIsNotNone(self.r.last)
         self.r.qmp('{"event":"RESET"}')
         self.assertTrue(self.r.bad)

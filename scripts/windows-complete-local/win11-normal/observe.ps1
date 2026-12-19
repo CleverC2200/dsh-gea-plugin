@@ -25,12 +25,8 @@ try {
         Send step supervisor
         $child=Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList "-NoProfile -NonInteractive -File `"$PSCommandPath`" -Nonce $Nonce -Vm $Vm -Probe" -PassThru
         do {
-            $files=[IO.Directory]::GetFiles($disk,'P*.DAT').Count
-            $acks=[IO.Directory]::GetFiles($disk,'P*.ACK').Count
-            $shell=[int][bool](Get-Process explorer -ErrorAction SilentlyContinue)
-            $guard=[int][bool](Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue)
-            Send pulse "$($child.Id) $([Environment]::TickCount64) $shell $guard $files $acks"
-        } until ($child.WaitForExit(5000))
+            Send pulse "$($child.Id) $([Environment]::TickCount64)"
+        } until ($child.WaitForExit(2000))
         Send exit "$($child.ExitCode)"
         Start-Sleep -Seconds 4
         & "$env:SystemRoot\System32\shutdown.exe" /s /t 0
@@ -69,7 +65,7 @@ try {
     $msi="$env:SystemRoot\System32\msiexec.exe"
     $product='{3B76F18A-3895-4532-9E32-A4A599608DA0}'
     $component='{01EED582-88FA-4389-83A0-5C37E2397232}'
-    foreach($group in 'A','B'){
+    foreach($group in 'B'){
         Point prepared
         Phase signature
         $signature=Get-AuthenticodeSignature $setup
@@ -80,7 +76,19 @@ try {
         if($group -eq 'B'){
             Phase installing
             $proc=Start-Process $setup -ArgumentList '/S' -PassThru
-            if(!$proc.WaitForExit(300000)){throw 'timeout'}
+            Send installer "$($proc.Id)"
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            while(!$proc.WaitForExit(5000)){
+                Phase disk
+                $files=[IO.Directory]::GetFiles($disk,'P*.DAT').Count
+                $acks=[IO.Directory]::GetFiles($disk,'P*.ACK').Count
+                Phase processes
+                $shell=[int][bool](Get-Process explorer -ErrorAction SilentlyContinue)
+                $guard=[int][bool](Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue)
+                Send sample "$shell $guard $files $acks"
+                if($timer.Elapsed.TotalSeconds -ge 300){throw 'timeout'}
+            }
+            Send result "$($proc.ExitCode)"
             Point returned $proc.ExitCode
             if($proc.ExitCode -notin 0,1){throw 'install'}
             Phase defense

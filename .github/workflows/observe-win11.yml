@@ -17,6 +17,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24.14.1"
+      - name: Check offline probe syntax and serial protocol before provisioning
+        working-directory: scripts/windows-complete-local/win11-normal
+        run: |
+          pwsh -NoProfile -NonInteractive -File preflight.ps1
+          python3 -B observe_test.py
+          python3 -B host_test.py
+          python3 -B offline_test.py
       - name: Verify isolated host and enable existing KVM access
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
