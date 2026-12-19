@@ -175,6 +175,7 @@ test(
     );
     page = await context.newPage();
     const contextPayloads = [];
+    const acceptedContexts = [];
     const contextOwners = [];
     const openedPages = [];
     page.on("request", (request) => {
@@ -189,6 +190,7 @@ test(
     page.on("response", async (response) => {
       if (!response.url().endsWith("/api/agent-workbench/page") || !response.ok()) return;
       const request = response.request().postDataJSON();
+      if (request.operation === "context") acceptedContexts.push(request.parameters);
       if (request.operation === "open")
         openedPages.push({ ...request, owner: (await response.json()).owner });
     });
@@ -238,6 +240,8 @@ test(
     assert.equal(typeof opened.sessionId, "string");
     assert.equal(typeof opened.owner, "string");
     assert.ok(contextOwners.every((owner) => openedPages.some((page) => page.owner === owner)));
+    await expect.poll(() => acceptedContexts.at(-1)?.scope.month).toBe("2026-10");
+    assert.ok(readContexts().every((row) => !Object.hasOwn(row, "quickQuestions")));
     const combined = readContexts().at(-1);
     assert.ok(
       Number.isInteger(combined.sequence) && combined.sequence >= 1,

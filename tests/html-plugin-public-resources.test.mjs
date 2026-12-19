@@ -61,8 +61,10 @@ test(
         "/api/agent-workbench/html?" + new URLSearchParams({ id: page.id, page: page.view }),
       );
       assert.equal(typeof page.order, "number");
+      assert.equal(page.independentView, true);
       assert.deepEqual(Object.keys(page).sort(), [
         "id",
+        "independentView",
         "name",
         "order",
         "pluginId",

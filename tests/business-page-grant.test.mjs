@@ -622,6 +622,17 @@ for (const [id, consumer, queryId, parameters = {}] of [
     const view = await h.view();
     assert.equal(h.identities.size, 0);
     assert.equal(h.surfaces.size, 0);
+    if (
+      id === "inventory-apsplan" &&
+      JSON.parse(await readFile(workbenchOutput("business", id, "plugin.json"), "utf8")).mode ===
+        "mock"
+    ) {
+      assert.equal((await view.read("access", {}, signal)).mode, "mock");
+      await assert.rejects(view.read("sql", { queryId, parameters }, signal), /MOCK_DATA_ONLY/);
+      assert.deepEqual(h.launches, []);
+      assert.deepEqual(h.queries, []);
+      return;
+    }
     assert.deepEqual(h.launches, [consumer]);
     const access = await view.read("access", {}, signal);
     assert.equal(access.principalId, "user");

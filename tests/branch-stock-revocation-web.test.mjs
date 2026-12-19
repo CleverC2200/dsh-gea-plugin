@@ -19,7 +19,7 @@ test(
     timeout: 180000,
   },
   async (t) => {
-    const { app, page, frame, owner } = await stockReferencePage(t);
+    const { app, page, frame, owner, openRequest } = await stockReferencePage(t);
     const oldFrame = await htmlFrameElement(page, "inventory-fc").elementHandle();
     await page.evaluate(() => {
       window.__ticket08LateTool = [];
@@ -33,7 +33,12 @@ test(
     let intercepted = false;
     await page.route("**/api/agent-workbench/page", async (route) => {
       const body = route.request().postDataJSON();
-      if (intercepted || body.operation !== "access" || body.owner !== owner)
+      if (
+        intercepted ||
+        body.operation !== "read-view" ||
+        body.method !== "access" ||
+        body.owner !== openRequest.viewOwner
+      )
         return route.continue();
       intercepted = true;
       const response = await route.fetch();
@@ -98,7 +103,10 @@ test(
     const after = (await identity(page)).scope;
     assert.equal(typeof after, "string");
     assert.notEqual(after, before);
-    const denied = await pageRequest(page, openRequest);
+    const released = await pageRequest(page, openRequest);
+    assert.equal(released.status, 400);
+    assert.equal(released.value.error, "PAGE_VIEW_RELEASED");
+    const denied = await pageRequest(page, { ...openRequest, viewOwner: undefined });
     assert.equal(denied.status, 400);
     assert.equal(denied.value.error, "PAGE_SESSION_IDENTITY_MISMATCH");
     await mkdir(evidence, { recursive: true });
