@@ -912,7 +912,12 @@ export class Business {
         "reportBatch",
       ].includes(payload.kind);
     const draftRead = endpoint === "sales-plan/draft" && !Object.hasOwn(payload, "draft");
-    if (endpoint !== "workflow/config" && !queryRead && !draftRead)
+    if (
+      endpoint !== "workflow/config" &&
+      !(endpoint === "approval/roles" && Object.keys(payload).length === 0) &&
+      !queryRead &&
+      !draftRead
+    )
       throw Error("GEA_SALES_PLAN_STARTUP_READ_ONLY");
     this.authenticated();
     if (scope !== this.pageSessionScope()) throw Error("PAGE_IDENTITY_CHANGED");

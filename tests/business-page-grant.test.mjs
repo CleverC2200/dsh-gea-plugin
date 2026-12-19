@@ -673,3 +673,19 @@ test("view access refuses disabled resources or a signed out user before delegat
     h.dispose();
   }
 });
+
+test("an open page stops reading as soon as its resource is disabled or removed", async (t) => {
+  const options = { disabled: false };
+  const h = await fixture(t, options);
+  const view = await h.view();
+  const signal = new AbortController().signal;
+  options.disabled = true;
+  await assert.rejects(
+    view.read("sql", { sql: "SELECT 1" }, signal),
+    /GEA_AGENT_RESOURCE_DISABLED/,
+  );
+  options.disabled = false;
+  h.resources.clear();
+  await assert.rejects(view.read("access", {}, signal), /GEA_AGENT_RESOURCE_MISSING/);
+  assert.deepEqual(h.queries, []);
+});

@@ -41,6 +41,11 @@ test("sales plan startup authorizes current identity reads without an Agent and 
   const signal = business.salesPlanStartupSignal(scope, "workbench/query", { kind: "periods" });
   assert.equal(business.salesPlanStartupSignal(scope, "workbench/query", { kind: "list" }), signal);
   assert.equal(business.salesPlanStartupSignal(scope, "workflow/config", {}), signal);
+  assert.equal(business.salesPlanStartupSignal(scope, "approval/roles", {}), signal);
+  assert.throws(
+    () => business.salesPlanStartupSignal(scope, "approval/roles", { draft: {} }),
+    /GEA_SALES_PLAN_STARTUP_READ_ONLY/,
+  );
   for (const kind of [
     "versionSkus",
     "detail",

@@ -435,6 +435,11 @@ export async function registerHtmlPlugins(
         const active = AbortSignal.any([identity, signal]);
         active.throwIfAborted();
         verify();
+        if (!item.mock) {
+          await assertBusinessResourceAvailable(ctx, "gea-html-" + item.id, active);
+          active.throwIfAborted();
+          verify();
+        }
         if (method === "access") return access;
         if (item.mock) throw Error("MOCK_DATA_ONLY");
         if (method === "sql") return readSql(parameters, active);

@@ -807,14 +807,6 @@ export async function apply(
             const pageOwner = request.headers.get("X-Workbench-Page-Owner");
             try {
               const page = pageOwner ? ctx.workbenchPages.requestContext(pageOwner) : undefined;
-              const generation = request.headers.get("X-Sales-Plan-Detail-Load");
-              const detailLoad =
-                page &&
-                pageOwner &&
-                generation &&
-                /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(generation)
-                  ? { pageOwner, generation }
-                  : undefined;
               if (page)
                 request = new Request(request, {
                   signal: AbortSignal.any([request.signal, page.signal]),
@@ -835,6 +827,18 @@ export async function apply(
                   scope === null
                     ? undefined
                     : business.salesPlanStartupSignal(scope, endpoint, payload);
+                const generation = request.headers.get("X-Sales-Plan-Detail-Load");
+                const detailScope = startupSignal
+                  ? "identity:" + scope
+                  : page
+                    ? pageOwner
+                    : undefined;
+                const detailLoad =
+                  detailScope &&
+                  generation &&
+                  /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(generation)
+                    ? { pageOwner: detailScope, generation }
+                    : undefined;
                 const readSignal = startupSignal
                   ? AbortSignal.any([request.signal, startupSignal])
                   : request.signal;
@@ -1022,9 +1026,10 @@ export async function apply(
 
                   case "approval/roles":
                     business.assertExecutionAllowed(config.analysisAgentCode);
-                    await business.refreshApprovalRoles(request.signal, {
+                    await business.refreshApprovalRoles(readSignal, {
                       force: true,
                     });
+                    readSignal.throwIfAborted();
                     value = { roles: business.status().roles ?? [] };
                     break;
                   case "notifications":
