@@ -478,7 +478,8 @@ export async function apply(
         const referenceScope = businessIdentityKey(business);
         if (!referenceScope) throw Error("GEA_IDENTITY_INCOMPLETE");
         const agent = ctx.agents.get(sessionId as SessionId);
-        if (!agent || ctx.sessionProjections.stateOf(agent.session, "agentPreset") !== resourceId)
+        if (!agent) throw Error("PAGE_AGENT_NOT_READY");
+        if (ctx.sessionProjections.stateOf(agent.session, "agentPreset") !== resourceId)
           throw Error("PAGE_AGENT_SESSION_MISMATCH");
         signal.throwIfAborted();
         const surface = business.setSurface(sessionId, {
@@ -833,7 +834,7 @@ export async function apply(
                 const startupSignal =
                   scope === null
                     ? undefined
-                    : business.salesPlanStartupSignal(scope, endpoint, payload.kind);
+                    : business.salesPlanStartupSignal(scope, endpoint, payload);
                 const readSignal = startupSignal
                   ? AbortSignal.any([request.signal, startupSignal])
                   : request.signal;
@@ -1007,7 +1008,7 @@ export async function apply(
                     value = await business.salesPlanSubmit(payload, request.signal);
                     break;
                   case "sales-plan/draft":
-                    value = await business.salesPlanDraft(payload, request.signal, detailLoad);
+                    value = await business.salesPlanDraft(payload, readSignal, detailLoad);
                     break;
                   case "sales-plan/dashboard":
                     value = await readSalesDashboard(payload, request.signal);
@@ -1052,6 +1053,7 @@ export async function apply(
                     value = {
                       ...business.status(),
                       salesPlanStartupReads: true,
+                      salesPlanDetailReads: true,
                       htmlPlugins: htmlPackages.length > 0,
                       modules: capability.modules(),
                     };

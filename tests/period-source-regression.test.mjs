@@ -38,25 +38,54 @@ test("sales plan startup authorizes current identity reads without an Agent and 
   const business = makeBusiness();
   t.after(() => business.dispose());
   const scope = business.pageSessionScope();
-  const signal = business.salesPlanStartupSignal(scope, "workbench/query", "periods");
-  assert.equal(business.salesPlanStartupSignal(scope, "workbench/query", "list"), signal);
-  assert.equal(business.salesPlanStartupSignal(scope, "workflow/config"), signal);
+  const signal = business.salesPlanStartupSignal(scope, "workbench/query", { kind: "periods" });
+  assert.equal(business.salesPlanStartupSignal(scope, "workbench/query", { kind: "list" }), signal);
+  assert.equal(business.salesPlanStartupSignal(scope, "workflow/config", {}), signal);
+  for (const kind of [
+    "versionSkus",
+    "detail",
+    "logs",
+    "skuQuotes",
+    "skuReview",
+    "versions",
+    "compare",
+    "reportList",
+    "reportBatch",
+  ]) {
+    assert.equal(business.salesPlanStartupSignal(scope, "workbench/query", { kind }), signal);
+  }
+  assert.equal(
+    business.salesPlanStartupSignal(scope, "sales-plan/draft", { planId: "p", versionId: "v" }),
+    signal,
+  );
+  for (const draft of [null, {}, false]) {
+    assert.throws(
+      () => business.salesPlanStartupSignal(scope, "sales-plan/draft", { draft }),
+      /GEA_SALES_PLAN_STARTUP_READ_ONLY/,
+    );
+  }
+  for (const endpoint of ["sales-plan/action", "model/advice", "plugin/sql"]) {
+    assert.throws(
+      () => business.salesPlanStartupSignal(scope, endpoint, { kind: "versionSkus" }),
+      /GEA_SALES_PLAN_STARTUP_READ_ONLY/,
+    );
+  }
   assert.throws(
-    () => business.salesPlanStartupSignal(scope, "workbench/query", "skuReview"),
+    () => business.salesPlanStartupSignal(scope, "workbench/query", { kind: "anything" }),
     /GEA_SALES_PLAN_STARTUP_READ_ONLY/,
   );
   assert.throws(
-    () => business.salesPlanStartupSignal(scope, "sales-plan/submit"),
+    () => business.salesPlanStartupSignal(scope, "sales-plan/submit", {}),
     /GEA_SALES_PLAN_STARTUP_READ_ONLY/,
   );
   assert.throws(
-    () => business.salesPlanStartupSignal("old-scope", "workbench/query", "list"),
+    () => business.salesPlanStartupSignal("old-scope", "workbench/query", { kind: "list" }),
     /PAGE_IDENTITY_CHANGED/,
   );
   business.selectEnvironment({ environment: "test" });
   assert.equal(signal.aborted, true);
   assert.throws(
-    () => business.salesPlanStartupSignal(scope, "workbench/query", "list"),
+    () => business.salesPlanStartupSignal(scope, "workbench/query", { kind: "list" }),
     /LOGIN_REQUIRED/,
   );
 });

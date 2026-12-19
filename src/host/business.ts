@@ -890,11 +890,29 @@ export class Business {
     return this.auth ? `${this.runId}:${this.pageIdentityGeneration}` : undefined;
   }
 
-  salesPlanStartupSignal(scope: string, endpoint: string, kind: unknown): AbortSignal {
-    if (
-      endpoint !== "workflow/config" &&
-      !(endpoint === "workbench/query" && (kind === "periods" || kind === "list"))
-    )
+  salesPlanStartupSignal(
+    scope: string,
+    endpoint: string,
+    payload: Record<string, unknown>,
+  ): AbortSignal {
+    const queryRead =
+      endpoint === "workbench/query" &&
+      typeof payload.kind === "string" &&
+      [
+        "periods",
+        "list",
+        "versionSkus",
+        "detail",
+        "versions",
+        "logs",
+        "compare",
+        "skuReview",
+        "skuQuotes",
+        "reportList",
+        "reportBatch",
+      ].includes(payload.kind);
+    const draftRead = endpoint === "sales-plan/draft" && !Object.hasOwn(payload, "draft");
+    if (endpoint !== "workflow/config" && !queryRead && !draftRead)
       throw Error("GEA_SALES_PLAN_STARTUP_READ_ONLY");
     this.authenticated();
     if (scope !== this.pageSessionScope()) throw Error("PAGE_IDENTITY_CHANGED");
