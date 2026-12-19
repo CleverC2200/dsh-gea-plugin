@@ -233,6 +233,33 @@ function Get-GeaStandardSnapshot {
     @{ hashes=@($hashes);registration=(Get-GeaStandardRegistration);shortcuts=@((Get-GeaStandardShortcut $DesktopShortcut desktop),(Get-GeaStandardShortcut $ProgramsShortcut programs));pending=@{exists=($null-ne $pending);phase=$pending.Phase;state=$pending.State;activeWorker=$pending.ActiveWorker;runOncePresent=($null-ne $once.'!Synear GEA Update')} }
 }
 
+function Assert-GeaCredentialTemp {
+    param([string]$ProfileRoot,[string]$TempPath,[string]$TmpPath,[string]$RuntimePath)
+    $expected=Join-Path $ProfileRoot 'AppData/Local/Temp'
+    $paths=@($TempPath,$TmpPath,$RuntimePath)
+    foreach($path in @($expected)+$paths) {
+        if(![IO.Path]::IsPathFullyQualified($path)) { throw 'credential-temp-absolute-required' }
+        $null=Test-GeaStandardPhysicalTree $path
+    }
+    if($IsWindows) {
+        $acl=Get-Acl -LiteralPath $expected -ErrorAction Stop
+        foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+            if($rule.AccessControlType-eq 'Allow' -and $rule.IdentityReference.Value-in @('S-1-1-0','S-1-5-11','S-1-5-32-545') -and
+                ([long]$rule.FileSystemRights -band 0xD0157)) { throw 'credential-temp-not-private' }
+        }
+    }
+    $name='gea-temp-'+[guid]::NewGuid().ToString('N')
+    $probe=Join-Path $expected $name
+    $stream=[IO.FileStream]::new($probe,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete,4096,[IO.FileOptions]::DeleteOnClose)
+    try {
+        $stream.WriteByte(1)
+        $stream.Flush()
+        foreach($path in $paths) {
+            if(![IO.File]::Exists((Join-Path $path $name))) { throw 'credential-temp-profile-mismatch' }
+        }
+    } finally { $stream.Dispose() }
+}
+
 function New-GeaStandardChildStartInfo {
     param([string]$Executable,[string]$Script,[string]$Request,[string]$WorkingDirectory,[Collections.IDictionary]$UserEnvironment,[Collections.IDictionary]$ParentEnvironment)
     $plan=[Diagnostics.ProcessStartInfo]::new()
@@ -255,6 +282,7 @@ function New-GeaStandardChildStartInfo {
 function Get-GeaStandardErrorKind {
     param([string]$ErrorText)
     if(!$ErrorText){'none'}
+    elseif($ErrorText-cmatch '\AThe specified drive root "[^"\r\n]+" either does not exist, or it is not a folder\.(?:\r?\n)?\z'){'drive-root'}
     elseif($ErrorText-ceq [string][char]65279){'bom-only'}
     elseif($ErrorText-ceq ([string][char]13+[char]10)){'crlf'}
     elseif([string]::IsNullOrWhiteSpace($ErrorText)){'whitespace'}
@@ -301,7 +329,7 @@ function Read-GeaStandardBootEvidence {
     $errorKind=Get-GeaStandardErrorKind -ErrorText $ErrorText
     $native='not-observed'
     $markers=@($OutputText-split "`n" | Where-Object { $_.StartsWith('GEA_T6_WORKER_STDERR ') })
-    if($markers.Count-eq 1 -and $markers[0]-cmatch '^GEA_T6_WORKER_STDERR (none|crlf|whitespace|clixml|bom-only|sharing-conflict|runtime-loader|module-cache|psreadline|console-startup|profile-startup|temp-startup|runtime-exception|warning|script-unsigned-standard|script-disabled-standard|script-security-standard|access-denied|script-policy|path-or-command-unavailable|unclassified)\r?$') {
+    if($markers.Count-eq 1 -and $markers[0]-cmatch '^GEA_T6_WORKER_STDERR (none|crlf|whitespace|clixml|drive-root|bom-only|sharing-conflict|runtime-loader|module-cache|psreadline|console-startup|profile-startup|temp-startup|runtime-exception|warning|script-unsigned-standard|script-disabled-standard|script-security-standard|access-denied|script-policy|path-or-command-unavailable|unclassified)\r?$') {
         $native=$Matches[1]
     }
     if($errorKind-eq 'none' -and $native-ne 'none') { $errorKind=$native }
@@ -868,7 +896,7 @@ function Invoke-GeaStandardUserCase {
             $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$secret)
             Set-GeaStandardObserverStage $observation $clock 'launch'
             $observerLaunchRequested=$true
-            $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -UseNewEnvironment:([bool]$guest) -WorkingDirectory $CaseRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
             Set-GeaStandardObserverStage $observation $clock 'wait'
             $observation.budget=Get-GeaStandardObserverBudget $TimeoutSeconds ([bool]$guest)
             try { $observation.waitCompleted=$child.WaitForExit($observation.budget.credentialMs) }
@@ -1161,6 +1189,10 @@ if ($ChildRequest) {
             $native=[GeaStandardToken]::UserEnvironment()
             $registered=(Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\"+$identity.User.Value)).ProfileImagePath
             $expectedRoot=[IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($registered)).TrimEnd('\')
+            if($request.sourceKind-eq 'win11-normal') {
+                if($expectedRoot-ine [Environment]::GetFolderPath('UserProfile')) { throw 'credential-profile-mismatch' }
+                Assert-GeaCredentialTemp $expectedRoot $env:TEMP $env:TMP ([IO.Path]::GetTempPath())
+            }
             $facts=@{nativeProfileMatches=([bool]($native['USERPROFILE'] -and [IO.Path]::GetFullPath($native['USERPROFILE']).TrimEnd('\')-ieq $expectedRoot));nativeLocalMatches=([bool]($native['LOCALAPPDATA'] -and $native['LOCALAPPDATA'].StartsWith($expectedRoot+'\',[StringComparison]::OrdinalIgnoreCase)))}
             if($facts.Values-contains $false) { throw 'native-user-environment-profile-unconfirmed' }
             Write-GeaStandardBoot $stage -Facts $facts
