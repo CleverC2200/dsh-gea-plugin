@@ -78,6 +78,16 @@ try {
     if (($events -join ' ') -match '[:\\/]|gea-shortcut-|canonical|Synear GEA') { throw 'Private diagnostic content' }
     Write-Output 'portable-shortcut-behavior passed (Shell OS adapter; real file IO)'
 } finally { [IO.Directory]::Delete($root, $true) }
+function Get-GeaShortcutFailure {
+    $codes=foreach($line in $events) {
+        if($line-cmatch '^shortcut (desktop|menu|source) (legacy-conflict|failed|retry) (target|arguments|directory|icon|description|hotkey|style|legacy-registration|invalid-link|folder-unavailable|occupied|ownership-conflict|changed-during-repair|access-denied|write-error|custom-conflict|unowned-invalid-link|backup-conflict|invalid-source)$') {
+            $Matches[1]+'-'+$Matches[2]+'-'+$Matches[3]
+        }
+    }
+    if(!$codes){return 'unclassified'}
+    return $codes -join ','
+}
+$description='Electron desktop shell for a bundled dsh runtime and external plugins'
 $base=if($IsMacOS){'/private/tmp'}else{[IO.Path]::GetTempPath()}
 $root=Join-Path $base ('gea-legacy-links-'+[guid]::NewGuid().ToString('N'))
 try {
@@ -90,10 +100,10 @@ try {
     $null=New-Item -ItemType Directory -Path $desktop,$menu
     $desk=Join-Path $desktop 'Synear GEA.lnk'
     $start=Join-Path $menu 'Synear GEA.lnk'
-    $description='Electron desktop shell for a bundled dsh runtime and external plugins'
     $reader=[Func[string,GeaUpdate.ShortcutDetails]]{
         param($path)
         $mode=[IO.File]::ReadAllText($path)
+        if($mode-eq 'invalid'){return $null}
         $folder=if($mode-eq 'current'){$destination}else{$old}
         $target=Join-Path $folder 'GEA Desktop.exe'
         $note=if($mode-eq 'current'){''}elseif($mode-eq 'description'){'custom'}else{$description}
@@ -123,6 +133,22 @@ try {
     if(!(PublishLegacy) -or !(PublishLegacy) -or [IO.File]::ReadAllText($desk)-ne 'current' -or [IO.File]::ReadAllText($start)-ne 'current'){throw 'Both original shortcuts must migrate and permit a second recovery pass'}
     if(@(Get-ChildItem -LiteralPath $state -Recurse -Filter '*.lnk').Count-ne 2){throw 'Repeated publish must retain exactly the two original shortcuts'}
     if(($events -join ' ')-match '[:\\/]|--custom|Electron desktop'){throw 'Raw link details leaked'}
+    $priorState=Join-Path $root 'prior-repair'
+    [IO.File]::WriteAllText($desk,'invalid')
+    $events.Clear()
+    if([GeaUpdate.InstallShortcuts]::Ensure($source,$desktop,$menu,$record,$priorState,$reader)) {throw 'Expected conflict with an unowned desk link'}
+    if(@(Get-ChildItem -LiteralPath $priorState -Recurse -File -Filter identity).Count-ne 1){throw 'Independent menu publication did not persist ownership'}
+    [IO.File]::WriteAllText($desk,'desktop')
+    [IO.File]::WriteAllText($start,'menu')
+    $events.Clear()
+    if([GeaUpdate.InstallShortcuts]::CaptureLegacy($old,$description,$desktop,$menu,$record,$priorState,$reader) -or
+       $events-notcontains 'shortcut menu failed ownership-conflict' -or [IO.File]::ReadAllText($start)-ne 'menu') {throw 'A stale new-target ownership record must reject the old link'}
+    $events.Add('shortcut menu failed ownership-conflict raw')
+    if((Get-GeaShortcutFailure)-cne 'menu-failed-ownership-conflict'){throw 'Stale ownership failure classification mismatch'}
+    $events.Clear()
+    $events.Add('shortcut desktop legacy-conflict description raw')
+    if((Get-GeaShortcutFailure)-cne 'unclassified'){throw 'Unrecognized shortcut events leaked'}
+    Write-Output 'PASS partial repair establishes menu ownership and stale state rejects a different old link'
     Write-Output 'PASS original NSIS shortcut defaults, seven customized fields, changed bytes, two backups and repeated publication'
 } finally { [IO.Directory]::Delete($root,$true) }
 if ($IsWindows) {
@@ -184,25 +210,68 @@ if ($IsWindows) {
         [IO.Directory]::Delete($state, $true)
         [IO.File]::WriteAllText($links[0], 'unknown ordinary file')
         if ((RepairReal) -or [IO.File]::ReadAllText($links[0]) -ne 'unknown ordinary file') { throw 'Unowned file changed' }
+        function Assert-GeaComFields($Path,$ExpectedTarget,$ExpectedDescription,$Role) {
+            $item=$shell.CreateShortcut($Path)
+            try {
+                $checks=[ordered]@{
+                    target=($item.TargetPath-ieq $ExpectedTarget)
+                    arguments=[string]::IsNullOrEmpty($item.Arguments)
+                    directory=(([string]$item.WorkingDirectory).TrimEnd('\')-ieq (Split-Path $ExpectedTarget))
+                    icon=($item.IconLocation-in @(($ExpectedTarget+',0'),($ExpectedTarget+', 0')))
+                    description=([string]$item.Description-ceq $ExpectedDescription)
+                    hotkey=[string]::IsNullOrEmpty($item.Hotkey)
+                    style=($item.WindowStyle-eq 1)
+                }
+                $failed=@($checks.Keys|Where-Object {!$checks[$_]})
+                if($failed.Count){throw ('COM field mismatch '+$Role+' '+($failed -join ','))}
+            } finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) }
+        }
         $oldDir=Split-Path $target
         $newDir=Split-Path $newTarget
-        foreach($path in $links) {
-            [IO.File]::Delete($path)
-            $legacy=$shell.CreateShortcut($path)
-            $legacy.TargetPath=$target
-            $legacy.WorkingDirectory=$oldDir
-            $legacy.IconLocation=$target+',0'
-            $legacy.Description=$description
-            $legacy.Save()
+        $migrationRoot=Join-Path $root 'independent-legacy'
+        $legacyDesktop=Join-Path $migrationRoot 'Desktop'
+        $legacyMenu=Join-Path $migrationRoot 'Programs'
+        $legacyState=Join-Path $migrationRoot 'ownership'
+        $null=New-Item -ItemType Directory -Path $legacyDesktop,$legacyMenu -Force
+        if(Test-Path -LiteralPath $legacyState){throw 'Unexpected legacy test ownership'}
+        $oldTemplate=Join-Path $migrationRoot 'original.lnk'
+        $legacy=$shell.CreateShortcut($oldTemplate)
+        $legacy.TargetPath=$target
+        $legacy.WorkingDirectory=$oldDir
+        $legacy.IconLocation=$target+',0'
+        $legacy.Description=$description
+        $legacy.Save()
+        $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($legacy)
+        Assert-GeaComFields $oldTemplate $target $description 'original'
+        $originalDigest=(Get-FileHash -LiteralPath $oldTemplate).Hash
+        $entries=@{desktop=(Join-Path $legacyDesktop 'Synear GEA.lnk');menu=(Join-Path $legacyMenu 'Synear GEA.lnk')}
+        foreach($role in $entries.Keys) {
+            Copy-Item -LiteralPath $oldTemplate -Destination $entries[$role]
+            Assert-GeaComFields $entries[$role] $target $description $role
         }
-        if(![GeaUpdate.InstallShortcuts]::CaptureLegacy($oldDir,'',$desktop,$menu,$record,$state)){throw 'Original NSIS defaults must be recognized without optional registration comments'}
-        foreach($pass in 1,2) {
-            if(![GeaUpdate.InstallShortcuts]::Relocate($source,$oldDir,$newDir,$desktop,$menu,$record,$state)){throw 'Real migration publication did not complete'}
-            foreach($path in $links) {
-                $updated=$shell.CreateShortcut($path)
-                if($updated.TargetPath-ine $newTarget -or $updated.WorkingDirectory-ine $newDir -or $updated.Arguments) {throw 'Published original entry is not the registered destination'}
+        $events.Clear()
+        if(![GeaUpdate.InstallShortcuts]::CaptureLegacy($oldDir,'',$legacyDesktop,$legacyMenu,$record,$legacyState)){throw ('Legacy capture failed '+(Get-GeaShortcutFailure))}
+        if($events-notcontains 'shortcut menu legacy verified' -or $events-notcontains 'shortcut desktop legacy verified') {throw 'Unverified legacy entry'}
+        $saved=@{}
+        foreach($phase in 'inner','outer') {
+            $template=Join-Path $migrationRoot ($phase+'.lnk')
+            $temporary=$shell.CreateShortcut($template)
+            $temporary.TargetPath=if($phase-eq 'inner'){$newTarget}else{$target}
+            $temporary.WorkingDirectory=Split-Path $temporary.TargetPath
+            $temporary.Save()
+            $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($temporary)
+            $events.Clear()
+            if(![GeaUpdate.InstallShortcuts]::Relocate($template,$oldDir,$newDir,$legacyDesktop,$legacyMenu,$record,$legacyState)){throw ('Legacy publish failed '+$phase+' '+(Get-GeaShortcutFailure))}
+            foreach($role in $entries.Keys) {
+                Assert-GeaComFields $entries[$role] $newTarget '' $role
+                $digest=(Get-FileHash -LiteralPath $entries[$role]).Hash
+                if($phase-eq 'outer' -and $saved[$role]-ne $digest){throw ('Duplicate publication changed '+$role)}
+                $saved[$role]=$digest
             }
         }
+        $backups=@(Get-ChildItem -LiteralPath $legacyState -Filter '*.lnk' -File -Recurse)
+        if($backups.Count-ne 2 -or @($backups|Where-Object {(Get-FileHash -LiteralPath $_.FullName).Hash-ne $originalDigest}).Count -or
+           (Get-FileHash -LiteralPath $oldTemplate).Hash-ne $originalDigest){throw 'Original COM shortcut backups changed'}
         Write-Output 'windows-real-lnk passed (COM targets, properties, repair, lock, migration; no GEA launch)'
     } finally {
         [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
