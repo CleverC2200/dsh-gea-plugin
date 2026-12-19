@@ -26,13 +26,19 @@
 
 当前 `quality-test-timings.json` 的来源、提交、环境和文件集合以表内 `source`、`inputs` 和 `files` 为准。更新来自同一完整通过运行的回执；原始 CLI 导出保留，提交的长期参考表沿用 `historical-reference-only`、`not-acceptance` 约定。来源标签不改变测量值或使参考成为验收证据，不混轮回填。此前 [run 39095827120](https://github.com/CleverC2200/dsh-gea-plugin/actions/runs/39095827120) 的 176 文件样本及未达旧性能目标的结果仍保留在历史提交和原 artifact，不再指代当前表。
 
-本次参考取自 [run 50479810905](https://github.com/CleverC2200/dsh-gea-plugin/actions/runs/50479810905) 的同轮 28 个分片完整回执，保留该轮源码摘要。刷新参考不代表当前候选已完成 hosted 验收；当前输入变化后仍按下述规则撤销可信预测。
+本次参考取自 [run 50490637074](https://github.com/CleverC2200/dsh-gea-plugin/actions/runs/50490637074) 的同轮 27 个分片完整回执，保留该轮源码摘要。刷新参考不代表当前候选已完成 hosted 验收；当前输入变化后仍按下述规则撤销可信预测。
 
 [`quality-test-timings.mjs`](../scripts/quality-test-timings.mjs) 在准备前按实际 checkout 过滤样本。schema 2 将测试文件摘要与全局 `inputs` 摘要共同用于可信预测；全局输入任一改变或缺失，全部可信预测失效。Node、平台、Core、文件并发变化也会撤销预测和历史排序提示。没有字节绑定的旧格式视为未知。失效原因进入计划来源，可信预计耗时继续为 `null`。
 
 每条记录可显式声明 `fixtures` 依赖。当前历史表和回执导出的逐文件 `fixtures` 均为空数组，不能据此声称测试没有共享依赖，或已经具备细粒度依赖保证。全局输入漂移后，测试正文和已声明 fixture 未变的记录仍可作为 `orderingFiles`，仅提示跨 job 分片安排，不成为当前耗时预测。测试正文、显式 fixture 改变或删除时撤销该提示；新文件不继承旧文件时长。刷新时须从同一冻结 run 的完整回执取样，并从该 run 的源码 HEAD 取摘要。
 
 多场景文件当前按[测试覆盖对应](test-coverage-migration.md)拆为独立入口，保持原case的私有Profile和Host。联合检查按每三个 Profile 文件分一片，到 27 片后按每五个 Profile 文件一片的需求继续扩容。其他文件每四十个分一片，取两者较大值，上限 40；小集合继续按实际文件数收缩，不将账号额度视为已保证的runner位置。三并发时，若剩余分片能容纳其余所有 Profile 文件且原单片上限不变，四次启动的 `source-update-web.test.mjs` 独占第一片。容量不足时沿用普通分配。
+
+同仓采用本版 source-quality 的矩阵共享 32 个并发组，留出容量给构建、门禁及其他作业。单批 27 片使用不同组，按工作流运行序号轮换起点，连续批次的长测试优先落在不同组。同组后续作业使用 [GitHub 并发队列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) 等待，不抢占已运行的分片。每组最多等待 100 个作业。单片检查单独分组，原 PR 级取消策略不变。旧工作流、其他仓和其他工作流没有参加这套调度，账号可用容量仍会波动。分片编号、计划摘要、完整回执和最终门禁独立于调度组。
+
+固定版本的 actionlint 尚不识别 queue 字段。预检只对 source-quality 的 source-checks 下完整匹配的非取消队列做兼容校验，仅在原生错误精确指向该行时重验其余配置，保留原始结果与其他错误。既有 serial-merge 兼容规则单独生效。
+
+更新时在锁内核对选中版本与候选的清单和组件。只有外部根目录和锁文件集合相同的记录共享本次读取，每份记录单独比对。锁前准备、装配输出、激活前验证及写入后回读各自扫描，不跨锁、激活、重启或用例缓存结果。
 
 此前一次历史拆分将当时 `returned-resubmit-web.test.mjs` 的 11 个用例分成三个测试文件。当前 17 项场景的七文件对应见[测试覆盖对应](test-coverage-migration.md)。它们共用 [`returned-review.mjs`](../tests/fixtures/returned-review.mjs) 的纯 fixture，每个 case 仍有独立状态、私有 runtime、完整源码组合校验与 window admission；测试函数体和业务断言保留。不能把原单文件 330486.690586ms 当成新文件已测耗时，新文件先记未知。Source 90000ms、Host 45000ms、容量下限与业务动作预算保持。
 

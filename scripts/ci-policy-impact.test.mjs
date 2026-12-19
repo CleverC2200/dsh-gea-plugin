@@ -1329,3 +1329,29 @@ test("forced update policy configuration selects rule and browser checks", (t) =
     assert.equal(plan.browser, true);
   }
 });
+
+test("both prompt suites follow the catalog fixture and the migration inventory", (t) => {
+  const suites = ["tests/prompt-qa-regression.test.mjs", "tests/prompt-qa-recovery.test.mjs"];
+  const fixture = "tests/fixtures/prompt-qa.mjs";
+  const catalog = "tests/fixtures/catalog-scene.mjs";
+  const inventory = "tests/fixtures/retired-query/specifications/migration.json";
+  for (const changed of [fixture, catalog, inventory]) {
+    const group = resourceImpactFixture(t, [
+      ...suites,
+      fixture,
+      catalog,
+      inventory,
+      "tests/profile.mjs",
+    ]);
+    group.change(
+      group.own,
+      changed,
+      readFileSync(new URL("../" + changed, import.meta.url), "utf8") + "\n",
+    );
+    const plan = group.plan({ sourceOnly: true });
+    for (const file of suites) {
+      assert.ok(plan.files.includes(file), changed + " -> " + file);
+      assert.ok(plan.runtimeFiles.includes(file), changed + " requires a real Profile for " + file);
+    }
+  }
+});

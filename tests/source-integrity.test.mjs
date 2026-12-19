@@ -473,3 +473,22 @@ test("a dependency graph reads new bytes and follows retargeted links across ind
   await symlink(f.dependencies[1], link);
   assert.equal((await dependencyDigests([f.a, f.b]))[link], "link:" + f.dependencies[1]);
 });
+
+test("dependency scans cover empty, short, exact and multi-buffer bytes again after same-size edits", async (t) => {
+  const root = await ownedDirectory(t, "dependency-bytes");
+  const sizes = [0, 1, 65535, 65536, 65537, 131072, 131075];
+  const expected = {};
+  for (const size of sizes) {
+    const file = join(root, String(size));
+    const data = Buffer.alloc(size, size % 251);
+    await writeFile(file, data);
+    expected[file] = hash(data);
+  }
+  assert.deepEqual(await dependencyDigests([root]), expected);
+  const file = join(root, "131075");
+  const data = await readFile(file);
+  data[65536] ^= 1;
+  await writeFile(file, data);
+  expected[file] = hash(data);
+  assert.deepEqual(await dependencyDigests([root]), expected);
+});

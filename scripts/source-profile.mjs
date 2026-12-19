@@ -481,7 +481,13 @@ export function sourceComponent(record, plugins, name) {
 
 export const mergeSourceComponents = sourcePhase("merge", mergeComponents);
 
-async function mergeComponents(runtime, latest, updates, core, { expectedManifests } = {}) {
+async function mergeComponents(
+  runtime,
+  latest,
+  updates,
+  core,
+  { expectedManifests, validateCurrent } = {},
+) {
   const records = await readMergeRecords(
     runtime,
     new Set([latest, ...Object.values(updates)]),
@@ -499,6 +505,14 @@ async function mergeComponents(runtime, latest, updates, core, { expectedManifes
       throw Error("SOURCE_COMBINATION_DIGEST_MISMATCH");
     metadata.set(id, JSON.parse(pluginBytes));
   }
+  const original = records.get(latest);
+  if (validateCurrent) {
+    const { composition, files, core: commit, compatibility } = original;
+    await validateCurrent(
+      structuredClone({ composition, files, core: commit, compatibility }),
+      structuredClone(metadata.get(latest)),
+    );
+  }
   const expectedExternal = {};
   for (const record of records.values()) {
     for (const [file, expected] of Object.entries(record.externalFiles)) {
@@ -507,7 +521,6 @@ async function mergeComponents(runtime, latest, updates, core, { expectedManifes
       expectedExternal[file] = expected;
     }
   }
-  const original = records.get(latest);
   const id = randomUUID(),
     directory = join(runtime, "source-combinations", id),
     modules = join(directory, "node_modules");

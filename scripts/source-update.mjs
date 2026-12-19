@@ -36,17 +36,85 @@ export async function readSourceUpdateBaseline(runtime, core, { io = fs } = {}) 
   if (digest(pluginBytes) !== record.files["company-plugins.json"])
     throw Error("SOURCE_COMBINATION_DIGEST_MISMATCH");
   const plugins = JSON.parse(pluginBytes);
+  return describeBaseline(selection, record, plugins);
+}
+
+function describeBaseline(selection, record, plugins) {
   const components = {};
   for (const name of Object.keys(record.composition.dependencies))
     components[name] = sourceComponent(record, plugins, name);
   return {
     id: selection.id,
-    manifestSha256,
+    manifestSha256: selection.manifestSha256,
     core: record.core,
     components,
     compatibility: record.compatibility,
     history: selection.releaseHistory ?? {},
   };
+}
+
+function validateReleases(current, prepared, proposal) {
+  if (proposal.baseline.core !== current.core) throw Error("STALE_SOURCE_CORE");
+  const planned = { ...current.components };
+  for (const [name, candidate] of prepared) {
+    const previous = current.components[name];
+    if (!previous || !equal(proposal.baseline.components[name], previous))
+      throw Error("STALE_SOURCE_UPDATE");
+    if (candidate.actual.source.origin !== previous.source.origin)
+      throw Error("SOURCE_ORIGIN_CHANGED");
+    if (
+      candidate.actual.version === previous.version &&
+      candidate.actual.sha256 !== previous.sha256
+    )
+      throw Error("RELEASE_VERSION_REPLACED");
+    if (!isNewer(candidate.actual.version, previous.version))
+      throw Error("SOURCE_UPDATE_NOT_NEWER");
+    planned[name] = candidate.actual;
+  }
+  const compatibility = structuredClone(current.compatibility);
+  if (!compatibility) throw Error("SOURCE_COMPATIBILITY_REQUIRED");
+  for (const [name, candidate] of prepared) {
+    const declared = candidate.compatibility,
+      advertised = candidate.release.compatible;
+    if (
+      declared?.interface !== "current-unified-v2" ||
+      advertised?.interface !== "current-unified-v2" ||
+      !Array.isArray(declared.core) ||
+      !Array.isArray(advertised.core) ||
+      !Array.isArray(declared.workbench) ||
+      !Array.isArray(advertised.workbench)
+    )
+      throw Error("SOURCE_RELEASE_INCOMPATIBLE");
+    compatibility[name] = {
+      core: declared.core.filter((value) => advertised.core.includes(value)),
+      interface: "current-unified-v2",
+      workbench: declared.workbench.filter((value) => advertised.workbench.includes(value)),
+    };
+  }
+  for (const name of Object.keys(planned)) {
+    const accepted = compatibility[name];
+    if (
+      !accepted?.core?.includes(current.core) ||
+      accepted.interface !== "current-unified-v2" ||
+      !accepted.workbench?.includes(planned["@cleverc2200/dsh-agent-workbench"].version)
+    )
+      throw Error("SOURCE_RELEASE_INCOMPATIBLE");
+  }
+  const observedHistory = verifyReleaseHistory(
+    {
+      releases: Object.entries(current.components).map(([name, value]) => ({
+        package: name,
+        version: value.version,
+        sha256: value.sha256,
+      })),
+    },
+    current.history,
+  );
+  const history = verifyReleaseHistory(
+    { releases: [...prepared.values()].map(({ release }) => release) },
+    observedHistory,
+  );
+  return { planned, compatibility, history };
 }
 
 export async function applySourceUpdate(runtime, proposal, { core, io = fs }) {
@@ -121,80 +189,36 @@ export async function applySourceUpdate(runtime, proposal, { core, io = fs }) {
     }
     lock = await io.open(join(runtime, "source-profile.lock"), "wx", 0o600);
     operation.phase = "validating";
-    const current = await readSourceUpdateBaseline(runtime, core);
-    operation.before = current;
-    if (proposal.baseline.core !== current.core) throw Error("STALE_SOURCE_CORE");
-    const planned = { ...current.components };
-    for (const [name, candidate] of prepared) {
-      const previous = current.components[name];
-      if (!previous || !equal(proposal.baseline.components[name], previous))
-        throw Error("STALE_SOURCE_UPDATE");
-      if (candidate.actual.source.origin !== previous.source.origin)
-        throw Error("SOURCE_ORIGIN_CHANGED");
-      if (
-        candidate.actual.version === previous.version &&
-        candidate.actual.sha256 !== previous.sha256
-      )
-        throw Error("RELEASE_VERSION_REPLACED");
-      if (!isNewer(candidate.actual.version, previous.version))
-        throw Error("SOURCE_UPDATE_NOT_NEWER");
-      planned[name] = candidate.actual;
-    }
-    const compatibility = structuredClone(current.compatibility);
-    if (!compatibility) throw Error("SOURCE_COMPATIBILITY_REQUIRED");
-    for (const [name, candidate] of prepared) {
-      const declared = candidate.compatibility,
-        advertised = candidate.release.compatible;
-      if (
-        declared?.interface !== "current-unified-v2" ||
-        advertised?.interface !== "current-unified-v2" ||
-        !Array.isArray(declared.core) ||
-        !Array.isArray(advertised.core) ||
-        !Array.isArray(declared.workbench) ||
-        !Array.isArray(advertised.workbench)
-      )
-        throw Error("SOURCE_RELEASE_INCOMPATIBLE");
-      compatibility[name] = {
-        core: declared.core.filter((value) => advertised.core.includes(value)),
-        interface: "current-unified-v2",
-        workbench: declared.workbench.filter((value) => advertised.workbench.includes(value)),
-      };
-    }
-    for (const name of Object.keys(planned)) {
-      const accepted = compatibility[name];
-      if (
-        !accepted?.core?.includes(current.core) ||
-        accepted.interface !== "current-unified-v2" ||
-        !accepted.workbench?.includes(planned["@cleverc2200/dsh-agent-workbench"].version)
-      )
-        throw Error("SOURCE_RELEASE_INCOMPATIBLE");
-    }
-    const observedHistory = verifyReleaseHistory(
-      {
-        releases: Object.entries(current.components).map(([name, value]) => ({
-          package: name,
-          version: value.version,
-          sha256: value.sha256,
-        })),
-      },
-      current.history,
+    const selection = await json(join(runtime, "source-selection.json"));
+    const expectedManifests = Object.fromEntries(
+      [...prepared.values()].map((value) => [value.combination, value.manifestSha256]),
     );
-    const history = verifyReleaseHistory(
-      { releases: [...prepared.values()].map(({ release }) => release) },
-      observedHistory,
-    );
-    operation.phase = "assembling";
+    if (
+      Object.hasOwn(expectedManifests, selection.id) &&
+      expectedManifests[selection.id] !== selection.manifestSha256
+    )
+      throw Error("SOURCE_ARTIFACT_MANIFEST_MISMATCH");
+    let planned, compatibility, history;
     const combination = await mergeSourceComponents(
       runtime,
-      current.id,
+      selection.id,
       Object.fromEntries([...prepared].map(([name, value]) => [name, value.combination])),
       core,
       {
-        expectedManifests: {
-          [current.id]: current.manifestSha256,
-          ...Object.fromEntries(
-            [...prepared.values()].map((value) => [value.combination, value.manifestSha256]),
-          ),
+        expectedManifests: { ...expectedManifests, [selection.id]: selection.manifestSha256 },
+        async validateCurrent(record, plugins) {
+          const currentFile = join(
+            runtime,
+            "source-combinations",
+            selection.id,
+            "combination.json",
+          );
+          if (digest(await fs.readFile(currentFile)) !== selection.manifestSha256)
+            throw Error("SOURCE_SELECTION_DIGEST_MISMATCH");
+          const current = describeBaseline(selection, record, plugins);
+          operation.before = current;
+          ({ planned, compatibility, history } = validateReleases(current, prepared, proposal));
+          operation.phase = "assembling";
         },
       },
     );

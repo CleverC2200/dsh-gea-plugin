@@ -1,20 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { withSourcePhaseObserver } from "../scripts/source-combination-integrity.mjs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  applySourceUpdate,
-  readSourceUpdateBaseline,
-} from "../scripts/source-update.mjs";
+import { applySourceUpdate, readSourceUpdateBaseline } from "../scripts/source-update.mjs";
 import { selectSourceCombination } from "../scripts/source-profile.mjs";
-import {
-  sourceUpdateFixture,
-  core,
-  gea,
-  workbench,
-  manage,
-} from "./fixtures/source-updates.mjs";
+import { sourceUpdateFixture, core, gea, workbench, manage } from "./fixtures/source-updates.mjs";
 const options = { core };
 
 test("an old delayed candidate cannot overwrite a newer selected version", async (t) => {
@@ -56,10 +49,7 @@ test("component updates merge into the latest list and keep unrelated changes", 
     b = await f.snapshot({ [workbench]: { version: "1.1.0" } });
   const first = await f.proposal(a, [gea]),
     second = await f.proposal(b, [workbench]);
-  assert.equal(
-    (await applySourceUpdate(f.runtime, first, options)).phase,
-    "succeeded",
-  );
+  assert.equal((await applySourceUpdate(f.runtime, first, options)).phase, "succeeded");
   const result = await applySourceUpdate(f.runtime, second, options);
   assert.equal(result.phase, "succeeded");
   const current = await readSourceUpdateBaseline(f.runtime, core);
@@ -68,21 +58,11 @@ test("component updates merge into the latest list and keep unrelated changes", 
   assert.deepEqual(current.components[manage], f.baseline.components[manage]);
   const module = await import(
     pathToFileURL(
-      join(
-        f.runtime,
-        "source-combinations",
-        current.id,
-        "node_modules",
-        gea,
-        "lib/host.js",
-      ),
+      join(f.runtime, "source-combinations", current.id, "node_modules", gea, "lib/host.js"),
     )
   );
   assert.equal(module.default.version, "1.1.0");
-  assert.equal(
-    await fs.readFile(join(f.runtime, "workspace/user.txt"), "utf8"),
-    "keep user data",
-  );
+  assert.equal(await fs.readFile(join(f.runtime, "workspace/user.txt"), "utf8"), "keep user data");
 });
 
 for (const scenario of [
@@ -103,24 +83,15 @@ for (const scenario of [
       });
     const proposal = await f.proposal(candidate, [gea]);
     if (scenario === "bad-download")
-      await fs.writeFile(
-        fileURLToPath(proposal.releases[0].url),
-        "corrupted download",
-      );
-    if (scenario === "incompatible")
-      proposal.releases[0].compatible.core = ["b".repeat(40)];
-    if (scenario === "baseline-digest")
-      proposal.baseline.components[gea].sha256 = "b".repeat(64);
+      await fs.writeFile(fileURLToPath(proposal.releases[0].url), "corrupted download");
+    if (scenario === "incompatible") proposal.releases[0].compatible.core = ["b".repeat(40)];
+    if (scenario === "baseline-digest") proposal.baseline.components[gea].sha256 = "b".repeat(64);
     if (scenario === "baseline-core") proposal.baseline.core = "b".repeat(40);
     if (scenario === "origin")
-      proposal.releases[0].source.origin =
-        "https://example.invalid/other-source.git";
+      proposal.releases[0].source.origin = "https://example.invalid/other-source.git";
     const result = await applySourceUpdate(f.runtime, proposal, options);
     assert.notEqual(result.phase, "succeeded");
-    assert.equal(
-      (await readSourceUpdateBaseline(f.runtime, core)).id,
-      f.initial,
-    );
+    assert.equal((await readSourceUpdateBaseline(f.runtime, core)).id, f.initial);
     assert.ok(result.failed.length);
   });
 
@@ -131,10 +102,7 @@ test("a partial preparation failure reports prepared and failed components witho
       [workbench]: { version: "1.1.0" },
     }),
     proposal = await f.proposal(candidate, [gea, workbench]);
-  await fs.writeFile(
-    fileURLToPath(proposal.releases[1].url),
-    "bad second artifact",
-  );
+  await fs.writeFile(fileURLToPath(proposal.releases[1].url), "bad second artifact");
   const result = await applySourceUpdate(f.runtime, proposal, options);
   assert.equal(result.phase, "prepare-failed");
   assert.deepEqual(result.prepared, [gea]);
@@ -163,10 +131,7 @@ for (const failure of ["write", "rename-after-write", "readback"])
           });
       },
       readFile: async (file, ...args) => {
-        if (
-          failure === "readback" &&
-          file === join(f.runtime, "source-selection.json")
-        )
+        if (failure === "readback" && file === join(f.runtime, "source-selection.json"))
           throw Object.assign(Error("selection unreadable"), { code: "EIO" });
         return fs.readFile(file, ...args);
       },
@@ -175,10 +140,7 @@ for (const failure of ["write", "rename-after-write", "readback"])
       ...options,
       io,
     });
-    assert.equal(
-      result.phase,
-      failure === "readback" ? "readback-failed" : "write-failed",
-    );
+    assert.equal(result.phase, failure === "readback" ? "readback-failed" : "write-failed");
     const actual = await readSourceUpdateBaseline(f.runtime, core);
     assert.equal(actual.id === f.initial, failure === "write");
     assert.equal(
@@ -199,20 +161,14 @@ for (const failure of ["write", "rename-after-write", "readback"])
       await selectSourceCombination(f.runtime, f.initial, core, {
         expected: actual,
       });
-      assert.equal(
-        (await readSourceUpdateBaseline(f.runtime, core)).id,
-        f.initial,
-      );
+      assert.equal((await readSourceUpdateBaseline(f.runtime, core)).id, f.initial);
       assert.equal(
         await fs.readFile(join(f.runtime, "workspace/user.txt"), "utf8"),
         "keep user data",
       );
     }
     const saved = JSON.parse(
-      await fs.readFile(
-        join(f.runtime, `source-update-${result.id}.json`),
-        "utf8",
-      ),
+      await fs.readFile(join(f.runtime, `source-update-${result.id}.json`), "utf8"),
     );
     assert.equal(saved.phase, result.phase);
   });
@@ -238,10 +194,7 @@ test("a stopped-profile lock cannot be bypassed while the Host owns it", async (
   await fs.writeFile(join(f.runtime, "source-profile.lock"), "running Host");
   const result = await applySourceUpdate(f.runtime, proposal, options);
   assert.notEqual(result.phase, "succeeded");
-  assert.equal(
-    await fs.readFile(join(f.runtime, "source-profile.lock"), "utf8"),
-    "running Host",
-  );
+  assert.equal(await fs.readFile(join(f.runtime, "source-profile.lock"), "utf8"), "running Host");
   assert.equal((await readSourceUpdateBaseline(f.runtime, core)).id, f.initial);
 });
 
@@ -326,12 +279,7 @@ test("an artifact's manifest cannot be changed behind its downloaded reference",
 test("channel compatibility cannot widen a candidate snapshot's declared range", async (t) => {
   const f = await sourceUpdateFixture(t),
     candidate = await f.snapshot({ [workbench]: { version: "1.1.0" } });
-  const file = join(
-      f.runtime,
-      "source-combinations",
-      candidate,
-      "combination.json",
-    ),
+  const file = join(f.runtime, "source-combinations", candidate, "combination.json"),
     record = JSON.parse(await fs.readFile(file, "utf8"));
   record.compatibility[workbench].workbench = ["1.0.0"];
   await fs.writeFile(file, JSON.stringify(record));
@@ -352,18 +300,11 @@ test("rewriting a candidate manifest and dependency while waiting for the lock c
     dependency = join(external, "value.js");
   await fs.mkdir(external);
   await fs.writeFile(dependency, "original dependency");
-  const link = join(
-    directory,
-    "node_modules",
-    gea,
-    "node_modules",
-    "fixture-dependency",
-  );
+  const link = join(directory, "node_modules", gea, "node_modules", "fixture-dependency");
   await fs.symlink(external, link);
   const { createHash } = await import("node:crypto");
   const hash = (value) => createHash("sha256").update(value).digest("hex");
-  record.files[`node_modules/${gea}/node_modules/fixture-dependency`] =
-    "link:" + external;
+  record.files[`node_modules/${gea}/node_modules/fixture-dependency`] = "link:" + external;
   record.externalRoots.push(external);
   record.externalFiles[dependency] = hash("original dependency");
   await fs.writeFile(file, JSON.stringify(record));
@@ -396,40 +337,43 @@ test("late deployment overlay changes cannot be rehashed into a newly authorized
   const f = await sourceUpdateFixture(t),
     candidate = await f.snapshot({ [gea]: { version: "1.1.0" } }),
     proposal = await f.proposal(candidate, [gea]);
-  const originalFile = join(
-      f.runtime,
-      "source-combinations",
-      f.initial,
-      "deployment.patch.json",
-    ),
+  const originalFile = join(f.runtime, "source-combinations", f.initial, "deployment.patch.json"),
     original = await fs.readFile(originalFile);
-  const { watch } = await import("node:fs");
-  const changed = Promise.withResolvers();
-  const watcher = watch(
-    join(f.runtime, "source-combinations"),
-    (event, filename) => {
-      const name = String(filename);
-      if (event !== "rename" || [f.initial, candidate].includes(name)) return;
-      watcher.close();
-      fs.writeFile(
+  let changed = false;
+  const result = await withSourcePhaseObserver(
+    (row) => {
+      if (row.step !== "resource-assembly" || row.status !== "passed" || changed) return;
+      writeFileSync(
         originalFile,
-        JSON.stringify([
-          { id: "unrequested-overlay-change", config: { altered: true } },
-        ]),
-      ).then(changed.resolve, changed.reject);
+        JSON.stringify([{ id: "unrequested-overlay-change", config: { altered: true } }]),
+      );
+      changed = true;
     },
+    () => applySourceUpdate(f.runtime, proposal, options),
   );
-  t.after(() => watcher.close());
-  const result = await applySourceUpdate(f.runtime, proposal, options);
-  await changed.promise;
+  assert.equal(changed, true);
   assert.equal(result.phase, "failed");
   assert.match(result.failed[0].error, /SOURCE_INPUT_DIGEST_MISMATCH/);
   assert.equal(
-    JSON.parse(
-      await fs.readFile(join(f.runtime, "source-selection.json"), "utf8"),
-    ).id,
+    JSON.parse(await fs.readFile(join(f.runtime, "source-selection.json"), "utf8")).id,
     f.initial,
   );
   await fs.writeFile(originalFile, original);
   assert.equal((await readSourceUpdateBaseline(f.runtime, core)).id, f.initial);
+});
+
+test("a locked update validates matching current and candidate roots together and independently verifies activation", async (t) => {
+  const f = await sourceUpdateFixture(t);
+  const candidate = await f.snapshot({ [gea]: { version: "1.1.0" } });
+  const proposal = await f.proposal(candidate, [gea]);
+  const scans = [];
+  const result = await withSourcePhaseObserver(
+    (row) => {
+      if (row.step === "dependency-read-hash") scans.push(row.status);
+    },
+    () => applySourceUpdate(f.runtime, proposal, options),
+  );
+  assert.equal(result.phase, "succeeded", JSON.stringify(result.failed));
+  assert.deepEqual(scans, Array(5).fill("passed"));
+  assert.equal(result.after.id, result.target);
 });

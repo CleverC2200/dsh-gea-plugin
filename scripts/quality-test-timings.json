@@ -3,127 +3,123 @@
   "source": {
     "kind": "historical-reference-only",
     "acceptance": "not-acceptance",
-    "runId": 50479810905,
+    "runId": 50490637074,
     "runAttempt": 1,
     "platform": "linux",
     "node": "24.22.0",
     "core": "17746ac35c8fa08e2da98f2127b05f421132cb16",
     "fileConcurrency": 3,
-    "planSha256": "0f65213d9d27df7d78da6e26e3632d649a651016465d36536f1c80b69d7afd43",
+    "planSha256": "fc3df968c86de7a914220db554ce93bb6024ef8f446bbc52333f4e51793b393c",
     "buildSha256": "8600e041292c32e21d6426adda4c2aa5c83ec106719660bfd7ffc045909f4174",
-    "head": "4bb83a5c24256f5bfd04a134ff6fd12cf64d50ec",
+    "head": "4a68fd937f11c98962d8e420c59a79dcdb9b5a75",
     "executions": [
       {
-        "executionId": "386760da-5928-49c1-a1d8-efc568bc995e",
-        "sha256": "a0034da7a2b7fc8a5cb53d72e4bbca6831ba7657005253074dd48fa0f9191658"
+        "executionId": "9e2150bf-d984-42a9-9681-43d460a9f1ed",
+        "sha256": "73297e6109152d53ccad8066d4479fbe38b4ccf39ebab9f5df20a8050a5d4ecb"
       },
       {
-        "executionId": "a64a0293-3ccf-4f47-8750-b49630f00190",
-        "sha256": "6dd26acf6e497cf1e8ebe35f711d81cd0b6cef210afa17d83b00885d712ab288"
+        "executionId": "2801450d-9204-455e-8138-b55d0e75357a",
+        "sha256": "5f03474ca99995c2d704ce6596372cf8c043c911c45896d3ce5b518ab2cafceb"
       },
       {
-        "executionId": "b1d8ec57-000c-4752-ad11-f7f604e395a7",
-        "sha256": "a7951a34cb4da00951b983fbfa3ec02ab32a2be48e58e74bb6783aa43c66b0b6"
+        "executionId": "bc787a0c-e401-4e19-a4f8-8de76257e2d1",
+        "sha256": "d76263fbc352811cab110d7cd02a1a0cf1301cee5b4b778c7952a4378aa93996"
       },
       {
-        "executionId": "3366a3c8-8482-4212-ac33-3f296d5aa708",
-        "sha256": "f63c74b62468d0ef7a1c1aa44c1634f7bdbee6769941764b4522ac3e900fd624"
+        "executionId": "27cb860e-1e8e-4766-831f-854c499f8893",
+        "sha256": "4ea3a6fb98c510dfaf8f83ee7fae560937cc0441159907f7ddc53b7fa5eb034e"
       },
       {
-        "executionId": "5417c545-e684-44e2-8de4-70e5cf7afa5e",
-        "sha256": "44e77fb14413340ceb55fc2ea2223a915d1cc42bc2566c5850ae536ee40a63c5"
+        "executionId": "a7b878d2-19a1-4271-bd6a-bb29eb5bf960",
+        "sha256": "acf4c4d9283dc6b3b5984377348ad9c21a893aafbe4451e8b180346add3be7f3"
       },
       {
-        "executionId": "b4824267-8445-4348-89d7-3f72a1e8b4fc",
-        "sha256": "f5df2265e136d042f0442b4d7e988cd4dffc58cc671c6208d80f3a74b0453b10"
+        "executionId": "0fb0b781-dc54-4510-beac-05b75b8c347f",
+        "sha256": "c41df56c3785ad02d79f09be8188e6373a6c31ca4fcc3337aff15ee5cbe9250e"
       },
       {
-        "executionId": "7eb01fd4-357e-4c7b-9bf0-80a4c48512d4",
-        "sha256": "978c117513ed81f26dd4d7c354cd0a256668032ae5e73e7d13dfbdb0f2381bcd"
+        "executionId": "b749ca77-71e8-45ab-acbf-c2c73e2849ef",
+        "sha256": "b29a9e4c4f5abd64a80fb4bb86dbb2ab1eab7db2ba1056a53a63823012335cc3"
       },
       {
-        "executionId": "bd0630c4-e92b-4ecb-b36d-f47a5ae411c0",
-        "sha256": "f8ad7f68abdd5592b408e2f6e898e827c56b6b7974259c4b3c615090238014b4"
+        "executionId": "99c942d0-e753-4c76-b811-ef8fe5eb9c34",
+        "sha256": "d34dbc375e51aab32cfbc8ae8b25ad843f70eb4b858d42b5acf789cd8f3cff65"
       },
       {
-        "executionId": "c6943d20-3b3d-4abb-88fa-e4032cf2ceb0",
-        "sha256": "e00f91b7189a0a0e54e6f302dadcdaa2b2e66bc9980a9a5930411f8a4aafd560"
+        "executionId": "925a3a40-26df-47f6-aeab-1dd52d142fbe",
+        "sha256": "7d1a5cb5ce13f8fbfc07799abdddb5d2b92ea8da957329c4030ea35c153132b1"
       },
       {
-        "executionId": "8ec8c4ab-cd63-46f7-b803-07cdf30ba835",
-        "sha256": "08e204e3b9bf0c9ad0779b86fa50b0b8745b1c04e0f33288ed56519f34e34182"
+        "executionId": "da3b0298-8c47-419b-a99e-51802518b274",
+        "sha256": "31935521dcb6f549a29b6eb42e87e79b73357eb18f4e4b81ff9dd3fa4d718f2d"
       },
       {
-        "executionId": "8215c443-f290-4671-9294-6bd5e26466c0",
-        "sha256": "dfbf3933cffc2aafbf2607752b280572319c8c1bdba31132b4993bf8136340f0"
+        "executionId": "31214a5e-d569-4605-be66-eb8acce266ad",
+        "sha256": "3456c285ce7995b0ea413543b1c5a1783736a355f3d5003af65c68e3ccde941b"
       },
       {
-        "executionId": "142d9706-45fc-4ca5-85b5-82f7db4b2fc3",
-        "sha256": "0bbb8789bb7e99deafd418532a45537a903b6b11d4150d4ab8f1c8db3477fc6b"
+        "executionId": "3525b2b8-7e30-4561-bd1b-d4646283e3fb",
+        "sha256": "363dd8c263042cbbd35c65ef5d3981b3d71f8deea24c973ea643f9a79d8830a8"
       },
       {
-        "executionId": "772fd3fc-6a1d-46a6-a41e-b428abb2b93e",
-        "sha256": "07bc39134b7a814bf6a077fd214586e5eed173088eede6fa92845ed8903b36f3"
+        "executionId": "c2b40731-1fef-4e3c-a8d6-8e46220f9963",
+        "sha256": "9e0ddc9ce382bf9dc5e9fb6fe88d30af6abe5e292e49c881a6cb811cfb7ea623"
       },
       {
-        "executionId": "a0fa3c60-4f23-45b9-a028-b21d71013758",
-        "sha256": "8fd3f41519b9ba5d3134979998f90be7c63ed1d2d6c480c450e6fbc5512f5b92"
+        "executionId": "88b9e8bd-65fb-47ed-ac5f-9383953dd609",
+        "sha256": "e1eea7e59267c58d2ebfdec2d4d5be6c1a022b2f2fcbae5600609e93d8ffa95c"
       },
       {
-        "executionId": "7023e374-d01e-42b8-ada8-e9359d9532cb",
-        "sha256": "ced545309f5a1f9e95989191d2d4b8331dae04bc776fa585ebbb1884d5f8d1b8"
+        "executionId": "d6b68ea9-ab3e-4415-a77e-90d3ad5be413",
+        "sha256": "97c4ecbc91f75dadb45cb8c14a0646086903af883c580c3a76c4ca562354c77e"
       },
       {
-        "executionId": "b6359597-1729-49ce-a268-4f2d7fbec754",
-        "sha256": "7745826b335a0d763d8d33c61eeb7b876be5341172729a161ce654dfed181d37"
+        "executionId": "a2b1a04b-a86d-4112-b740-d17a039091ce",
+        "sha256": "8ca5aa5d87dcbb84a4418db0c1f18b76e76ff7732fde4cd2999e9c7e2700e4d4"
       },
       {
-        "executionId": "7d9bcbd7-8355-4cbb-8280-b4b9da221720",
-        "sha256": "149396a7fa7a81e822a2ffa0e32635caa440264d761a3026b4acfb370ee92c7c"
+        "executionId": "4a990078-ba0f-4fc5-8a96-d3befa035729",
+        "sha256": "1985428d9a1500e0aafa68f7e6be74ea5fcd7657305ff689fb380b4fbe7f5cfb"
       },
       {
-        "executionId": "113d0d76-0a97-4784-b23a-df1f6e96d6c8",
-        "sha256": "1695fe598eca3c82620e4ed982133b2dfd035bf75fcc936762e98f9d9655c2d8"
+        "executionId": "94f45131-0ee1-4773-987a-5ca96144f53e",
+        "sha256": "c49df0078ff8a3dd924ae4da03e8f7cd91140979bbf26d519377106c1f6ef75f"
       },
       {
-        "executionId": "b674843b-09cd-4dc2-9fa6-ae6a7543e966",
-        "sha256": "4a415336537ccaa4635ece41bb651a00f2dbf15f35774f3dfae2cae4ca20ac81"
+        "executionId": "fc398be3-4abe-403a-b81d-4a7717177ab9",
+        "sha256": "868b649d0468551db9b04fd1983e9a5da4ab3e907e7972f00246677237b39cc0"
       },
       {
-        "executionId": "e745ae35-55fa-45d9-b73d-fbb22d8c205d",
-        "sha256": "9ec6716100bdea900fb9c5cc2994885a8c33a6995baeabe4eed324d5d9439566"
+        "executionId": "a927cb6a-c333-4ba2-bd0a-e1b72377a5c0",
+        "sha256": "96c9b1cfac4f8e25cc4a1dea8ac1010a707524703d540fb206ede1dab569928c"
       },
       {
-        "executionId": "15e74c1e-41e5-4107-8a75-e2e2a7925aef",
-        "sha256": "ab5ba6c2513a2a559c14420ccb1c0adc9402f72ef82c2e08386a68267f191c8a"
+        "executionId": "6813d0c0-4cd4-4af0-a67f-a685c45d9db7",
+        "sha256": "6142e34d0c2325bb543c081342b5bb2a0daf2444dc0e9c1e534b395891bb3f1e"
       },
       {
-        "executionId": "5a8bea5c-789d-4c0e-9690-fef4acb91b8d",
-        "sha256": "ceeae93989805f98d7350b969b2d7ad1c9c0a728c36abb2bfeab7debdecd502b"
+        "executionId": "597501ab-539b-41cd-aee0-37d5e26e8af6",
+        "sha256": "a7a0726ef0e69b9b87e8ebd12fff9499c143f51737736c69166dcfa256fdb82f"
       },
       {
-        "executionId": "f8308a2e-2e75-4b04-9491-7887f26e39f3",
-        "sha256": "f696ec01ade3d5d1606963db83a75ae61608c3a75a28c95d9f23dcf5a9cb89d3"
+        "executionId": "bc424942-e9f4-434e-91a1-b0f60048b26f",
+        "sha256": "b3dc4f86ac6072494da65d1f468a076b6bbe9cb3e83750c3c14053e9e99fdcd5"
       },
       {
-        "executionId": "2e18a0fc-2cf4-4968-868b-ccd4ba797754",
-        "sha256": "ace35c04b001f0439e269c37884978f047149af1f67ef43cb2846cc9612b6fab"
+        "executionId": "065e8073-0e3d-417e-821b-fc1bbfe7fea4",
+        "sha256": "a0a92ef3dbfc418a88e8b3638ace5d62b76172b998f9a56df11bcfae8e408b5b"
       },
       {
-        "executionId": "5c8c3fa7-41c4-4e4b-b67c-8796f46d3517",
-        "sha256": "760b75f4628106cba0e93c37f264f6e1983e221330a220a80a113addfb128be4"
+        "executionId": "e7b7d76c-ec66-4a05-b9cd-be0c83184f66",
+        "sha256": "382dcec4cb707075c4c3db15ebe0cb6edc6bdcd8b0c42c6b669a2887179a13db"
       },
       {
-        "executionId": "9dfd5622-e83a-480e-8b48-7fd5726b48c8",
-        "sha256": "1000e929bd18f830aa5313136bff870175fd28ad780d637b142cdac96cccb4e5"
+        "executionId": "81e87eda-5272-4cbe-b145-6c8b7e954238",
+        "sha256": "6b0fc40fb546417c19ddd80ecc464b47b061d5a2ff3c36e063d2b2dc98cefd0a"
       },
       {
-        "executionId": "4a2d6fc2-eb34-423e-8ed4-c4c0e103bf5b",
-        "sha256": "c8509f8af11dd2e279821998855c80bc97b79c361ffc5c9a89f0448ab7abdfb9"
-      },
-      {
-        "executionId": "5119d973-af2d-45df-8abc-fc486c0dfcb8",
-        "sha256": "2d3f3164af3d1a3c37938bc7dc45b0aa4a67f563a224d8c5defdd154977a5984"
+        "executionId": "bc0a8ba1-06a8-4e08-9396-a7d02b160bf1",
+        "sha256": "9700f9ca61228f9787741addce9a5ad34d454906037bf84dc5fde06a64907566"
       }
     ]
   },
@@ -341,7 +337,7 @@
     "scripts/ci-core-policy.json": "4303b966b746b8fdc075e6eb2f8ef202cb359e8fe970b743df2159b3183055fa",
     "scripts/ci-core-policy.mjs": "a16a8247222376f6f4b64711dda00b6bdb6ed692a1539d740755674123ce7cf2",
     "scripts/ci-platform-tests.mjs": "d192d9603e22c360c76bf162d151c9136790609f439e691c7ae299bed79ff90a",
-    "scripts/ci-policy-impact.test.mjs": "ad2c9f7f1570c2aa36d8db361810e792d178ff2b4233f32efe76727978a0ebac",
+    "scripts/ci-policy-impact.test.mjs": "dd074a4a9832c4b8662a438804b068e0b62241bcfffe3f25626db5f783ce3d5e",
     "scripts/ci-test-policy.json": "ecb0dbbcbb1106021d7061b383ec493810863849dd4dfe01d08dfc6d72033ce9",
     "scripts/ci-windows-update.mjs": "2f0c888341c69419a090e8d0bae9d4689a1fee28e2c6d74056ff4166c649c66b",
     "scripts/ci-windows-update.test.mjs": "3867f53a317ac077246bfeafa3f93d7d2a796fd9d15d8ac166a3c11df40695b0",
@@ -482,8 +478,8 @@
     "scripts/quality-source-checks.mjs": "38828baf3928a5aae4a8b08ac305b5a770ec4949ff03ea488d86f99e92b9059e",
     "scripts/quality-system-chrome.mjs": "1d833828e390302de88860514eb6c692deeb29579d39931cf1bfd4d4e9c1be3a",
     "scripts/quality-system-chrome.test.mjs": "b2089049fb8cf6becdd1fca6ba3a3a461e56d1411df2128e8e6bac366295656d",
-    "scripts/quality-test-execution.mjs": "ab75285a85426069ede7fe6cdc3283d8158ff154552036a67eb71d1c3a7d2644",
-    "scripts/quality-test-execution.test.mjs": "95b08c582e1a1ccc7031b052887d7c86d176463d35d31d8fedf973d6f906544d",
+    "scripts/quality-test-execution.mjs": "6af5f2a286cc91a86413c0b93bb34d2bcbfdd00550be0155ddf7cf7366d590f2",
+    "scripts/quality-test-execution.test.mjs": "e2926e8fc7dabbcb491709bc03f8e741f3c8b469882d9dc22ef11a0f6452695b",
     "scripts/quality-test-node-runner.mjs": "72fa5f3d715ae6445aa1599207e1dead945d1e87a1d1f764b63e63727174daf0",
     "scripts/quality-test-reporter.mjs": "0084c89bc820532eedf149865138b56c203e5f1d229f884426d47b38d9798280",
     "scripts/quality-test-reporter.test.mjs": "1c77bf24228aeb6ef84144920588b4bae3fed6c3380e9d492646d0ec9e8cda86",
@@ -505,8 +501,8 @@
     "scripts/repair-plugin-store.test.mjs": "a8a345eee5b4893638206091a836136681c62cdb2319e7da0b23f92a0fcada38",
     "scripts/run-quality-checks.mjs": "07e2603ab05ff2c9905b464cc6a464b6e4c531cd4564e06b206bfee63e3bef29",
     "scripts/run-quality-checks.test.mjs": "99d3b1ec9df1295906d945fd0de236757f4e93dcac8bf2867eb1688a4bd7acb2",
-    "scripts/run-quality-ci-stages.test.mjs": "362b01ff1c3ed7255453037cb396fa5014c8f3cfbcc6bfc7d6183c81b39507c7",
-    "scripts/run-quality-ci.mjs": "03ae1c206700c212e5c58a150641a4372911b34b875c68517f808582a548ed21",
+    "scripts/run-quality-ci-stages.test.mjs": "f78c65271ce96651e9fcc629a0388e10e8ef83a29c306dee0584cbdde477d661",
+    "scripts/run-quality-ci.mjs": "fcc0fa0651c3af131fa205b53415e5550976fb37e36247f069d62053edbd1cff",
     "scripts/run-quality-ci.test.mjs": "bc3460a62f86ab6e349e90b939f1c8984646cf7f662040d85b5847beebe5c0fb",
     "scripts/run-quality-fast.mjs": "8b77b479c51799e00101aef6a01c7efeec62daa942f6758fc7af595ff96ca29b",
     "scripts/run-quality-full.mjs": "087bbfccdeeb2a57dadce6a1a6ab8118060f7dc7bede67e68102f9523338d2be",
@@ -524,8 +520,8 @@
     "scripts/serial-merge-runtime.test.mjs": "fe6ce70d01c93669cc6a848dc3a3776142d6ec94be79931c2cd43acbd679d526",
     "scripts/session-log.mjs": "1e30c7952f19ca7eefaef29582941870386117c9119578d7cd2eb80d26b51d5f",
     "scripts/session-log.test.mjs": "8c9e8c3d88b4f335f81ba6c25e18a40bc340574bcb2301cebb7b53fe9b5fe0b4",
-    "scripts/source-check-shards.mjs": "cd11682ff70f222bfead792764e88a1c7ecf5f9965b20b659b912d1a019a1177",
-    "scripts/source-check-shards.test.mjs": "4c0488c8c0e412a71d3274469c70e1bc4d29e42caf974d2f158dfc7cfecf3e2e",
+    "scripts/source-check-shards.mjs": "b3784da77113ddc89d6264e73867ac0c43ceeaee8f515857dd7f945235449042",
+    "scripts/source-check-shards.test.mjs": "fc8b008c4b871af28f7d30190426a97e3139f3582f38155cd27a93ea43702a78",
     "scripts/source-check-summary.mjs": "e33b3d3eaff6f6fcd3468a554a0483a0493de81574f5f8d1fe179a0a295e68d3",
     "scripts/source-check-summary.test.mjs": "511f7664a3aa3a6381308265f7edeaa07ec1f7bb3d99b40e2f49bc559f119730",
     "scripts/source-combination-integrity.mjs": "e333fdcb9b0ef7d90039e8cf85e6b5455b7c4884ee6b759aa9741d7862851745",
@@ -535,7 +531,7 @@
     "scripts/source-preparation.mjs": "4cde6af88f5c31881c38cd66190b6674499e067e60fb3b933d7cefa6250f93a7",
     "scripts/source-preparation.test.mjs": "f32da7019d23169c8d0dcc6d4ed97c6bc69eabef73af52679ca206d2ecd7e9a8",
     "scripts/source-profile.mjs": "5e6affb870a0d7641bb8c270fc7c728645cc8eb98e4395583f66f45d21c06335",
-    "scripts/source-quality.mjs": "c5f279848be84b29f96171f24e907a742d808a174f97a75ca7fb2a1642833335",
+    "scripts/source-quality.mjs": "db3a4d44f0e9e3d2c76480096fe9f9fe54133150063f5478398d60900aedf5b6",
     "scripts/source-quality.test.mjs": "b6d06b12c14b571b6b5b8139235d36793543912cdeb854be32f9d2eda086e8bc",
     "scripts/source-update.mjs": "dafb37483d44e3bb4bbc98e887e14eb5a484274c35594507d3595533e7ff675e",
     "scripts/sql/fc-dms-target-source.sql": "2247abb1c697ef7df4b561c8b95b89e07d81882c479c750a8cbf4f0ba253cd1a",
@@ -776,6 +772,7 @@
     "tests/fixtures/branch-stock-migration.mjs": "6b49e63a7edc69def1b8074021c3657e7b2eb6d96e4e7029035e7c2b0abf4a0b",
     "tests/fixtures/branch-stock-original-mcp.txt": "56fee7836b133f8d3e0c3bc97b2b2e140b071b345c452682894f6dd47c684e5d",
     "tests/fixtures/branch-stock-original.json.raw": "84699437b156626a58bc05460e30d45142d704e4188871db2f9b4ac46b8b4cfc",
+    "tests/fixtures/branch-stock-state.mjs": "8ceed7ac9851efb1e3efe624103a086108050884cda8b9bc12c7cc592952767c",
     "tests/fixtures/branch-stock.mjs": "fb62ee92d63dd0d6bf9c9c6f216280941fe74d05bb2a5e8eb732ae36ce6458fb",
     "tests/fixtures/business-page.mjs": "e3787466bc499d541140120b85c214ca97a0ff19307a885483ee5e4526985a8a",
     "tests/fixtures/business-prompt-acceptance.json": "a342c96ba660d417bb2f78b582f6865d7374a3351bef265349a67d995eafd5f9",
@@ -784,7 +781,7 @@
     "tests/fixtures/catalog-scene.mjs": "67db71bf55a3c62cc943fa022f2e19f642d256496f1c55e31094ac9aa849896c",
     "tests/fixtures/compiled-source.mjs": "839509a7b6f06f996252e3f44c46d8da26af50bf6b708010fe6786f24c73af3b",
     "tests/fixtures/composer-stats.mjs": "664bd67a915b7e3d6e5b02d25ba236bd4a4c40db38a552ea42e0ec078352c7c6",
-    "tests/fixtures/configured-branch-stock.mjs": "39adfd0e22ac558bd8d3ec3e6a9f874309a32a6a9c8fdbce48e4234d5c874b3c",
+    "tests/fixtures/configured-branch-stock.mjs": "b3f83bf14b6132df245a4341c42706749ddc1cf9f196b0c88ac19009ab9529d1",
     "tests/fixtures/core-documents.mjs": "fec6e80ef5e9739e4dc5915b63a06354befbc7f52da172cc429e0e3d9b1f59f6",
     "tests/fixtures/correction-service.mjs": "d937322e33d2a69b72255949652d27583d8c92c120b59bfc713bead63811b00e",
     "tests/fixtures/cube-wire.mjs": "5d575586947aa0cf5e3fc9fd46126e640db557726d5e558092f01756e33fe879",
@@ -847,6 +844,7 @@
     "tests/fixtures/retired-query/specifications/read-guard-wiring.historical.mjs": "fe9fdb9ab7ec9165645437ae4f3d5a1394198d2fc60118bf58d50553f85bf46b",
     "tests/fixtures/retired-query/specifications/sales-result-regression.historical.mjs": "f6f43504f7f9159ee7a664edae326ecd8708f2525892826572477155e4de250b",
     "tests/fixtures/retired-query/specifications/sales-result-runtime.historical.mjs": "bc55dd102803a731115f4e409936bc9053159479eba1a189dfc70e854f5a6297",
+    "tests/fixtures/returned-resubmit-role.mjs": "85130e2e814becb971a613578354ce2fcc63dffd66e7184b12c413803acd086c",
     "tests/fixtures/returned-review-role.mjs": "1b0f9f93298ea0bbbe766c196387cb32efdbfae457660df9cdff273f7a50c7ee",
     "tests/fixtures/returned-review.mjs": "295d0379cfb7285e8e9df21adcaeb4f7c936ef39b5008eecf0614990c01ef389",
     "tests/fixtures/sales-plan-presentation.mjs": "7789e66724e2a7b685729cf48c67599210c49f31865bffd1f1e27ff31fb6e255",
@@ -873,1605 +871,1647 @@
   "fixtures": {},
   "files": [
     {
-      "file": "desktop/login-state.test.mjs",
-      "durationMs": 415.449748,
-      "sha256": "1b15e6ad31a61aebd11fdb4120c82beeb5cdaa61269ff458d9af0d7bd75969ab",
+      "file": "tests/source-update-web.test.mjs",
+      "durationMs": 209682.04059,
+      "sha256": "b05cb187aa0bba5ee6c950c0af621101411ca4770c8a9110211c5717f8b72d4a",
       "fixtures": []
     },
     {
-      "file": "scripts/build.test.mjs",
-      "durationMs": 787.729244,
-      "sha256": "eb0ae1f715f441c0649248004ecbc6a65da53bc8ab25b7248272cad6d3cac0e1",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/ci-windows-update.test.mjs",
-      "durationMs": 411.914026,
-      "sha256": "3867f53a317ac077246bfeafa3f93d7d2a796fd9d15d8ac166a3c11df40695b0",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/delivery-check.test.mjs",
-      "durationMs": 400.327499,
-      "sha256": "452a8b246188f25614162688664b46866dbb33ab6dec695eef9e708432badfaf",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/delivery-continuation.test.mjs",
-      "durationMs": 3320.043205,
-      "sha256": "fe6d602a211ae898d6fdaa3c57cf7f1df190371b46f0c30bb73b1aed34af29b8",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/delivery-events.test.mjs",
-      "durationMs": 1086.547451,
-      "sha256": "70f34f7cf7fd50397d3bcd5faea4e4cfe4fc79bf7d0896e4ba880e3d77e129bd",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/delivery-integrity.test.mjs",
-      "durationMs": 5928.723471,
-      "sha256": "3117655470cdb15aa7b29f0c8a68816348a90e03f13a05dfe28b8d25dae7d027",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/delivery-readiness.test.mjs",
-      "durationMs": 618.170957,
-      "sha256": "a2989ede50a1b551e7c7b6cd7c6d7a5d7bbdab00226ac0a1ac25b1b62b1ba2e4",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/delivery-runtime.test.mjs",
-      "durationMs": 1287.691026,
-      "sha256": "ee2ff6dc9352d70c5bfd294091531d98ead31d8c5cef5095fa2b9de8e6188789",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/development-finish.test.mjs",
-      "durationMs": 9442.532503,
-      "sha256": "b36916ab418753e20561617fef3e462b4b856a44a54dcc1ac19398a548372926",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/development-tasks.test.mjs",
-      "durationMs": 4029.828857,
-      "sha256": "9ad45d1ab2b12b935c51a555235892d48856fdff1ec3dc8f79a386bfc565ab92",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/page-interaction-package.test.mjs",
-      "durationMs": 13138.8251,
-      "sha256": "79e6725007c0f3dbdfac96f20c1bd2c1ed91704eaa7f96bbf6f7c3d0f44d14b6",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/plugin-package-version.test.mjs",
-      "durationMs": 710.030682,
-      "sha256": "0226553f8edce03b8841e15811fa04fe3f2459bcc6ca6191718814810523b713",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/plugin-reception.test.mjs",
-      "durationMs": 2526.71916,
-      "sha256": "4cbca32ef03f80fde812ef4da5ceda221b552ab12378a35c0666e4d587ff127f",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-docs.test.mjs",
-      "durationMs": 914.320933,
-      "sha256": "0f9a69e9526886e5bdcce6a36071b65664e133c468918718b3d9b43b86fa727e",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-hosted-budget.test.mjs",
-      "durationMs": 693.813635,
-      "sha256": "8d27556984547c25537a8fb0a7d8f6b029e07a1d956d8f5912871d122eddcba6",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-prepared-inputs.test.mjs",
-      "durationMs": 16186.640609,
-      "sha256": "af91d7333341a7a0746cac85eb4f1b1f9d0c2c03add456a43293281832a43b14",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-shards.test.mjs",
-      "durationMs": 10547.34605,
-      "sha256": "7236948d0a33d9b0bd0683e475f3754a2ddc82d1d58f4e54033ce8eaf557e259",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-test-execution.test.mjs",
-      "durationMs": 18927.485946,
-      "sha256": "95b08c582e1a1ccc7031b052887d7c86d176463d35d31d8fedf973d6f906544d",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-test-timings.test.mjs",
-      "durationMs": 2337.023357,
-      "sha256": "473a19ab2ba9c88638b6a4a7b71b7b06590b7d5612bbe11e6e296850fce630d4",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-upstreams.test.mjs",
-      "durationMs": 780.939416,
-      "sha256": "a596463b4efbc2fcaed8268f31758b31cbec824d79763095501b0a27f9ca5acc",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-workbench.test.mjs",
-      "durationMs": 20007.229761,
-      "sha256": "bc8ba71d128057ec5a1946e5b08bd95232e9177dbe385be8e0d4fa04010566d1",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-worker-control.test.mjs",
-      "durationMs": 355.042206,
-      "sha256": "c756b9cfc750811e7db2abc4724afbf8bf572aea77db28056791a08586f2a20a",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality-worker-inputs.test.mjs",
-      "durationMs": 152594.937671,
-      "sha256": "4f8eaebea56c39b685010912cc152823b4453fc78084f80571750255e14f33b3",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/quality.test.mjs",
-      "durationMs": 8868.786938,
-      "sha256": "e7189e9fd1bed68ce1dbee4d26eba562d01c5e4b055f522450285d6cf2e55cac",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/run-quality-ci-stages.test.mjs",
-      "durationMs": 63273.680239,
-      "sha256": "362b01ff1c3ed7255453037cb396fa5014c8f3cfbcc6bfc7d6183c81b39507c7",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/run-quality-ci.test.mjs",
-      "durationMs": 17280.059155,
-      "sha256": "bc3460a62f86ab6e349e90b939f1c8984646cf7f662040d85b5847beebe5c0fb",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/runtime-environment.test.mjs",
-      "durationMs": 457.276624,
-      "sha256": "acbe31ecd85dff2bddf45fd81359ac46438ec76626378e85616b68f2bdd05ad0",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/source-check-shards.test.mjs",
-      "durationMs": 7285.785793,
-      "sha256": "4c0488c8c0e412a71d3274469c70e1bc4d29e42caf974d2f158dfc7cfecf3e2e",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/source-check-summary.test.mjs",
-      "durationMs": 1535.378029,
-      "sha256": "511f7664a3aa3a6381308265f7edeaa07ec1f7bb3d99b40e2f49bc559f119730",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/source-formal-receipt.test.mjs",
-      "durationMs": 323.59088,
-      "sha256": "9eb5d1fe9d4e40e022696f7fe120ea12823458a923cc116219449e3745031a60",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/source-preparation.test.mjs",
-      "durationMs": 198.668354,
-      "sha256": "f32da7019d23169c8d0dcc6d4ed97c6bc69eabef73af52679ca206d2ecd7e9a8",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/source-quality.test.mjs",
-      "durationMs": 16369.755211,
-      "sha256": "b6d06b12c14b571b6b5b8139235d36793543912cdeb854be32f9d2eda086e8bc",
-      "fixtures": []
-    },
-    {
-      "file": "scripts/workflow-preflight.test.mjs",
-      "durationMs": 1585.958588,
-      "sha256": "f1eea77cc94e88e32f7ff0459d8acd72ee32600d6a00e0adc9ba31e856755526",
-      "fixtures": []
-    },
-    {
-      "file": "tests/action-error-copy-web.test.mjs",
-      "durationMs": 30461.622459,
-      "sha256": "a7a8585fbd534546b45f82748eb594eb6efde78c2213e66a631fcf2690e5e8a8",
-      "fixtures": []
-    },
-    {
-      "file": "tests/action-errors.test.mjs",
-      "durationMs": 416.890054,
-      "sha256": "7456c07894a5f30336c335b15f6aa6440316256071d0d63fe777929447d7e27e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/aged-inventory-agent.test.mjs",
-      "durationMs": 1861.87545,
-      "sha256": "62558a5dd4938500a7d58b9f6a02dc3090fa5b889fecb744500c3a9f5dfdab86",
-      "fixtures": []
-    },
-    {
-      "file": "tests/agent-read-convergence.test.mjs",
-      "durationMs": 444.051835,
-      "sha256": "e3f23fd93768f0c820cc93be9092a6a94ce1967e08f2126eb131dd907b604539",
-      "fixtures": []
-    },
-    {
-      "file": "tests/agent-tools.test.mjs",
-      "durationMs": 115183.436613,
-      "sha256": "c650462350f35e8816bf08b5de4758a9552ecebd208ad00bb7aca31d0786d18b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/aionui.test.mjs",
-      "durationMs": 997.235646,
-      "sha256": "063929f9ebd89f3835e8be3297ce8f16ad450c2609e76a03fe28c086a3d1feda",
-      "fixtures": []
-    },
-    {
-      "file": "tests/api-log-replay.test.mjs",
-      "durationMs": 2547.903843,
-      "sha256": "6b2928bf8136cc485210ff1c6b92f1502f09fa492b3a0298e3506a0bb032f5ac",
-      "fixtures": []
-    },
-    {
-      "file": "tests/api-log-web.test.mjs",
-      "durationMs": 41293.14887,
-      "sha256": "f392d5b401ee73a1681323f0c4609eb299f6971e033374b8b79c522cb4f33b01",
-      "fixtures": []
-    },
-    {
-      "file": "tests/approval-batch-selection-web.test.mjs",
-      "durationMs": 35212.99389,
-      "sha256": "64656ef08c50c1b82b15fc2c492077582ce1f7fd1d3ded09a0af588eb1a4977d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/approval-draft-web.test.mjs",
-      "durationMs": 114115.238613,
-      "sha256": "6437c4d071fc47fecaeadabb098155df413e4bfd1e632d7e0f331cfe6dcf2c52",
-      "fixtures": []
-    },
-    {
-      "file": "tests/approval-notification-decoupled.test.mjs",
-      "durationMs": 71938.039054,
-      "sha256": "5786bcbbeb02645cde8f2d0b742b30abf0fd937915c9066417398852494b4757",
-      "fixtures": []
-    },
-    {
-      "file": "tests/approval-permissions.test.mjs",
-      "durationMs": 18689.378286,
-      "sha256": "90a64a58d9bcae11e6dd2d1805f2ad1bfb5edc42a42bbcb1fa8ae8710335996b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/approval-roles-refresh-web.test.mjs",
-      "durationMs": 51695.621426,
-      "sha256": "e172d6a3085b31f7deaebde3d70f27453cd0f12529fda57c30f348cbf4bfa4d9",
-      "fixtures": []
-    },
-    {
-      "file": "tests/approval-visibility-web.test.mjs",
-      "durationMs": 55573.346045,
-      "sha256": "def42beb8973fd48dc75823a03ef00e6164f729bb59e326f297efc35838682ba",
-      "fixtures": []
-    },
-    {
-      "file": "tests/aps-mock-reception.test.mjs",
-      "durationMs": 10322.501106,
-      "sha256": "f249eec1c3fb561edaf9554d5994894b3e03d619ab371daccc4b9b64323eadda",
-      "fixtures": []
-    },
-    {
-      "file": "tests/aps-sql-consumer.test.mjs",
-      "durationMs": 21324.642707,
-      "sha256": "c91be7702285a0f24cef9c44b7ada7b3ee1c32a36967f320e1025bd262d2f8e0",
-      "fixtures": []
-    },
-    {
-      "file": "tests/auth.test.mjs",
-      "durationMs": 137132.809767,
-      "sha256": "74d2dc09d80655e9cb5420b94fc16677500405e9affe56ac2b52027c88bb5429",
-      "fixtures": []
-    },
-    {
-      "file": "tests/authorized-cube-loop.test.mjs",
-      "durationMs": 36744.308942,
-      "sha256": "574ca01d23d8377a872adc7ad1406b15d87185f0b58bb34d7cbeccee149331f2",
-      "fixtures": []
-    },
-    {
-      "file": "tests/base-inventory-resources.test.mjs",
-      "durationMs": 429.187035,
-      "sha256": "8fc9b4ba92f1752cdc009f90905055d6485d22c96a630a21b5b235671b9de93c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/batch-province-outcome-web.test.mjs",
-      "durationMs": 56398.114662,
-      "sha256": "cc6457eafaace9c966fb47faf3a349d5ded5116dd3718e76bc4a5fcc543ea108",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-inventory-tool.test.mjs",
-      "durationMs": 7426.69913,
-      "sha256": "d721a66a0470e96553ff76cffcd84054db36fd33e3d4ef4614894b1008126898",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-ability-web.test.mjs",
-      "durationMs": 106265.655594,
-      "sha256": "30f983295e6622731b12ac0ce9b0227e7534258203790ceddf31dd7792488b72",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-agent.test.mjs",
-      "durationMs": 28066.28126,
-      "sha256": "da9392c965658077c5f887caca92ec061782f60ae4f811b1efd95ad4d13dc427",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-context-text.test.mjs",
-      "durationMs": 38171.535029,
-      "sha256": "c371998d7f2027fb98ee8aeff52b3ee1e852360c05cadba1db5a5ffbcd92380e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-contract.test.mjs",
-      "durationMs": 665.975688,
-      "sha256": "c280397db03408d591def1ec8a36d3bbada9be06d7c18c464334ae0ca0f69cba",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-export-context.test.mjs",
-      "durationMs": 139677.90946,
-      "sha256": "eafd9c537b7b24ca5eeb464d096e6456509b1e74b31c74982b2be3bfe99618e2",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-identity-owner-web.test.mjs",
-      "durationMs": 39906.43511,
-      "sha256": "2199d260e52a00c542e668b07998ddb6801dae2da26109193f9ca84f98758069",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-lifecycle-web.test.mjs",
-      "durationMs": 109000.347992,
-      "sha256": "ad66a3b43fb1dd9f27016d8d7f197dcc1edd914446758bad3e63dd995ceab9f2",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-logout-web.test.mjs",
-      "durationMs": 107207.588074,
-      "sha256": "9d6a0c3c6654dba301392ad5e94c145d1f823e3f8ccb202f4a94524e36352899",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-revocation-web.test.mjs",
-      "durationMs": 80966.999579,
-      "sha256": "b74e5230996e7b5e585aa67988c54e291ed05605f04839b9dd9d4728c7104d9d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-upgrade-web.test.mjs",
-      "durationMs": 153849.986363,
-      "sha256": "e8023bdb81bfca8c7cc72578babdc88c598cf6673605c30c4b98d1e6e35503c9",
-      "fixtures": []
-    },
-    {
-      "file": "tests/branch-stock-web.test.mjs",
-      "durationMs": 135444.361685,
-      "sha256": "fd8c325b63bd29e84ee534010d4a2a815f060f4749bdf916f61beff671dc00df",
-      "fixtures": []
-    },
-    {
-      "file": "tests/business-identity-client.test.mjs",
-      "durationMs": 343.124716,
-      "sha256": "454085d85abdf3afefb61a4a2b0dbf456c346a47e36aff85f204122c9148f846",
-      "fixtures": []
-    },
-    {
-      "file": "tests/business-page-grant.test.mjs",
-      "durationMs": 999.678269,
-      "sha256": "c45cfaeadd8c42ac54f3eb32348fe3c2eb67a7d07f4c97ad8e602c0fe9b5a68f",
-      "fixtures": []
-    },
-    {
-      "file": "tests/business-profile-recovery.test.mjs",
-      "durationMs": 1329.920286,
-      "sha256": "a9de402486e184968c2ae5b5109dd15b5fc487b51f3281add69087f6073e051b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/business-prompt-sections.test.mjs",
-      "durationMs": 409.5112,
-      "sha256": "93937e41d5e64d5fe8f9efec5651aad2592353eb9d56bc7ada00357f3f050895",
-      "fixtures": []
-    },
-    {
-      "file": "tests/catalog-scene-input.test.mjs",
-      "durationMs": 507.371824,
-      "sha256": "6427c2fa010d004e643a23ef16db1fa8e607d2cc147e7ca50f34f964ef109798",
-      "fixtures": []
-    },
-    {
-      "file": "tests/category-plan-page.test.mjs",
-      "durationMs": 34980.878977,
-      "sha256": "c28643301cbb77024f4678f25c0b3f9b18e6a261810074bb683efc2fc9a96b42",
-      "fixtures": []
-    },
-    {
-      "file": "tests/client-account.test.mjs",
-      "durationMs": 314.59715,
-      "sha256": "a72e1688a7339938b2f46ae6843b363d937e643267a2921fbeb078f409c09471",
-      "fixtures": []
-    },
-    {
-      "file": "tests/client-shell-feedback.test.mjs",
-      "durationMs": 35157.317034,
-      "sha256": "0cf87e517d58813e4e4b9e9a0a161e14b19e4a3577bd8f110cc40b117cb5d86d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/compiled-source.test.mjs",
-      "durationMs": 274.341621,
-      "sha256": "c6a8bfcf805ff0605362391455adab34cc3317f02ea60cfbd2cced5d044edbab",
-      "fixtures": []
-    },
-    {
-      "file": "tests/composer-stats-placement.test.mjs",
-      "durationMs": 49093.503356,
-      "sha256": "346cbc0de0a3400b80dd50711c1690b5dd194c37970cd3271906470a81b69bda",
-      "fixtures": []
-    },
-    {
-      "file": "tests/composer-stats-web.test.mjs",
-      "durationMs": 53573.38429,
-      "sha256": "9750f3e2bf56f1b3a461b44d2301df8deb76f6bc0d8a74120ba9b91fd2be5333",
-      "fixtures": []
-    },
-    {
-      "file": "tests/configured-html-query.test.mjs",
-      "durationMs": 5210.245972,
-      "sha256": "0fb0520cc8308dd0fbe3944df51bdff189d46797a180bc2a6049e5cefcc19529",
-      "fixtures": []
-    },
-    {
-      "file": "tests/controlled-execution.test.mjs",
-      "durationMs": 404.891986,
-      "sha256": "807a5688d57b04ccd761a9e6d38b0398d4d82538b1927831ae0788347e37e212",
-      "fixtures": []
-    },
-    {
-      "file": "tests/core-default-slots-web.test.mjs",
-      "durationMs": 5008.581505,
-      "sha256": "446584483194d68820a96be560b3e1411dcd0c0adcbdb12c39ea17220f8be7ad",
-      "fixtures": []
-    },
-    {
-      "file": "tests/correction-resubmit-web.test.mjs",
-      "durationMs": 38792.731334,
-      "sha256": "22ce2c59ff35220ea4ce527ee48ee883904c0b149d59a094926102cdbe105a6d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/correction-web.test.mjs",
-      "durationMs": 83277.750211,
-      "sha256": "db614b55b9d225a750ee14f5c02fcdc2a113b8753bccd8ab6cc38296f6f10020",
-      "fixtures": []
-    },
-    {
-      "file": "tests/cube-direct-mcp.test.mjs",
-      "durationMs": 578.343012,
-      "sha256": "13d024db881cde180e5f15a37c726cf0e50b93f96445d1997b3532dc3230792a",
-      "fixtures": []
-    },
-    {
-      "file": "tests/current-mcp-tools.test.mjs",
-      "durationMs": 1811.288299,
-      "sha256": "ac0fc6b313b41e59a9c4333514a220579edc0c7f31e9ae6b9375e6d2c5c1ebb8",
-      "fixtures": []
-    },
-    {
-      "file": "tests/current-shortage-tool.test.mjs",
-      "durationMs": 5418.531804,
-      "sha256": "38c82ee7b31f987146351b2e915ff8e898585c6c2813a1ccf83cbe9e30d79cde",
-      "fixtures": []
-    },
-    {
-      "file": "tests/current-startup-web.test.mjs",
-      "durationMs": 47780.211786,
-      "sha256": "0ec562b8800b938b4756c885f23e8a705357ab149aa4702ad31520f618b673ef",
-      "fixtures": []
-    },
-    {
-      "file": "tests/dealer-prompt.test.mjs",
-      "durationMs": 23926.604955,
-      "sha256": "91021c5fe5ced382c942cab6a5026d70c52459aa254923785bc3ec2dac87ba35",
-      "fixtures": []
-    },
-    {
-      "file": "tests/dealer-resource-reception.test.mjs",
-      "durationMs": 2579.109152,
-      "sha256": "03b6316596d3ba24ceb4926a774e03d588ffc272cef0f9af3fef63bacf9e1e48",
-      "fixtures": []
-    },
-    {
-      "file": "tests/deployment-boundary.test.mjs",
-      "durationMs": 92.615227,
-      "sha256": "4170420971e15499f1619fb6f8ebb0c6ed57e54599c865a18e1ae444c9d9ee99",
-      "fixtures": []
-    },
-    {
-      "file": "tests/deployment-mcp.test.mjs",
-      "durationMs": 64.551517,
-      "sha256": "899e397001d386ac97caac43f35c94417d174e7efa8a5317284d33eef5a0982e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/deployment-memory.test.mjs",
-      "durationMs": 562.612831,
-      "sha256": "519966e2d9b859b225395daa17daa7e429755c8779a6285e3f2e8126d5b87f2c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/deployment-service-account.test.mjs",
-      "durationMs": 92.895206,
-      "sha256": "16f836c5ddc6adcdd314c42376b6b7cd24c72c5e05d89d1b78e93bbc8d2a00ad",
-      "fixtures": []
-    },
-    {
-      "file": "tests/deployment-transport.test.mjs",
-      "durationMs": 515.430259,
-      "sha256": "bcf22b84e52ba2e2edf2f65fb5c887ec3262930d746b6c91825c8615075dccad",
-      "fixtures": []
-    },
-    {
-      "file": "tests/desktop-navigation.test.mjs",
-      "durationMs": 150.962091,
-      "sha256": "e1b8704812009d07bbb4c1ec565f963d3b9ea55f1eb7bb1d08b1ed8b5071d3e2",
-      "fixtures": []
-    },
-    {
-      "file": "tests/detail-budget.test.mjs",
-      "durationMs": 38607.504061,
-      "sha256": "ea186f7e4b3852040e85ea528b06135635cf955f376ac2253ddd2dfcb49f2c28",
-      "fixtures": []
-    },
-    {
-      "file": "tests/detail-summary-web.test.mjs",
-      "durationMs": 39418.624491,
-      "sha256": "a29e7163dcaad0b711e0dad9d1bdbad34aebfe51089400063c9a227fa531a50c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/details.test.mjs",
-      "durationMs": 37743.053173,
-      "sha256": "055198c425f6bb730e347f55dc72dfb6dfdaed5d043a6f11ef99a0bed23cdddb",
-      "fixtures": []
-    },
-    {
-      "file": "tests/direct-model.test.mjs",
-      "durationMs": 81.103225,
-      "sha256": "8863f7ecdfa3d472825d24c3911b58b044a79b8d1949d3e70608ab5ecd5075c7",
-      "fixtures": []
-    },
-    {
-      "file": "tests/disabled-model-resource.test.mjs",
-      "durationMs": 17269.818833,
-      "sha256": "4ccd25bca7b29f6ed7369d5b95049292acd612de9c04441bc07f80527e6fdfb6",
-      "fixtures": []
-    },
-    {
-      "file": "tests/dms-prototype.test.mjs",
-      "durationMs": 1048.119387,
-      "sha256": "f321bfc8d888562f4c0adfe88b48d993305aa530df40dd49303c961638b25336",
-      "fixtures": []
-    },
-    {
-      "file": "tests/draft-host.test.mjs",
-      "durationMs": 62383.994272,
-      "sha256": "c086c8120e61f64cd6f4db97063f9b83c7b85d1e2807693eb9caf110fe26df74",
-      "fixtures": []
-    },
-    {
-      "file": "tests/environments.test.mjs",
-      "durationMs": 40191.333585,
-      "sha256": "ffa1ca53f639073ea223c8465aaea2642dece4fbbc53b769d81cf6dcff02d3f1",
-      "fixtures": []
-    },
-    {
-      "file": "tests/evidence-budget-stop.test.mjs",
-      "durationMs": 50306.318697,
-      "sha256": "7d457324813c8e6dc0453171fa15e967fe732b9cef75f20f492589c56eb89e9f",
-      "fixtures": []
-    },
-    {
-      "file": "tests/execution-convergence.test.mjs",
-      "durationMs": 431.387398,
-      "sha256": "c0f5c2fa8984c8dd3064438c065ed1ba076571271d7e93cf433f4753caaeb455",
-      "fixtures": []
-    },
-    {
-      "file": "tests/explicit-source-contract.test.mjs",
-      "durationMs": 1036.693765,
-      "sha256": "aac37b3e0cd9fc8290ee61ce2e48e36978bb4829c4d68dbec7bd19f2614a8055",
-      "fixtures": []
-    },
-    {
-      "file": "tests/fc-dms-default.test.mjs",
-      "durationMs": 751.40147,
-      "sha256": "8f4045dee9738e163316dffd70107162d7a7050f9ecb58851ae1e8492fffd792",
-      "fixtures": []
-    },
-    {
-      "file": "tests/feedback-submit.test.mjs",
-      "durationMs": 332.642977,
-      "sha256": "6ec5689be0c637fb03c1faa4e2a9188265ddda14dc8e684879a79e98fda9dfa9",
-      "fixtures": []
-    },
-    {
-      "file": "tests/fulfillment-configured-query.test.mjs",
-      "durationMs": 424.548007,
-      "sha256": "9ad64fcc983e472b9056d3c0f61b3ffb422069cfae4695a5607f21349647a8f0",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gateway-mcp.test.mjs",
-      "durationMs": 936.152769,
-      "sha256": "ff270d86ba35f123dff2818518ee80f008fee7e964444e71bf493c524c4b9bfd",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-default-model.test.mjs",
-      "durationMs": 713.610871,
-      "sha256": "dad120e0a74f1164b11e7624b3faabc70066d4bb8777694a9faf212cd3366972",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-model-context.test.mjs",
-      "durationMs": 507.403372,
-      "sha256": "4e5b3c483937e35b97042eb88c91d1f60e808592b49d936d2dcbef7d44bcdfa5",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-model-core.test.mjs",
-      "durationMs": 25736.131684,
-      "sha256": "e0d0650b4cd7d60051f2c18e635c2a3049afd823a763c44ee2e067fa6b4da8e8",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-model-identity.test.mjs",
-      "durationMs": 30523.803501,
-      "sha256": "d50db07e9c05208af5563a7ba3d8ce96f3d86b7343dc3b9cffb8d9919548de8d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-model-idle.test.mjs",
-      "durationMs": 1777.92244,
-      "sha256": "d4fa25579cf24f4ff3e0e23253dc0c299752b256d4cb85e6d8cdd3ac522a045f",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-model.test.mjs",
-      "durationMs": 30974.54039,
-      "sha256": "baee484d4868e476aaa499f914fc46bce965179cd6419643736c46df87ba535d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-reasoning-effort.test.mjs",
-      "durationMs": 37716.887931,
-      "sha256": "92b46aae649767185555d492c8c039db13a75132bdb77503e2ebc51ea2b7e387",
-      "fixtures": []
-    },
-    {
-      "file": "tests/gea-reasoning-profile.test.mjs",
-      "durationMs": 71617.720898,
-      "sha256": "f0f61d51a2114e2c15fea4dcc00f4c1539cc0059694116c483b2f631aea146fd",
-      "fixtures": []
-    },
-    {
-      "file": "tests/genui-source-web.test.mjs",
-      "durationMs": 41742.225157,
-      "sha256": "a797da6a5b2f987a6ad5c397f581cf99f70558c56669882a5b656f1248ef57b4",
+      "file": "scripts/ci-policy-impact.test.mjs",
+      "durationMs": 92511.666926,
+      "sha256": "dd074a4a9832c4b8662a438804b068e0b62241bcfffe3f25626db5f783ce3d5e",
       "fixtures": []
     },
     {
       "file": "tests/global-identity-error-web.test.mjs",
-      "durationMs": 55133.937015,
+      "durationMs": 40006.405282,
       "sha256": "3c7001a754ffc4572d53e954368a8024a6e06dae4f5656ef62fe73e9e6a931d4",
       "fixtures": []
     },
     {
-      "file": "tests/group-selection-web.test.mjs",
-      "durationMs": 101662.179083,
-      "sha256": "9434ffa8dc38924522bd8255b49fb42ccb767a325a14807bbc930017723e3046",
-      "fixtures": []
-    },
-    {
-      "file": "tests/host-config.test.mjs",
-      "durationMs": 692.269375,
-      "sha256": "f51d1ebb68b740cc9d5cbdb53e6235e99c00abd067e29b3d3c8c6a18f97e00ee",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-client-first-handshake.test.mjs",
-      "durationMs": 26239.597473,
-      "sha256": "a459e4a4e81b4593238c23e17efd9e78ba3ebda3554a4846b2ae64e2d00e353b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-client-pages.test.mjs",
-      "durationMs": 4065.801742,
-      "sha256": "569114d43943002ec1f5f021afdf03f7718da93454151bceaa21c49bd763485e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-identity-discovery-web.test.mjs",
-      "durationMs": 26974.943733,
-      "sha256": "84e2fcd16130d3663d77ca222ae242df98f41211963f2f57ef2d07b4ebb289a7",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-legacy-preset-web.test.mjs",
-      "durationMs": 377.94169,
-      "sha256": "931dbf1c59ee385494824826309f1b8d788d7671ba153e808d222ebeb0870621",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-plugin-public-resources.test.mjs",
-      "durationMs": 17175.70553,
-      "sha256": "c51cad7100042aba1456b59b54d6c5a80f4c28bccff59cd05537e1e487ea1faf",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-resource-upgrade.test.mjs",
-      "durationMs": 891.267734,
-      "sha256": "2cf1ef88fcec9fcd61d21e9d994289a465c9630b0f47c726901af59d99594263",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-self-report-web.test.mjs",
-      "durationMs": 34455.091618,
-      "sha256": "3b8ba98d465dd53bd3ecc5534049da5da3618b46ace8edbc6e38664ed24b534c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/html-shared-theme-web.test.mjs",
-      "durationMs": 44337.262799,
-      "sha256": "992a2a20e00594fe6513e220023f6d6c2fbe95963e89c4eec5ceea398448eace",
-      "fixtures": []
-    },
-    {
-      "file": "tests/identity-startup.test.mjs",
-      "durationMs": 1140.512083,
-      "sha256": "2eb296a8e0bbda7f15f23924eb6364d6812d3494a180e31ae76001df25fc0ac7",
-      "fixtures": []
-    },
-    {
-      "file": "tests/inline-draft-status-web.test.mjs",
-      "durationMs": 43718.164651,
-      "sha256": "2631e6a66df7b022b222633f82c2b75aebe695486f1914d1665b7845c3358cba",
-      "fixtures": []
-    },
-    {
-      "file": "tests/knowledge-mcp.test.mjs",
-      "durationMs": 3693.029593,
-      "sha256": "565e7eecedfef22af3a03e92745224c5e3e720e6f24e4312fcda64d1933ada6d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/launch.test.mjs",
-      "durationMs": 1078.643786,
-      "sha256": "8b0bc7a496e9bb2fa6575f8219fdfb3e8c2157e35320ea0f95174d52e28d66c8",
-      "fixtures": []
-    },
-    {
-      "file": "tests/lifecycle.test.mjs",
-      "durationMs": 28385.662198,
-      "sha256": "b96e7be8a12262408001fbce578b72114400d1b30ad0503cfdb29ee85d61f040",
-      "fixtures": []
-    },
-    {
-      "file": "tests/logout.test.mjs",
-      "durationMs": 81245.20243,
-      "sha256": "e9c85908d2176eeb9c2ce3793068a11c1d3490f80aaefc301362597f2adbf57a",
-      "fixtures": []
-    },
-    {
-      "file": "tests/mcp-evidence-loop.test.mjs",
-      "durationMs": 34921.816032,
-      "sha256": "32ed8bca80993d1d464f82bc36fb350507b21ce295e12af3424b56db0dd3b96f",
-      "fixtures": []
-    },
-    {
-      "file": "tests/memory-session-guard.test.mjs",
-      "durationMs": 1407.6589,
-      "sha256": "44102416a9222176f7fed432ccfb0dbcb416358174d5d82da9e55df0a9e40f5e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/mock-page-analysis.test.mjs",
-      "durationMs": 640.99531,
-      "sha256": "d7df8f9016239c1c2fab982574f0243e410210bc764afeda7b25a54f5064f32b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/mock-validation-execution.test.mjs",
-      "durationMs": 345.880796,
-      "sha256": "c3006fa26749884c4cf69a32f6cb656cb97fa8a65a662d532dc867caa7feb738",
-      "fixtures": []
-    },
-    {
-      "file": "tests/model-http.test.mjs",
-      "durationMs": 537.947063,
-      "sha256": "251641b224908720073756d698fabe3d2ca1006d6e11829e3152ed1070eb39ab",
-      "fixtures": []
-    },
-    {
-      "file": "tests/model-timeout-config.test.mjs",
-      "durationMs": 584.084825,
-      "sha256": "866a77d207cdbe0960498d90bc5190d630f005b5c0c01eb4037df9439503a57d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/model.test.mjs",
-      "durationMs": 88742.382369,
-      "sha256": "34e21958c0cbfadd30d409eb99e0ce2162310132ba26e64258e256583432d43e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/month-aggregation-context-web.test.mjs",
-      "durationMs": 29982.911899,
-      "sha256": "170e56324688c788f663a10afbeaf27a9ae89d74af56396200393cc871e9c755",
-      "fixtures": []
-    },
-    {
-      "file": "tests/mps-plan-page.test.mjs",
-      "durationMs": 43145.357729,
-      "sha256": "1569395825b6c9883bd3a1243ef0f855215f92a83fc20f84102879d57f994170",
-      "fixtures": []
-    },
-    {
-      "file": "tests/native-page-identity-recovery-web.test.mjs",
-      "durationMs": 35756.5283,
-      "sha256": "a9e7080cb5c9000308710d4e854917b78d687001e9f16fa896a1fdc846ccc665",
-      "fixtures": []
-    },
-    {
-      "file": "tests/native-page-identity-web.test.mjs",
-      "durationMs": 158666.569408,
-      "sha256": "36d9e0487044015e08e897c83b69f5493cd553c8f8c5e1520c2d6209069b2cd6",
-      "fixtures": []
-    },
-    {
-      "file": "tests/native-page-logout-web.test.mjs",
-      "durationMs": 103119.258924,
-      "sha256": "74c528a738adf37e46b8c9b5eca16144c51b35c42a0c92d4021b9977e182df8b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/native-reference-authority.test.mjs",
-      "durationMs": 18134.604515,
-      "sha256": "8e5ef7f6319a968bcb2a8ed3a6d82d50cba5d8427d6a9725a088fcbe9eb2cf9e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/native-status-projection-web.test.mjs",
-      "durationMs": 27572.743158,
-      "sha256": "93d4e793887d320d096dbabb4dd93c6f40d49ece47ea5c74d92244928c26c414",
-      "fixtures": []
-    },
-    {
-      "file": "tests/navigation-business.test.mjs",
-      "durationMs": 311.900695,
-      "sha256": "1741eba2bf7a1b5cd3b6d29ec089c091b5894d98a03a97368f8703d56e08522e",
-      "fixtures": []
-    },
-    {
-      "file": "tests/navigation-catalog-rpc.test.mjs",
-      "durationMs": 413.949698,
-      "sha256": "f524b5ed0622237cf82db3bc0a78d54cc4b30ada5090cd6c1dd99521656c6078",
-      "fixtures": []
-    },
-    {
-      "file": "tests/navigation-catalog.test.mjs",
-      "durationMs": 518.363339,
-      "sha256": "6184d2b39c481dbde9b076f917f231f13f094851806130173d4dba9a6edb35e2",
-      "fixtures": []
-    },
-    {
-      "file": "tests/notifications.test.mjs",
-      "durationMs": 47290.549245,
-      "sha256": "415485ce32d3bbc222e2a22191c4addc6854b4374b86c37d3c7dc09f8077c370",
-      "fixtures": []
-    },
-    {
-      "file": "tests/optional-companion-manifest.test.mjs",
-      "durationMs": 140.575118,
-      "sha256": "875e3088219f11d7defb249635c6e6012ad37600a098f1b13a92f8743ddfe2b0",
-      "fixtures": []
-    },
-    {
-      "file": "tests/order-agent-resources.test.mjs",
-      "durationMs": 1067.542339,
-      "sha256": "5b50164c9b9220bc9ff3eea43669a455fc7ae17fca2f2daa2a4800c5d535cddf",
-      "fixtures": []
-    },
-    {
-      "file": "tests/order-amendment-tool.test.mjs",
-      "durationMs": 1198.87996,
-      "sha256": "7b1b71ca38f455be36a2709d14c0d841708cc4a8b083a05cd8142ad9382add70",
-      "fixtures": []
-    },
-    {
-      "file": "tests/order-kpi-tool.test.mjs",
-      "durationMs": 2090.19557,
-      "sha256": "c19ef5416ef65c5e384cec79813ece7132a1935826b022ea494949975a9acefd",
-      "fixtures": []
-    },
-    {
-      "file": "tests/order-ontime-tool.test.mjs",
-      "durationMs": 944.998996,
-      "sha256": "f7b62ad131048b191dee294c383f4cc4bdbb7ca6ea406de6f0d41f45d4c0379c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/order-report-host.test.mjs",
-      "durationMs": 659.007831,
-      "sha256": "a97a9e374feca6bdf0dec7d181085b8efffe3fb5be55338be500866ab1fab75f",
-      "fixtures": []
-    },
-    {
-      "file": "tests/ordinary-profile-startup.test.mjs",
-      "durationMs": 707.359441,
-      "sha256": "9147567ead732eb16018b0d27e898f8bb21b0d36a735a583412eca3b5f2353df",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-interaction-web.test.mjs",
-      "durationMs": 65160.823743,
-      "sha256": "7ce6c29dbc7c44bc5bf1f3aca8976a9359b772e6fdcf5db7d428426ce70bc7ec",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-interaction-workbenches.test.mjs",
-      "durationMs": 41193.564414,
-      "sha256": "e231993140c0d0942c457af88a813e71a230a0945bd3e1fffcae73e5d55548eb",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-reference-columns-web.test.mjs",
-      "durationMs": 35926.465587,
-      "sha256": "4eaa13288e5ba15de3e6b094df745587a773c97a56ed2725f92a1d2ed316688d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-reference-identity-web.test.mjs",
-      "durationMs": 112313.360235,
-      "sha256": "85842d1a95487c305fb3a0daa34f0b50c84fb8531a3754405593d4aa18104283",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-reference-quantity-web.test.mjs",
-      "durationMs": 24784.167281,
-      "sha256": "9dc4e2fa2eee5207d969b82b99c6435da7f3fe7d6b65d29877691870c272a992",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-reference-reason-web.test.mjs",
-      "durationMs": 34352.654321,
-      "sha256": "cff50d6c59b97998ec35598948d93c53fee3d623eae5891a391b3b431e5a44f9",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-reference-reload-web.test.mjs",
-      "durationMs": 34331.922749,
-      "sha256": "ff60ce6c0c33798a44849e56432fb53a002f4f4bd7d91dc88cd709e20a198fb6",
-      "fixtures": []
-    },
-    {
-      "file": "tests/page-reference-reordered-web.test.mjs",
-      "durationMs": 37992.734639,
-      "sha256": "7b0f1a1170142d9c5e7619cd544d4d831d3b41b095254e29f488f8ae2a29d2ee",
-      "fixtures": []
-    },
-    {
-      "file": "tests/partial-evidence.test.mjs",
-      "durationMs": 37132.540472,
-      "sha256": "e7424ae65565d25ad6c68307d0b0ad36256f4c561995feae61ff8f32b6c01ef7",
-      "fixtures": []
-    },
-    {
-      "file": "tests/password-login.test.mjs",
-      "durationMs": 831.085896,
-      "sha256": "1bc9241d3cf818549d235928bb2dffd67bcdd467cba72be9a697ba1cb307f41b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/pending-adjustments-web.test.mjs",
-      "durationMs": 66185.329658,
-      "sha256": "a78c1c266e3a93df5ab9714eb43181cfb2fda42345a2c820b0a951fa59d946b3",
-      "fixtures": []
-    },
-    {
-      "file": "tests/period-source-regression.test.mjs",
-      "durationMs": 621.802316,
-      "sha256": "ba28bbd7d502fb91d3dfe7cc8d587c853711f2a1b252754b8fe7e979620770ab",
-      "fixtures": []
-    },
-    {
-      "file": "tests/personal-memory.test.mjs",
-      "durationMs": 476.233851,
-      "sha256": "8e51cab1bf2bfcf8308d33ab410baab6591d9aa0f06ad9f076878b40c94a01a5",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plan-query-normalize.test.mjs",
-      "durationMs": 517.521393,
-      "sha256": "2a26f76cde8fc838e96548bd932eaac7db91abd5b144977acabba6752133e696",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-release-preflight.test.mjs",
-      "durationMs": 19464.580068,
-      "sha256": "e54ca3c97f800e475a3378432a1fea78792cf2bc76997680ff6e9aa27087f097",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-release.test.mjs",
-      "durationMs": 242.981776,
-      "sha256": "7b48fc722913868f955190f10b6b47f252846a8ca97b7b5bf18182ef4d908ea1",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-sql-cancel.test.mjs",
-      "durationMs": 3883.613875,
-      "sha256": "2bbaa36fa26ea082ef67d212c393f7a14ad082603c2862155f754c0f0cab2569",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-sql-delegation-expiry.test.mjs",
-      "durationMs": 30349.257397,
-      "sha256": "63340374ac27f2fc2dbaa10c1e3981f26b64a88c03a5fd465124f9776eb43da7",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-sql-inventory-recovery.test.mjs",
-      "durationMs": 559.665714,
-      "sha256": "91682fe0449d4c2b3e51d94431ba280d6f8bcf2c18112e9089b3c4f43b8ad231",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-update-controller.contract.mjs",
-      "durationMs": 52496.222406,
-      "sha256": "045110d00f431994f2c5ade583f69e816fe1265b0f519c99e35763297cb686db",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-update-detail.browser.mjs",
-      "durationMs": 20603.250811,
-      "sha256": "b0b56b9a8eac11bfbcc30f1542fcec62e9bdc788fab1231647e8b0ee3892d506",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-update-list.browser.mjs",
-      "durationMs": 6176.584002,
-      "sha256": "0d372b91efd1a93933eda2c3327e264b01f60838090aa9bc3bee0fea484bf388",
-      "fixtures": []
-    },
-    {
-      "file": "tests/plugin-update-restart.test.mjs",
-      "durationMs": 8600.274399,
-      "sha256": "05094a731aedc0a435f092ccda3fb559f5f7b1bcdb028983f5c4badac15fb750",
-      "fixtures": []
-    },
-    {
-      "file": "tests/preset-modes.test.mjs",
-      "durationMs": 5898.28813,
-      "sha256": "1431436fcb8ea46509dfcd3b38db8ba2398582dda6a05ad1ee4a15ccac1b07f6",
-      "fixtures": []
-    },
-    {
-      "file": "tests/profile-before-start-cleanup.test.mjs",
-      "durationMs": 1699.503701,
-      "sha256": "b03e52bfe74d66afc06e2bf20e04645cf365e98f859ffacb9d338ab808c6ee94",
-      "fixtures": []
-    },
-    {
-      "file": "tests/profile-cube-boundary.test.mjs",
-      "durationMs": 464.066481,
-      "sha256": "0ded91046d4d87d868d06300af7bb363e65da1623e29097e23d8a8ce80665eaa",
-      "fixtures": []
-    },
-    {
-      "file": "tests/profile-lifecycle.test.mjs",
-      "durationMs": 10798.806407,
-      "sha256": "4cf1cb08e00c8174dc148d8a919b81c50ffb046748b9ecfa5da601239a12f34d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/profile-window.test.mjs",
-      "durationMs": 3353.656368,
-      "sha256": "fa09d1331ddf546fd0b80f1f8df8276a1ec9d4c1393ba44fafa2c73d8a7d13ca",
-      "fixtures": []
-    },
-    {
-      "file": "tests/prompt-execution-policy.test.mjs",
-      "durationMs": 255.628822,
-      "sha256": "7417122eef4cdbebf071a825ef38125f6243b65e1f82552fbb3c4414b15a1a9d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/prompt-execution-state.test.mjs",
-      "durationMs": 462.410437,
-      "sha256": "a9bf4f5f0bdff53e3e304121c41d916ef1f5842abb9996065ec587bb66ede147",
-      "fixtures": []
-    },
-    {
-      "file": "tests/prompt-execution-tools.test.mjs",
-      "durationMs": 350.972397,
-      "sha256": "4564c67d8cca6fe83021d038f1df7af0e62043fd4c7453eb43b10067c1042854",
-      "fixtures": []
-    },
-    {
-      "file": "tests/prompt-qa-regression.test.mjs",
-      "durationMs": 133892.492575,
-      "sha256": "d6d9bfe8e25a82b00c1ecae1778f7aa797e8ebdecacf0e5b498276e59ad470cf",
-      "fixtures": []
-    },
-    {
-      "file": "tests/prompt-runtime.test.mjs",
-      "durationMs": 525.818347,
-      "sha256": "c7afb15270c486422676f5316a08e8736b276377e6545c9a2cf86aace1678479",
-      "fixtures": []
-    },
-    {
-      "file": "tests/prompt-v2.test.mjs",
-      "durationMs": 46551.03247,
-      "sha256": "370681ec54a83f8b15465bc53ba7bb1e059e7d6a818c4b670fcbc7afda1c467f",
-      "fixtures": []
-    },
-    {
-      "file": "tests/published-runtime.test.mjs",
-      "durationMs": 319.766407,
-      "sha256": "576331ec9fa17a9674716c79265cb186bf86abe5d2b0e3e5df09f581ce421396",
-      "fixtures": []
-    },
-    {
-      "file": "tests/query-timeout-regression.test.mjs",
-      "durationMs": 566.189353,
-      "sha256": "64832a91e42489edc760ebdd29f7eb4f11e4e4700a0b5e6bb841d98c0edbd690",
-      "fixtures": []
-    },
-    {
-      "file": "tests/read-guard-wiring.test.mjs",
-      "durationMs": 703.848337,
-      "sha256": "eb426c485e5b092402fe78d2cca16f6875f933c540d302adfa67bf38fdfe3d78",
-      "fixtures": []
-    },
-    {
-      "file": "tests/read-paging.test.mjs",
-      "durationMs": 92359.934791,
-      "sha256": "5fb1a672e75ba4e42cda64a195d44d676766b88a7d456e9e4cde1ae62a99bf9c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/receipt-classification.test.mjs",
-      "durationMs": 147.87069,
-      "sha256": "d5d09fa18644e32504c6ad3c468ba456920a3aef8c0faa77cfb94bf8e6e1e1b2",
-      "fixtures": []
-    },
-    {
-      "file": "tests/receipt.test.mjs",
-      "durationMs": 100298.069793,
-      "sha256": "b7508022627f4df459279ae45042d8da5150c377ec0d689ff7670c52eb1bab56",
-      "fixtures": []
-    },
-    {
-      "file": "tests/received-mock-resources.test.mjs",
-      "durationMs": 1206.694497,
-      "sha256": "3fe138f90c6539db5a857cb8d4f01d767f096f059cb957e7ca0a7f090cd8ec5a",
-      "fixtures": []
-    },
-    {
-      "file": "tests/regional-plan-page.test.mjs",
-      "durationMs": 43463.198571,
-      "sha256": "cfcdef3d83a4f6fea576cd995cd1d7312d46942319848457ba9bb909db17298c",
-      "fixtures": []
-    },
-    {
-      "file": "tests/reject-dialog-close-web.test.mjs",
-      "durationMs": 105632.09741,
-      "sha256": "8ee1788cba6c1bcf781f09baff9c891f05588a34211a3d134af4b65c3637c50d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/resubmit-host.test.mjs",
-      "durationMs": 29753.497359,
-      "sha256": "557ab3511475c1b6c93a16cb8533273594aeb6b7a86fa7d44ef908d1ab0da0f8",
-      "fixtures": []
-    },
-    {
-      "file": "tests/resubmit-web.test.mjs",
-      "durationMs": 31288.900661,
-      "sha256": "b1c1015ab73265f12ab693cb2767306ba604babf07b66816c88a0ada35629cae",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-resubmit-access-web.test.mjs",
-      "durationMs": 102923.976994,
-      "sha256": "ef0a6849f1877f956985e78200551fdf173631ff88298425228d7aa350bff1ef",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-resubmit-batch-web.test.mjs",
-      "durationMs": 179144.351854,
-      "sha256": "8dbd2337b55fb697c1525c7c50638cece640a598bde86e61249f4e25ed776793",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-resubmit-recovery-web.test.mjs",
-      "durationMs": 102207.540168,
-      "sha256": "b21f5bcab0c34ed0feec0c2650939de38929fe7bcaef2d9786d8b56586720b1d",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-resubmit-web.test.mjs",
-      "durationMs": 208079.062198,
-      "sha256": "7007c9a1e0e46180ac2674d79f9ff684e8b403e4f71c6f0db87bb1b1ad1fc7a4",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-review-area-web.test.mjs",
-      "durationMs": 47005.320175,
-      "sha256": "a7c1fae5c8c9b622b967130fc7de7451afdfab47db7196b823a2a30c5b4df2ec",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-review-category-web.test.mjs",
-      "durationMs": 33771.187992,
-      "sha256": "cc7076ca461f2d60774d5dc91e2e8352b3feaa3e509b65eb715d7bb2d32dd5ec",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-review-province-web.test.mjs",
-      "durationMs": 51508.166667,
-      "sha256": "7e67ea082f51361f76a0134d135cbf8cbb97a4542407a7c620e06dad6e1f7125",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-review-reject-web.test.mjs",
-      "durationMs": 108946.042918,
-      "sha256": "c8fffd45021a65bacc6a0673458187c2bdecdd9bc45756a2efaab6b923ef45f9",
-      "fixtures": []
-    },
-    {
-      "file": "tests/returned-review-roles-web.test.mjs",
-      "durationMs": 36946.538956,
-      "sha256": "7132c941a0b373291e51dbd3817f8ecd0ad72e2063e4136af40af663cb745dc1",
-      "fixtures": []
-    },
-    {
-      "file": "tests/role-approval-conflict-host.test.mjs",
-      "durationMs": 22992.834983,
-      "sha256": "41406909942fe93ec06a54e687fb32ed89de15dee75f64b59dcb1dfaf6bcec52",
-      "fixtures": []
-    },
-    {
-      "file": "tests/role-approval-host.test.mjs",
-      "durationMs": 23389.23582,
-      "sha256": "68497f41e1e6b28a0508727033871e61166b3d08dda8c82de55785837aef5c5b",
-      "fixtures": []
-    },
-    {
-      "file": "tests/role-approval-returned-reject-host.test.mjs",
-      "durationMs": 22818.493881,
-      "sha256": "0664e0564fd927dd27e92b55337afe330ad8eddc325fb69629e99ea554ac85dc",
-      "fixtures": []
-    },
-    {
-      "file": "tests/role-approval-workflow-task-host.test.mjs",
-      "durationMs": 23244.396671,
-      "sha256": "75975d25a9f661837e9f9a45f17169a0fbb9bb7aa6e8035faa7aee556a22f2ba",
-      "fixtures": []
-    },
-    {
-      "file": "tests/role-visible-permission-web.test.mjs",
-      "durationMs": 36291.922888,
-      "sha256": "ac6e4066eadd17fd95dbe6b30fe8e7e95b453966895f54747a489244f6089513",
-      "fixtures": []
-    },
-    {
-      "file": "tests/safety-stock-prompt.test.mjs",
-      "durationMs": 19031.959194,
-      "sha256": "0157d716b433747328b5853a666c822ec8a8383eab373e733b9ce4ec8976f017",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-action.test.mjs",
-      "durationMs": 5927.666139,
-      "sha256": "3c1704b6f060eed4d1b8bac5a87d8b11806bf891c5f25e80c7eb99a60d2c1e09",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-aggregate.test.mjs",
-      "durationMs": 727.784039,
-      "sha256": "f51244f49248b5465c054d914822d2b124f844b9faed50f71fa2669fea19d955",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-dashboard.test.mjs",
-      "durationMs": 508.7501,
-      "sha256": "2376502539686318bd5a4cba0b23342847eb6f89b6df5fbdf0257075b050cbf4",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-draft-status.test.mjs",
-      "durationMs": 655.939288,
-      "sha256": "42849498fc189dce2d6f91b81cda932a810619b601659980a427f2d93aaffdb0",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-monthly-report.test.mjs",
-      "durationMs": 531.095821,
-      "sha256": "18e664e8d0f6ac3dda467ad7606c774cfd132f21e421f9e1e062bc63e1987e62",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-shipment.test.mjs",
-      "durationMs": 625.658667,
-      "sha256": "2fdffb078973727bf4dc93ba4971efabaa50fc1ef80bc8d0603499d3778cd0a4",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-plan-sku-review.test.mjs",
-      "durationMs": 935.371689,
-      "sha256": "279db91b6da0a7d4dabaf862d7c24ceb59475682fa44d4c8376629f481ff73a0",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-readonly-host.test.mjs",
-      "durationMs": 36196.192656,
-      "sha256": "32a1737b3571b79252b89e13af449951084f3720af1339f9fb363b6d69dcdb97",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-readonly-validation.test.mjs",
-      "durationMs": 703.698158,
-      "sha256": "3640299be763bbe4cd1e17d2620d35444da523d47690fd37b5946ba341e00551",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-result-runtime.test.mjs",
-      "durationMs": 41979.004292,
-      "sha256": "b210a8231518db8555bfe316e0ff46302a5e6b7caac259899a0820b11b7130f4",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sales-sku-continuation.test.mjs",
-      "durationMs": 708.146934,
-      "sha256": "39c0c0c40aa605211f91ab5d58c79212beefb3725c6675cf3c38491e2154384a",
-      "fixtures": []
-    },
-    {
-      "file": "tests/save-host.test.mjs",
-      "durationMs": 46253.243005,
-      "sha256": "98ae02e8e4326ea841ede554641e92e974af8b6b2316a5628c80e084a4515643",
-      "fixtures": []
-    },
-    {
-      "file": "tests/save-web.test.mjs",
-      "durationMs": 56993.479158,
-      "sha256": "ea49bff46302c627de6c81015f81591ae25e043f7751326929215db87c25a388",
-      "fixtures": []
-    },
-    {
-      "file": "tests/selection.test.mjs",
-      "durationMs": 27740.18359,
-      "sha256": "cf4a3c766d07bd860e9345e8efd307c673e415a7fd947b8a7f8de1fe618b62f6",
-      "fixtures": []
-    },
-    {
-      "file": "tests/settings-nav-order-web.test.mjs",
-      "durationMs": 48945.998446,
-      "sha256": "d8e9f221ccffd16a96dac6455d29b1bf1b0f417b030fb2ce608b32eb01ab4279",
-      "fixtures": []
-    },
-    {
-      "file": "tests/shared-theme-native-web.test.mjs",
-      "durationMs": 7359.930887,
-      "sha256": "7fcd6570bfdbee3a7723282a40c2a5980336028e1eb21bb2c56c8dafc95473f6",
-      "fixtures": []
-    },
-    {
       "file": "tests/shared-theme-source-web.test.mjs",
-      "durationMs": 54336.065622,
+      "durationMs": 42830.332627,
       "sha256": "c92619accf5b4a15f7b882b4aae7b6bab5db776712a7806a0026e7314fa1f1d0",
       "fixtures": []
     },
     {
-      "file": "tests/sidebar-source-web.test.mjs",
-      "durationMs": 42632.097149,
-      "sha256": "9a095cf00944da9890fc45da0bb95b9ffc5bae318ff858e5374d769badb4fca6",
+      "file": "tests/settings-nav-order-web.test.mjs",
+      "durationMs": 35343.106865,
+      "sha256": "d8e9f221ccffd16a96dac6455d29b1bf1b0f417b030fb2ce608b32eb01ab4279",
       "fixtures": []
     },
     {
-      "file": "tests/sidebar-tool-policy-scoped.test.mjs",
-      "durationMs": 559.965163,
-      "sha256": "64997a8100f5c186d763633d1e3ce72e69f7aebbb7be0f82779c422fec128a3d",
+      "file": "tests/role-approval-conflict-host.test.mjs",
+      "durationMs": 28922.896566,
+      "sha256": "41406909942fe93ec06a54e687fb32ed89de15dee75f64b59dcb1dfaf6bcec52",
       "fixtures": []
     },
     {
-      "file": "tests/source-assembly.test.mjs",
-      "durationMs": 8046.499088,
-      "sha256": "cf1d01fb163b61b0096e7e60826daa68ba988422c15672d7951a72f8b11ab92b",
+      "file": "tests/plugin-sql-inventory-recovery.test.mjs",
+      "durationMs": 607.484513,
+      "sha256": "91682fe0449d4c2b3e51d94431ba280d6f8bcf2c18112e9089b3c4f43b8ad231",
       "fixtures": []
     },
     {
-      "file": "tests/source-combination-reader.test.mjs",
-      "durationMs": 100.538699,
-      "sha256": "f0016541da7f5a8b32df9e2f6ce43154543074422e4de399c0cf8637d5a656dc",
+      "file": "tests/profile-cube-boundary.test.mjs",
+      "durationMs": 1225.636879,
+      "sha256": "0ded91046d4d87d868d06300af7bb363e65da1623e29097e23d8a8ce80665eaa",
       "fixtures": []
     },
     {
-      "file": "tests/source-combination.test.mjs",
-      "durationMs": 149.319645,
-      "sha256": "208498d4e29b60a0772a3fac24b5dc0b54f1740af5524389ce7c36ab6cba3e45",
+      "file": "scripts/quality-test-execution.test.mjs",
+      "durationMs": 18932.06945,
+      "sha256": "e2926e8fc7dabbcb491709bc03f8e741f3c8b469882d9dc22ef11a0f6452695b",
       "fixtures": []
     },
     {
-      "file": "tests/source-composition.test.mjs",
-      "durationMs": 89.70043,
-      "sha256": "b63d2f81793f313f8a01050eedaf80750a3f73ca6b09216d87e21c328d7e91a0",
+      "file": "tests/composer-stats-web.test.mjs",
+      "durationMs": 49100.712539,
+      "sha256": "9750f3e2bf56f1b3a461b44d2301df8deb76f6bc0d8a74120ba9b91fd2be5333",
       "fixtures": []
     },
     {
-      "file": "tests/source-integrity.test.mjs",
-      "durationMs": 808.702594,
-      "sha256": "2dabba71a83e8e9e28d8a08bb3377266dc8853f9299cb9664c39dbb2c70188bb",
+      "file": "tests/plugin-update-controller.contract.mjs",
+      "durationMs": 79532.389017,
+      "sha256": "045110d00f431994f2c5ade583f69e816fe1265b0f519c99e35763297cb686db",
       "fixtures": []
     },
     {
-      "file": "tests/source-selection-start.test.mjs",
-      "durationMs": 4310.676687,
-      "sha256": "0cbb49de1515b2addf859c65733574ce1dec3f53ace9e46b30de0da68467b3c2",
+      "file": "tests/approval-roles-refresh-web.test.mjs",
+      "durationMs": 57536.332578,
+      "sha256": "e172d6a3085b31f7deaebde3d70f27453cd0f12529fda57c30f348cbf4bfa4d9",
       "fixtures": []
     },
     {
-      "file": "tests/source-update-shared-candidate.test.mjs",
-      "durationMs": 1273.063432,
-      "sha256": "52d7b385ccf1c3c4f76bacaa44351c4eaf0a38b40b27e4af473d4d76446e4a32",
+      "file": "tests/dealer-prompt.test.mjs",
+      "durationMs": 32011.03154,
+      "sha256": "91021c5fe5ced382c942cab6a5026d70c52459aa254923785bc3ec2dac87ba35",
       "fixtures": []
     },
     {
-      "file": "tests/source-update-timing.test.mjs",
-      "durationMs": 50.81328,
-      "sha256": "a5105b6e1bd0ef26071e1a91e837a86a2daa43c2b4bc0baef2009e2433d0e5fc",
+      "file": "tests/prompt-runtime.test.mjs",
+      "durationMs": 487.45014,
+      "sha256": "c7afb15270c486422676f5316a08e8736b276377e6545c9a2cf86aace1678479",
       "fixtures": []
     },
     {
-      "file": "tests/source-update-web.test.mjs",
-      "durationMs": 205634.174942,
-      "sha256": "61092b0c7280d16dd32425d4a24ea6e8484cc1b91c8f59658b6334e785662e5d",
+      "file": "tests/prompt-execution-tools.test.mjs",
+      "durationMs": 662.923028,
+      "sha256": "4564c67d8cca6fe83021d038f1df7af0e62043fd4c7453eb43b10067c1042854",
       "fixtures": []
     },
     {
-      "file": "tests/source-update.test.mjs",
-      "durationMs": 9296.226476,
-      "sha256": "efe462c3461982663f6e4de4ed96f5196d1036b9b84666abcadb6192bf6adef7",
-      "fixtures": []
-    },
-    {
-      "file": "tests/split-declarations-web.test.mjs",
-      "durationMs": 49706.58086,
-      "sha256": "6fc05cf6381ed5cd89bc810526a0f5f737d9e8eee53431b7cfa17bd3fd32be29",
-      "fixtures": []
-    },
-    {
-      "file": "tests/split-declarations.test.mjs",
-      "durationMs": 352.660481,
-      "sha256": "9b850d0c4a636178e019c6181dd40445ea1c9f72c08cb666b43c4db8016f1eef",
-      "fixtures": []
-    },
-    {
-      "file": "tests/sql-read-limit.test.mjs",
-      "durationMs": 904.727891,
-      "sha256": "cb25482f6ce4f1f99319428884977391984a6e72f62b36f94fbf8f4725da3af8",
+      "file": "scripts/run-quality-ci-stages.test.mjs",
+      "durationMs": 42558.498913,
+      "sha256": "f78c65271ce96651e9fcc629a0388e10e8ef83a29c306dee0584cbdde477d661",
       "fixtures": []
     },
     {
       "file": "tests/stage-lane-web.test.mjs",
-      "durationMs": 51236.923292,
+      "durationMs": 39754.179783,
       "sha256": "67c4b0f5a1689d439f9c8118c12bbd074f6fb75e744b29f0c065e604db49e64b",
       "fixtures": []
     },
     {
-      "file": "tests/stage-progress-detail-web.test.mjs",
-      "durationMs": 58283.454585,
-      "sha256": "813c943f1f30f411d271e03424802d36420f0447c28a2791b6f4badcbf9d8c46",
+      "file": "tests/evidence-budget-stop.test.mjs",
+      "durationMs": 42926.936184,
+      "sha256": "7d457324813c8e6dc0453171fa15e967fe732b9cef75f20f492589c56eb89e9f",
       "fixtures": []
     },
     {
-      "file": "tests/v16-visual.test.mjs",
-      "durationMs": 45864.489122,
-      "sha256": "019d770011be8dffa88f2cb932a9e98d8ed5f6a197fa7b1581e7f48055e6391c",
+      "file": "tests/split-declarations-web.test.mjs",
+      "durationMs": 24736.324907,
+      "sha256": "6fc05cf6381ed5cd89bc810526a0f5f737d9e8eee53431b7cfa17bd3fd32be29",
       "fixtures": []
     },
     {
-      "file": "tests/v16-web.test.mjs",
-      "durationMs": 38171.855522,
-      "sha256": "310e66cd0f7d6d17db23f5dfacce94a0fb792b7c25ead9ebf87576f049a6c9bd",
+      "file": "tests/page-reference-quantity-web.test.mjs",
+      "durationMs": 23362.078572,
+      "sha256": "9dc4e2fa2eee5207d969b82b99c6435da7f3fe7d6b65d29877691870c272a992",
       "fixtures": []
     },
     {
-      "file": "tests/verify-workbench.test.mjs",
-      "durationMs": 25370.942835,
-      "sha256": "7eb252e196b7a1e7677c142c0e1751f75779afe62067d4878df4bcafe33794e8",
+      "file": "tests/core-default-slots-web.test.mjs",
+      "durationMs": 5057.079433,
+      "sha256": "446584483194d68820a96be560b3e1411dcd0c0adcbdb12c39ea17220f8be7ad",
       "fixtures": []
     },
     {
-      "file": "tests/web-login-persistence.test.mjs",
-      "durationMs": 2069.952458,
-      "sha256": "7b310b797bc86d51ae81da4cfb60e21f1b0f58046cc43e498c90e9c1b7494c7d",
+      "file": "tests/sales-plan-aggregate.test.mjs",
+      "durationMs": 674.770156,
+      "sha256": "f51244f49248b5465c054d914822d2b124f844b9faed50f71fa2669fea19d955",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plan-query-normalize.test.mjs",
+      "durationMs": 482.184487,
+      "sha256": "2a26f76cde8fc838e96548bd932eaac7db91abd5b144977acabba6752133e696",
+      "fixtures": []
+    },
+    {
+      "file": "tests/desktop-navigation.test.mjs",
+      "durationMs": 208.14343,
+      "sha256": "e1b8704812009d07bbb4c1ec565f963d3b9ea55f1eb7bb1d08b1ed8b5071d3e2",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/source-check-shards.test.mjs",
+      "durationMs": 11854.234026,
+      "sha256": "fc8b008c4b871af28f7d30190426a97e3139f3582f38155cd27a93ea43702a78",
       "fixtures": []
     },
     {
       "file": "tests/web.test.mjs",
-      "durationMs": 48847.576403,
+      "durationMs": 45270.729303,
       "sha256": "36810642cc6b8c7527e53254906c94d013520831916aac41ff8bccb81c215470",
       "fixtures": []
     },
     {
       "file": "tests/window-launch-admission.test.mjs",
-      "durationMs": 47984.233373,
+      "durationMs": 53285.911999,
       "sha256": "fc19ba8b86d97d73a39f1501acb8f43106b973493cac9587bc5a4165bcd2af34",
       "fixtures": []
     },
     {
+      "file": "tests/current-startup-web.test.mjs",
+      "durationMs": 36274.180296,
+      "sha256": "0ec562b8800b938b4756c885f23e8a705357ab149aa4702ad31520f618b673ef",
+      "fixtures": []
+    },
+    {
+      "file": "tests/verify-workbench.test.mjs",
+      "durationMs": 27039.831048,
+      "sha256": "7eb252e196b7a1e7677c142c0e1751f75779afe62067d4878df4bcafe33794e8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-update-restart.test.mjs",
+      "durationMs": 8560.974398,
+      "sha256": "05094a731aedc0a435f092ccda3fb559f5f7b1bcdb028983f5c4badac15fb750",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-model-idle.test.mjs",
+      "durationMs": 1652.678539,
+      "sha256": "d4fa25579cf24f4ff3e0e23253dc0c299752b256d4cb85e6d8cdd3ac522a045f",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sql-read-limit.test.mjs",
+      "durationMs": 460.260833,
+      "sha256": "cb25482f6ce4f1f99319428884977391984a6e72f62b36f94fbf8f4725da3af8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/model-timeout-config.test.mjs",
+      "durationMs": 432.077453,
+      "sha256": "866a77d207cdbe0960498d90bc5190d630f005b5c0c01eb4037df9439503a57d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/catalog-scene-input.test.mjs",
+      "durationMs": 489.606793,
+      "sha256": "6427c2fa010d004e643a23ef16db1fa8e607d2cc147e7ca50f34f964ef109798",
+      "fixtures": []
+    },
+    {
+      "file": "tests/auth-avatar.test.mjs",
+      "durationMs": 69655.252057,
+      "sha256": "b259474f5a8a6a48d4354fe28d00af0415fb1ff272ceff80571386ea2f7cb61e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/notifications.test.mjs",
+      "durationMs": 62808.201906,
+      "sha256": "415485ce32d3bbc222e2a22191c4addc6854b4374b86c37d3c7dc09f8077c370",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-review-area-web.test.mjs",
+      "durationMs": 43145.244441,
+      "sha256": "a7c1fae5c8c9b622b967130fc7de7451afdfab47db7196b823a2a30c5b4df2ec",
+      "fixtures": []
+    },
+    {
+      "file": "tests/prompt-v2.test.mjs",
+      "durationMs": 62561.084759,
+      "sha256": "370681ec54a83f8b15465bc53ba7bb1e059e7d6a818c4b670fcbc7afda1c467f",
+      "fixtures": []
+    },
+    {
       "file": "tests/workbench-boot.test.mjs",
-      "durationMs": 25753.205213,
+      "durationMs": 31768.602472,
       "sha256": "1ea6eca5467f7e128bdc263aa282eaa658062a8063145c90dc379a5f0503aefe",
       "fixtures": []
     },
     {
+      "file": "tests/source-assembly.test.mjs",
+      "durationMs": 6514.81553,
+      "sha256": "cf1d01fb163b61b0096e7e60826daa68ba988422c15672d7951a72f8b11ab92b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-sql-cancel.test.mjs",
+      "durationMs": 3832.498839,
+      "sha256": "2bbaa36fa26ea082ef67d212c393f7a14ad082603c2862155f754c0f0cab2569",
+      "fixtures": []
+    },
+    {
+      "file": "tests/current-mcp-tools.test.mjs",
+      "durationMs": 1531.665871,
+      "sha256": "ac0fc6b313b41e59a9c4333514a220579edc0c7f31e9ae6b9375e6d2c5c1ebb8",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-docs.test.mjs",
+      "durationMs": 1000.77395,
+      "sha256": "0f9a69e9526886e5bdcce6a36071b65664e133c468918718b3d9b43b86fa727e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/period-source-regression.test.mjs",
+      "durationMs": 599.224948,
+      "sha256": "ba28bbd7d502fb91d3dfe7cc8d587c853711f2a1b252754b8fe7e979620770ab",
+      "fixtures": []
+    },
+    {
+      "file": "tests/controlled-execution.test.mjs",
+      "durationMs": 498.452821,
+      "sha256": "807a5688d57b04ccd761a9e6d38b0398d4d82538b1927831ae0788347e37e212",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/source-formal-receipt.test.mjs",
+      "durationMs": 339.899234,
+      "sha256": "9eb5d1fe9d4e40e022696f7fe120ea12823458a923cc116219449e3745031a60",
+      "fixtures": []
+    },
+    {
+      "file": "tests/auth.test.mjs",
+      "durationMs": 45095.540786,
+      "sha256": "4f2f34d883588da87b7b0cc0cc3fcd534958a8e98d7b98b6273d6df19b98a6ed",
+      "fixtures": []
+    },
+    {
+      "file": "tests/save-host.test.mjs",
+      "durationMs": 47683.825557,
+      "sha256": "98ae02e8e4326ea841ede554641e92e974af8b6b2316a5628c80e084a4515643",
+      "fixtures": []
+    },
+    {
+      "file": "tests/v16-visual.test.mjs",
+      "durationMs": 43982.475997,
+      "sha256": "019d770011be8dffa88f2cb932a9e98d8ed5f6a197fa7b1581e7f48055e6391c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-shared-theme-web.test.mjs",
+      "durationMs": 29270.080907,
+      "sha256": "992a2a20e00594fe6513e220023f6d6c2fbe95963e89c4eec5ceea398448eace",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-identity-discovery-web.test.mjs",
+      "durationMs": 25135.638994,
+      "sha256": "84e2fcd16130d3663d77ca222ae242df98f41211963f2f57ef2d07b4ebb289a7",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/development-finish.test.mjs",
+      "durationMs": 5071.11544,
+      "sha256": "b36916ab418753e20561617fef3e462b4b856a44a54dcc1ac19398a548372926",
+      "fixtures": []
+    },
+    {
+      "file": "tests/preset-modes.test.mjs",
+      "durationMs": 3546.289487,
+      "sha256": "1431436fcb8ea46509dfcd3b38db8ba2398582dda6a05ad1ee4a15ccac1b07f6",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/delivery-runtime.test.mjs",
+      "durationMs": 1449.965165,
+      "sha256": "ee2ff6dc9352d70c5bfd294091531d98ead31d8c5cef5095fa2b9de8e6188789",
+      "fixtures": []
+    },
+    {
+      "file": "tests/order-agent-resources.test.mjs",
+      "durationMs": 730.438088,
+      "sha256": "5b50164c9b9220bc9ff3eea43669a455fc7ae17fca2f2daa2a4800c5d535cddf",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-sku-continuation.test.mjs",
+      "durationMs": 402.612911,
+      "sha256": "39c0c0c40aa605211f91ab5d58c79212beefb3725c6675cf3c38491e2154384a",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-model-context.test.mjs",
+      "durationMs": 351.155794,
+      "sha256": "4e5b3c483937e35b97042eb88c91d1f60e808592b49d936d2dcbef7d44bcdfa5",
+      "fixtures": []
+    },
+    {
+      "file": "tests/deployment-mcp.test.mjs",
+      "durationMs": 67.266515,
+      "sha256": "899e397001d386ac97caac43f35c94417d174e7efa8a5317284d33eef5a0982e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-empty-web.test.mjs",
+      "durationMs": 83774.377472,
+      "sha256": "eadbb1d6c9a1cb5f333d4726da59e8e2611e4dde0f885aa9d7c6da6dca5dc360",
+      "fixtures": []
+    },
+    {
+      "file": "tests/inline-draft-status-web.test.mjs",
+      "durationMs": 33670.296315,
+      "sha256": "2631e6a66df7b022b222633f82c2b75aebe695486f1914d1665b7845c3358cba",
+      "fixtures": []
+    },
+    {
+      "file": "tests/regional-plan-page.test.mjs",
+      "durationMs": 31881.942188,
+      "sha256": "cfcdef3d83a4f6fea576cd995cd1d7312d46942319848457ba9bb909db17298c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/mps-plan-page.test.mjs",
+      "durationMs": 32717.739121,
+      "sha256": "1569395825b6c9883bd3a1243ef0f855215f92a83fc20f84102879d57f994170",
+      "fixtures": []
+    },
+    {
+      "file": "tests/month-aggregation-context-web.test.mjs",
+      "durationMs": 32474.187856,
+      "sha256": "170e56324688c788f663a10afbeaf27a9ae89d74af56396200393cc871e9c755",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/page-interaction-package.test.mjs",
+      "durationMs": 9559.508193,
+      "sha256": "79e6725007c0f3dbdfac96f20c1bd2c1ed91704eaa7f96bbf6f7c3d0f44d14b6",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-selection-start.test.mjs",
+      "durationMs": 2878.976141,
+      "sha256": "0cbb49de1515b2addf859c65733574ce1dec3f53ace9e46b30de0da68467b3c2",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-test-timings.test.mjs",
+      "durationMs": 1617.318413,
+      "sha256": "473a19ab2ba9c88638b6a4a7b71b7b06590b7d5612bbe11e6e296850fce630d4",
+      "fixtures": []
+    },
+    {
+      "file": "tests/dms-prototype.test.mjs",
+      "durationMs": 746.976327,
+      "sha256": "f321bfc8d888562f4c0adfe88b48d993305aa530df40dd49303c961638b25336",
+      "fixtures": []
+    },
+    {
+      "file": "tests/read-guard-wiring.test.mjs",
+      "durationMs": 469.772001,
+      "sha256": "eb426c485e5b092402fe78d2cca16f6875f933c540d302adfa67bf38fdfe3d78",
+      "fixtures": []
+    },
+    {
+      "file": "tests/agent-read-convergence.test.mjs",
+      "durationMs": 412.748505,
+      "sha256": "e3f23fd93768f0c820cc93be9092a6a94ce1967e08f2126eb131dd907b604539",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-combination.test.mjs",
+      "durationMs": 129.267173,
+      "sha256": "208498d4e29b60a0772a3fac24b5dc0b54f1740af5524389ce7c36ab6cba3e45",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-failure-web.test.mjs",
+      "durationMs": 62821.299014,
+      "sha256": "4d43aac9dda1faafb4ae0544c89a683205dd9579f713e483efc44de894b85daf",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sidebar-source-web.test.mjs",
+      "durationMs": 34920.608624,
+      "sha256": "9a095cf00944da9890fc45da0bb95b9ffc5bae318ff858e5374d769badb4fca6",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-result-runtime.test.mjs",
+      "durationMs": 27151.403743,
+      "sha256": "b210a8231518db8555bfe316e0ff46302a5e6b7caac259899a0820b11b7130f4",
+      "fixtures": []
+    },
+    {
+      "file": "tests/genui-source-web.test.mjs",
+      "durationMs": 32616.019428,
+      "sha256": "a797da6a5b2f987a6ad5c397f581cf99f70558c56669882a5b656f1248ef57b4",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-model.test.mjs",
+      "durationMs": 31904.223548,
+      "sha256": "baee484d4868e476aaa499f914fc46bce965179cd6419643736c46df87ba535d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/disabled-model-resource.test.mjs",
+      "durationMs": 14913.89709,
+      "sha256": "4ccd25bca7b29f6ed7369d5b95049292acd612de9c04441bc07f80527e6fdfb6",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/development-tasks.test.mjs",
+      "durationMs": 2846.291033,
+      "sha256": "9ad45d1ab2b12b935c51a555235892d48856fdff1ec3dc8f79a386bfc565ab92",
+      "fixtures": []
+    },
+    {
+      "file": "tests/memory-session-guard.test.mjs",
+      "durationMs": 463.881806,
+      "sha256": "44102416a9222176f7fed432ccfb0dbcb416358174d5d82da9e55df0a9e40f5e",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/delivery-events.test.mjs",
+      "durationMs": 499.381197,
+      "sha256": "70f34f7cf7fd50397d3bcd5faea4e4cfe4fc79bf7d0896e4ba880e3d77e129bd",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/plugin-package-version.test.mjs",
+      "durationMs": 408.918926,
+      "sha256": "0226553f8edce03b8841e15811fa04fe3f2459bcc6ca6191718814810523b713",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-plan-dashboard.test.mjs",
+      "durationMs": 241.058103,
+      "sha256": "2376502539686318bd5a4cba0b23342847eb6f89b6df5fbdf0257075b050cbf4",
+      "fixtures": []
+    },
+    {
+      "file": "tests/direct-model.test.mjs",
+      "durationMs": 58.710722,
+      "sha256": "8863f7ecdfa3d472825d24c3911b58b044a79b8d1949d3e70608ab5ecd5075c7",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-web.test.mjs",
+      "durationMs": 41735.700485,
+      "sha256": "c66ee58e790e483658e4b89320b403162db8c6e10b9473a25d47d2c911eef015",
+      "fixtures": []
+    },
+    {
+      "file": "tests/api-log-web.test.mjs",
+      "durationMs": 41832.894096,
+      "sha256": "f392d5b401ee73a1681323f0c4609eb299f6971e033374b8b79c522cb4f33b01",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-interaction-workbenches.test.mjs",
+      "durationMs": 50773.574362,
+      "sha256": "e231993140c0d0942c457af88a813e71a230a0945bd3e1fffcae73e5d55548eb",
+      "fixtures": []
+    },
+    {
+      "file": "tests/environments.test.mjs",
+      "durationMs": 30880.414289,
+      "sha256": "ffa1ca53f639073ea223c8465aaea2642dece4fbbc53b769d81cf6dcff02d3f1",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-reference-columns-web.test.mjs",
+      "durationMs": 32701.159681,
+      "sha256": "4eaa13288e5ba15de3e6b094df745587a773c97a56ed2725f92a1d2ed316688d",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/source-quality.test.mjs",
+      "durationMs": 12794.841129,
+      "sha256": "b6d06b12c14b571b6b5b8139235d36793543912cdeb854be32f9d2eda086e8bc",
+      "fixtures": []
+    },
+    {
+      "file": "tests/profile-window.test.mjs",
+      "durationMs": 3599.232922,
+      "sha256": "fa09d1331ddf546fd0b80f1f8df8276a1ec9d4c1393ba44fafa2c73d8a7d13ca",
+      "fixtures": []
+    },
+    {
+      "file": "tests/web-login-persistence.test.mjs",
+      "durationMs": 2383.324513,
+      "sha256": "7b310b797bc86d51ae81da4cfb60e21f1b0f58046cc43e498c90e9c1b7494c7d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/password-login.test.mjs",
+      "durationMs": 1088.116538,
+      "sha256": "1bc9241d3cf818549d235928bb2dffd67bcdd467cba72be9a697ba1cb307f41b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/mock-page-analysis.test.mjs",
+      "durationMs": 575.49755,
+      "sha256": "d7df8f9016239c1c2fab982574f0243e410210bc764afeda7b25a54f5064f32b",
+      "fixtures": []
+    },
+    {
+      "file": "desktop/login-state.test.mjs",
+      "durationMs": 767.967093,
+      "sha256": "1b15e6ad31a61aebd11fdb4120c82beeb5cdaa61269ff458d9af0d7bd75969ab",
+      "fixtures": []
+    },
+    {
+      "file": "tests/compiled-source.test.mjs",
+      "durationMs": 214.082466,
+      "sha256": "c6a8bfcf805ff0605362391455adab34cc3317f02ea60cfbd2cced5d044edbab",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-area-customer-web.test.mjs",
+      "durationMs": 105392.442641,
+      "sha256": "0eeba7d9ee9db87b6eb0c4730c3d058608149a6b67faf25e85fac4c42a604e3c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-identity-owner-web.test.mjs",
+      "durationMs": 50389.649552,
+      "sha256": "2199d260e52a00c542e668b07998ddb6801dae2da26109193f9ca84f98758069",
+      "fixtures": []
+    },
+    {
+      "file": "tests/detail-summary-web.test.mjs",
+      "durationMs": 56699.229059,
+      "sha256": "a29e7163dcaad0b711e0dad9d1bdbad34aebfe51089400063c9a227fa531a50c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/correction-resubmit-web.test.mjs",
+      "durationMs": 54778.221738,
+      "sha256": "22ce2c59ff35220ea4ce527ee48ee883904c0b149d59a094926102cdbe105a6d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/detail-budget.test.mjs",
+      "durationMs": 44517.781391,
+      "sha256": "ea186f7e4b3852040e85ea528b06135635cf955f376ac2253ddd2dfcb49f2c28",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/run-quality-ci.test.mjs",
+      "durationMs": 17226.147601,
+      "sha256": "bc3460a62f86ab6e349e90b939f1c8984646cf7f662040d85b5847beebe5c0fb",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-client-pages.test.mjs",
+      "durationMs": 5259.757523,
+      "sha256": "569114d43943002ec1f5f021afdf03f7718da93454151bceaa21c49bd763485e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/order-kpi-tool.test.mjs",
+      "durationMs": 2298.285805,
+      "sha256": "c19ef5416ef65c5e384cec79813ece7132a1935826b022ea494949975a9acefd",
+      "fixtures": []
+    },
+    {
       "file": "tests/workbench-contract-runner.test.mjs",
-      "durationMs": 1016.743628,
+      "durationMs": 1782.747876,
       "sha256": "a4292f34de14623436ff97276d138521ca182021ac489adee4cbc31a4ce28685",
       "fixtures": []
     },
     {
-      "file": "tests/workbench-host.test.mjs",
-      "durationMs": 101022.78843,
-      "sha256": "0280ec58aca21b652de423569c031150edfa2901decafeb4876e05bb0899bd30",
+      "file": "scripts/quality-hosted-budget.test.mjs",
+      "durationMs": 669.638268,
+      "sha256": "8d27556984547c25537a8fb0a7d8f6b029e07a1d956d8f5912871d122eddcba6",
+      "fixtures": []
+    },
+    {
+      "file": "tests/navigation-catalog-rpc.test.mjs",
+      "durationMs": 947.734441,
+      "sha256": "f524b5ed0622237cf82db3bc0a78d54cc4b30ada5090cd6c1dd99521656c6078",
+      "fixtures": []
+    },
+    {
+      "file": "tests/prompt-execution-policy.test.mjs",
+      "durationMs": 618.669179,
+      "sha256": "7417122eef4cdbebf071a825ef38125f6243b65e1f82552fbb3c4414b15a1a9d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-batch-receipt-web.test.mjs",
+      "durationMs": 122395.057901,
+      "sha256": "d56b573a2121896c362711e19490c58cc0d6ba708d9b038f215258783f9e75f8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/v16-web.test.mjs",
+      "durationMs": 51165.221959,
+      "sha256": "310e66cd0f7d6d17db23f5dfacce94a0fb792b7c25ead9ebf87576f049a6c9bd",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-context-text.test.mjs",
+      "durationMs": 40084.190402,
+      "sha256": "c371998d7f2027fb98ee8aeff52b3ee1e852360c05cadba1db5a5ffbcd92380e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-reference-reordered-web.test.mjs",
+      "durationMs": 39787.001846,
+      "sha256": "7b0f1a1170142d9c5e7619cd544d4d831d3b41b095254e29f488f8ae2a29d2ee",
+      "fixtures": []
+    },
+    {
+      "file": "tests/details.test.mjs",
+      "durationMs": 35560.934463,
+      "sha256": "055198c425f6bb730e347f55dc72dfb6dfdaed5d043a6f11ef99a0bed23cdddb",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-release-preflight.test.mjs",
+      "durationMs": 21023.079378,
+      "sha256": "e54ca3c97f800e475a3378432a1fea78792cf2bc76997680ff6e9aa27087f097",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-update-list.browser.mjs",
+      "durationMs": 7353.892648,
+      "sha256": "0d372b91efd1a93933eda2c3327e264b01f60838090aa9bc3bee0fea484bf388",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/plugin-reception.test.mjs",
+      "durationMs": 3822.248169,
+      "sha256": "4cbca32ef03f80fde812ef4da5ceda221b552ab12378a35c0666e4d587ff127f",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gateway-mcp.test.mjs",
+      "durationMs": 1309.404814,
+      "sha256": "ff270d86ba35f123dff2818518ee80f008fee7e964444e71bf493c524c4b9bfd",
+      "fixtures": []
+    },
+    {
+      "file": "tests/host-config.test.mjs",
+      "durationMs": 931.757013,
+      "sha256": "f51d1ebb68b740cc9d5cbdb53e6235e99c00abd067e29b3d3c8c6a18f97e00ee",
+      "fixtures": []
+    },
+    {
+      "file": "tests/business-prompt-sections.test.mjs",
+      "durationMs": 782.03161,
+      "sha256": "93937e41d5e64d5fe8f9efec5651aad2592353eb9d56bc7ada00357f3f050895",
+      "fixtures": []
+    },
+    {
+      "file": "tests/navigation-business.test.mjs",
+      "durationMs": 608.201817,
+      "sha256": "1741eba2bf7a1b5cd3b6d29ec089c091b5894d98a03a97368f8703d56e08522e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-batch-web.test.mjs",
+      "durationMs": 70665.460985,
+      "sha256": "d0387a6d13bfa0e25d0b40f680007ed861bb268883202cab85f45009100be832",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-reasoning-effort.test.mjs",
+      "durationMs": 38304.177909,
+      "sha256": "92b46aae649767185555d492c8c039db13a75132bdb77503e2ebc51ea2b7e387",
+      "fixtures": []
+    },
+    {
+      "file": "tests/partial-evidence.test.mjs",
+      "durationMs": 24706.920296,
+      "sha256": "e7424ae65565d25ad6c68307d0b0ad36256f4c561995feae61ff8f32b6c01ef7",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-review-roles-web.test.mjs",
+      "durationMs": 27275.544286,
+      "sha256": "7132c941a0b373291e51dbd3817f8ecd0ad72e2063e4136af40af663cb745dc1",
+      "fixtures": []
+    },
+    {
+      "file": "tests/authorized-cube-loop.test.mjs",
+      "durationMs": 25629.765077,
+      "sha256": "574ca01d23d8377a872adc7ad1406b15d87185f0b58bb34d7cbeccee149331f2",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-workbench.test.mjs",
+      "durationMs": 8325.174776,
+      "sha256": "bc8ba71d128057ec5a1946e5b08bd95232e9177dbe385be8e0d4fa04010566d1",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-inventory-tool.test.mjs",
+      "durationMs": 5978.231555,
+      "sha256": "d721a66a0470e96553ff76cffcd84054db36fd33e3d4ef4614894b1008126898",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/delivery-continuation.test.mjs",
+      "durationMs": 2278.233988,
+      "sha256": "fe6d602a211ae898d6fdaa3c57cf7f1df190371b46f0c30bb73b1aed34af29b8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/order-amendment-tool.test.mjs",
+      "durationMs": 919.403691,
+      "sha256": "7b1b71ca38f455be36a2709d14c0d841708cc4a8b083a05cd8142ad9382add70",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-upstreams.test.mjs",
+      "durationMs": 667.046135,
+      "sha256": "a596463b4efbc2fcaed8268f31758b31cbec824d79763095501b0a27f9ca5acc",
+      "fixtures": []
+    },
+    {
+      "file": "tests/query-timeout-regression.test.mjs",
+      "durationMs": 574.434081,
+      "sha256": "64832a91e42489edc760ebdd29f7eb4f11e4e4700a0b5e6bb841d98c0edbd690",
+      "fixtures": []
+    },
+    {
+      "file": "tests/personal-memory.test.mjs",
+      "durationMs": 427.948441,
+      "sha256": "8e51cab1bf2bfcf8308d33ab410baab6591d9aa0f06ad9f076878b40c94a01a5",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-composition.test.mjs",
+      "durationMs": 74.788528,
+      "sha256": "b63d2f81793f313f8a01050eedaf80750a3f73ca6b09216d87e21c328d7e91a0",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-pending-web.test.mjs",
+      "durationMs": 35077.003361,
+      "sha256": "475bf44b3adaca34ce72643e8061e55e32c3e08b35b99891d8c38630d48a43bd",
+      "fixtures": []
+    },
+    {
+      "file": "tests/role-visible-permission-web.test.mjs",
+      "durationMs": 35150.625566,
+      "sha256": "ac6e4066eadd17fd95dbe6b30fe8e7e95b453966895f54747a489244f6089513",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-readonly-host.test.mjs",
+      "durationMs": 27467.208002,
+      "sha256": "32a1737b3571b79252b89e13af449951084f3720af1339f9fb363b6d69dcdb97",
+      "fixtures": []
+    },
+    {
+      "file": "tests/native-page-identity-recovery-web.test.mjs",
+      "durationMs": 30033.213011,
+      "sha256": "a9e7080cb5c9000308710d4e854917b78d687001e9f16fa896a1fdc846ccc665",
+      "fixtures": []
+    },
+    {
+      "file": "tests/client-shell-feedback.test.mjs",
+      "durationMs": 37199.798492,
+      "sha256": "0cf87e517d58813e4e4b9e9a0a161e14b19e4a3577bd8f110cc40b117cb5d86d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-update-detail.browser.mjs",
+      "durationMs": 20669.67113,
+      "sha256": "b0b56b9a8eac11bfbcc30f1542fcec62e9bdc788fab1231647e8b0ee3892d506",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-update.test.mjs",
+      "durationMs": 12351.187159,
+      "sha256": "efe462c3461982663f6e4de4ed96f5196d1036b9b84666abcadb6192bf6adef7",
+      "fixtures": []
+    },
+    {
+      "file": "tests/current-shortage-tool.test.mjs",
+      "durationMs": 3706.487742,
+      "sha256": "38c82ee7b31f987146351b2e915ff8e898585c6c2813a1ccf83cbe9e30d79cde",
+      "fixtures": []
+    },
+    {
+      "file": "tests/business-profile-recovery.test.mjs",
+      "durationMs": 793.457261,
+      "sha256": "a9de402486e184968c2ae5b5109dd15b5fc487b51f3281add69087f6073e051b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/launch.test.mjs",
+      "durationMs": 939.64541,
+      "sha256": "8b0bc7a496e9bb2fa6575f8219fdfb3e8c2157e35320ea0f95174d52e28d66c8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/ordinary-profile-startup.test.mjs",
+      "durationMs": 533.41578,
+      "sha256": "9147567ead732eb16018b0d27e898f8bb21b0d36a735a583412eca3b5f2353df",
       "fixtures": []
     },
     {
       "file": "tests/workbench-material-names.test.mjs",
-      "durationMs": 506.198217,
+      "durationMs": 421.755296,
       "sha256": "1f36e1f76c1c1748e4f3b804ab1b826a3858c3e727717cf95f22d10aaf4e46a9",
       "fixtures": []
     },
     {
+      "file": "tests/source-update-timing.test.mjs",
+      "durationMs": 79.109744,
+      "sha256": "a5105b6e1bd0ef26071e1a91e837a86a2daa43c2b4bc0baef2009e2433d0e5fc",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-web.test.mjs",
+      "durationMs": 84297.952729,
+      "sha256": "0680ff63f399e3e3b0ed50023e18e16621cf786edc46da939ad27a6a06d4227c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/category-plan-page.test.mjs",
+      "durationMs": 36911.074599,
+      "sha256": "c28643301cbb77024f4678f25c0b3f9b18e6a261810074bb683efc2fc9a96b42",
+      "fixtures": []
+    },
+    {
+      "file": "tests/mcp-evidence-loop.test.mjs",
+      "durationMs": 35152.026825,
+      "sha256": "32ed8bca80993d1d464f82bc36fb350507b21ce295e12af3424b56db0dd3b96f",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-self-report-web.test.mjs",
+      "durationMs": 34446.503706,
+      "sha256": "3b8ba98d465dd53bd3ecc5534049da5da3618b46ace8edbc6e38664ed24b534c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-reference-reason-web.test.mjs",
+      "durationMs": 35462.574217,
+      "sha256": "cff50d6c59b97998ec35598948d93c53fee3d623eae5891a391b3b431e5a44f9",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-model-core.test.mjs",
+      "durationMs": 22677.623216,
+      "sha256": "e0d0650b4cd7d60051f2c18e635c2a3049afd823a763c44ee2e067fa6b4da8e8",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality.test.mjs",
+      "durationMs": 6825.8879,
+      "sha256": "e7189e9fd1bed68ce1dbee4d26eba562d01c5e4b055f522450285d6cf2e55cac",
+      "fixtures": []
+    },
+    {
+      "file": "tests/configured-html-query.test.mjs",
+      "durationMs": 3989.408171,
+      "sha256": "0fb0520cc8308dd0fbe3944df51bdff189d46797a180bc2a6049e5cefcc19529",
+      "fixtures": []
+    },
+    {
+      "file": "tests/aged-inventory-agent.test.mjs",
+      "durationMs": 1293.605007,
+      "sha256": "62558a5dd4938500a7d58b9f6a02dc3090fa5b889fecb744500c3a9f5dfdab86",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-resource-upgrade.test.mjs",
+      "durationMs": 917.295533,
+      "sha256": "2cf1ef88fcec9fcd61d21e9d994289a465c9630b0f47c726901af59d99594263",
+      "fixtures": []
+    },
+    {
+      "file": "tests/deployment-memory.test.mjs",
+      "durationMs": 713.498676,
+      "sha256": "519966e2d9b859b225395daa17daa7e429755c8779a6285e3f2e8126d5b87f2c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/prompt-execution-state.test.mjs",
+      "durationMs": 275.320759,
+      "sha256": "a9bf4f5f0bdff53e3e304121c41d916ef1f5842abb9996065ec587bb66ede147",
+      "fixtures": []
+    },
+    {
+      "file": "tests/deployment-service-account.test.mjs",
+      "durationMs": 110.312686,
+      "sha256": "16f836c5ddc6adcdd314c42376b6b7cd24c72c5e05d89d1b78e93bbc8d2a00ad",
+      "fixtures": []
+    },
+    {
+      "file": "tests/native-page-identity-web.test.mjs",
+      "durationMs": 140442.299016,
+      "sha256": "36d9e0487044015e08e897c83b69f5493cd553c8f8c5e1520c2d6209069b2cd6",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-reference-reload-web.test.mjs",
+      "durationMs": 47637.982843,
+      "sha256": "ff60ce6c0c33798a44849e56432fb53a002f4f4bd7d91dc88cd709e20a198fb6",
+      "fixtures": []
+    },
+    {
       "file": "tests/workbench-status-identity-race-web.test.mjs",
-      "durationMs": 33901.460079,
+      "durationMs": 51381.163276,
       "sha256": "a5cf185fdefd84c1df992babe8cd4d780c68059eabde61a5102f76dbbe4dae34",
       "fixtures": []
     },
     {
+      "file": "tests/returned-review-category-web.test.mjs",
+      "durationMs": 52553.891809,
+      "sha256": "cc7076ca461f2d60774d5dc91e2e8352b3feaa3e509b65eb715d7bb2d32dd5ec",
+      "fixtures": []
+    },
+    {
+      "file": "tests/action-error-copy-web.test.mjs",
+      "durationMs": 53407.879651,
+      "sha256": "a7a8585fbd534546b45f82748eb594eb6efde78c2213e66a631fcf2690e5e8a8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-client-first-handshake.test.mjs",
+      "durationMs": 34635.725891,
+      "sha256": "a459e4a4e81b4593238c23e17efd9e78ba3ebda3554a4846b2ae64e2d00e353b",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-prepared-inputs.test.mjs",
+      "durationMs": 14804.293645,
+      "sha256": "af91d7333341a7a0746cac85eb4f1b1f9d0c2c03add456a43293281832a43b14",
+      "fixtures": []
+    },
+    {
+      "file": "tests/knowledge-mcp.test.mjs",
+      "durationMs": 2794.182487,
+      "sha256": "565e7eecedfef22af3a03e92745224c5e3e720e6f24e4312fcda64d1933ada6d",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/workflow-preflight.test.mjs",
+      "durationMs": 1704.779117,
+      "sha256": "f1eea77cc94e88e32f7ff0459d8acd72ee32600d6a00e0adc9ba31e856755526",
+      "fixtures": []
+    },
+    {
+      "file": "tests/business-page-grant.test.mjs",
+      "durationMs": 1376.599186,
+      "sha256": "c45cfaeadd8c42ac54f3eb32348fe3c2eb67a7d07f4c97ad8e602c0fe9b5a68f",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-readonly-validation.test.mjs",
+      "durationMs": 656.674987,
+      "sha256": "3640299be763bbe4cd1e17d2620d35444da523d47690fd37b5946ba341e00551",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/ci-windows-update.test.mjs",
+      "durationMs": 561.730208,
+      "sha256": "3867f53a317ac077246bfeafa3f93d7d2a796fd9d15d8ac166a3c11df40695b0",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-release.test.mjs",
+      "durationMs": 332.679115,
+      "sha256": "7b48fc722913868f955190f10b6b47f252846a8ca97b7b5bf18182ef4d908ea1",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-upgrade-web.test.mjs",
+      "durationMs": 93200.846092,
+      "sha256": "e8023bdb81bfca8c7cc72578babdc88c598cf6673605c30c4b98d1e6e35503c9",
+      "fixtures": []
+    },
+    {
+      "file": "tests/batch-province-outcome-web.test.mjs",
+      "durationMs": 45184.446227,
+      "sha256": "cc6457eafaace9c966fb47faf3a349d5ded5116dd3718e76bc4a5fcc543ea108",
+      "fixtures": []
+    },
+    {
+      "file": "tests/approval-visibility-web.test.mjs",
+      "durationMs": 45576.791336,
+      "sha256": "def42beb8973fd48dc75823a03ef00e6164f729bb59e326f297efc35838682ba",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-review-province-web.test.mjs",
+      "durationMs": 30158.067917,
+      "sha256": "7e67ea082f51361f76a0134d135cbf8cbb97a4542407a7c620e06dad6e1f7125",
+      "fixtures": []
+    },
+    {
+      "file": "tests/safety-stock-prompt.test.mjs",
+      "durationMs": 22477.296159,
+      "sha256": "0157d716b433747328b5853a666c822ec8a8383eab373e733b9ce4ec8976f017",
+      "fixtures": []
+    },
+    {
+      "file": "tests/api-log-replay.test.mjs",
+      "durationMs": 3329.449688,
+      "sha256": "6b2928bf8136cc485210ff1c6b92f1502f09fa492b3a0298e3506a0bb032f5ac",
+      "fixtures": []
+    },
+    {
+      "file": "tests/order-ontime-tool.test.mjs",
+      "durationMs": 1025.0375,
+      "sha256": "f7b62ad131048b191dee294c383f4cc4bdbb7ca6ea406de6f0d41f45d4c0379c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-contract.test.mjs",
+      "durationMs": 694.537955,
+      "sha256": "c280397db03408d591def1ec8a36d3bbada9be06d7c18c464334ae0ca0f69cba",
+      "fixtures": []
+    },
+    {
+      "file": "tests/base-inventory-resources.test.mjs",
+      "durationMs": 494.448082,
+      "sha256": "8fc9b4ba92f1752cdc009f90905055d6485d22c96a630a21b5b235671b9de93c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/client-account.test.mjs",
+      "durationMs": 457.776311,
+      "sha256": "a72e1688a7339938b2f46ae6843b363d937e643267a2921fbeb078f409c09471",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-worker-inputs.test.mjs",
+      "durationMs": 100714.432767,
+      "sha256": "4f8eaebea56c39b685010912cc152823b4453fc78084f80571750255e14f33b3",
+      "fixtures": []
+    },
+    {
+      "file": "tests/stage-progress-detail-web.test.mjs",
+      "durationMs": 33681.092339,
+      "sha256": "813c943f1f30f411d271e03424802d36420f0447c28a2791b6f4badcbf9d8c46",
+      "fixtures": []
+    },
+    {
+      "file": "tests/save-web.test.mjs",
+      "durationMs": 33314.447373,
+      "sha256": "ea49bff46302c627de6c81015f81591ae25e043f7751326929215db87c25a388",
+      "fixtures": []
+    },
+    {
+      "file": "tests/composer-stats-placement.test.mjs",
+      "durationMs": 31861.641666,
+      "sha256": "346cbc0de0a3400b80dd50711c1690b5dd194c37970cd3271906470a81b69bda",
+      "fixtures": []
+    },
+    {
+      "file": "tests/role-approval-workflow-task-host.test.mjs",
+      "durationMs": 25709.905341,
+      "sha256": "75975d25a9f661837e9f9a45f17169a0fbb9bb7aa6e8035faa7aee556a22f2ba",
+      "fixtures": []
+    },
+    {
+      "file": "tests/model-http.test.mjs",
+      "durationMs": 468.397855,
+      "sha256": "251641b224908720073756d698fabe3d2ca1006d6e11829e3152ed1070eb39ab",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-worker-control.test.mjs",
+      "durationMs": 559.037192,
+      "sha256": "c756b9cfc750811e7db2abc4724afbf8bf572aea77db28056791a08586f2a20a",
+      "fixtures": []
+    },
+    {
+      "file": "tests/receipt-classification.test.mjs",
+      "durationMs": 191.143871,
+      "sha256": "d5d09fa18644e32504c6ad3c468ba456920a3aef8c0faa77cfb94bf8e6e1e1b2",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-export-context.test.mjs",
+      "durationMs": 126258.752118,
+      "sha256": "eafd9c537b7b24ca5eeb464d096e6456509b1e74b31c74982b2be3bfe99618e2",
+      "fixtures": []
+    },
+    {
+      "file": "tests/model.test.mjs",
+      "durationMs": 81798.004136,
+      "sha256": "34e21958c0cbfadd30d409eb99e0ce2162310132ba26e64258e256583432d43e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/draft-host.test.mjs",
+      "durationMs": 74365.072449,
+      "sha256": "c086c8120e61f64cd6f4db97063f9b83c7b85d1e2807693eb9caf110fe26df74",
+      "fixtures": []
+    },
+    {
+      "file": "tests/resubmit-host.test.mjs",
+      "durationMs": 35635.306972,
+      "sha256": "557ab3511475c1b6c93a16cb8533273594aeb6b7a86fa7d44ef908d1ab0da0f8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/profile-lifecycle.test.mjs",
+      "durationMs": 11262.6988,
+      "sha256": "4cf1cb08e00c8174dc148d8a919b81c50ffb046748b9ecfa5da601239a12f34d",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/delivery-integrity.test.mjs",
+      "durationMs": 4358.906851,
+      "sha256": "3117655470cdb15aa7b29f0c8a68816348a90e03f13a05dfe28b8d25dae7d027",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/source-check-summary.test.mjs",
+      "durationMs": 1817.415254,
+      "sha256": "511f7664a3aa3a6381308265f7edeaa07ec1f7bb3d99b40e2f49bc559f119730",
+      "fixtures": []
+    },
+    {
+      "file": "tests/explicit-source-contract.test.mjs",
+      "durationMs": 1723.382134,
+      "sha256": "aac37b3e0cd9fc8290ee61ce2e48e36978bb4829c4d68dbec7bd19f2614a8055",
+      "fixtures": []
+    },
+    {
+      "file": "tests/order-report-host.test.mjs",
+      "durationMs": 693.488923,
+      "sha256": "a97a9e374feca6bdf0dec7d181085b8efffe3fb5be55338be500866ab1fab75f",
+      "fixtures": []
+    },
+    {
+      "file": "tests/execution-convergence.test.mjs",
+      "durationMs": 659.173519,
+      "sha256": "c0f5c2fa8984c8dd3064438c065ed1ba076571271d7e93cf433f4753caaeb455",
+      "fixtures": []
+    },
+    {
+      "file": "tests/feedback-submit.test.mjs",
+      "durationMs": 384.225713,
+      "sha256": "6ec5689be0c637fb03c1faa4e2a9188265ddda14dc8e684879a79e98fda9dfa9",
+      "fixtures": []
+    },
+    {
+      "file": "tests/prompt-qa-regression.test.mjs",
+      "durationMs": 191924.336851,
+      "sha256": "d6d9bfe8e25a82b00c1ecae1778f7aa797e8ebdecacf0e5b498276e59ad470cf",
+      "fixtures": []
+    },
+    {
+      "file": "tests/read-paging.test.mjs",
+      "durationMs": 86473.583894,
+      "sha256": "5fb1a672e75ba4e42cda64a195d44d676766b88a7d456e9e4cde1ae62a99bf9c",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-interaction-web.test.mjs",
+      "durationMs": 91888.053739,
+      "sha256": "7ce6c29dbc7c44bc5bf1f3aca8976a9359b772e6fdcf5db7d428426ce70bc7ec",
+      "fixtures": []
+    },
+    {
+      "file": "tests/lifecycle.test.mjs",
+      "durationMs": 45832.21267,
+      "sha256": "b96e7be8a12262408001fbce578b72114400d1b30ad0503cfdb29ee85d61f040",
+      "fixtures": []
+    },
+    {
+      "file": "tests/native-reference-authority.test.mjs",
+      "durationMs": 38320.412784,
+      "sha256": "8e5ef7f6319a968bcb2a8ed3a6d82d50cba5d8427d6a9725a088fcbe9eb2cf9e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/received-mock-resources.test.mjs",
+      "durationMs": 1099.043508,
+      "sha256": "3fe138f90c6539db5a857cb8d4f01d767f096f059cb957e7ca0a7f090cd8ec5a",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/build.test.mjs",
+      "durationMs": 983.038187,
+      "sha256": "eb0ae1f715f441c0649248004ecbc6a65da53bc8ab25b7248272cad6d3cac0e1",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/delivery-readiness.test.mjs",
+      "durationMs": 1152.927079,
+      "sha256": "a2989ede50a1b551e7c7b6cd7c6d7a5d7bbdab00226ac0a1ac25b1b62b1ba2e4",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/delivery-check.test.mjs",
+      "durationMs": 406.094112,
+      "sha256": "452a8b246188f25614162688664b46866dbb33ab6dec695eef9e708432badfaf",
+      "fixtures": []
+    },
+    {
+      "file": "tests/business-identity-client.test.mjs",
+      "durationMs": 388.969134,
+      "sha256": "454085d85abdf3afefb61a4a2b0dbf456c346a47e36aff85f204122c9148f846",
+      "fixtures": []
+    },
+    {
+      "file": "tests/agent-tools.test.mjs",
+      "durationMs": 80069.181277,
+      "sha256": "c650462350f35e8816bf08b5de4758a9552ecebd208ad00bb7aca31d0786d18b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/receipt.test.mjs",
+      "durationMs": 56141.694162,
+      "sha256": "b7508022627f4df459279ae45042d8da5150c377ec0d689ff7670c52eb1bab56",
+      "fixtures": []
+    },
+    {
+      "file": "tests/pending-adjustments-web.test.mjs",
+      "durationMs": 71215.569018,
+      "sha256": "a78c1c266e3a93df5ab9714eb43181cfb2fda42345a2c820b0a951fa59d946b3",
+      "fixtures": []
+    },
+    {
+      "file": "tests/approval-batch-selection-web.test.mjs",
+      "durationMs": 30085.78174,
+      "sha256": "64656ef08c50c1b82b15fc2c492077582ce1f7fd1d3ded09a0af588eb1a4977d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/role-approval-host.test.mjs",
+      "durationMs": 21180.155638,
+      "sha256": "68497f41e1e6b28a0508727033871e61166b3d08dda8c82de55785837aef5c5b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-plan-monthly-report.test.mjs",
+      "durationMs": 498.870765,
+      "sha256": "18e664e8d0f6ac3dda467ad7606c774cfd132f21e421f9e1e062bc63e1987e62",
+      "fixtures": []
+    },
+    {
+      "file": "tests/split-declarations.test.mjs",
+      "durationMs": 594.027236,
+      "sha256": "9b850d0c4a636178e019c6181dd40445ea1c9f72c08cb666b43c4db8016f1eef",
+      "fixtures": []
+    },
+    {
+      "file": "tests/approval-draft-web.test.mjs",
+      "durationMs": 94464.501292,
+      "sha256": "6437c4d071fc47fecaeadabb098155df413e4bfd1e632d7e0f331cfe6dcf2c52",
+      "fixtures": []
+    },
+    {
+      "file": "tests/workbench-host.test.mjs",
+      "durationMs": 69483.4133,
+      "sha256": "0280ec58aca21b652de423569c031150edfa2901decafeb4876e05bb0899bd30",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-reasoning-profile.test.mjs",
+      "durationMs": 38995.379567,
+      "sha256": "f0f61d51a2114e2c15fea4dcc00f4c1539cc0059694116c483b2f631aea146fd",
+      "fixtures": []
+    },
+    {
+      "file": "tests/gea-model-identity.test.mjs",
+      "durationMs": 24392.617893,
+      "sha256": "d50db07e9c05208af5563a7ba3d8ce96f3d86b7343dc3b9cffb8d9919548de8d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/aps-sql-consumer.test.mjs",
+      "durationMs": 21858.982106,
+      "sha256": "c91be7702285a0f24cef9c44b7ada7b3ee1c32a36967f320e1025bd262d2f8e0",
+      "fixtures": []
+    },
+    {
       "file": "tests/workbench-update-bridge.test.mjs",
-      "durationMs": 1131.854644,
+      "durationMs": 1223.337816,
       "sha256": "290bcf3e1efad07f5e54a882eb24c63f27fc8949823ac4d46698851164efc111",
       "fixtures": []
     },
     {
+      "file": "tests/gea-default-model.test.mjs",
+      "durationMs": 397.911311,
+      "sha256": "dad120e0a74f1164b11e7624b3faabc70066d4bb8777694a9faf212cd3366972",
+      "fixtures": []
+    },
+    {
+      "file": "tests/deployment-transport.test.mjs",
+      "durationMs": 609.574426,
+      "sha256": "bcf22b84e52ba2e2edf2f65fb5c887ec3262930d746b6c91825c8615075dccad",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-combination-reader.test.mjs",
+      "durationMs": 87.432741,
+      "sha256": "f0016541da7f5a8b32df9e2f6ce43154543074422e4de399c0cf8637d5a656dc",
+      "fixtures": []
+    },
+    {
+      "file": "tests/page-reference-identity-web.test.mjs",
+      "durationMs": 125511.12605,
+      "sha256": "85842d1a95487c305fb3a0daa34f0b50c84fb8531a3754405593d4aa18104283",
+      "fixtures": []
+    },
+    {
+      "file": "tests/group-selection-web.test.mjs",
+      "durationMs": 109768.102046,
+      "sha256": "9434ffa8dc38924522bd8255b49fb42ccb767a325a14807bbc930017723e3046",
+      "fixtures": []
+    },
+    {
+      "file": "tests/approval-notification-decoupled.test.mjs",
+      "durationMs": 55072.469541,
+      "sha256": "5786bcbbeb02645cde8f2d0b742b30abf0fd937915c9066417398852494b4757",
+      "fixtures": []
+    },
+    {
+      "file": "tests/resubmit-web.test.mjs",
+      "durationMs": 37645.679668,
+      "sha256": "b1c1015ab73265f12ab693cb2767306ba604babf07b66816c88a0ada35629cae",
+      "fixtures": []
+    },
+    {
+      "file": "tests/role-approval-returned-reject-host.test.mjs",
+      "durationMs": 26309.206695,
+      "sha256": "0664e0564fd927dd27e92b55337afe330ad8eddc325fb69629e99ea554ac85dc",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sidebar-tool-policy-scoped.test.mjs",
+      "durationMs": 222.801543,
+      "sha256": "64997a8100f5c186d763633d1e3ce72e69f7aebbb7be0f82779c422fec128a3d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-legacy-preset-web.test.mjs",
+      "durationMs": 419.741544,
+      "sha256": "931dbf1c59ee385494824826309f1b8d788d7671ba153e808d222ebeb0870621",
+      "fixtures": []
+    },
+    {
+      "file": "tests/optional-companion-manifest.test.mjs",
+      "durationMs": 114.199705,
+      "sha256": "875e3088219f11d7defb249635c6e6012ad37600a098f1b13a92f8743ddfe2b0",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-lifecycle-web.test.mjs",
+      "durationMs": 101295.005678,
+      "sha256": "ad66a3b43fb1dd9f27016d8d7f197dcc1edd914446758bad3e63dd995ceab9f2",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-recovery-web.test.mjs",
+      "durationMs": 154133.761863,
+      "sha256": "b21f5bcab0c34ed0feec0c2650939de38929fe7bcaef2d9786d8b56586720b1d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/logout.test.mjs",
+      "durationMs": 96740.835666,
+      "sha256": "e9c85908d2176eeb9c2ce3793068a11c1d3490f80aaefc301362597f2adbf57a",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-agent.test.mjs",
+      "durationMs": 39730.710172,
+      "sha256": "da9392c965658077c5f887caca92ec061782f60ae4f811b1efd95ad4d13dc427",
+      "fixtures": []
+    },
+    {
+      "file": "tests/html-plugin-public-resources.test.mjs",
+      "durationMs": 37658.526404,
+      "sha256": "c51cad7100042aba1456b59b54d6c5a80f4c28bccff59cd05537e1e487ea1faf",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-update-shared-candidate.test.mjs",
+      "durationMs": 1487.056763,
+      "sha256": "52d7b385ccf1c3c4f76bacaa44351c4eaf0a38b40b27e4af473d4d76446e4a32",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-plan-sku-review.test.mjs",
+      "durationMs": 783.244806,
+      "sha256": "279db91b6da0a7d4dabaf862d7c24ceb59475682fa44d4c8376629f481ff73a0",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-plan-shipment.test.mjs",
+      "durationMs": 843.514196,
+      "sha256": "2fdffb078973727bf4dc93ba4971efabaa50fc1ef80bc8d0603499d3778cd0a4",
+      "fixtures": []
+    },
+    {
+      "file": "tests/fulfillment-configured-query.test.mjs",
+      "durationMs": 463.801375,
+      "sha256": "9ad64fcc983e472b9056d3c0f61b3ffb422069cfae4695a5607f21349647a8f0",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/source-preparation.test.mjs",
+      "durationMs": 317.051048,
+      "sha256": "f32da7019d23169c8d0dcc6d4ed97c6bc69eabef73af52679ca206d2ecd7e9a8",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-review-reject-web.test.mjs",
+      "durationMs": 118627.677119,
+      "sha256": "c8fffd45021a65bacc6a0673458187c2bdecdd9bc45756a2efaab6b923ef45f9",
+      "fixtures": []
+    },
+    {
+      "file": "tests/returned-resubmit-access-web.test.mjs",
+      "durationMs": 148556.932895,
+      "sha256": "ef0a6849f1877f956985e78200551fdf173631ff88298425228d7aa350bff1ef",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-revocation-web.test.mjs",
+      "durationMs": 70678.026893,
+      "sha256": "b74e5230996e7b5e585aa67988c54e291ed05605f04839b9dd9d4728c7104d9d",
+      "fixtures": []
+    },
+    {
+      "file": "tests/selection.test.mjs",
+      "durationMs": 31471.434918,
+      "sha256": "cf4a3c766d07bd860e9345e8efd307c673e415a7fd947b8a7f8de1fe618b62f6",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/quality-shards.test.mjs",
+      "durationMs": 10295.334281,
+      "sha256": "7236948d0a33d9b0bd0683e475f3754a2ddc82d1d58f4e54033ce8eaf557e259",
+      "fixtures": []
+    },
+    {
+      "file": "tests/shared-theme-native-web.test.mjs",
+      "durationMs": 9862.017969,
+      "sha256": "7fcd6570bfdbee3a7723282a40c2a5980336028e1eb21bb2c56c8dafc95473f6",
+      "fixtures": []
+    },
+    {
+      "file": "tests/identity-startup.test.mjs",
+      "durationMs": 1059.263848,
+      "sha256": "2eb296a8e0bbda7f15f23924eb6364d6812d3494a180e31ae76001df25fc0ac7",
+      "fixtures": []
+    },
+    {
+      "file": "tests/fc-dms-default.test.mjs",
+      "durationMs": 695.99754,
+      "sha256": "8f4045dee9738e163316dffd70107162d7a7050f9ecb58851ae1e8492fffd792",
+      "fixtures": []
+    },
+    {
+      "file": "tests/navigation-catalog.test.mjs",
+      "durationMs": 566.365325,
+      "sha256": "6184d2b39c481dbde9b076f917f231f13f094851806130173d4dba9a6edb35e2",
+      "fixtures": []
+    },
+    {
+      "file": "tests/mock-validation-execution.test.mjs",
+      "durationMs": 572.693221,
+      "sha256": "c3006fa26749884c4cf69a32f6cb656cb97fa8a65a662d532dc867caa7feb738",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-logout-web.test.mjs",
+      "durationMs": 99306.877251,
+      "sha256": "9d6a0c3c6654dba301392ad5e94c145d1f823e3f8ccb202f4a94524e36352899",
+      "fixtures": []
+    },
+    {
+      "file": "tests/native-page-logout-web.test.mjs",
+      "durationMs": 105672.695145,
+      "sha256": "74c528a738adf37e46b8c9b5eca16144c51b35c42a0c92d4021b9977e182df8b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/correction-web.test.mjs",
+      "durationMs": 122073.42648,
+      "sha256": "db614b55b9d225a750ee14f5c02fcdc2a113b8753bccd8ab6cc38296f6f10020",
+      "fixtures": []
+    },
+    {
+      "file": "tests/native-status-projection-web.test.mjs",
+      "durationMs": 43237.226623,
+      "sha256": "93d4e793887d320d096dbabb4dd93c6f40d49ece47ea5c74d92244928c26c414",
+      "fixtures": []
+    },
+    {
+      "file": "tests/aps-mock-reception.test.mjs",
+      "durationMs": 12398.771124,
+      "sha256": "f249eec1c3fb561edaf9554d5994894b3e03d619ab371daccc4b9b64323eadda",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-plan-action.test.mjs",
+      "durationMs": 6546.959365,
+      "sha256": "3c1704b6f060eed4d1b8bac5a87d8b11806bf891c5f25e80c7eb99a60d2c1e09",
+      "fixtures": []
+    },
+    {
+      "file": "tests/profile-before-start-cleanup.test.mjs",
+      "durationMs": 1418.05355,
+      "sha256": "b03e52bfe74d66afc06e2bf20e04645cf365e98f859ffacb9d338ab808c6ee94",
+      "fixtures": []
+    },
+    {
+      "file": "tests/source-integrity.test.mjs",
+      "durationMs": 2133.029512,
+      "sha256": "2dabba71a83e8e9e28d8a08bb3377266dc8853f9299cb9664c39dbb2c70188bb",
+      "fixtures": []
+    },
+    {
+      "file": "tests/cube-direct-mcp.test.mjs",
+      "durationMs": 866.420367,
+      "sha256": "13d024db881cde180e5f15a37c726cf0e50b93f96445d1997b3532dc3230792a",
+      "fixtures": []
+    },
+    {
+      "file": "scripts/runtime-environment.test.mjs",
+      "durationMs": 397.949743,
+      "sha256": "acbe31ecd85dff2bddf45fd81359ac46438ec76626378e85616b68f2bdd05ad0",
+      "fixtures": []
+    },
+    {
+      "file": "tests/deployment-boundary.test.mjs",
+      "durationMs": 129.821144,
+      "sha256": "4170420971e15499f1619fb6f8ebb0c6ed57e54599c865a18e1ae444c9d9ee99",
+      "fixtures": []
+    },
+    {
+      "file": "tests/branch-stock-ability-web.test.mjs",
+      "durationMs": 87825.831036,
+      "sha256": "30f983295e6622731b12ac0ce9b0227e7534258203790ceddf31dd7792488b72",
+      "fixtures": []
+    },
+    {
+      "file": "tests/reject-dialog-close-web.test.mjs",
+      "durationMs": 98124.795823,
+      "sha256": "8ee1788cba6c1bcf781f09baff9c891f05588a34211a3d134af4b65c3637c50d",
+      "fixtures": []
+    },
+    {
       "file": "tests/workflow-config.test.mjs",
-      "durationMs": 75363.946447,
+      "durationMs": 88079.14556,
       "sha256": "a8244841194ae55a9ba3935b18b7d49b57591d15834d98d858c41db15f194bc5",
+      "fixtures": []
+    },
+    {
+      "file": "tests/plugin-sql-delegation-expiry.test.mjs",
+      "durationMs": 33365.6405,
+      "sha256": "63340374ac27f2fc2dbaa10c1e3981f26b64a88c03a5fd465124f9776eb43da7",
+      "fixtures": []
+    },
+    {
+      "file": "tests/approval-permissions.test.mjs",
+      "durationMs": 34680.497229,
+      "sha256": "90a64a58d9bcae11e6dd2d1805f2ad1bfb5edc42a42bbcb1fa8ae8710335996b",
+      "fixtures": []
+    },
+    {
+      "file": "tests/dealer-resource-reception.test.mjs",
+      "durationMs": 2286.708036,
+      "sha256": "03b6316596d3ba24ceb4926a774e03d588ffc272cef0f9af3fef63bacf9e1e48",
+      "fixtures": []
+    },
+    {
+      "file": "tests/aionui.test.mjs",
+      "durationMs": 1303.217299,
+      "sha256": "063929f9ebd89f3835e8be3297ce8f16ad450c2609e76a03fe28c086a3d1feda",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sales-plan-draft-status.test.mjs",
+      "durationMs": 878.49525,
+      "sha256": "42849498fc189dce2d6f91b81cda932a810619b601659980a427f2d93aaffdb0",
+      "fixtures": []
+    },
+    {
+      "file": "tests/action-errors.test.mjs",
+      "durationMs": 596.832866,
+      "sha256": "7456c07894a5f30336c335b15f6aa6440316256071d0d63fe777929447d7e27e",
+      "fixtures": []
+    },
+    {
+      "file": "tests/published-runtime.test.mjs",
+      "durationMs": 431.811451,
+      "sha256": "576331ec9fa17a9674716c79265cb186bf86abe5d2b0e3e5df09f581ce421396",
       "fixtures": []
     }
   ]

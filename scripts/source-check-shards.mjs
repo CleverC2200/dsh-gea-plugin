@@ -38,6 +38,17 @@ export function sourceCheckShard(environment = process.env) {
   return { id, count };
 }
 
+export function sourceWorkerSlots(count, runNumber) {
+  const capacity = 32;
+  requireValue(
+    Number.isSafeInteger(count) && count > 0 && count <= sourceCheckWorkerLimit,
+    "slot count",
+  );
+  requireValue(Number.isSafeInteger(runNumber) && runNumber > 0, "run number");
+  const offset = (runNumber % capacity) * 11;
+  return Array.from({ length: count }, (_, i) => 1 + ((i + offset) % capacity));
+}
+
 export function sourceCheckMatrix(plan) {
   requireValue(typeof plan?.joint === "boolean" && Array.isArray(plan.files), "source plan");
   const files = selectPlatformTests(plan, "linux").files;
@@ -345,6 +356,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } else if (values.matrix && !values.scope && !values.output && !values.aggregate) {
     const selection = json(values.matrix);
     const { parallel, shards } = sourceCheckMatrix(selection);
+    const slots = sourceWorkerSlots(shards.length, Number(process.env.GITHUB_RUN_NUMBER ?? 1));
     const { ciCores } = await import("./ci-core-policy.mjs");
     const plan = sourceCheckCost({
       selection,
@@ -363,7 +375,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const { appendFileSync } = await import("node:fs");
       appendFileSync(
         process.env.GITHUB_STEP_SUMMARY,
-        `## Source check cost before preparation\n\nSelected ${e.selectedFiles} files; Profile ${selection.runtimeFiles?.length ?? "unknown"}; shards ${plan.shards.length}. Known timings ${e.knownFiles}; unknown ${e.unknownFiles}. Historical ordering hints ${e.advisoryFiles} (advisory only). Estimated tests: ${e.estimatedMs === null ? "unknown" : e.estimatedMs + " ms"}. Preparation, scheduling and finalization are excluded. This is a cost estimate, not execution evidence.\n\n` +
+        `## Source check cost before preparation\n\nSelected ${e.selectedFiles} files; Profile ${selection.runtimeFiles?.length ?? "unknown"}; shards ${plan.shards.length}. Known timings ${e.knownFiles}; unknown ${e.unknownFiles}. Shared worker slots: ${slots.join(", ")}. Historical ordering hints ${e.advisoryFiles} (advisory only). Estimated tests: ${e.estimatedMs === null ? "unknown" : e.estimatedMs + " ms"}. Preparation, scheduling and finalization are excluded. This is a cost estimate, not execution evidence.\n\n` +
           sourceSelectionMarkdown(selection, shards.length),
       );
     }
@@ -371,7 +383,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const { appendFileSync } = await import("node:fs");
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `parallel=${parallel}\nshards=${JSON.stringify(shards)}\ncore-sha=${ciCores("required")[0].head}\n`,
+      `parallel=${parallel}\nshards=${JSON.stringify(shards)}\nslots=${JSON.stringify(slots)}\ncore-sha=${ciCores("required")[0].head}\n`,
     );
   } else if (values.scope && values.output && !values.aggregate && !values.matrix) {
     const shard = sourceCheckShard();

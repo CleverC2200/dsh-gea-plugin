@@ -1310,11 +1310,15 @@
       "case": "independent acceptance, no production writes",
       "status": "replaced",
       "disposition": "Original scenario matrix and budgets retained; fixed catalog and native input schemas refer to current two registrations and maintained author Skill bytes.",
-      "current": ["tests/prompt-qa-regression.test.mjs"],
+      "current": ["tests/prompt-qa-regression.test.mjs", "tests/prompt-qa-recovery.test.mjs"],
       "assertions": [
         {
           "file": "tests/prompt-qa-regression.test.mjs",
           "case": "independent acceptance, no production writes"
+        },
+        {
+          "file": "tests/prompt-qa-recovery.test.mjs",
+          "case": "prompt evidence, rendering and revocation survive isolated restarts"
         }
       ]
     }

@@ -902,6 +902,11 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^tests/fixtures/retired-query/specifications/migration\\.json$",
+      "tests": ["tests/prompt-qa-regression.test.mjs", "tests/prompt-qa-recovery.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^tests/fixtures/profile-configuration-probe\\.mjs$",
       "tests": ["tests/model-profile-fixture.test.mjs"]
     },

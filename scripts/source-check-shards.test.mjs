@@ -20,6 +20,7 @@ import {
   sourceCheckMatrix,
   sourceCheckCost,
   sourceCheckWorkerTarget,
+  sourceWorkerSlots,
 } from "./source-check-shards.mjs";
 
 const head = "a".repeat(40);
@@ -814,4 +815,35 @@ test("failed-only workers restore the actual original build from the same run", 
   assert.equal(publishedSourceBuild(s).producerAttempt, "1");
   s.producerJobs[0].jobs[0].steps = [];
   assert.throws(() => publishedSourceBuild(s));
+});
+
+test("concurrent source batches share bounded worker slots, rotate long checks and retain single-run cancellation", () => {
+  const w = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const job = w.jobs["source-checks"];
+  assert.deepEqual(job.concurrency, {
+    group:
+      "gea-source-worker-${{ matrix.shard == 'single' && github.run_id || fromJSON(needs.source-plan.outputs.slots)[strategy.job-index] }}",
+    queue: "max",
+    "cancel-in-progress": false,
+  });
+  assert.equal(w.concurrency["cancel-in-progress"], true);
+  assert.equal(
+    w.jobs["source-plan"].outputs.slots,
+    "${{ steps.source-matrix.outputs.slots || '[1]' }}",
+  );
+  const first = sourceWorkerSlots(27, 101);
+  const second = sourceWorkerSlots(27, 102);
+  assert.deepEqual(first, sourceWorkerSlots(27, 101));
+  assert.notEqual(first[0], second[0]);
+  assert.equal(new Set(first).size, 27);
+  assert.equal(new Set([...first, ...second]).size, 32);
+  assert.equal(sourceWorkerSlots(40, 1).length, 40);
+  assert.equal(new Set(sourceWorkerSlots(40, 1)).size, 32);
+  for (const [count, run] of [
+    [0, 1],
+    [41, 1],
+    [2, NaN],
+    [2, 0],
+  ])
+    assert.throws(() => sourceWorkerSlots(count, run), /SOURCE_CHECK_SHARDS_REJECTED/);
 });
