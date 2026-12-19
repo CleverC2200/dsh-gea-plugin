@@ -136,18 +136,20 @@ export function publishedSourceBuild(snapshot) {
 }
 
 export async function awaitSourceBuild(read, sleep = delay) {
-  for (let poll = 0; poll < 20; poll++) {
+  for (let poll = 0; poll < 23; poll++) {
     let snapshot;
     try {
       snapshot = await read();
     } catch (error) {
-      if (!/^HOSTED_API_READ_FAILED(?:$|: 5\d\d$|: 429$)/.test(error.message) || poll >= 19)
+      if (!/^HOSTED_API_READ_FAILED(?:$|: 5\d\d$|: 429$)/.test(error.message) || poll >= 22)
         throw error;
     }
     const receipt = snapshot && publishedSourceBuild(snapshot);
     if (receipt) return receipt;
-    if (poll < 19)
-      await sleep(Math.min(120000, 4000 * 2 ** poll) + Math.floor(Math.random() * 2000));
+    if (poll < 22)
+      await sleep(
+        Math.min(120000, 4000 * 2 ** Math.max(0, poll - 3)) + Math.floor(Math.random() * 2000),
+      );
   }
   throw Error("SOURCE_BUILD_TIMEOUT");
 }

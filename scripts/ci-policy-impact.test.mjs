@@ -960,6 +960,9 @@ test("browser-only changes and their dedicated fixtures select their browser con
 test("the shared returned-review fixture selects every isolated browser scenario", (t) => {
   const consumers = [
     "tests/returned-resubmit-web.test.mjs",
+    "tests/returned-resubmit-area-customer-web.test.mjs",
+    "tests/returned-resubmit-pending-web.test.mjs",
+    "tests/returned-resubmit-batch-receipt-web.test.mjs",
     "tests/returned-resubmit-batch-web.test.mjs",
     "tests/returned-resubmit-recovery-web.test.mjs",
     "tests/returned-resubmit-access-web.test.mjs",
@@ -974,6 +977,7 @@ test("the shared returned-review fixture selects every isolated browser scenario
     ...consumers,
     shared,
     "tests/fixtures/returned-review-role.mjs",
+    "tests/fixtures/returned-resubmit-role.mjs",
     "tests/profile.mjs",
   ]);
   fixture.change(

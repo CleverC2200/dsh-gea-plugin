@@ -5,6 +5,7 @@ import {
   readFileSync,
   writeFileSync,
   rmSync,
+  renameSync,
   existsSync,
   realpathSync,
 } from "node:fs";
@@ -366,7 +367,22 @@ else if (
     process.env.GEA_PLUGIN_UPDATE_SDK = resolve("../../official-latest-standard");
   const startedAt = new Date().toISOString();
   if (phase === "affected-check") rmSync(".runtime/source-checks-result.json", { force: true });
-  await (await import(pathToFileURL(reader))).sourceChecks(result, phase);
+  const install = phase === "affected-prepare" && Boolean(process.env.GEA_SOURCE_CHECK_SHARD);
+  if (install) {
+    if (
+      process.env.GITHUB_JOB !== "source-checks" ||
+      !JSON.parse(readFileSync(".runtime/source-checks-plan.json")).joint
+    )
+      throw Error("SOURCE_WORKER_PREPARATION_REQUIRED");
+    process.env.GEA_SOURCE_WORKER_INSTALL = "true";
+  }
+  await (
+    await import(pathToFileURL(reader))
+  ).sourceChecks(result, install ? "affected-install" : phase);
+  if (install) {
+    for (const file of ["candidate-input.json", "candidate-group.json"])
+      renameSync(resolve("../..", file), resolve("../..", "prepared-" + file));
+  }
   if (phase === "affected-check")
     writeFileSync(
       ".runtime/source-checks-result.json",

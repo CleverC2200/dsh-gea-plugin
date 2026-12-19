@@ -157,17 +157,25 @@ try {
   const sourceShard = sourceCheckShard();
   const buildDirectory = process.env.GEA_SOURCE_BUILD_DIR;
   const exportBuild = process.env.GEA_SOURCE_BUILD_EXPORT === "true";
+  const installWorker = process.env.GEA_SOURCE_WORKER_INSTALL === "true";
+  const resumeWorker = Boolean(sourceShard && buildDirectory);
   const producerAttempt = process.env.GEA_SOURCE_BUILD_ATTEMPT;
   const expectedSha256 = process.env.GEA_SOURCE_BUILD_SHA256;
   for (const key of [
     "GEA_SOURCE_CHECK_SHARD",
     "GEA_SOURCE_BUILD_DIR",
     "GEA_SOURCE_BUILD_EXPORT",
+    "GEA_SOURCE_WORKER_INSTALL",
     "GEA_SOURCE_BUILD_ATTEMPT",
     "GEA_SOURCE_BUILD_SHA256",
   ])
     delete process.env[key];
   if (
+    (installWorker &&
+      (process.env.GITHUB_JOB !== "source-checks" ||
+        !sourceShard ||
+        buildDirectory ||
+        !values["prepare-inputs"])) ||
     (exportBuild &&
       (!buildDirectory || sourceShard || process.env.GITHUB_JOB !== "source-build")) ||
     (buildDirectory &&
@@ -657,9 +665,10 @@ try {
     if (stagedPhase) {
       stages = qualityStageRun({
         file: resolve(jobRoot, "quality-stages.json"),
-        requested: values.stage,
+        requested: resumeWorker ? "build" : installWorker ? "prepare" : values.stage,
         binding: {
           input: resolve(input),
+          ...(installWorker || resumeWorker ? { sourceShard } : {}),
           inputSha256: finalGroup.receipt.inputSha256,
           phase: values.phase,
           manifest: candidate,
@@ -668,7 +677,17 @@ try {
           coreSource: values["core-source"] ? resolve(values["core-source"]) : null,
         },
       });
-      if (values.stage === "summary") {
+      if (resumeWorker) {
+        for (const file of ["candidate-input.json", "candidate-group.json"]) {
+          if (
+            !readFileSync(resolve(jobRoot, file)).equals(
+              readFileSync(resolve(jobRoot, "prepared-" + file)),
+            )
+          )
+            refuse("SOURCE_PREPARED_INPUT_CHANGED", file);
+        }
+        stages.start("build");
+      } else if (values.stage === "summary") {
         if (
           ["prepare", "build", "checks", "tests"].some(
             (name) => stages.record.stages[name]?.status !== "passed",
@@ -677,7 +696,7 @@ try {
           stages.summarize({ workflowResults: process.env.CI === "true" });
       } else stages.start(values.stage === "full" ? "prepare" : values.stage);
     }
-    const preparing = values.stage === "full" || values.stage === "prepare";
+    const preparing = !resumeWorker && (values.stage === "full" || values.stage === "prepare");
     const building = values.stage === "full" || values.stage === "build";
     const prepareInputs = preparing && values["prepare-inputs"];
     if (!values["execution-plan"])
@@ -913,10 +932,16 @@ try {
         "--prefer-offline",
       ]);
     }
+    if (installWorker) {
+      await prepareBrowser(true);
+      finalGroup.verifyUnchanged();
+      stages.finish();
+      process.exit(0);
+    }
     if (stagedPhase) {
       if (preparing) stages.finish();
       if (values.stage === "prepare") process.exit(0);
-      if (values.stage === "full") stages.start("build");
+      if (values.stage === "full" && !resumeWorker) stages.start("build");
     }
     if (building && values["prepare-inputs"]) {
       const transfer = async (action) => {
@@ -1058,101 +1083,108 @@ try {
       core,
       resolve(dirname(dirname(process.cwd())), "source-window-inputs.json"),
     );
-    process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
-      dirname(dirname(process.cwd())),
-      ".quality-browser",
-    );
-    const browserCli =
-      plan.browser && process.platform !== "win32"
-        ? createRequire(import.meta.url).resolve("@playwright/test/cli")
-        : undefined;
-    if (building && plan.browser && values["prepare-inputs"]) {
-      const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
-      const args = [
-        "pnpm",
-        "exec",
-        "playwright",
-        "install",
-        ...(process.platform === "linux" ? ["--with-deps"] : []),
-        "chromium",
-      ];
-      if (process.platform === "win32") {
-        const execute = () => run("corepack", args);
-        if (stages)
-          await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
-        else execute();
-      } else {
-        const browserInstall = installCommands({ errorCode: "QUALITY_BROWSER_PREPARATION_FAILED" });
-        const command = [process.execPath, browserCli, ...args.slice(3)];
-        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
-          operation: "prepare",
-          cwd: process.cwd(),
-        });
-        try {
-          finalGroup?.verifyUnchanged();
-          const execute = () =>
-            browserInstall.run(command[0], command.slice(1), process.cwd(), {
-              timeoutMs: budgetMs,
-              forwardOutput: true,
-              rootGroupCleanup: process.platform === "linux",
-            });
-          if (stages) await stages.step("browser-install", { command, budgetMs }, execute);
-          else await execute();
-          finalGroup?.verifyUnchanged();
-        } finally {
-          await browserInstall.close();
-          release();
+    await prepareBrowser(building && !resumeWorker);
+    async function prepareBrowser(install) {
+      process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
+        dirname(dirname(process.cwd())),
+        ".quality-browser",
+      );
+      const browserCli =
+        plan.browser && process.platform !== "win32"
+          ? createRequire(import.meta.url).resolve("@playwright/test/cli")
+          : undefined;
+      if (install && plan.browser && values["prepare-inputs"]) {
+        const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
+        const args = [
+          "pnpm",
+          "exec",
+          "playwright",
+          "install",
+          ...(process.platform === "linux" ? ["--with-deps"] : []),
+          "chromium",
+        ];
+        if (process.platform === "win32") {
+          const execute = () => run("corepack", args);
+          if (stages)
+            await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
+          else execute();
+        } else {
+          const browserInstall = installCommands({
+            errorCode: "QUALITY_BROWSER_PREPARATION_FAILED",
+          });
+          const command = [process.execPath, browserCli, ...args.slice(3)];
+          const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
+            operation: "prepare",
+            cwd: process.cwd(),
+          });
+          try {
+            finalGroup?.verifyUnchanged();
+            const execute = () =>
+              browserInstall.run(command[0], command.slice(1), process.cwd(), {
+                timeoutMs: budgetMs,
+                forwardOutput: true,
+                rootGroupCleanup: process.platform === "linux",
+              });
+            if (stages) await stages.step("browser-install", { command, budgetMs }, execute);
+            else await execute();
+            finalGroup?.verifyUnchanged();
+          } finally {
+            await browserInstall.close();
+            release();
+          }
         }
       }
-    }
-    if (plan.browser) {
-      const { chromium } = await import("@playwright/test");
-      const browserRoot = process.env.PLAYWRIGHT_BROWSERS_PATH;
-      const executable = chromium.executablePath();
-      if (!existsSync(executable)) refuse("QUALITY_BROWSER_REQUIRED", executable);
-      const dryRun = execFileSync(
-        browserCli ? process.execPath : "corepack",
-        browserCli
-          ? [browserCli, "install", "--dry-run", "chromium"]
-          : ["pnpm", "exec", "playwright", "install", "--dry-run", "chromium"],
-        {
-          encoding: "utf8",
-        },
-      );
-      const browserDirectories = [
-        ...new Set(
-          [...dryRun.matchAll(/Install location:\s+(.+)/g)].map((match) => match[1].trim()),
-        ),
-      ];
-      if (browserDirectories.length !== 3)
-        refuse("QUALITY_BROWSER_REQUIRED", "Chromium, headless shell and FFmpeg");
-      const browserFiles = {};
-      for (const directory of browserDirectories) {
-        if (!existsSync(directory)) refuse("QUALITY_BROWSER_REQUIRED", directory);
-        const location = relative(realpathSync(browserRoot), realpathSync(directory));
-        if (location.startsWith(".." + sep) || isAbsolute(location))
-          refuse("QUALITY_BROWSER_REQUIRED", directory);
-        const files = await resourceDigests(directory);
-        if (Object.keys(files).length === 0) refuse("QUALITY_BROWSER_REQUIRED", directory);
-        for (const [file, digest] of Object.entries(files))
-          browserFiles[resolve(directory, file)] = digest;
+      if (plan.browser) {
+        const { chromium } = await import("@playwright/test");
+        const browserRoot = process.env.PLAYWRIGHT_BROWSERS_PATH;
+        const executable = chromium.executablePath();
+        if (!existsSync(executable)) refuse("QUALITY_BROWSER_REQUIRED", executable);
+        const dryRun = execFileSync(
+          browserCli ? process.execPath : "corepack",
+          browserCli
+            ? [browserCli, "install", "--dry-run", "chromium"]
+            : ["pnpm", "exec", "playwright", "install", "--dry-run", "chromium"],
+          {
+            encoding: "utf8",
+          },
+        );
+        const browserDirectories = [
+          ...new Set(
+            [...dryRun.matchAll(/Install location:\s+(.+)/g)].map((match) => match[1].trim()),
+          ),
+        ];
+        if (browserDirectories.length !== 3)
+          refuse("QUALITY_BROWSER_REQUIRED", "Chromium, headless shell and FFmpeg");
+        const browserFiles = {};
+        for (const directory of browserDirectories) {
+          if (!existsSync(directory)) refuse("QUALITY_BROWSER_REQUIRED", directory);
+          const location = relative(realpathSync(browserRoot), realpathSync(directory));
+          if (location.startsWith(".." + sep) || isAbsolute(location))
+            refuse("QUALITY_BROWSER_REQUIRED", directory);
+          const files = await resourceDigests(directory);
+          if (Object.keys(files).length === 0) refuse("QUALITY_BROWSER_REQUIRED", directory);
+          for (const [file, digest] of Object.entries(files))
+            browserFiles[resolve(directory, file)] = digest;
+        }
+        finalGroup?.verifyUnchanged();
+        const browserReceipt = resolve(jobRoot, "browser-preparation.json");
+        const preparedBrowser = {
+          root: browserRoot,
+          executable,
+          directories: browserDirectories,
+          playwright: JSON.parse(
+            readFileSync(resolve("node_modules/@playwright/test/package.json")),
+          ).version,
+          lockSha256: createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex"),
+          files: browserFiles,
+        };
+        if (install) writeFileSync(browserReceipt, JSON.stringify(preparedBrowser, null, 2) + "\n");
+        else if (
+          JSON.stringify(JSON.parse(readFileSync(browserReceipt))) !==
+          JSON.stringify(preparedBrowser)
+        )
+          refuse("QUALITY_BROWSER_PREPARATION_CHANGED");
       }
-      finalGroup?.verifyUnchanged();
-      const browserReceipt = resolve(jobRoot, "browser-preparation.json");
-      const preparedBrowser = {
-        root: browserRoot,
-        executable,
-        directories: browserDirectories,
-        playwright: JSON.parse(readFileSync(resolve("node_modules/@playwright/test/package.json")))
-          .version,
-        lockSha256: createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex"),
-        files: browserFiles,
-      };
-      if (building) writeFileSync(browserReceipt, JSON.stringify(preparedBrowser, null, 2) + "\n");
-      else if (
-        JSON.stringify(JSON.parse(readFileSync(browserReceipt))) !== JSON.stringify(preparedBrowser)
-      )
-        refuse("QUALITY_BROWSER_PREPARATION_CHANGED");
     }
     if (building && plan.files.includes("scripts/package-desktop.test.mjs"))
       run(process.execPath, ["scripts/build-desktop-tools.mjs"]);

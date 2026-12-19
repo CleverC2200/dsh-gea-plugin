@@ -14,12 +14,15 @@
 
 ## 第二批拆分与迁移
 
-`returned-resubmit-web.test.mjs` 的 17 项测试保留原测试体、断言和独立 Profile，分为四个文件；共享的取行与诊断输出函数移到原 `returned-review.mjs` 夹具。
+`returned-resubmit-web.test.mjs` 的 17 项测试保留原测试体、断言和独立 Profile，分为七个文件；共享的取行与诊断输出函数移到原 `returned-review.mjs` 夹具。
 
 | 文件                                            | 原场景数 | 范围                                   |
 | ----------------------------------------------- | -------: | -------------------------------------- |
-| `tests/returned-resubmit-web.test.mjs`          |        5 | 四种角色重提与普通待审批记录           |
-| `tests/returned-resubmit-batch-web.test.mjs`    |        5 | 混合批量、部分失败、回读与未知项重试   |
+| `tests/returned-resubmit-web.test.mjs`          |        2 | 区域与省区重提 |
+| `tests/returned-resubmit-area-customer-web.test.mjs` | 2 | 大区与客户重提 |
+| `tests/returned-resubmit-pending-web.test.mjs` | 1 | 普通待审批记录 |
+| `tests/returned-resubmit-batch-web.test.mjs`    |        2 | 批量与混合提交 |
+| `tests/returned-resubmit-batch-receipt-web.test.mjs` | 3 | 部分失败、回读与未知项重试 |
 | `tests/returned-resubmit-recovery-web.test.mjs` |        3 | 关闭恢复、成功回读与重新选择保全       |
 | `tests/returned-resubmit-access-web.test.mjs`   |        4 | 服务配置、拒绝原因、责任身份与退出撤销 |
 
@@ -55,7 +58,7 @@ source-quality 的联合检查按[测试执行合同](ci-test-execution.md)动�
 
 | 原文件                                              | 原 CI 测试项 | 当前去向                                                                                                      |
 | --------------------------------------------------- | -----------: | ------------------------------------------------------------------------------------------------------------- |
-| `tests/returned-resubmit-web.test.mjs`              |           17 | 原 17 项完整端到端保留，按上表拆成 5 / 5 / 3 / 4 项四个文件                                                   |
+| `tests/returned-resubmit-web.test.mjs`              |           17 | 原 17 项完整端到端保留，按上表拆成 2 / 2 / 1 / 2 / 3 / 3 / 4 项四个文件                                                   |
 | `tests/source-update-web.test.mjs`                  |            1 | 保留四阶段及原断言；同文件只准备一个封存候选，每个包仍独立提案                                                |
 | `tests/native-page-identity-web.test.mjs`           |            6 | 原 6 项完整端到端保留，拆成身份切换 3 / 退出 2 / 初始恢复 1 项                                                |
 | `tests/branch-stock-web.test.mjs`                   |            6 | 保留原场景及断言；尚未迁移                                                                                    |

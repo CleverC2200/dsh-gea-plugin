@@ -1247,30 +1247,7 @@ test("automatic metadata routing freezes one shard before preparation and later 
 
 test("source workers prepare the full public input and execute only their own frozen shard", (t) => {
   for (const id of ["1", "2"]) {
-    const f = fixture(t, { additionalTests: ["tests/source-worker-fixture.test.mjs"] });
-    for (const file of ["scripts/stage-fixture.test.mjs", "tests/source-worker-fixture.test.mjs"])
-      appendFileSync(join(f.gea, file), "\n");
-    const git = (...args) => {
-      const child = spawnSync("git", args, { cwd: f.gea, encoding: "utf8" });
-      assert.equal(child.status, 0, child.stderr);
-      return child.stdout.trim();
-    };
-    git("add", ".");
-    git(
-      "-c",
-      "user.name=fixture",
-      "-c",
-      "user.email=fixture@invalid",
-      "commit",
-      "-qm",
-      "changed public test inputs",
-    );
-    const candidate = JSON.parse(readFileSync(f.input));
-    candidate.repositories.find((entry) => entry.repo === "dsh-gea-plugin").head = git(
-      "rev-parse",
-      "HEAD",
-    );
-    writeFileSync(f.input, JSON.stringify(candidate));
+    const f = sourceWorkerFixture(t);
     const result = f.run(
       "full",
       { GEA_SOURCE_CHECK_SHARD: id, GEA_SOURCE_CHECK_SHARD_COUNT: "2" },
@@ -1292,4 +1269,108 @@ test("source workers prepare the full public input and execute only their own fr
       plan.shards.find((shard) => shard.id === id).files.sort(),
     );
   }
+});
+
+function sourceWorkerFixture(t, browser = false) {
+  const f = fixture(t, { browser, additionalTests: ["tests/source-worker-fixture.test.mjs"] });
+  for (const file of ["scripts/stage-fixture.test.mjs", "tests/source-worker-fixture.test.mjs"])
+    appendFileSync(join(f.gea, file), "\n");
+  const git = (...args) => {
+    const child = spawnSync("git", args, { cwd: f.gea, encoding: "utf8" });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.trim();
+  };
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@invalid",
+    "commit",
+    "-qm",
+    "changed public test inputs",
+  );
+  const candidate = JSON.parse(readFileSync(f.input));
+  candidate.repositories.find((entry) => entry.repo === "dsh-gea-plugin").head = git(
+    "rev-parse",
+    "HEAD",
+  );
+  writeFileSync(f.input, JSON.stringify(candidate));
+  return f;
+}
+
+test("a source shard installs once before download and resumes only its verified inputs", async (t) => {
+  const f = sourceWorkerFixture(t, true);
+  const env = {
+    GEA_SOURCE_CHECK_SHARD: "1",
+    GEA_SOURCE_CHECK_SHARD_COUNT: "2",
+    GITHUB_JOB: "source-checks",
+    GITHUB_RUN_ID: process.env.GITHUB_RUN_ID || "123",
+    GITHUB_RUN_ATTEMPT: process.env.GITHUB_RUN_ATTEMPT || "1",
+  };
+  const run = (more) => f.run("full", { ...env, ...more }, ["--source-only"]);
+  const prepared = run({ GEA_SOURCE_WORKER_INSTALL: "true" });
+  assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+  const original = f.read();
+  assert.equal(original.stages.prepare.status, "passed");
+  assert.equal(
+    original.stages.prepare.steps.find((x) => x.name === "browser-install").status,
+    "passed",
+  );
+  assert.equal(original.stages.build, undefined);
+  assert.ok(!existsSync(join(f.job, "quality-test-execution.json")));
+  writeFileSync(join(f.job, "candidate-group.json"), "{}");
+  for (const file of ["candidate-input.json", "candidate-group.json"])
+    copyFileSync(join(f.job, file), join(f.job, "prepared-" + file));
+  const output = join(f.job, "bundle");
+  mkdirSync(output);
+  const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
+  const plan = original.binding.executionPlan;
+  const roots = [];
+  for (const file of [
+    "dsh-agent-workbench/lib/sales-plan.js",
+    "dsh-agent-manage/lib/host.js",
+    "dsh-agent-manage/client/client.js",
+    "dsh-agent-manage/client/client.js.map",
+    "dsh-gea-plugin/lib/host.js",
+  ]) {
+    const path = join(f.job, "candidate", file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "generated");
+    roots.push(path);
+  }
+  const build = transferSourceBuild({
+    root: f.job,
+    directory: output,
+    action: "export",
+    binding: { ...plan.binding, selectionSha256: plan.selectionSha256 },
+    producerAttempt: env.GITHUB_RUN_ATTEMPT,
+  });
+  for (const path of roots) rmSync(path);
+  const resume = {
+    GEA_SOURCE_BUILD_DIR: output,
+    GEA_SOURCE_BUILD_ATTEMPT: build.producerAttempt,
+    GEA_SOURCE_BUILD_SHA256: build.manifestSha256,
+  };
+  const wrong = run({ ...resume, GEA_SOURCE_CHECK_SHARD: "2" });
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /QUALITY_STAGE_INPUT_CHANGED/);
+  writeFileSync(join(f.job, "candidate-group.json"), "changed");
+  const changed = run(resume);
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.stderr, /SOURCE_PREPARED_INPUT_CHANGED/);
+  assert.ok(!existsSync(join(f.job, "quality-test-execution.json")));
+  writeFileSync(join(f.job, "candidate-group.json"), "{}");
+  const checked = run(resume);
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.deepEqual(f.read().stages.prepare, original.stages.prepare);
+  assert.deepEqual(f.read().sharedBuild, build);
+  assert.equal(f.read().stages.tests.status, "passed");
+  assert.equal(
+    readFileSync(join(f.job, "playwright-cli.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => !line.includes("--dry-run")).length,
+    1,
+  );
 });

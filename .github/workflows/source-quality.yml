@@ -296,8 +296,6 @@ jobs:
           key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ needs.source-plan.outputs.core-sha }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
       - name: Prepare or verify SDK through existing cache contract
         run: node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare --reuse-prepared --with-flock --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ needs.source-plan.outputs.core-sha }}" --source "$GITHUB_WORKSPACE/source/official-core"
-      - name: Prepare build dependencies
-        run: node scripts/source-quality.mjs --phase affected-prepare
       - name: Build plugins once for the selected source checks
         id: build
         env:
@@ -484,16 +482,6 @@ jobs:
         with:
           path: ${{ steps.sdk-paths.outputs.paths }}
           key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
-      - name: Prepare dependencies consumed by selected checks
-        if: steps.affected.outputs.dependencies == 'true' && steps.reuse.outputs.hit != 'true'
-        run: node scripts/source-quality.mjs --phase affected-prepare
-      - uses: actions/cache/save@v4
-        if: success() && steps.affected.outputs.tooling == 'true' && steps.tool-download-cache.outputs.cache-hit != 'true' && steps.reuse.outputs.hit != 'true'
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ${{ steps.affected.outputs.tools-downloads }}
-          key: ${{ steps.tool-download-cache.outputs.cache-primary-key }}
       - name: Prepare signed Ubuntu indexes from HTTPS archive mirrors
         if: needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'
         timeout-minutes: 5
@@ -504,6 +492,16 @@ jobs:
           getent ahostsv4 archive.ubuntu.com
           printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttps://mirrors.mit.edu/ubuntu/\tpriority:3\n' | sudo tee /etc/apt/apt-mirrors.txt
           sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update --error-on=any
+      - name: Prepare dependencies consumed by selected checks
+        if: steps.affected.outputs.dependencies == 'true' && steps.reuse.outputs.hit != 'true'
+        run: node scripts/source-quality.mjs --phase affected-prepare
+      - uses: actions/cache/save@v4
+        if: success() && steps.affected.outputs.tooling == 'true' && steps.tool-download-cache.outputs.cache-hit != 'true' && steps.reuse.outputs.hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ${{ steps.affected.outputs.tools-downloads }}
+          key: ${{ steps.tool-download-cache.outputs.cache-primary-key }}
       - name: Wait for the verified shared build after independent preparation
         if: needs.source-plan.outputs.parallel == 'true' && steps.reuse.outputs.hit != 'true'
         id: shared
