@@ -12,6 +12,48 @@ import { join } from "node:path";
 import { createHash, hash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
+import { Worker, parentPort, workerData } from "node:worker_threads";
+
+const parallelReads = new AsyncLocalStorage();
+
+export function withParallelDependencyReads(run) {
+  return (...args) => parallelReads.run(true, run, ...args);
+}
+
+const digestDependency = (file) => hash("sha256", readFileSync(file));
+
+if (parentPort && workerData?.operation === "source-dependency-digests")
+  parentPort.postMessage(workerData.paths.map(digestDependency));
+
+function digestPartition(paths) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { operation: "source-dependency-digests", paths },
+      execArgv: [],
+    });
+    let digests;
+    worker.once("message", (result) => {
+      digests = result;
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0 || digests?.length !== paths.length)
+        reject(Error("SOURCE_DEPENDENCY_READ_INCOMPLETE"));
+      else resolve(digests);
+    });
+  });
+}
+
+async function digestPartitions(files, pending) {
+  const partitions = [[], [], []];
+  for (const [index, path] of pending.entries()) partitions[index % partitions.length].push(path);
+  const results = await Promise.allSettled(partitions.map(digestPartition));
+  for (const [partition, result] of results.entries()) {
+    if (result.status === "rejected") throw result.reason;
+    for (const [index, path] of partitions[partition].entries()) files[path] = result.value[index];
+  }
+  return files;
+}
 
 const observations = new AsyncLocalStorage();
 
@@ -289,9 +331,11 @@ export async function dependencyDigests(directories, readScope) {
     "dependency-read-hash",
     async () => {
       if (batch) {
+        if (parallelReads.getStore() && pending.length >= 1024)
+          return digestPartitions(files, pending);
         for (const file of pending) {
           if (performance.now() >= nextYield) await pause();
-          files[file] = hash("sha256", readFileSync(file));
+          files[file] = digestDependency(file);
         }
         return files;
       }

@@ -34,7 +34,7 @@
 | `tests/returned-resubmit-recovery-web.test.mjs` |        3 | 关闭恢复、成功回读与重新选择保全       |
 | `tests/returned-resubmit-access-web.test.mjs`   |        4 | 服务配置、拒绝原因、责任身份与退出撤销 |
 
-`returned-review-reject-web.test.mjs` 的表头滚动测试迁到 `approval-queue-layout-web.test.mjs`，运行真实审批页面组件与生产 CSS，滚动操作和位置断言保留。其余三项拒绝流程继续使用完整端到端。新文件耗时由实际运行记录，不按原文件耗时均摊。
+`returned-review-reject-web.test.mjs` 的表头滚动测试迁到 `approval-queue-layout-web.test.mjs`，运行真实审批页面组件与生产 CSS，滚动操作和位置断言保留。三项拒绝流程分别由 `returned-review-reject-web.test.mjs`、`returned-review-reject-customer-web.test.mjs` 和 `returned-review-reject-ended-web.test.mjs` 运行。每项都独立创建环境并执行完整端到端断言。比较整组耗时时，取最早开始到最晚结束的时间。
 
 ## 第四批长文件拆分
 

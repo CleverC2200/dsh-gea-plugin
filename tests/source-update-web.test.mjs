@@ -1,3 +1,4 @@
+import { withParallelDependencyReads } from "../scripts/source-combination-integrity.mjs";
 import { measureSourceUpdate } from "./fixtures/source-update-timing.mjs";
 import { testBrowser } from "./fixtures/test-browser.mjs";
 
@@ -46,7 +47,7 @@ async function together(...tasks) {
 test(
   "real profiles load merged component updates and keep history through restart and guarded recovery",
   { skip: process.env.GEA_TEST_SOURCE_CORE !== "1", timeout: 600000, sourceSetupCount: 4 },
-  async (t) => {
+  withParallelDependencyReads(async (t) => {
     await fs.mkdir(parent, { recursive: true });
     let base, baseline, proposalA, proposalB;
     const [app, browser] = await together(
@@ -400,5 +401,5 @@ test(
       join(parent, "acceptance.json"),
       JSON.stringify({ runtime: app.runtime, rows, updates }, null, 2),
     );
-  },
+  }),
 );

@@ -1,3 +1,4 @@
+import { unlinkSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  withParallelDependencyReads,
   dependencyDigests,
   readMergeRecords,
   withSourcePhaseObserver,
@@ -491,4 +493,24 @@ test("dependency scans cover empty, short, exact and multi-buffer bytes again af
   await writeFile(file, data);
   expected[file] = hash(data);
   assert.deepEqual(await dependencyDigests([root]), expected);
+});
+
+test("partitioned scans preserve every digest, re-read changed bytes and propagate lost files", async (t) => {
+  const root = await ownedDirectory(t, "partitioned-dependencies");
+  for (let index = 0; index < 1027; index++)
+    await writeFile(join(root, String(index)), String(index));
+  await symlink(join(root, "1026"), join(root, "linked"));
+  const before = await dependencyDigests([root]);
+  const scan = withParallelDependencyReads(() => dependencyDigests([root, root]));
+  assert.deepEqual(await scan(), before);
+  const tail = join(root, "1026");
+  await writeFile(tail, "6021");
+  assert.deepEqual(await scan(), { ...before, [tail]: hash("6021") });
+  const lost = join(root, "201");
+  await assert.rejects(
+    withSourcePhaseObserver((row) => {
+      if (row.step === "dependency-traversal") unlinkSync(lost);
+    }, scan),
+    { code: "ENOENT" },
+  );
 });
