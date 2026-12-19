@@ -787,6 +787,7 @@ export async function apply(
     "workbench/prepare",
 
     "api-log/snapshot",
+    "api-log/connection",
     "api-log/replay",
     "api-log/clear",
     "api-log/batch/start",
@@ -813,7 +814,7 @@ export async function apply(
                 });
               return await business.capture.run(page?.sessionId, endpoint, async () => {
                 if (
-                  !/^(?:login(?:\/|$)|logout$|status$|navigation\/|api-log\/(?:snapshot|clear|batch\/read|batch\/stop)$)/.test(
+                  !/^(?:login(?:\/|$)|logout$|status$|navigation\/|api-log\/(?:snapshot|connection|clear|batch\/read|batch\/stop)$)/.test(
                     endpoint,
                   )
                 )
@@ -938,6 +939,9 @@ export async function apply(
                     break;
                   case "navigation/finish":
                     value = await desktopNavigation.finish(payload);
+                    break;
+                  case "api-log/connection":
+                    value = business.recordPageConnection(payload);
                     break;
                   case "api-log/snapshot":
                     value = business.apiLogSnapshot(payload);

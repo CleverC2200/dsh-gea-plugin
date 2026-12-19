@@ -423,3 +423,74 @@ test("a rejected month retires the previous visible page even if a late heartbea
   send(1, "2027-01");
   assert.equal(business.workbenchStateSnapshot(session).state.scope.month, "2027-01");
 });
+
+test("page diagnostics keep the original cause after recovery without logging session data", (t) => {
+  const business = makeBusiness();
+  t.after(() => business.dispose());
+  const now = Date.now();
+  const scope = business.pageSessionScope();
+  const log = {
+    page: "gea-proof",
+    id: crypto.randomUUID(),
+    startedAt: now,
+    trigger: "open",
+    steps: [
+      {
+        stage: "open",
+        result: "retry",
+        code: "PAGE_AGENT_NOT_READY",
+        at: now,
+        status: 503,
+        delayMs: 545,
+      },
+    ],
+  };
+  const recovered = {
+    ...log,
+    steps: [...log.steps, { stage: "bind", at: now + 555, result: "connected" }],
+  };
+  const send = (record) => business.recordPageConnection({ scope, record });
+  send(recovered);
+  send(log);
+  assert.deepEqual(business.apiLogSnapshot({}).connections, [recovered]);
+  assert.equal(business.apiLogSnapshot({}).records.length, 0);
+  assert.throws(() => send({ ...log, sessionId: "PRIVATE" }), /INVALID_CONNECTION/);
+  assert.throws(
+    () => send({ ...log, steps: [{ ...log.steps[0], code: "SECRET_TOKEN" }] }),
+    /INVALID_CONNECTION/,
+  );
+  assert.throws(() => send({ ...log, page: "/?token=private" }), /INVALID_CONNECTION/);
+  assert.throws(
+    () => business.recordPageConnection({ scope: "previous", record: log }),
+    /PAGE_IDENTITY_CHANGED/,
+  );
+  assert.deepEqual(business.apiLogClear({}).connections, []);
+  send({ ...log, id: crypto.randomUUID(), startedAt: Date.now() + 1 });
+  business.clearLogin();
+  business.auth = { token: "changed", tenantId: "2", id: "other" };
+  assert.deepEqual(business.apiLogSnapshot({}).connections, []);
+  assert.throws(() => send(log), /PAGE_IDENTITY_CHANGED/);
+});
+
+test("the connection buffer evicts whole incidents independently from request logs", (t) => {
+  const business = makeBusiness();
+  t.after(() => business.dispose());
+  const scope = business.pageSessionScope();
+  const limit = business.apiLogSnapshot({}).connectionLimit;
+  assert.equal(limit, 100);
+  const at = Date.now();
+  for (let i = 0; i <= limit; i++) {
+    const record = {
+      id: crypto.randomUUID(),
+      page: "inventory-fc",
+      trigger: "open",
+      startedAt: at + i,
+      steps: [{ stage: "events", at: at + i, result: "failed", code: "NETWORK_ERROR" }],
+    };
+    business.recordPageConnection({ scope, record });
+  }
+  const { connections, records } = business.apiLogSnapshot({});
+  assert.equal(connections.length, limit);
+  assert.equal(connections.at(-1).startedAt, at + 1);
+  assert.equal(records.length, 0);
+});

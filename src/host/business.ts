@@ -1,3 +1,4 @@
+import { PageConnectionLog } from "./page-connection-log.ts";
 import { desktopLoginStore, type LoginStore } from "./remembered-login.ts";
 import { requestSapDaily, sapRequest } from "./sap-proxy.ts";
 import {
@@ -1230,6 +1231,7 @@ export class Business {
     this.epoch.abort();
     this.epoch = new AbortController();
     this.warningAccess = { state: "unknown" };
+    this.pageConnections = new PageConnectionLog();
     this.pageIdentityGeneration = randomUUID();
     this.auth = undefined;
     this.salesPlanPeriodIndex = undefined;
@@ -4018,16 +4020,31 @@ export class Business {
     };
   }
 
+  private pageConnections = new PageConnectionLog();
+  recordPageConnection(payload: Record<string, unknown>) {
+    keys(payload, ["scope", "record"]);
+    this.authenticated();
+    if (typeof payload.scope !== "string" || payload.scope !== this.pageSessionScope())
+      throw Error("PAGE_IDENTITY_CHANGED");
+    this.pageConnections.record(payload.record);
+    return { recorded: true };
+  }
+
   apiLogSnapshot(payload: Record<string, unknown>): ApiLogSnapshot {
     keys(payload, []);
     this.authenticated();
-    return this.apiLog.snapshot();
+    return {
+      ...this.apiLog.snapshot(),
+      connections: this.pageConnections.snapshot(),
+      connectionLimit: this.pageConnections.limit,
+    };
   }
 
   apiLogClear(payload: Record<string, unknown>): ApiLogSnapshot {
     keys(payload, []);
     this.authenticated();
-    return this.apiLog.clear();
+    this.pageConnections.clear();
+    return { ...this.apiLog.clear(), connections: [], connectionLimit: this.pageConnections.limit };
   }
 
   async apiLogReplay(payload: Record<string, unknown>, signal: AbortSignal) {
