@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from observe import EXPECTED, Lines, Recorder
+from observe import EXPECTED, Lines, Recorder, screen_signal, stop_text
 
 
 class ObservationTest(unittest.TestCase):
@@ -68,6 +68,16 @@ class ObservationTest(unittest.TestCase):
         self.assertFalse(sample(2000, 'b', 2))
         self.r.guest = 2001
         self.assertFalse(sample(2361, 'b', 2))
+
+    def test_stop_screen_only_exports_classification(self):
+        value = stop_text('private name ran into a problem. Stop code: DRIVER IRQL NOT LESS OR EQUAL')
+        self.assertEqual(value['code'], 'DRIVER_IRQL_NOT_LESS_OR_EQUAL')
+        self.assertNotIn('private', str(value))
+        self.assertFalse(stop_text('normal desktop')['indicators'])
+        self.assertEqual(screen_signal(b'P6\n8 4\n255\n'+bytes([0,100,200])*32)[3], 100)
+        self.assertIsNone(screen_signal(b'P6\n8 4\n255\n'))
+        self.r.qmp('{"id":"threads","return":[{"thread-id":876}]}')
+        self.assertEqual(self.r.threads,[876])
 
     def test_wrong_ack(self):
         self.frame('step confirmed')

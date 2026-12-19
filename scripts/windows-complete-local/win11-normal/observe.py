@@ -103,6 +103,7 @@ class Recorder:
         self.exit = None
         self.bad = False
         self.shutdown = False
+        self.threads = []
         self.io = None
         self.io_time = None
         self.setup_snapshot = None
@@ -192,6 +193,8 @@ class Recorder:
 
     def qmp(self, line):
         message = json.loads(line)
+        if message.get('id') == 'threads' and isinstance(message.get('return'), list):
+            self.threads = [int(row['thread-id']) for row in message['return']]
         if message.get('id') == 'io' and isinstance(message.get('return'), list):
             drives = []
             for item in message['return']:
@@ -209,36 +212,80 @@ class Recorder:
                 self.shutdown = True
 
 
-def display(previous, classify):
+STOP_CODES = (
+    'IRQL_NOT_LESS_OR_EQUAL', 'DRIVER_IRQL_NOT_LESS_OR_EQUAL', 'KMODE_EXCEPTION_NOT_HANDLED',
+    'SYSTEM_SERVICE_EXCEPTION', 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED', 'KERNEL_SECURITY_CHECK_FAILURE',
+    'PAGE_FAULT_IN_NONPAGED_AREA', 'KERNEL_MODE_HEAP_CORRUPTION', 'BAD_POOL_CALLER', 'HYPERVISOR_ERROR',
+    'UNEXPECTED_KERNEL_MODE_TRAP', 'CLOCK_WATCHDOG_TIMEOUT', 'DPC_WATCHDOG_VIOLATION', 'CRITICAL_PROCESS_DIED',
+    'KERNEL_MODE_EXCEPTION_NOT_HANDLED', 'DRIVER_OVERRAN_STACK_BUFFER', 'SYSTEM_LICENSE_VIOLATION',
+    'APC_INDEX_MISMATCH', 'EXCEPTION_ON_INVALID_STACK', 'KERNEL_STACK_INPAGE_ERROR', 'KERNEL_STACK_LOCKED_AT_EXIT',
+    'ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY', 'INVALID_PROCESS_ATTACH_ATTEMPT', 'DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS',
+    'KERNEL_THREAD_PRIORITY_FLOOR_VIOLATION', 'DRIVER_VERIFIER_DETECTED_VIOLATION', 'UNEXPECTED_STORE_EXCEPTION',
+    'MULTIPLE_IRP_COMPLETE_REQUESTS', 'VIDEO_TDR_FAILURE', 'PFN_LIST_CORRUPT', 'SECURE_KERNEL_ERROR', 'WIN32K_SECURITY_FAILURE',
+    'MEMORY_MANAGEMENT', 'WHEA_UNCORRECTABLE_ERROR', 'DRIVER_POWER_STATE_FAILURE', 'KERNEL_DATA_INPAGE_ERROR',
+    'ATTEMPTED_WRITE_TO_READONLY_MEMORY', 'REFERENCE_BY_POINTER', 'KERNEL_AUTO_BOOST_INVALID_LOCK_RELEASE',
+)
+
+
+def stop_text(text):
+    normalized = re.sub('[^A-Z0-9]', '', text.upper())
+    code = next((code for code in sorted(STOP_CODES, key=len, reverse=True) if code.replace('_','') in normalized), None)
+    indicators = [key for key in ('STOPCODE','RANINTOAPROBLEM','NEEDSTORESTART','WINDOWSCOMSTOPCODE','WHATFAILED','ERRORINFO') if key in normalized]
+    return dict(code=code, indicators=indicators, guardDriver=bool(re.search(r'WHATFAILED(?:360|QH)[A-Z0-9]{1,28}SYS', normalized)))
+
+
+def screen_signal(pixels):
+    match = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s',pixels)
+    if not match:
+        return None
+    width, height = map(int,match.groups())
+    rgb = pixels[match.end():]
+    if len(rgb) != width*height*3 or not width or not height:
+        return None
+    red = rgb[::3]
+    blue = sum(r < 70 and g > 50 and b > 130 and b > g for r,g,b in zip(red[::127],rgb[1::381],rgb[2::381]))
+    return (width, height, red, round(100*blue/len(red[::127])))
+
+
+def display(previous, classify, record):
     try:
         with tempfile.TemporaryFile(dir='/dev/shm') as frame:
             monitor('screendump /proc/'+str(os.getpid())+'/fd/'+str(frame.fileno()))
             frame.seek(0)
             pixels = frame.read(16777217)
-        if not pixels.startswith(b'P6') or len(pixels) > 16777216:
+        signal = screen_signal(pixels)
+        if signal is None:
             return previous, 'unavailable', None
+        width, height, red, blue = signal
         current = hashlib.sha256(pixels).digest()
         state = 'unclassified'
-        if classify:
-            result = subprocess.run(['tesseract','stdin','stdout','--psm','11'], input=pixels, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH':os.environ['PATH'],'OMP_THREAD_LIMIT':'1'}, timeout=4)
-            text = ' '.join(result.stdout.decode('utf8','replace').lower().split())
-            for word, label in [('stop code','stop-screen'), ('ran into a problem','stop-screen'),('needs to restart','restart'),('not responding','unresponsive'),('allow this app','consent'),('windows security','security'),('360','guard-text'),('search','desktop')]:
-                if word in text:
-                    state = label
-                    break
+        if classify or (blue >= 80 and previous != current and record.guest):
+            mask = red.translate(bytes([255]*175+[0]*81))
+            source = f'P5\n{width} {height}\n255\n'.encode()+mask
+            for mode in ('6','11'):
+                result = subprocess.run(['tesseract','stdin','stdout','--psm',mode], input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH':os.environ['PATH'],'OMP_THREAD_LIMIT':'1'}, timeout=5)
+                text = ' '.join(result.stdout.decode('utf8','replace').lower().split())
+                evidence = stop_text(text)
+                record.log('classification', dict(mode=mode, bluePercent=blue, **evidence))
+                if evidence['code'] or len(evidence['indicators']) >= 2:
+                    state = 'stop-screen'
+                elif state != 'stop-screen':
+                    for word, label in [('not responding','unresponsive'),('allow this app','consent'),('windows security','security'),('360','guard-text'),('search','desktop')]:
+                        if word in text:
+                            state = label
+                            break
         return current, state, current != previous
     except (OSError,subprocess.SubprocessError):
         return previous, 'unavailable', None
 
 
-def cpu(pid):
+def cpu(pid, threads):
     result = []
-    for task in pathlib.Path(f'/proc/{pid}/task').iterdir():
+    for tid in threads:
         try:
-            name = (task/'comm').read_text()
-            if re.match(r'CPU [0-9]+/KVM',name):
-                stat = (task/'stat').read_text().rsplit(')',1)[1].split()
-                result.append([int(task.name),int(stat[11]),int(stat[12]),int(stat[40])])
+            path = pathlib.Path(f'/proc/{pid}/task/{tid}/stat')
+            stat = path.read_text().rsplit(')',1)[1].split()
+            result.append([tid,int(stat[11]),int(stat[12]),int(stat[40])])
         except FileNotFoundError:
             pass
     return sorted(result)
@@ -269,6 +316,7 @@ def run(tmp, vm, rec):
     previous = -60
     frame = None
     last_sample = -30
+    last_classified = -30
     category = "unavailable"
     changed = None
     attached = False
@@ -294,9 +342,14 @@ def run(tmp, vm, rec):
         if now-last_sample >= (5 if rec.guest else 15):
             last_sample = now
             if ports[2].stream:
+                if not rec.threads:
+                    ports[2].stream.sendall(b'{"execute":"query-cpus-fast","id":"threads"}\n')
                 ports[2].stream.sendall(b'{"execute":"query-blockstats","id":"io"}\n')
-            rec.log('cpu', cpu(proc.pid))
-            frame, category, changed = display(frame, bool(rec.guest and now-rec.last > 10 and now-previous >= 14))
+            rec.log('cpu', cpu(proc.pid, rec.threads))
+            classify = bool(rec.guest and now-rec.last > 3 and now-last_classified >= 15)
+            if classify:
+                last_classified = now
+            frame, category, changed = display(frame, classify, rec)
             rec.log('display', dict(category=category, changed=changed))
         if now-previous >= (15 if rec.guest else 45):
             previous = now
