@@ -33,6 +33,11 @@ const connectionCode = z.union([
     "PAGE_IDENTITY_CHANGED",
     "PAGE_REFERENCE_LOGIN_REQUIRED",
     "BUSINESS_PAGE_RELEASED",
+    "GEA_AGENT_RESOURCE_MISSING",
+    "GEA_AGENT_RESOURCE_UNAVAILABLE",
+    "GEA_CAPABILITY_DISABLED",
+    "GEA_CAPABILITY_MOCK_ONLY",
+    "GEA_CAPABILITY_EFFECT_NOT_ALLOWED",
     "GEA_AGENT_RESOURCE_DISABLED",
     "GEA_IDENTITY_INCOMPLETE",
     "AGENT_ACCESS_DENIED",
@@ -92,9 +97,10 @@ export class PageConnectionLog {
   private readonly entries = new Map<string, ConnectionRecord>();
   private clearedAt = -1;
 
-  record(input: unknown) {
+  record(input: unknown, pages: ReadonlySet<string>) {
     const parsed = connectionSchema.safeParse(input);
-    if (!parsed.success) throw Error("INVALID_CONNECTION_RECORD");
+    if (!parsed.success || !pages.has(parsed.data.page) || parsed.data.page.startsWith("session-"))
+      throw Error("INVALID_CONNECTION_RECORD");
     const record = parsed.data;
     if (
       record.steps.some(
@@ -120,7 +126,12 @@ export class PageConnectionLog {
     }
     this.entries.delete(record.id);
     this.entries.set(record.id, record);
-    if (this.entries.size > this.limit) this.entries.delete(this.entries.keys().next().value!);
+    if (this.entries.size > this.limit) {
+      const oldest = [...this.entries.values()].reduce((a, b) =>
+        a.steps.at(-1)!.at <= b.steps.at(-1)!.at ? a : b,
+      );
+      this.entries.delete(oldest.id);
+    }
   }
   snapshot() {
     return structuredClone(

@@ -393,6 +393,10 @@ export async function apply(
     "login/password",
   ]);
 
+  const diagnosticPages = new Set<string>(["gea-proof", "gea-inbox", "sales-plan-dashboard"]);
+  for (const item of ctx.workbenchPages.packages()) {
+    for (const page of item.manifest.pages ?? []) diagnosticPages.add(page.id);
+  }
   const htmlPackages = ctx.workbenchPages
     .packages()
     .filter((item) => item.manifest.gea?.contract === "gea-html-v2");
@@ -941,7 +945,7 @@ export async function apply(
                     value = await desktopNavigation.finish(payload);
                     break;
                   case "api-log/connection":
-                    value = business.recordPageConnection(payload);
+                    value = business.recordPageConnection(payload, diagnosticPages);
                     break;
                   case "api-log/snapshot":
                     value = business.apiLogSnapshot(payload);

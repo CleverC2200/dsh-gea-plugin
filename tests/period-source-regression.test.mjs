@@ -424,6 +424,7 @@ test("a rejected month retires the previous visible page even if a late heartbea
   assert.equal(business.workbenchStateSnapshot(session).state.scope.month, "2027-01");
 });
 
+const diagnosticPages = new Set(["gea-proof", "inventory-fc"]);
 test("page diagnostics keep the original cause after recovery without logging session data", (t) => {
   const business = makeBusiness();
   t.after(() => business.dispose());
@@ -449,7 +450,12 @@ test("page diagnostics keep the original cause after recovery without logging se
     ...log,
     steps: [...log.steps, { stage: "bind", at: now + 555, result: "connected" }],
   };
-  const send = (record) => business.recordPageConnection({ scope, record });
+  const send = (record) => business.recordPageConnection({ scope, record }, diagnosticPages);
+  assert.throws(
+    () => send({ ...log, page: "session-" + crypto.randomUUID() }),
+    /INVALID_CONNECTION/,
+  );
+  assert.throws(() => send({ ...log, page: "unregistered" }), /INVALID_CONNECTION/);
   send(recovered);
   send(log);
   assert.deepEqual(business.apiLogSnapshot({}).connections, [recovered]);
@@ -461,7 +467,7 @@ test("page diagnostics keep the original cause after recovery without logging se
   );
   assert.throws(() => send({ ...log, page: "/?token=private" }), /INVALID_CONNECTION/);
   assert.throws(
-    () => business.recordPageConnection({ scope: "previous", record: log }),
+    () => business.recordPageConnection({ scope: "previous", record: log }, diagnosticPages),
     /PAGE_IDENTITY_CHANGED/,
   );
   assert.deepEqual(business.apiLogClear({}).connections, []);
@@ -487,8 +493,21 @@ test("the connection buffer evicts whole incidents independently from request lo
       startedAt: at + i,
       steps: [{ stage: "events", at: at + i, result: "failed", code: "NETWORK_ERROR" }],
     };
-    business.recordPageConnection({ scope, record });
+    business.recordPageConnection({ scope, record }, diagnosticPages);
   }
+  business.recordPageConnection(
+    {
+      scope,
+      record: {
+        id: crypto.randomUUID(),
+        page: "inventory-fc",
+        trigger: "open",
+        startedAt: at - 1000,
+        steps: [{ stage: "events", at: at - 1000, result: "retry", delayMs: 500, code: "TIMEOUT" }],
+      },
+    },
+    diagnosticPages,
+  );
   const { connections, records } = business.apiLogSnapshot({});
   assert.equal(connections.length, limit);
   assert.equal(connections.at(-1).startedAt, at + 1);

@@ -4021,12 +4021,12 @@ export class Business {
   }
 
   private pageConnections = new PageConnectionLog();
-  recordPageConnection(payload: Record<string, unknown>) {
+  recordPageConnection(payload: Record<string, unknown>, pages: ReadonlySet<string>) {
     keys(payload, ["scope", "record"]);
     this.authenticated();
     if (typeof payload.scope !== "string" || payload.scope !== this.pageSessionScope())
       throw Error("PAGE_IDENTITY_CHANGED");
-    this.pageConnections.record(payload.record);
+    this.pageConnections.record(payload.record, pages);
     return { recorded: true };
   }
 
