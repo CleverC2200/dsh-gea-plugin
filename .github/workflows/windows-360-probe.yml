@@ -1,0 +1,120 @@
+name: Signed Windows installation and upgrade
+on:
+  workflow_call:
+    inputs:
+      cases:
+        required: true
+        type: string
+    secrets:
+      transfer_key:
+        required: true
+
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
+    name: Windows ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(inputs.cases) }}
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      GEA_CASE_ID: ${{ matrix.id }}
+      GEA_WINDOWS_SIGNED: "1"
+      GEA_MSI_UPDATE: "true"
+      GEA_MSI_MIGRATE: "true"
+      GEA_MSI_CHECK: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: "24.14.1"
+      - uses: actions/download-artifact@v4
+        with:
+          name: gea-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - name: Authenticate the archive for this run
+        env:
+          GEA_TRANSFER_KEY: ${{ secrets.transfer_key }}
+        run: node gea/scripts/windows-complete-local/360-transfer.mjs open
+      - name: Restore signed inputs and public certificate identity
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/gea-updates"
+          & "$env:WINDIR/System32/tar.exe" -xf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath "$env:RUNNER_TEMP/gea-updates.tar","$env:RUNNER_TEMP/gea-updates.enc"
+          node --input-type=module -e "import { X509Certificate } from 'node:crypto'; import { appendFileSync, readFileSync } from 'node:fs'; const cert = new X509Certificate(readFileSync('gea/desktop/build/codesign-certum.cer')); appendFileSync(process.env.GITHUB_ENV, 'GEA_WINDOWS_STORE_CERT_SHA1=' + cert.fingerprint.replaceAll(':','') + '\n')"
+      - name: Prepare acceptance dependencies
+        working-directory: gea
+        shell: pwsh
+        run: |
+          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
+      - name: Verify candidate signatures and isolated runner before installation
+        id: preflight
+        shell: pwsh
+        env:
+          GEA_SIGNED_GROUP: ${{ matrix.group }}
+          GEA_SIGNED_BASELINE: ${{ matrix.baseline }}
+        run: ./gea/scripts/windows-complete-local/360-probe.ps1 -Candidate -Qualification -Preflight -Group $env:GEA_SIGNED_GROUP -Baseline $env:GEA_SIGNED_BASELINE
+      - name: Keep preflight evidence separately from installation results
+        if: always() && steps.preflight.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-input-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-360-input/result.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Prepare locked checkpoint SDK
+        working-directory: gea/.github/actions/serial-merge
+        shell: pwsh
+        run: |
+          corepack pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts --modules-dir ../360-checkpoint/node_modules
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../360-checkpoint
+          node --input-type=module -e "import { DefaultArtifactClient } from '@actions/artifact'; if (typeof new DefaultArtifactClient().uploadArtifact !== 'function') process.exit(1)"
+      - name: Check the selected Windows case
+        id: desktop
+        timeout-minutes: 44
+        env:
+          GEA_LAUNCH_WITHOUT_PROCMON: "true"
+          GEA_SIGNED_GROUP: ${{ matrix.group }}
+          GEA_SIGNED_BASELINE: ${{ matrix.baseline }}
+        uses: ./gea/.github/actions/360-checkpoint
+      - name: Summarize the observed stages
+        if: always() && steps.desktop.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $receipt = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'gea-360-evidence/result.json') | ConvertFrom-Json
+          $summary = @(
+            "### Group $($receipt.group) · $($receipt.status)"
+            "Runner image $($receipt.runner.imageVersion)"
+            ''
+            '| Stage | Result |'
+            '| --- | --- |'
+            foreach ($stage in $receipt.stages.PSObject.Properties) {
+              "| $($stage.Name) | $($stage.Value.status) |"
+            }
+            ''
+            'A partial result covers only the observed stages on Windows Server. Windows 10 acceptance is separate.'
+          )
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+      - name: Retain the sanitized stage receipt
+        if: always() && steps.desktop.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-360-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-360-evidence/result.json
+          retention-days: 7
+          if-no-files-found: error

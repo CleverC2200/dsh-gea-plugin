@@ -182,11 +182,10 @@ function desktopWindow(primary) {
 }
 
 async function confirmTrial(f) {
-  const selected = await f.installation.store.selected();
   return f.installation.confirmRuntime(
     companyPackageNames.map((name) => ({
       name,
-      resolvedDir: join(selected.path, "node_modules", name),
+      resolvedDir: join(f.profile, "node_modules", name),
       host: { kind: "active", stamp: { name, version: "2.0.0" } },
       client: { kind: "observed", stamp: { name, version: "2.0.0" } },
     })),

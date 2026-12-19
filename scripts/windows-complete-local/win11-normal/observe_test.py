@@ -1,0 +1,102 @@
+import contextlib
+import io
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from observe import EXPECTED, Lines, Recorder, screen_signal, stop_text
+
+
+class ObservationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        self.r = Recorder(self.tmp, dict(head='h', run='1', attempt='1', nonce='n'))
+        self.channel = Mock()
+
+    def frame(self, text):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.r.line(2, 'n '+text.replace(' ', ' 1800000000000 ', 1))
+
+    def test_roundtrip(self):
+        self.assertEqual(len(EXPECTED), 14)
+        for n, (group, stage) in enumerate(EXPECTED, 1):
+            bit = int(group == 'B' and stage not in ('prepared', 'verified'))
+            self.frame(f'point {n} {group} {stage} {bit} {bit} 0')
+            self.r.ack(self.channel)
+            self.assertEqual(self.r.sent, n-1)
+            (self.tmp/f'ack-{n}').write_text(str(n))
+            self.r.ack(self.channel)
+            self.channel.stream.sendall.assert_called_with(f'ACK n {n}\n'.encode())
+            self.assertEqual(self.r.confirmed, n-1)
+            self.frame('step confirmed')
+        self.assertFalse(self.r.bad)
+        self.assertEqual(self.r.confirmed, 14)
+
+    def test_missing(self):
+        self.frame('point 2 B verified 0 0 0')
+        self.assertTrue(self.r.bad)
+        self.assertIsNone(self.r.pending)
+
+    def test_failed_upload(self):
+        self.frame('point 1 B prepared 0 0 0')
+        (self.tmp/'ack-1').write_text('failed')
+        self.r.ack(self.channel)
+        self.channel.stream.sendall.assert_not_called()
+        self.assertTrue(self.r.bad)
+
+    def test_large_qmp_reply(self):
+        items = []
+        reader = Lines(items.append, 262144)
+        reader.feed(b'x'*65536)
+        reader.feed(b'y'*4096+b'\r\n')
+        self.assertEqual([len(item) for item in items], [69632])
+
+    def test_setup_bound_requires_fresh_counters_and_identical_screen(self):
+        def sample(t, frame, ops):
+            self.r.io = [[ops]]
+            self.r.io_time = t
+            return self.r.setup_stalled(t, frame, 8000)
+        self.assertFalse(sample(1, 'a', 1))
+        self.assertFalse(sample(361, 'b', 1))
+        self.assertFalse(sample(721, 'b', 2))
+        self.assertFalse(sample(1080, 'b', 2))
+        self.assertTrue(sample(1081, 'b', 2))
+        self.assertFalse(self.r.setup_stalled(1200, 'b', 8000))
+        self.assertFalse(sample(2000, 'b', 2))
+        self.r.guest = 2001
+        self.assertFalse(sample(2361, 'b', 2))
+
+    def test_stop_screen_only_exports_classification(self):
+        value = stop_text('private name ran into a problem. Stop code: DRIVER IRQL NOT LESS OR EQUAL')
+        self.assertEqual(value['code'], 'DRIVER_IRQL_NOT_LESS_OR_EQUAL')
+        self.assertNotIn('private', str(value))
+        self.assertFalse(stop_text('normal desktop')['indicators'])
+        self.assertEqual(screen_signal(b'P6\n8 4\n255\n'+bytes([0,100,200])*32)[3], 100)
+        self.assertIsNone(screen_signal(b'P6\n8 4\n255\n'))
+        self.r.qmp('{"id":"threads","return":[{"thread-id":876}]}')
+        self.assertEqual(self.r.threads,[876])
+
+    def test_wrong_ack(self):
+        self.frame('step confirmed')
+        self.assertTrue(self.r.bad)
+
+    def test_serial_boundaries_and_reset(self):
+        lines = Lines(lambda s: self.r.line(1,s))
+        lines.feed(b'wrong step 1800000000000 entry\nn pulse 1800000')
+        self.assertIsNone(self.r.last)
+        lines.feed(b'000000 22 3000\r\n')
+        self.assertIsNotNone(self.r.last)
+        self.r.qmp('{"event":"RESET"}')
+        self.assertTrue(self.r.bad)
+
+    def test_reject_private_data(self):
+        self.frame('step forbidden')
+        self.assertTrue(self.r.bad)
+        self.assertNotIn('forbidden', (self.tmp/'timeline.jsonl').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -225,19 +225,7 @@ function checkResources(result) {
   console.log(JSON.stringify({ mode: result.mode, checked: files.length }));
 }
 
-function check(result) {
-  const tracked = listed(
-    "ls-files",
-    "-z",
-    "--",
-    "lib",
-    "desktop/download-differential.cjs",
-    "desktop/core-asar-reader.cjs",
-  );
-  if (tracked.length) throw Error("GENERATED_OUTPUT_TRACKED: " + tracked.join(", "));
-  if (workingTree) checkWorkflows(result.files);
-  if (result.mode === "docs") return console.log(JSON.stringify({ mode: "docs", checked: 0 }));
-  checkResources(result);
+function checkDiff(result) {
   if (result.mode !== "code") return;
   if (result.base) {
     const changedCode = result.files.filter(
@@ -259,6 +247,23 @@ function check(result) {
         },
       );
   }
+}
+
+function check(result) {
+  const tracked = listed(
+    "ls-files",
+    "-z",
+    "--",
+    "lib",
+    "desktop/download-differential.cjs",
+    "desktop/core-asar-reader.cjs",
+  );
+  if (tracked.length) throw Error("GENERATED_OUTPUT_TRACKED: " + tracked.join(", "));
+  if (workingTree) checkWorkflows(result.files);
+  if (result.mode === "docs") return console.log(JSON.stringify({ mode: "docs", checked: 0 }));
+  checkResources(result);
+  if (result.mode !== "code") return;
+  checkDiff(result);
   const full =
     !result.base ||
     !result.files.length ||
@@ -296,7 +301,7 @@ function check(result) {
 }
 
 const phase = process.argv[process.argv.indexOf("--phase") + 1];
-if (workingTree && !["plan", "check", "affected-plan"].includes(phase))
+if (workingTree && !["plan", "diff", "check", "affected-plan"].includes(phase))
   throw Error("SOURCE_WORKING_TREE_PLAN_ONLY");
 if (!workingTree && process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
   const base = process.env.SOURCE_BASE_SHA;
@@ -334,7 +339,8 @@ if (phase === "plan" || phase === "event") {
     for (const key of Object.keys(result).filter((key) => !["files", "base", "head"].includes(key)))
       appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${result[key]}\n`);
   console.log(JSON.stringify(result));
-} else if (phase === "check") check(result);
+} else if (phase === "diff") checkDiff(result);
+else if (phase === "check") check(result);
 else if (["affected-plan", "affected-prepare", "affected-check"].includes(phase)) {
   if (result.mode !== "code") throw Error("SOURCE_CODE_PHASE_REQUIRED");
   const reader = workingTree

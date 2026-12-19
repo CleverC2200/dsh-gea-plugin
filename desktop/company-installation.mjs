@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
 import { PluginStore, writePluginStoreJson } from "./plugin-store.mjs";
 import { materializeGraph } from "./core-layer.mjs";
-import { relocateVirtualStore } from "./copy-graph.mjs";
+import { copyGraphEntry, relocateVirtualStore } from "./copy-graph.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { companyUpdatePath, readCompanyUpdate } from "./company-update.mjs";
 import {
@@ -14,7 +14,12 @@ import {
   installCompanyRepair,
   installedRepairFiles,
 } from "./company-repair.mjs";
-import { collectPluginStorage, preserveBootFailure } from "./plugin-storage.mjs";
+import {
+  collectPluginStorage,
+  preserveBootFailure,
+  companyModuleIdentity,
+  companyModulesMatch,
+} from "./plugin-storage.mjs";
 
 const graphFields = [
   "dependencies",
@@ -113,6 +118,10 @@ export class CompanyInstallation {
         coreHead: this.coreHead,
         writer,
       });
+      const inheritedModules =
+        inherit && process.platform === "win32"
+          ? await companyModuleIdentity(join(this.profile, "node_modules"))
+          : null;
       if (inherit) {
         await materializeGraph({ path: this.profile }, stage);
         await relocateVirtualStore(stage, { sourceDirectory: this.profile });
@@ -133,17 +142,28 @@ export class CompanyInstallation {
         const lock = await optional(join(this.profile, "pnpm-lock.yaml"));
         if (lock) await writeFile(join(stage, "pnpm-lock.yaml"), lock);
       }
-      await prepare?.(stage);
+      const preparation = await prepare?.(stage);
       await this.validate(stage);
       await writePluginStoreJson(join(stage, "baseline.json"), {
         schema: 1,
         coreHead: this.coreHead,
+        ...(inheritedModules && (!prepare || preparation?.inherited === true)
+          ? { inheritedModules }
+          : {}),
       });
       await rename(stage, this.store.baseline);
-      await rm(join(this.store.baseline, "initialization-attempt.json"), { force: true });
+      await rm(join(this.store.baseline, "initialization-attempt.json"), {
+        force: true,
+      });
     });
   }
   async validate(directory) {
+    if (
+      process.platform === "win32" &&
+      resolve(directory) !== resolve(this.profile) &&
+      !(await companyModuleIdentity(join(directory, "node_modules")))
+    )
+      throw Error("GEA_INSTALLATION_INCOMPLETE");
     const manifest = await json(join(directory, "package.json"));
     const load = createRequire(join(directory, "package.json"));
     for (const name of companyPackageNames) {
@@ -187,7 +207,10 @@ export class CompanyInstallation {
         if (workspace) await writeFile(join(stage, "pnpm-workspace.yaml"), workspace);
         await install(stage, controls);
         await this.validate(stage);
-        await writePluginStoreJson(join(stage, "activation.json"), { schema: 1, source });
+        await writePluginStoreJson(join(stage, "activation.json"), {
+          schema: 1,
+          source,
+        });
       },
     });
     return receipt;
@@ -382,11 +405,7 @@ export class CompanyInstallation {
       (await json(join(directory, "baseline.json"))).coreHead !== this.coreHead
     )
       return null;
-    if (
-      (await realpath(join(this.profile, "node_modules"))) !==
-      (await realpath(join(directory, "node_modules")))
-    )
-      return null;
+    if (!(await this.mountedModules(selected, marker))) return null;
     if (
       !isDeepStrictEqual(
         graphValues(await json(join(this.profile, "package.json"))),
@@ -395,9 +414,39 @@ export class CompanyInstallation {
     )
       return null;
     await this.validate(directory);
+    if (process.platform === "win32") await this.validate(this.profile);
     return selected;
   }
-  async mount(selected) {
+  async mountedModules(selected, marker) {
+    const directory = await realpath(selected.path);
+    if (!inside(await realpath(this.directory), directory)) return false;
+    if (marker?.schema !== 1 || marker.coreHead !== this.coreHead || marker.graphId !== selected.id)
+      return false;
+    const modules = join(this.profile, "node_modules");
+    const target = join(directory, "node_modules");
+    const matches = await companyModulesMatch(this.profile, directory, marker.modules).catch(
+      (error) => {
+        if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return false;
+        throw error;
+      },
+    );
+    if (!matches) return false;
+    if (process.platform !== "win32" || !marker.modules) return true;
+    try {
+      await this.validate(this.profile);
+      for (const name of companyPackageNames)
+        if (
+          (await json(join(modules, name, "package.json"))).version !==
+          (await json(join(target, name, "package.json"))).version
+        )
+          return false;
+    } catch (error) {
+      if (!damagedSelection(error)) throw error;
+      return false;
+    }
+    return true;
+  }
+  async mount(selected, { restoreModules = false } = {}) {
     const directory = await realpath(selected.path);
     if (!inside(await realpath(this.directory), directory))
       throw Error("GEA_INSTALLATION_PATH_INVALID");
@@ -416,13 +465,7 @@ export class CompanyInstallation {
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
-    if (
-      actual === (await realpath(target)) &&
-      mounted?.schema === 1 &&
-      mounted.coreHead === this.coreHead &&
-      mounted.graphId === selected.id
-    )
-      return;
+    if (!restoreModules && (await this.mountedModules(selected, mounted))) return;
     const current = await optional(join(this.profile, "package.json"));
     const previousLock = await optional(join(this.profile, "pnpm-lock.yaml"));
     const mountId = randomUUID();
@@ -433,21 +476,39 @@ export class CompanyInstallation {
       ["pnpm-lock.yaml", previousLock],
       ["installation.json", marker],
     ])
-      if (bytes) await writeFile(join(recovery, name), bytes, { flag: "wx", mode: 0o600 });
-    if (actual !== (await realpath(target))) {
-      const next = join(this.profile, ".node_modules-" + randomUUID());
-      await symlink(target, next, process.platform === "win32" ? "junction" : "dir");
-      if (entry) {
-        if (entry.isSymbolicLink()) {
-          if (actual && !inside(await realpath(join(this.profile, "gea/installations")), actual))
-            throw Error("GEA_INSTALLATION_LINK_UNOWNED");
-          await rm(modules);
-        } else {
-          if (!entry.isDirectory()) throw Error("GEA_INSTALLATION_PATH_INVALID");
-          await rename(modules, join(this.directory, "legacy-node_modules-" + mountId));
-        }
-      }
-      await rename(next, modules);
+      if (bytes)
+        await writeFile(join(recovery, name), bytes, {
+          flag: "wx",
+          mode: 0o600,
+        });
+    const windows = process.platform === "win32";
+    if (entry?.isSymbolicLink()) {
+      if (actual && !inside(await realpath(join(this.profile, "gea/installations")), actual))
+        throw Error("GEA_INSTALLATION_LINK_UNOWNED");
+    } else if (entry && !entry.isDirectory()) throw Error("GEA_INSTALLATION_PATH_INVALID");
+    let replaced;
+    let replacedOwned = entry?.isSymbolicLink();
+    let switchModules = actual !== (await realpath(target));
+    if (windows) {
+      const baseline =
+        selected.id === "baseline" ? await json(join(directory, "baseline.json")) : null;
+      const identity = await companyModuleIdentity(modules);
+      replacedOwned =
+        replacedOwned ||
+        (mounted?.schema === 1 &&
+          mounted.coreHead === this.coreHead &&
+          identity !== null &&
+          isDeepStrictEqual(mounted.modules?.profile, identity));
+      const inherited =
+        !marker &&
+        identity !== null &&
+        isDeepStrictEqual(baseline?.inheritedModules, identity) &&
+        isDeepStrictEqual(
+          graphValues(await json(join(this.profile, "package.json"))),
+          graphValues(await json(join(directory, "package.json"))),
+        ) &&
+        isDeepStrictEqual(previousLock, await optional(join(directory, "pnpm-lock.yaml")));
+      switchModules = !inherited;
     }
     const manifest = current ? JSON.parse(current.toString("utf8").replace(/^\uFEFF/, "")) : {};
     const graph = await json(join(directory, "package.json"));
@@ -457,22 +518,70 @@ export class CompanyInstallation {
       else delete merged[key];
     }
     if (!current) merged.dsh = graph.dsh;
-    await writePluginStoreJson(join(this.profile, "package.json"), merged);
     const lock = await optional(join(directory, "pnpm-lock.yaml"));
-    if (lock) {
-      const temporary = join(this.profile, ".pnpm-lock-" + randomUUID());
-      await writeFile(temporary, lock, { mode: 0o600, flag: "wx" });
-      await rename(temporary, join(this.profile, "pnpm-lock.yaml"));
+    const undo = [];
+    const restoreFiles = [];
+    const replaceFile = async (name, original, replace) => {
+      const path = join(this.profile, name);
+      const restore = join(recovery, "restore-" + name);
+      if (original) {
+        await writeFile(restore, original, { mode: 0o600, flag: "wx" });
+        restoreFiles.push(restore);
+      }
+      await replace(path);
+      undo.push(async () => {
+        await rename(path, join(recovery, "failed-" + name));
+        if (original) await rename(restore, path);
+      });
+    };
+    try {
+      if (switchModules) {
+        const next = join(recovery, "candidate-node_modules");
+        if (windows) await copyGraphEntry(target, next);
+        else await symlink(target, next, "dir");
+        if (entry) {
+          replaced =
+            windows || replacedOwned
+              ? join(recovery, "node_modules")
+              : join(this.directory, "legacy-node_modules-" + mountId);
+          await rename(modules, replaced);
+          undo.push(() => rename(replaced, modules));
+        }
+        await rename(next, modules);
+        undo.push(() => rename(modules, next));
+        if (windows) await relocateVirtualStore(this.profile, { sourceDirectory: directory });
+      }
+      await replaceFile("package.json", current, (path) => writePluginStoreJson(path, merged));
+      if (lock) {
+        const temporary = join(recovery, "next-pnpm-lock.yaml");
+        await writeFile(temporary, lock, { mode: 0o600, flag: "wx" });
+        await replaceFile("pnpm-lock.yaml", previousLock, (path) => rename(temporary, path));
+      }
+      await mkdir(join(this.profile, "gea"), { recursive: true, mode: 0o700 });
+      await writePluginStoreJson(join(this.profile, "gea/installation.json"), {
+        schema: 1,
+        coreHead: this.coreHead,
+        graphId: selected.id,
+        ...(windows
+          ? {
+              modules: {
+                profile: await companyModuleIdentity(modules),
+                snapshot: await companyModuleIdentity(target),
+              },
+            }
+          : {}),
+      });
+    } catch (error) {
+      for (const restore of undo.reverse()) await restore();
+      throw error;
     }
-    await mkdir(join(this.profile, "gea"), { recursive: true, mode: 0o700 });
-    await writePluginStoreJson(join(this.profile, "gea/installation.json"), {
-      schema: 1,
-      coreHead: this.coreHead,
-      graphId: selected.id,
-    });
+    for (const file of restoreFiles) await rm(file);
+    if (replaced && replacedOwned) await rm(replaced, { recursive: true, force: true });
   }
   async confirmRuntime(proofs) {
     const selected = await this.store.selected();
+    const marker = await json(join(this.profile, "gea/installation.json"));
+    if (!(await this.mountedModules(selected, marker))) return false;
     const profile = await json(join(this.profile, "package.json"));
     const memory = "@cleverc2200/dsh-personal-memory";
     const required = [
@@ -490,7 +599,7 @@ export class CompanyInstallation {
         proof.host.stamp.version !== manifest.version ||
         proof.client.stamp.version !== manifest.version ||
         (await realpath(proof.resolvedDir)) !==
-          (await realpath(join(selected.path, "node_modules", name)))
+          (await realpath(join(this.profile, "node_modules", name)))
       )
         return false;
     }
@@ -528,6 +637,7 @@ export class CompanyInstallation {
       (repair.files != null &&
         (!Array.isArray(repair.files) ||
           !repair.files.every((file) => typeof file === "string"))) ||
+      (repair.nodeLinker != null && repair.nodeLinker !== "hoisted") ||
       (repair.versionReceipt != null &&
         !restorableReceipt(
           repair.versionReceipt,
@@ -577,9 +687,12 @@ export class CompanyInstallation {
       return null;
     const files = await companyRepairFiles(this.profile, selected.path);
     const require = createRequire(join(root, "dsh/package.json"));
-    const store = require("yaml").parse(
+    const modules = require("yaml").parse(
       await readFile(join(selected.path, "node_modules/.modules.yaml"), "utf8"),
-    ).storeDir;
+    );
+    const store = modules.storeDir;
+    const nodeLinker =
+      process.platform === "win32" && modules.nodeLinker === "hoisted" ? "hoisted" : undefined;
     if (typeof store !== "string" || !isAbsolute(store)) return null;
     return this.withRepairStage(
       async (stage) => {
@@ -590,6 +703,7 @@ export class CompanyInstallation {
           stage,
           store,
           expected: files.hashes,
+          nodeLinker,
         });
         await this.validate(stage);
         const current = Object.fromEntries(
@@ -615,6 +729,7 @@ export class CompanyInstallation {
               value.toString("base64"),
             ),
             files: installedFiles,
+            ...(nodeLinker ? { nodeLinker } : {}),
             ...(restorableReceipt(
               selected.receipt,
               selected.id,
@@ -686,7 +801,9 @@ export class CompanyInstallation {
         const receipt = baseline
           ? await json(receiptPath)
           : (await this.store.selected(repair.id)).receipt;
-        restoreReceipt = !isDeepStrictEqual(receipt, receiptBackup);
+        restoreReceipt = baseline
+          ? receipt.schema !== 1 || receipt.coreHead !== this.coreHead
+          : !isDeepStrictEqual(receipt, receiptBackup);
       } catch (error) {
         if (!damagedSelection(error)) throw error;
         restoreReceipt = true;
@@ -711,7 +828,23 @@ export class CompanyInstallation {
       if (!damagedSelection(error)) throw error;
       damaged = error;
     }
-    if (!damaged && !restoreReceipt && !changedInputs.includes(true) && state) return false;
+    let restoreModules = false;
+    if (
+      process.platform === "win32" &&
+      marker.modules &&
+      repair.files &&
+      (await companyModulesMatch(this.profile, directory, marker.modules))
+    ) {
+      try {
+        const files = new Set(await installedRepairFiles(this.profile));
+        restoreModules = repair.files.some((file) => !files.has(file));
+      } catch (error) {
+        if (!damagedSelection(error)) throw error;
+        restoreModules = true;
+      }
+    }
+    if (!damaged && !restoreReceipt && !changedInputs.includes(true) && state && !restoreModules)
+      return false;
     return this.withRepairStage(async (stage) => {
       const rebuild = damaged || changedInputs.includes(true);
       if (rebuild) {
@@ -723,6 +856,7 @@ export class CompanyInstallation {
           store: repair.store,
           expected: repair.hashes,
           inputs,
+          nodeLinker: repair.nodeLinker,
         });
         if (!isDeepStrictEqual(repair.versions, versions))
           throw Error("GEA_REPAIR_VERSION_CHANGED");
@@ -757,7 +891,10 @@ export class CompanyInstallation {
                 mode: 0o600,
               });
             const restored = join(stage, "restored-" + name);
-            await writeFile(restored, inputs[index], { flag: "wx", mode: 0o600 });
+            await writeFile(restored, inputs[index], {
+              flag: "wx",
+              mode: 0o600,
+            });
             await rename(restored, path);
           }
           if (repair.files)
@@ -798,6 +935,8 @@ export class CompanyInstallation {
             error: null,
           });
         }
+        if (restoreModules && !rebuild)
+          await this.mount({ id: repair.id, path: directory }, { restoreModules: true });
         return true;
       });
     });
@@ -865,7 +1004,11 @@ export class CompanyInstallation {
           flag: "wx",
           mode: 0o600,
         });
-        await writePluginStoreJson(path, { ...company, phase: "failed", diagnostic });
+        await writePluginStoreJson(path, {
+          ...company,
+          phase: "failed",
+          diagnostic,
+        });
       }
       const path = join(runtime, "operations", id, "receipt.json");
       const original = await optional(path);
@@ -894,7 +1037,11 @@ export class CompanyInstallation {
   }
   async ownsModules(path) {
     const selected = await this.store.selected();
-    return (await realpath(path)) === (await realpath(join(selected.path, "node_modules")));
+    const marker = await json(join(this.profile, "gea/installation.json"));
+    return (
+      (await realpath(path)) === (await realpath(join(this.profile, "node_modules"))) &&
+      (await this.mountedModules(selected, marker))
+    );
   }
 }
 

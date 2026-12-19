@@ -94,7 +94,13 @@ export async function startCompanyDesktop({
     clearInterval(timer);
   };
   const reclaim = () => {
-    if (recovered || boot.recovered || root !== join(resources, "app.asar")) return;
+    if (
+      process.env.GEA_INSTALL_READINESS ||
+      recovered ||
+      boot.recovered ||
+      root !== join(resources, "app.asar")
+    )
+      return;
     void installation.collectGarbage({ repairRoot: root }).catch((error) => {
       console.error("GEA_STORAGE_MAINTENANCE_DEFERRED", error.code ?? error.message);
     });

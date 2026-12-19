@@ -5,6 +5,7 @@ import type {} from "@deepseek-ai/dsh-client-connection";
 import type {} from "@deepseek-ai/dsh-client-modules";
 import type {} from "@deepseek-ai/dsh-cmdline";
 import { startPluginUpdateChecks } from "./plugin-update-checks.ts";
+import { openCompanyInstallation } from "../../desktop/company-installation.mjs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -29,7 +30,12 @@ import type { ClientModuleObservation, PluginUpdateRow } from "../shared/plugin-
 
 export function validateClientObservation(
   raw: unknown,
-  binding: { hostProcessIdentity: string; pageIdentity: string; nonce: string; expires: number },
+  binding: {
+    hostProcessIdentity: string;
+    pageIdentity: string;
+    nonce: string;
+    expires: number;
+  },
   host: Awaited<ReturnType<typeof readHostPluginModules>>,
   graph: { entries: readonly { id: string; rev: string }[] } | undefined,
 ) {
@@ -73,6 +79,23 @@ export function mountPluginUpdates(
     routes: (() => void)[] = [];
   const pages = new Map<string, { nonce: string; expires: number }>();
   const observations = new Map<string, Extract<ClientModuleObservation, { kind: "observed" }>>();
+  const readRuntimeProofs = async () => {
+    const host = await readHostPluginModules(ctx);
+    return host.map((proof) => {
+      const observed = observations.get(proof.name);
+      const page = observed ? pages.get(observed.binding.pageIdentity) : undefined;
+      return {
+        ...proof,
+        client:
+          observed && page && page.nonce === observed.binding.nonce && page.expires > Date.now()
+            ? observed
+            : {
+                kind: "unverified" as const,
+                reason: "CLIENT_OBSERVATION_MISSING",
+              },
+      };
+    });
+  };
   let controller: ReturnType<typeof createPluginUpdateController> | undefined,
     controllerReady = false;
   let diagnostic = "UPDATE_SOURCE_NOT_CONFIGURED",
@@ -158,23 +181,7 @@ export function mountPluginUpdates(
           identitySignal: options.identitySignal,
           managedActive: options.managedActive,
           installRegistries: options.installRegistries,
-          readRuntimeProofs: async () => {
-            const proofs = await readHostPluginModules(ctx);
-            return proofs.map((proof) => {
-              const observed = observations.get(proof.name),
-                page = observed ? pages.get(observed.binding.pageIdentity) : undefined;
-              return {
-                ...proof,
-                client:
-                  observed &&
-                  page &&
-                  page.nonce === observed.binding.nonce &&
-                  page.expires > Date.now()
-                    ? observed
-                    : { kind: "unverified", reason: "CLIENT_OBSERVATION_MISSING" },
-              };
-            });
-          },
+          readRuntimeProofs,
         });
         await controller.initialize();
         controllerReady = true;
@@ -197,6 +204,25 @@ export function mountPluginUpdates(
       },
       options.testRestart,
     ),
+  );
+  routes.push(
+    ctx.connection.fetch.register({
+      path: "/api/gea/plugin-updates/installation-ready",
+      methods: ["POST"],
+      requestBody: "buffered",
+      fetch: async () => {
+        let confirmed = false;
+        if (bootReady && !stopped && process.env.GEA_INSTALL_READINESS) {
+          const installation = await openCompanyInstallation(ctx.profileContext.dir);
+          const proofs = await readRuntimeProofs();
+          confirmed = installation !== null && (await installation.confirmRuntime(proofs));
+        }
+        return Response.json({
+          ready: confirmed,
+          desktopVersion: process.env.GEA_DESKTOP_VERSION,
+        });
+      },
+    }),
   );
   for (const action of [
     "status",
@@ -298,7 +324,10 @@ export function mountPluginUpdates(
               payload.latest === true &&
               Object.keys(payload).length === 1
             ) {
-              return Response.json({ ok: true, value: await controller.prepareAll() });
+              return Response.json({
+                ok: true,
+                value: await controller.prepareAll(),
+              });
             } else if (action === "update-all") {
               if (
                 Object.keys(payload).length !== 1 ||
@@ -315,9 +344,15 @@ export function mountPluginUpdates(
                   !/^[a-f0-9-]{36}$/.test(plan.planId)
                 )
                   throw Error("UPDATE_REQUEST_INVALID");
-                return { packageName: updatePackageName(plan.packageName), planId: plan.planId };
+                return {
+                  packageName: updatePackageName(plan.packageName),
+                  planId: plan.planId,
+                };
               });
-              return Response.json({ ok: true, value: await controller.prepareAll(plans) });
+              return Response.json({
+                ok: true,
+                value: await controller.prepareAll(plans),
+              });
             } else if (action === "update") {
               if (
                 Object.keys(payload).some((key) => !["packageName", "planId"].includes(key)) ||

@@ -3,12 +3,14 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -22,6 +24,8 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "yaml";
+import { clickRestart } from "./restart-first-frame.mjs";
+import { progressEvidence, startProgressObserver } from "./360-progress.mjs";
 import semver from "semver";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 import {
@@ -31,6 +35,14 @@ import {
   companyWindowsUpdateUrl,
 } from "./signing.mjs";
 import { windowsCompanyInput } from "../ci-windows-update.mjs";
+import {
+  digest,
+  downloadRepair,
+  latestVersionShown,
+  nativeEvidence,
+  observeNativeInstaller,
+  verifyStageData,
+} from "./360-native.mjs";
 
 if (process.argv[2] === "--seed-session") {
   const [app, home, cwd, id] = process.argv.slice(3);
@@ -91,7 +103,12 @@ const result = {
   hops: [],
 };
 const root = await realpath(await mkdtemp(join(tmpdir(), "g-cm-")));
-const install = join(root, "app");
+const msi = process.env.GEA_MSI_UPDATE === "true";
+if (msi) {
+  assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+  assert.equal(process.env.GEA_WINDOWS_SIGNED, "1");
+}
+const install = msi ? "D:\\GEA" : join(root, "app");
 const home = join(await realpath(homedir()), ".dsh");
 const companyHome = join(process.env.APPDATA, "Synear GEA", "DSH");
 const journal = join(root, "journal");
@@ -114,6 +131,7 @@ Object.assign(environment, {
   TMP: root,
 });
 delete environment.DSH_HOME;
+delete environment.GEA_TEST_INVENTORIES;
 const gitTar = join(process.env.ProgramFiles, "Git", "usr", "bin");
 await stat(join(gitTar, "tar.exe"));
 environment.PATH = gitTar + delimiter + process.env.PATH;
@@ -137,7 +155,7 @@ async function processRows() {
       `param([string]$Executable)
 $paths=Get-CimInstance Win32_Process
 $ids=@($paths | Where-Object {$_.ExecutablePath -eq $Executable} | Select-Object -ExpandProperty ProcessId)
-ConvertTo-Json -InputObject @($paths | Where-Object { $_.ProcessId -in $ids -or $_.ParentProcessId -in $ids } | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate,@{Name='updated';Expression={$_.CommandLine -match '(?:^|\\s)--updated(?:\\s|$)'}},@{Name='host';Expression={$_.CommandLine -match 'dsh-desktop-host[\\\\/]lib[\\\\/]index.js'}}) -Compress`,
+ConvertTo-Json -InputObject @($paths | Where-Object { $_.ProcessId -in $ids -or $_.ParentProcessId -in $ids } | Select-Object ProcessId,ParentProcessId,ExecutablePath,CreationDate,@{Name='updated';Expression={$_.CommandLine -match '(?:^|\\s)--updated(?:\\s|$)'}},@{Name='nativeFlags';Expression={$_.CommandLine -eq ('"'+$Executable+'" --updated')}},@{Name='host';Expression={$_.CommandLine -match 'dsh-desktop-host[\\\\/]lib[\\\\/]index.js'}}) -Compress`,
       [executable],
     ),
   );
@@ -160,11 +178,6 @@ async function until(label, read, timeout = 120000) {
     await sleep(500);
   }
   throw Error(`CERTUM_MIGRATION_TIMEOUT ${label}`);
-}
-async function digest(path, algorithm = "sha256", encoding = "hex") {
-  const hash = createHash(algorithm);
-  for await (const part of createReadStream(path)) hash.update(part);
-  return hash.digest(encoding);
 }
 async function signature(path, certificate) {
   const thumbprint = new X509Certificate(await readFile(certificate)).fingerprint.replaceAll(
@@ -196,7 +209,22 @@ function readVersion() {
     join(resources, "app.asar/package.json"),
   ]).trim();
 }
-async function endApplication() {
+async function endApplication(expectedPid) {
+  if (msi) {
+    if (!expectedPid && !(await processRows()).some((row) => row.ExecutablePath === executable))
+      return;
+    execFileSync(
+      "pwsh.exe",
+      [
+        "-NoProfile",
+        "-File",
+        join(gea, "scripts/windows-complete-local/360-exit.ps1"),
+        ...(expectedPid ? ["-ExpectedPid", String(expectedPid)] : []),
+      ],
+      { env: environment, timeout: 100000, windowsHide: true },
+    );
+    return;
+  }
   await powershell(
     `param([string]$Executable)
 Get-CimInstance Win32_Process | Where-Object {$_.ExecutablePath -eq $Executable} | ForEach-Object {& taskkill.exe /PID $_.ProcessId /T /F | Out-Null}`,
@@ -289,7 +317,7 @@ async function openWorkspace() {
   await until("started real desktop host", async () =>
     (await processRows()).some((row) => row.host && row.ParentProcessId === child.pid),
   );
-  return { port, page };
+  return { port, page, pid: child.pid };
 }
 async function loadArtifact(directory, wantsBridge) {
   const metadataPath = join(directory, "gea-local/result.json");
@@ -334,7 +362,6 @@ const server = createServer(async (request, response) => {
       response.writeHead(416).end();
       return;
     }
-    requests.push(key);
     response.writeHead(match ? 206 : 200, {
       "Content-Length": end - start + 1,
       "Accept-Ranges": "bytes",
@@ -342,7 +369,10 @@ const server = createServer(async (request, response) => {
       "Cache-Control": "no-store",
     });
     if (request.method === "HEAD") response.end();
-    else await pipeline(createReadStream(path, { start, end }), response);
+    else {
+      await pipeline(createReadStream(path, { start, end }), response);
+      if (request.method === "GET") requests.push(key);
+    }
   } catch {
     response.destroy();
   }
@@ -366,20 +396,33 @@ async function bindFeed(expectedUrl, stagedUrl) {
   const staged = previous.replace(expectedUrl, stagedUrl);
   assert.equal(parse(staged).url, stagedUrl);
   assert.deepEqual(parse(staged).publisherName, configured.publisherName);
+  const mode = (await stat(path)).mode;
+  if (msi) await chmod(path, 0o600);
   await writeFile(path, staged);
-  return path;
+  return { path, mode, previous, staged };
 }
 
 async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWorkspace) {
   const toVersion = targetBuild.plan.version;
   const config = await bindFeed(fromUrl, stagedUrl);
+  if (msi && result.hops.length === 0) {
+    const hash = (text) => createHash("sha256").update(text).digest("hex");
+    assert.equal(await digest(config.path), hash(config.staged));
+    result.firstFeed = { previous: hash(config.previous), staged: hash(config.staged) };
+  }
+  const requestStart = requests.length;
+  const journalStart = msi ? await records() : null;
   const workspace = await openWorkspace();
   if (previousWorkspace) await previousWorkspace(workspace);
+  const baseline = msi ? await captureStage(workspace, fromVersion, toVersion) : null;
   console.log(`Windows native updater: ${fromVersion} → ${toVersion}, profile ready`);
   const oldRows = await processRows();
-  const oldEvents = new Set((await records()).map((row) => JSON.stringify(row)));
+  const oldEvents = new Set((journalStart ?? (await records())).map((row) => JSON.stringify(row)));
   const events = async () => (await records()).filter((row) => !oldEvents.has(JSON.stringify(row)));
   const oldHash = await digest(executable);
+  const entryPhase = msi
+    ? await evaluate(workspace.page, "window.dshDesktop.updates.status().then(state=>state.phase)")
+    : null;
   await evaluate(workspace.page, "window.dshDesktop.updates.open().catch(()=>{}); true");
   const dialog = await until(
     `official installer prompt ${toVersion}`,
@@ -403,10 +446,47 @@ async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWor
     },
     300000,
   );
-  await evaluate(
-    dialog,
-    "setTimeout(()=>document.querySelector('#actions button').click(),250); true",
-  );
+  let feedback;
+  let progressOutput;
+  if (msi) {
+    progressOutput = join(tmpdir(), "gea-progress-" + randomUUID() + ".json");
+    const observer = startProgressObserver({
+      output: progressOutput,
+      version: toVersion,
+      digest: targetBuild.build.sha256,
+      sourcePid: workspace.pid,
+      environment,
+      launch: (exe, args, options) =>
+        spawn(
+          exe,
+          args.map((arg) => (arg instanceof URL ? fileURLToPath(arg) : arg)),
+          options,
+        ),
+    });
+    observer.on("error", () => {});
+    await until(
+      "progress observer ready",
+      () =>
+        stat(progressOutput + ".ready")
+          .then(() => true)
+          .catch(() => false),
+      10000,
+    );
+    const firstFrame = await clickRestart(dialog, result.hops.length > 0);
+    feedback = {
+      ...firstFrame,
+      sourcePid: workspace.pid,
+      fromVersion,
+      toVersion,
+      installerSha256: targetBuild.build.sha256,
+    };
+    (result.restartFeedback ??= []).push(feedback);
+  } else {
+    await evaluate(
+      dialog,
+      "setTimeout(()=>document.querySelector('#actions button').click(),250); true",
+    );
+  }
   console.log(`Windows native updater: ${toVersion}, install and restart selected`);
   const successor = await until(
     "old tree exited and native successor appeared",
@@ -423,7 +503,7 @@ async function upgrade(fromVersion, fromUrl, stagedUrl, targetBuild, previousWor
         return false;
       return rows.find((row) => row.ExecutablePath === executable && row.updated);
     },
-    180000,
+    msi ? 720000 : 180000,
   );
   assert.equal(readVersion(), toVersion);
   assert.notEqual(await digest(executable), oldHash);
@@ -469,23 +549,63 @@ if ($app -and $app.MainWindowHandle -ne 0) { $app.MainWindowTitle }`,
   );
   const signer = await signature(executable, targetBuild.certificate);
   assert.equal(signer, targetBuild.thumbprint);
-  const receiptPath = join(root, `${toVersion}-data.json`);
-  bundled([dataTool, "--home", companyHome, "--before", snapshot, "--output", receiptPath]);
-  const data = JSON.parse(await readFile(receiptPath, "utf8"));
-  assert.equal(data.status, "passed");
-  assert.equal(parse(await readFile(config, "utf8")).url, certumWindowsUpdateUrl);
+  const data = await compareStage(baseline, fromVersion, toVersion);
+  assert.equal(parse(await readFile(config.path, "utf8")).url, certumWindowsUpdateUrl);
   const hop = {
     from: fromVersion,
     to: toVersion,
     installerSha256: targetBuild.build.sha256,
     signature: signer,
     nativeRelaunch: true,
+    successorPid: successor.ProcessId,
+    updatedArgument: successor.updated,
     workspaceReady: true,
     data,
     composerDraftRetained: false,
   };
   result.hops.push(hop);
-  await endApplication();
+  if (msi) {
+    Object.assign(
+      hop,
+      nativeEvidence({
+        events: await events(),
+        requests: requests.slice(requestStart),
+        pid: workspace.pid,
+        nativeFlags: successor.nativeFlags,
+        entryPhase,
+        fromVersion,
+        stagedUrl,
+        plan: targetBuild.plan,
+      }),
+    );
+    hop.ui.restartFeedback = feedback;
+    const observed = await until(
+      "installer visible-frame evidence",
+      () =>
+        readFile(progressOutput, "utf8")
+          .then((text) => JSON.parse(text.replace(/^\uFEFF/u, "")))
+          .catch(() => false),
+      10000,
+    );
+    await writeFile(progressOutput + ".stop", "stop");
+    hop.ui.progressHandoff = {
+      ...observed,
+      ...progressEvidence(observed.events ?? [], observed.helper ?? {}),
+    };
+    assert.equal(hop.ui.progressHandoff.visible, true, "INSTALLER_FIRST_FRAME_UNCONFIRMED");
+    if (result.hops.length > 1)
+      assert.ok(feedback.clickToVisibleMs <= 1000, "CONFIRMATION_FEEDBACK_EXCEEDED_1000MS");
+    await verifyInstalled(targetBuild);
+    hop.signatureVerified = true;
+    await endApplication(successor.ProcessId);
+    hop.ui.normalSuccessorWindow = true;
+    hop.relaunch = {
+      method: "native-updater",
+      manualSuccessorLaunch: false,
+      flagsUnmodified: true,
+      updaterOrCoordinatorIntercepted: false,
+    };
+  } else await endApplication();
   return hop;
 }
 
@@ -494,26 +614,153 @@ async function readDraft(workspace, hop) {
     workspace.page,
     `JSON.parse(localStorage.getItem(${JSON.stringify(draftKey)})??'null')?.draft`,
   );
-  assert.equal(value, draft);
-  hop.composerDraftRetained = true;
+  assert.ok(value === draft, "COMPOSER_DRAFT_MISMATCH");
+  if (hop) hop.composerDraftRetained = true;
+}
+
+async function captureStage(workspace, from, to) {
+  await readDraft(workspace);
+  const path = join(root, `${from}-to-${to}-before.json`);
+  const captured = JSON.parse(bundled([dataTool, "--home", companyHome, "--capture", path]));
+  assert.equal(captured.version, from);
+  assert.ok(captured.sessions >= 1 && captured.events >= 3);
+  return { path, captured };
+}
+
+async function compareStage(baseline, from, to) {
+  const receiptPath = join(root, baseline ? `${from}-to-${to}-data.json` : `${to}-data.json`);
+  bundled([
+    dataTool,
+    "--home",
+    companyHome,
+    "--before",
+    baseline?.path ?? snapshot,
+    "--output",
+    receiptPath,
+  ]);
+  const data = JSON.parse(await readFile(receiptPath, "utf8"));
+  assert.equal(data.status, "passed");
+  if (baseline) verifyStageData(baseline.captured, data, from, to);
+  return data;
+}
+
+async function verifyInstalled({ build }) {
+  assert.equal(await digest(executable), build.executable.sha256);
+  assert.equal(await digest(join(resources, "app.asar")), build.appAsar.sha256);
+}
+
+async function verifyReopened(hop, stagedUrl, captureRepair = false) {
+  const config = await bindFeed(certumWindowsUpdateUrl, stagedUrl);
+  try {
+    if (captureRepair) {
+      const pid = Number(
+        execFileSync(
+          "pwsh.exe",
+          [
+            "-NoProfile",
+            "-File",
+            join(gea, "scripts/windows-complete-local/360-exit.ps1"),
+            "-OpenShortcut",
+          ],
+          { env: environment, timeout: 120000, windowsHide: true, encoding: "utf8" },
+        ).trim(),
+      );
+      assert.ok(
+        Number.isInteger(pid) && pid > 0 && pid !== hop.successorPid,
+        "ORIGINAL_SHORTCUT_NOT_REOPENED",
+      );
+      hop.ui.originalShortcutPid = pid;
+    }
+    const requestStart = requests.length;
+    const workspace = await openWorkspace();
+    await readDraft(workspace, hop);
+    if (hop.ui) {
+      await evaluate(workspace.page, "window.dshDesktop.updates.open().catch(()=>{}); true");
+      const dialog = await until("installed version is current", async () => {
+        const page = await target(workspace.port, "dsh-app://shell/update-dialog.html");
+        if (!page) return false;
+        const state = await evaluate(
+          page,
+          "({message:document.querySelector('#title')?.innerText,detail:document.querySelector('#detail')?.innerText})",
+        ).catch(() => null);
+        return (
+          latestVersionShown(state, hop.toVersion) &&
+          requests.slice(requestStart).includes(new URL(hop.candidateFeedUrl).pathname) &&
+          page
+        );
+      });
+      await evaluate(dialog, "document.querySelector('#close').click(); true");
+      hop.ui.currentVersionAndLatest = true;
+      hop.ui.versionCheckPid = workspace.pid;
+    }
+    const baseline = captureRepair ? await captureStage(workspace, hop.to, hop.to) : null;
+    await endApplication(workspace.pid);
+    return baseline;
+  } finally {
+    assert.equal(await readFile(config.path, "utf8"), config.staged);
+    await writeFile(config.path, config.previous);
+    await chmod(config.path, config.mode);
+    assert.equal(await readFile(config.path, "utf8"), config.previous);
+  }
+}
+
+async function repair(bridge, stagedUrl, baseline) {
+  const version = bridge.plan.version;
+  const installer = new URL(bridge.build.artifact, stagedUrl);
+  const file = join(root, "repair.exe");
+  await downloadRepair(installer, file, bridge.build);
+  const signer = await signature(file, bridge.certificate);
+  assert.equal(signer, bridge.thumbprint);
+  const recovery = {
+    fromVersion: version,
+    toVersion: version,
+    installerSha256: bridge.build.sha256,
+    independentDownloadVerified: true,
+    downloadUrl: installer.href,
+    signature: signer,
+    signatureVerified: true,
+    coverInstallVerified: false,
+    composerDraftRetained: false,
+  };
+  result.recovery = recovery;
+  const license = join(install, "LICENSE.electron.txt");
+  const expected = await digest(license);
+  await chmod(license, 0o600);
+  await rm(license);
+  const repaired = spawnSync(file, ["/S"], {
+    env: environment,
+    timeout: 720000,
+    windowsHide: true,
+  });
+  assert.equal(repaired.status, 0, "SAME_VERSION_REPAIR_FAILED");
+  assert.equal(await digest(license), expected);
+  assert.equal(readVersion(), version);
+  await verifyInstalled(bridge);
+  assert.equal(await signature(executable, bridge.certificate), signer);
+  recovery.coverInstallVerified = true;
+  await verifyReopened(recovery, stagedUrl);
+  recovery.data = await compareStage(baseline, version, version);
+  result.sameVersionRepair = true;
 }
 
 try {
-  await assert.rejects(
-    lstat(companyHome),
-    { code: "ENOENT" },
-    "WINDOWS_UPGRADE_COMPANY_HOME_MUST_BE_NEW",
-  );
-  await mkdir(home);
-  const certInput = companyWindowsCertificate;
-  await powershell(
-    `param([string]$Script,[string]$Certificate)
+  if (!msi) {
+    await assert.rejects(
+      lstat(companyHome),
+      { code: "ENOENT" },
+      "WINDOWS_UPGRADE_COMPANY_HOME_MUST_BE_NEW",
+    );
+    await mkdir(home);
+    const certInput = companyWindowsCertificate;
+    await powershell(
+      `param([string]$Script,[string]$Certificate)
 & $Script -CertificatePath $Certificate -StoreLocation LocalMachine`,
-    [join(gea, "desktop/build/install-certificate.ps1"), certInput],
-  );
-  const bridge = await loadArtifact(bridgeDir, true);
+      [join(gea, "desktop/build/install-certificate.ps1"), certInput],
+    );
+  }
+  const bridge = await loadArtifact(bridgeDir, !msi);
   const certum = await loadArtifact(certumDir, false);
-  const from = windowsCompanyInput.desktopVersion;
+  const from = msi ? "0.2.0-rc.2.20261214.1" : windowsCompanyInput.desktopVersion;
   assert.ok(
     semver.lt(from, bridge.plan.version) && semver.lt(bridge.plan.version, certum.plan.version),
   );
@@ -524,48 +771,100 @@ try {
     for (const file of artifact.plan.files) serve.set(`/${route}/${file.name}`, file.path);
   await new Promise((ready, reject) => server.once("error", reject).listen(0, "127.0.0.1", ready));
   const url = `http://127.0.0.1:${server.address().port}/`;
-  const oldInstaller = join(root, "old.exe");
-  const response = await fetch(windowsCompanyInput.installerUrl, {
-    redirect: "error",
-    signal: AbortSignal.timeout(180000),
-  });
-  assert.equal(response.status, 200);
-  await pipeline(Readable.fromWeb(response.body), createWriteStream(oldInstaller, { flags: "wx" }));
-  assert.equal(await digest(oldInstaller), windowsCompanyInput.installerSha256);
-  await signature(oldInstaller, companyWindowsCertificate);
-  const installed = spawnSync(oldInstaller, ["/S", `/D=${install}`], {
-    env: environment,
-    timeout: 180000,
-    windowsHide: true,
-  });
-  assert.equal(installed.status, 0);
-  await endApplication();
+  if (!msi) {
+    const oldInstaller = join(root, "old.exe");
+    const response = await fetch(windowsCompanyInput.installerUrl, {
+      redirect: "error",
+      signal: AbortSignal.timeout(180000),
+    });
+    assert.equal(response.status, 200);
+    await pipeline(
+      Readable.fromWeb(response.body),
+      createWriteStream(oldInstaller, { flags: "wx" }),
+    );
+    assert.equal(await digest(oldInstaller), windowsCompanyInput.installerSha256);
+    await signature(oldInstaller, companyWindowsCertificate);
+    const installed = spawnSync(oldInstaller, ["/S", `/D=${install}`], {
+      env: environment,
+      timeout: 180000,
+      windowsHide: true,
+    });
+    assert.equal(installed.status, 0);
+    await endApplication();
+  } else {
+    await signature(executable, certumWindowsCertificate);
+    assert.equal(
+      (await processRows()).filter((row) => row.ExecutablePath === executable).length,
+      0,
+    );
+  }
   assert.equal(readVersion(), from);
-  const first = await upgrade(
+  const apply = (phase, target, operation, ...args) =>
+    msi
+      ? observeNativeInstaller(
+          (result.installations ??= {}),
+          phase,
+          target.plan.version,
+          { ...environment, GEA_TEST_INVENTORIES: process.env.GEA_TEST_INVENTORIES },
+          () => operation(...args),
+        )
+      : operation(...args);
+  const first = await apply(
+    "first",
+    bridge,
+    upgrade,
     from,
-    companyWindowsUpdateUrl,
+    msi ? certumWindowsUpdateUrl : companyWindowsUpdateUrl,
     url + "legacy/",
     bridge,
     async (workspace) => {
-      bundled([me, "--seed-session", join(resources, "app.asar"), home, root, session]);
+      bundled([
+        me,
+        "--seed-session",
+        join(resources, "app.asar"),
+        msi ? companyHome : home,
+        root,
+        session,
+      ]);
       const value = JSON.stringify({ draft, view: null, viewRequest: null });
       await evaluate(
         workspace.page,
         `localStorage.setItem(${JSON.stringify(draftKey)},${JSON.stringify(value)}); true`,
       );
+      if (msi) return;
       const data = JSON.parse(bundled([dataTool, "--home", home, "--capture", snapshot]));
       assert.ok(data.sessions >= 1 && data.events >= 3);
     },
   );
-  const second = await upgrade(
+  if (msi) {
+    const repairBaseline = await verifyReopened(first, url + "legacy/", true);
+    await apply("repair", bridge, repair, bridge, url + "legacy/", repairBaseline);
+  }
+  const second = await apply(
+    "second",
+    certum,
+    upgrade,
     first.to,
     certumWindowsUpdateUrl,
     url + "certum/",
     certum,
-    (workspace) => readDraft(workspace, first),
+    msi ? undefined : (workspace) => readDraft(workspace, first),
   );
-  await readDraft(await openWorkspace(), second);
-  await endApplication();
+  if (msi) {
+    await verifyReopened(second, url + "certum/");
+    result.acceptance = {
+      schema: 2,
+      sourceSha: result.source,
+      version: first.to,
+      updateChainChanged: true,
+      status: "partial",
+      reasons: ["account-resumption-not-verified"],
+      platforms: { "win-x64": { ...first, nextUpdate: second, recovery: result.recovery } },
+    };
+  } else {
+    await readDraft(await openWorkspace(), second);
+    await endApplication();
+  }
   assert.equal(
     parse(await readFile(join(resources, "app-update.yml"), "utf8")).url,
     certumWindowsUpdateUrl,
