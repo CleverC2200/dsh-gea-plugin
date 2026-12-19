@@ -14,13 +14,8 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        package: [dshrc2, gea, dsh, gea07]
-        environment: [guard]
-        include:
-          - package: dshrc2
-            environment: clean
-          - package: gea
-            environment: clean
+        package: [dshrc2, gea, dsh]
+        environment: [fixed, profile, default]
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -29,6 +24,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/windows-complete-local
+      - name: Prepare offline text recognition for alert categories
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/ocr" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund tesseract.js@6.0.1 @tesseract.js-data/chi_sim@1.0.0 @tesseract.js-data/eng@1.0.0
       - shell: pwsh
         run: ./scripts/windows-complete-local/installer-comparison.ps1 ${{ matrix.package }} ${{ matrix.environment }}
       - if: always()

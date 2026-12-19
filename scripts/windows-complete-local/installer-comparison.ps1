@@ -1,11 +1,14 @@
-param([string]$Package,[string]$Mode)
+param([string]$Package,[string]$Location)
+$Mode='guard'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $entry = (Get-Content "$PSScriptRoot/installer-comparison.json" -Raw | ConvertFrom-Json).$Package
-$dest = 'D:\GEA'
+$dest = if ($Location -eq 'profile') { Join-Path $env:LOCALAPPDATA 'Programs\Comparison' } else { 'D:\GEA' }
+$parent=Split-Path $dest
+$leaf=Split-Path -Leaf $dest
 $data = [ordered]@{
     package=$Package; mode=$Mode; image=$env:ImageVersion; sha=$env:GITHUB_SHA
-    run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; destination=$dest
+    run=$env:GITHUB_RUN_ID; attempt=$env:GITHUB_RUN_ATTEMPT; destination=$Location
     build=[Environment]::OSVersion.Version.ToString(); time=[DateTime]::UtcNow.ToString('o')
     admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     session=(Get-Process -Id $PID).SessionId; result='incomplete'; events=@()
@@ -35,6 +38,8 @@ function Test-Guard {
 try {
     Save-Stage 'preflight'
     if (!$entry -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $dest) -or (Test-Guard)) { throw 'unexpected initial state' }
+    $publisher=if ($Package -like 'gea*') { '^思念食品有限公司$' } else { '^Hangzhou DeepSeek' }
+    $file=Get-Package installer $entry.url $entry.sha $publisher
     if ($Mode -eq 'guard') {
         $guard=Get-Package guard 'https://dl.360safe.com/pclianmeng/s/1__3112986__3f7372633d6c6d266c733d6e30663439316433316134__68616f2e3336302e636f6d__0cd1.exe' 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373' '^Beijing Qihu Technology'
         Save-Stage 'install-guard'
@@ -47,20 +52,24 @@ try {
         if (!(Test-Guard) -or $data.installedGuard.status -ne 'Valid') { throw 'guard verification failed' }
         Save-Stage 'guard-ready'
     }
-    $publisher=if ($Package -like 'gea*') { '^思念食品有限公司$' } else { '^Hangzhou DeepSeek' }
-    $file=Get-Package installer $entry.url $entry.sha $publisher
     $data.guardBefore=Test-Guard
     if ($data.guardBefore -ne ($Mode -eq 'guard')) { throw 'guard state change' }
     $data.drivers=@(Get-CimInstance Win32_SystemDriver | Where-Object { $_.Name -match '^(360|QH)' -and $_.State -eq 'Running' } | ForEach-Object Name | Sort-Object)
+    . "$PSScriptRoot/installer-comparison.notice.ps1"
+    $env:GEA_NOTICE_CHECK='true'
+    $job=Start-GeaNoticeObservation
+    Start-Sleep -Seconds 3
+    $arguments=if ($Location -eq 'default') { '/S' } else { "/S /D=$dest" }
     Save-Stage 'install'
     $start=[DateTime]::UtcNow
     $timer=[Diagnostics.Stopwatch]::StartNew()
-    $proc=Start-Process $file -ArgumentList "/S /D=$dest" -PassThru
+    $proc=Start-Process $file -ArgumentList $arguments -PassThru
     $data.installerPid=$proc.Id
+    $data.installStart=$start.ToString("o")
     $observed=@{}
     $staging=$null
     while (!$proc.WaitForExit(250) -and $timer.Elapsed.TotalSeconds -lt 300) {
-        if (!$staging) { $staging=Get-ChildItem 'D:\' -Directory -Filter 'GEA.new-*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
+        if (!$staging) { $staging=Get-ChildItem $parent -Directory -Filter "$leaf.new-*" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
         if ($staging) {
             foreach ($name in 'chrome_200_percent.pak','d3dcompiler_47.dll','dxcompiler.dll','ffmpeg.dll',$entry.app) {
                 if (!$observed[$name] -and [IO.File]::Exists("$staging\$name")) {
@@ -82,6 +91,18 @@ try {
     if ($proc.HasExited) { $data.exit=$proc.ExitCode }
     $data.guardAfter=Test-Guard
     Save-Stage 'installed-observation'
+    if ($job) {
+        $data.notices=@(Receive-Job $job -ErrorAction SilentlyContinue | Select-Object timeUtc,pid,labels)
+        $data.observer=[string]$job.State
+        Remove-Job $job -Force -ErrorAction SilentlyContinue
+    }
+    if ($Location -eq 'default') {
+        $paths=@(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName $entry.app) })
+        if ($paths.Count -eq 1) {
+            $dest=$paths[0].FullName
+            $data.defaultInPrograms=$true
+        }
+    }
     $data.errors=@()
     foreach ($log in (Get-ChildItem "$env:LOCALAPPDATA\*-updater\installer-logs\extract-failure-*.log" -File -ErrorAction SilentlyContinue | Where-Object LastWriteTimeUtc -ge $start)) {
         foreach ($line in (Get-Content $log.FullName -TotalCount 500)) {
@@ -99,6 +120,7 @@ try {
 } catch {
     $data.errorType=$_.Exception.GetType().Name
     $data.line=$_.InvocationInfo.ScriptLineNumber
+    $data.hresult=$_.Exception.HResult
     Save-Stage $data.stage
     Write-Host ($data | ConvertTo-Json -Depth 8 -Compress)
     exit 1
