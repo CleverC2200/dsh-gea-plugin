@@ -329,6 +329,70 @@ class Win11HostTest(unittest.TestCase):
         body=pathlib.Path(host.__file__).read_text()
         self.assertIn("result['guestLaunch'] = evidence.launch",body)
         self.assertIn('elapsed-file_returned_at > 30',body)
+    def test_vm_shutdown_requires_the_complete_verified_terminal_stream(self):
+        import json
+        from copy import deepcopy
+        context=dict(head='b'*40,run='50436224653',attempt='1',nonce='a'*32)
+        bound=dict(context,vmId='530d7de1-a330-4b8c-b3f6-6eadb07b5f92',mediaSha256='d'*64,sourceTreeSha256='e'*64)
+        manifest=dict(bound,files=[dict(path='pwsh/pwsh.exe',sha256='c'*64,bytes=3)])
+        boot=dict(context,schema='gea-win11-bootstrap/v1',bootCount=1,code=0,pwshExitCode=None)
+        frames=[('BOOT',dict(boot,phase=phase)) for phase in ('diag-ready','media-wait','media-verified','launcher-starting')]
+        deploy=dict(context,schema='gea-win11-runtime-deployment/v1',status='passed',reason='deployed',placement='program-files',filesCount=1,treeSha256=host.runtime_tree(manifest)[1],sourceVerified=True,destinationVerified=True,readOnlyPreserved=True,sourceMarkersPreserved=True,policyChanged=False,modulePathChanged=False,permissionsChanged=False,signatures=dict(exe='Valid',manifest='Valid',assembly='Valid',types='Valid'))
+        policy=dict(context,effective='RemoteSigned',policies=dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),firstLogon=True)
+        launch=dict(context,schema='gea-win11-launch/v1',phase='file-starting',exitCode=None)
+        first=dict(context,schema='gea-win11-first-command/v1',stage='complete',status='passed',exitCode=0,errorType=None,errorCode=None,nativeErrorCode=None,effectivePolicy='RemoteSigned',errorId=None,errorCategory=None,module=dict(status='found',count=1,firstFromHome=True,loadedFromHome=True))
+        startup=dict(context,schema='gea-win11-startup/v1',phase='first-command',observerPolicy='Restricted',signatureStatus='Valid',moduleSignatures=dict(manifest='Valid',assembly='Valid',types='Valid'),fileStages=[],fileErrorLine=0,first=first,exitCode=None,errorType=None,errorCode=None,nativeErrorCode=None,stderrClass='none')
+        closed=dict(pid=22,createdUtc='2026-12-19T00:00:00.1234567Z',normalExit=True,absent=True,imageMatched=True)
+        facts=dict(candidateFixedDrive=True,candidateMediaMatched=True,candidateMetadataPreserved=True)
+        installer=dict(nativeMsiCode=0,innerWrapperMsiCode=0,coordinatorChildCode=0,coordinatorCode=0)
+        evidence=dict(status='passed',installerEvidence=installer,startup=dict(stderrKind='none',nativeWorkerStderrKind='none'),workerExit=0,caseFacts=facts,coldReopen=closed,cleanup=dict(account='removed'),pending=dict(exists=False),installation=dict(terminalVerified=True))
+        guest=dict(bound,schema='gea-win11-normal-receipt/v1',osBuild=26100,osProductType=1,architecture='x64',hardwareValidated=True,retained=False,reason='normal-guest-complete',coldClosed=closed,status='passed',evidence=evidence)
+        phases='entry media os identity script admission prepared case-running case-returned receipt-ready serial-open serial-sent'.split()
+        stages=[dict(context,schema='gea-win11-file-stage/v1',phase=p,status='passed' if p in ('case-returned','serial-sent') else 'running',errorType=None,errorCode=None,errorLine=0,errorScript='none') for p in phases]
+        frames.extend([('DEPLOY',deploy),('POLICY',policy),('LAUNCH',launch),('STARTUP',startup),('RECEIPT',guest),('LAUNCH',dict(launch,phase='file-returned',exitCode=0)),('STARTUP',dict(startup,phase='launcher-returned',fileStages=stages,exitCode=0)),('BOOT',dict(boot,phase='launcher-returned',pwshExitCode=0))])
+        def pack(rows):
+            return [('GEA_WIN11_'+tag+' '+json.dumps(value,separators=(',',':'))+'\n').encode() for tag,value in rows]
+        def observe(data):
+            state=host.SerialEvidence(manifest)
+            for pos in range(0,len(data),256):
+                state.feed(data[pos:pos+256])
+            return state
+        wire=pack(frames)
+        self.assertGreater(len(wire[-2]),4096)
+        complete=observe(b''.join(wire))
+        self.assertTrue(complete.normal_complete())
+        commands=[]
+        self.assertTrue(complete.request_normal_shutdown(commands.append))
+        self.assertFalse(complete.request_normal_shutdown(commands.append))
+        self.assertEqual(commands,['system_powerdown'])
+        self.assertTrue(complete.shutdown_confirmed(0))
+        self.assertFalse(complete.shutdown_confirmed(1))
+        self.assertFalse(complete.shutdown_confirmed(None))
+        complete.feed(b'bad\n')
+        self.assertFalse(complete.shutdown_confirmed(0))
+        self.assertFalse(observe(b''.join(wire)).shutdown_confirmed(0))
+        for index in range(len(wire)):
+            self.assertFalse(observe(b''.join(wire[:index]+wire[index+1:])).normal_complete(),index)
+        for index,key,wrong in [(-1,'pwshExitCode',1),(-2,'exitCode',1),(-3,'exitCode',1),(-2,'stderrClass','other'),(-2,'fileStages',stages[:-1]),(-2,'fileStages',stages[:8]+[dict(stages[8],status='unknown')]+stages[9:]),(-4,'status','unknown'),(-4,'retained',True),(-4,'evidence',dict(evidence,startup=dict(stderrKind='other',nativeWorkerStderrKind='none'))),(-4,'evidence',dict(evidence,startup=dict(stderrKind='none',nativeWorkerStderrKind='other'))),(-4,'evidence',dict(evidence,caseFacts=dict(facts,candidateMediaMatched=False)))]:
+            bad=deepcopy(frames)
+            bad[index][1][key]=wrong
+            self.assertFalse(observe(b''.join(pack(bad))).normal_complete(),key)
+        for change in [dict(installerEvidence=dict(installer,coordinatorCode=1605)), dict(installerEvidence={}), dict(coldReopen=dict(closed,createdUtc='2026-12-19T00:00:00.1234568Z'))]:
+            bad=deepcopy(frames)
+            bad[-4][1]['evidence'].update(change)
+            self.assertFalse(observe(b''.join(pack(bad))).normal_complete())
+        rejected=observe(b''.join(wire[:-2])+wire[-2][:-512]+wire[-1])
+        self.assertEqual(rejected.stop_reason(),'serial-protocol-invalid')
+        self.assertFalse(rejected.normal_complete())
+        self.assertFalse(rejected.request_normal_shutdown(commands.append))
+        self.assertEqual(commands,['system_powerdown'])
+        self.assertFalse(observe(b''.join(wire)+b'GEA_').normal_complete())
+        unknown=deepcopy(frames)
+        unknown[-4][1].update(status='unknown',retained=True)
+        unknown[-2][1]['fileStages'][8]['status']='unknown'
+        state=observe(b''.join(pack(unknown)))
+        self.assertEqual(state.stop_reason(),'guest-case-failure')
+        self.assertFalse(state.normal_complete())
     def test_environment_guard_does_not_accept_local_or_other_job(self):
         env=dict(RUNNER_ENVIRONMENT='github-hosted',GITHUB_REPOSITORY='CleverC2200/dsh-gea-plugin',GITHUB_REF_NAME='codex/gea-360-signed-1215',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_ACTOR='CleverC2200',GITHUB_TRIGGERING_ACTOR='CleverC2200',GITHUB_SHA='b'*40,GITHUB_RUN_ID='123',GITHUB_RUN_ATTEMPT='1',GEA_WIN11_ONLY='true')
         host.verify_host(env)

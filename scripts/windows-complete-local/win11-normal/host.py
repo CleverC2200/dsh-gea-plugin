@@ -166,10 +166,13 @@ def verify_deployment(value, manifest):
         raise ValueError('deployment-blocked-invalid')
 
 
+FILE_PHASES = ('entry', 'media', 'os', 'identity', 'script', 'admission', 'prepared', 'case-running', 'case-returned', 'receipt-ready', 'serial-open', 'serial-sent')
+
+
 def verify_file_stages(rows, manifest):
     if not isinstance(rows, list) or len(rows) > 24:
         raise ValueError('file-stages-invalid')
-    phases = ('entry', 'media', 'os', 'identity', 'script', 'admission', 'prepared', 'case-running', 'case-returned', 'receipt-ready', 'serial-open', 'serial-sent')
+    phases = FILE_PHASES
     previous = -1
     for row in rows:
         if set(row) != {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'status', 'errorType', 'errorCode', 'errorLine', 'errorScript'} or row['schema'] != 'gea-win11-file-stage/v1' or any(row[k] != manifest[k] for k in ('head', 'run', 'attempt', 'nonce')):
@@ -314,6 +317,8 @@ class SerialEvidence:
         self.bytes = 0
         self.lines = 0
         self.recognized = 0
+        self.frames = []
+        self.shutdown_requested = False
         self.rejected = 0
         self.pre_protocol_lines = 0
         self.pre_protocol_bytes = 0
@@ -408,11 +413,69 @@ class SerialEvidence:
                 else:
                     raise ValueError('unrecognized-line')
                 self.recognized += 1
+                self.frames.append(line.split(b' ', 1)[0])
             except (ValueError, TypeError, KeyError):
                 self.rejected += 1
 
     def summary(self):
         return dict(bytes=self.bytes, completeLines=self.lines, recognizedLines=self.recognized, rejectedLines=self.rejected, preProtocolNoiseLines=self.pre_protocol_lines, preProtocolNoiseBytes=self.pre_protocol_bytes, protocolStarted=self.protocol_started, incompleteBytes=len(self.buffer), firstLineObserved=self.lines > 0, policyReceived=self.policy is not None, receiptReceived=self.guest is not None, earlyReceived=self.early is not None, launchReceived=bool(self.launch))
+
+    def normal_complete(self):
+        if self.rejected or self.buffer or self.early is not None or self.stop_reason():
+            return False
+        order = 'BOOT BOOT BOOT BOOT DEPLOY POLICY LAUNCH STARTUP RECEIPT LAUNCH STARTUP BOOT'.split()
+        if self.frames != [('GEA_WIN11_'+tag).encode() for tag in order]:
+            return False
+        if self.deployment['status'] != 'passed' or not self.file_parent_terminal():
+            return False
+        if any(row['bootCount'] != 1 or row['code'] != 0 for row in self.bootstrap):
+            return False
+        if self.bootstrap[-1]['pwshExitCode'] != 0 or self.launch[-1]['exitCode'] != 0:
+            return False
+        first, terminal = self.startup
+        if first['phase'] != 'first-command' or first['first']['status'] != 'passed' or first['first']['effectivePolicy'] != self.policy['effective']:
+            return False
+        if terminal['phase'] != 'launcher-returned' or terminal['exitCode'] != 0 or any(row['stderrClass'] != 'none' or row['fileErrorLine'] for row in self.startup):
+            return False
+        stages = terminal['fileStages']
+        if tuple(row['phase'] for row in stages) != FILE_PHASES:
+            return False
+        for row in stages:
+            expected = 'passed' if row['phase'] in ('case-returned', 'serial-sent') else 'running'
+            if row['status'] != expected or row['errorType'] is not None:
+                return False
+        try:
+            verify_guest(self.guest, self.manifest)
+            verify_policy(self.policy, self.manifest, require_safe=True)
+            evidence = self.guest['evidence']
+            if any(evidence['startup'][key] != 'none' for key in ('stderrKind', 'nativeWorkerStderrKind')):
+                return False
+            if type(evidence['workerExit']) is not int or evidence['workerExit'] != 0:
+                return False
+            if any(evidence['caseFacts'][key] is not True for key in ('candidateFixedDrive', 'candidateMediaMatched', 'candidateMetadataPreserved')):
+                return False
+            if evidence['cleanup']['account'] != 'removed' or evidence['pending']['exists'] is not False or evidence['installation']['terminalVerified'] is not True:
+                return False
+            for key in ('nativeMsiCode', 'innerWrapperMsiCode', 'coordinatorChildCode', 'coordinatorCode'):
+                code = evidence['installerEvidence'][key]
+                if type(code) is not int or code != 0:
+                    return False
+            closed = self.guest['coldClosed']
+            if type(closed['pid']) is not int or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z', closed['createdUtc']):
+                return False
+            return all(closed[key] == evidence['coldReopen'][key] for key in ('pid', 'createdUtc'))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return False
+
+    def request_normal_shutdown(self, monitor_command):
+        if self.shutdown_requested or not self.normal_complete():
+            return False
+        monitor_command('system_powerdown')
+        self.shutdown_requested = True
+        return True
+
+    def shutdown_confirmed(self, exit_code):
+        return self.shutdown_requested and exit_code == 0 and self.normal_complete()
 
     def file_parent_terminal(self):
         return bool(self.startup and self.startup[-1]['phase'] != 'first-command' and self.bootstrap and self.bootstrap[-1]['phase'] in ('launcher-returned', 'failed'))
@@ -692,7 +755,7 @@ def run_guest(tmp):
         consume()
         if (evidence.bootstrap or evidence.policy is not None) and first_logon_at is None:
             first_logon_at = elapsed
-        if file_returned_at is None and (evidence.launch and evidence.launch[-1]['phase'] == 'file-returned' or evidence.early is not None or evidence.guest is not None and evidence.guest['status'] != 'passed'):
+        if file_returned_at is None and (evidence.launch and evidence.launch[-1]['phase'] == 'file-returned' or evidence.early is not None or evidence.guest is not None):
             file_returned_at = elapsed
         stop = evidence.stop_reason()
         if not stop and file_returned_at is not None and elapsed-file_returned_at > 30 and not evidence.file_parent_terminal():
@@ -702,6 +765,15 @@ def run_guest(tmp):
         if channel.unavailable(elapsed):
             stop = 'serial-channel-unavailable'
             break
+        if evidence.file_parent_terminal() and not evidence.shutdown_requested:
+            save('guest-case-running')
+            try:
+                if not result['host']['diagnosticAttached'] or not evidence.request_normal_shutdown(monitor):
+                    stop = 'guest-case-failure'
+                    break
+            except OSError:
+                stop = 'serial-channel-unavailable'
+                break
         if 2 < elapsed < 32 and int(elapsed) > pressed:
             pressed = int(elapsed)
             try:
@@ -753,15 +825,7 @@ def run_guest(tmp):
             break
         time.sleep(.25)
     consume()
-    valid = evidence.guest is not None and evidence.guest['status'] == 'passed'
-    if valid:
-        try:
-            verify_guest(evidence.guest, manifest)
-            verify_policy(evidence.policy or {}, manifest, require_safe=True)
-            valid = evidence.deployment is not None and evidence.deployment['status'] == 'passed' and bool(evidence.startup) and evidence.startup[0]['phase'] == 'first-command' and evidence.startup[0]['first'] is not None and evidence.startup[0]['first']['status'] == 'passed' and evidence.startup[0]['first']['effectivePolicy'] == evidence.policy['effective'] and all(row['stderrClass'] not in SCRIPT_REFUSALS and (row['phase'] == 'first-command' or row['exitCode'] == 0) for row in evidence.startup) and all(row['phase'] != 'file-returned' or row['exitCode'] == 0 for row in evidence.launch) and all(stage['status'] != 'failed' for row in evidence.startup for stage in row['fileStages']) and evidence.rejected == 0 and not evidence.buffer and evidence.early is None and len(evidence.bootstrap) >= 4 and all(row['bootCount'] == 1 and row['code'] == 0 for row in evidence.bootstrap)
-        except (ValueError, TypeError, KeyError):
-            valid = False
-    if proc.poll() == 0 and valid:
+    if not stop and evidence.shutdown_confirmed(proc.poll()):
         result['host']['normalShutdown'] = True
         result['status'] = 'passed'
         stop = 'normal-complete'

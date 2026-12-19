@@ -8,6 +8,26 @@ function Test-GeaWin11BootstrapIdentity {
         [string]::Equals($parts[1],'GeaSetup',[StringComparison]::OrdinalIgnoreCase)
 }
 
+function Get-GeaWin11UtcStamp {
+    param($Value)
+    $culture=[Globalization.CultureInfo]::InvariantCulture
+    if($Value-is [string]) {
+        $Value=[datetime]::ParseExact($Value,'o',$culture,[Globalization.DateTimeStyles]::RoundtripKind)
+    }
+    if($Value-isnot [datetime] -or $Value.Kind-ne [DateTimeKind]::Utc) { throw 'cold-process-utc-required' }
+    return $Value.ToString('o',$culture)
+}
+
+function Write-GeaWin11Receipt {
+    param($Port,$Receipt)
+    $frame='GEA_WIN11_RECEIPT '+($Receipt | ConvertTo-Json -Depth 22 -Compress)+[char]10
+    for($offset=0;$offset-lt $frame.Length;$offset+=256) {
+        $Port.Write($frame.Substring($offset,[Math]::Min(256,$frame.Length-$offset)))
+        $Port.BaseStream.Flush()
+        Start-Sleep -Milliseconds 10
+    }
+}
+
 function New-GeaWin11EarlyReceipt {
     param([Collections.IDictionary]$Manifest)
     if($Manifest.schema-ne 'gea-win11-normal/v1' -or $Manifest.head-cnotmatch '^[a-f0-9]{40}$' -or
@@ -37,7 +57,6 @@ function Write-GeaWin11FileStage {
 if($MyInvocation.InvocationName-eq '.') { return }
 $ErrorActionPreference='Stop'
 $receipt=@{schema='gea-win11-early/v1';phase='media';status='failed';reason='guest-preflight-failed';retained=$true;hardwareValidated=$false}
-$shutdown=$false
 $script:GeaFileContext=$null;$script:GeaFilePhase='entry'
 try {
     $script:GeaFileContext=New-GeaWin11EarlyReceipt @{schema='gea-win11-normal/v1';head=$env:GEA_BOOT_HEAD;run=$env:GEA_BOOT_RUN;attempt=$env:GEA_BOOT_ATTEMPT;nonce=$env:GEA_BOOT_NONCE}
@@ -100,6 +119,7 @@ try {
     Write-GeaWin11FileStage 'case-running'
     $result=Invoke-GeaStandardUserCase -GuestMedia $MediaRoot -SyntheticUser -CaseRoot $admission.caseRoot -OldTarget 'C:\GEA' -CandidateSource $admission.roles.candidate -Manifest $admission.roles.manifest -SeedBaselineSource $admission.roles.baseline -ExpectedVersion $admission.version -DesktopShortcut 'C:\unused-desktop.lnk' -ProgramsShortcut 'C:\unused-programs.lnk' -TimeoutSeconds 240
     Write-GeaWin11FileStage 'case-returned' $(if($result.status-in @('passed','failed')){$result.status}else{'unknown'})
+    if($result.status-eq 'passed') { $result.coldReopen.createdUtc=Get-GeaWin11UtcStamp $result.coldReopen.createdUtc }
     $receipt.evidence=Get-GeaStandardPublicEvidence $result
     $receipt.status=if($result.status-eq 'passed'){'passed'}elseif($result.status-eq 'failed'){'failed'}else{'unknown'}
     $receipt.reason=$result.reason
@@ -108,12 +128,12 @@ try {
         $receipt.reason='cold-window-exit-unconfirmed'
         $process=[Diagnostics.Process]::GetProcessById([int]$result.coldReopen.pid)
         try {
-            if($process.StartTime.ToUniversalTime().ToString('o')-cne $result.coldReopen.createdUtc -or
+            if((Get-GeaWin11UtcStamp ($process.StartTime.ToUniversalTime()))-cne $result.coldReopen.createdUtc -or
                 $process.MainModule.FileName-ine (Join-Path $result.newTarget 'GEA Desktop.exe')) { throw 'cold-window-identity-mismatch' }
             if(!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'cold-window-exit-unconfirmed' }
         } finally { $process.Dispose() }
         $receipt.coldClosed=@{pid=$result.coldReopen.pid;createdUtc=$result.coldReopen.createdUtc;normalExit=$true;absent=$true;imageMatched=$true}
-        $receipt.reason='normal-guest-complete';$receipt.retained=$false;$shutdown=$true
+        $receipt.reason='normal-guest-complete';$receipt.retained=$false
     }
 } catch {
     Write-GeaWin11FileStage $script:GeaFilePhase 'failed' $_
@@ -127,13 +147,12 @@ $serial=$null
 try {
     $serial=[IO.Ports.SerialPort]::new('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)
     try {
+        $serial.WriteTimeout=3000
         $serial.Open()
-        $serial.WriteLine('GEA_WIN11_RECEIPT '+($receipt | ConvertTo-Json -Depth 22 -Compress))
-        $serial.BaseStream.Flush()
+        Write-GeaWin11Receipt $serial $receipt
     } finally { $serial.Dispose() }
 } catch {
     Write-GeaWin11FileStage 'serial-open' 'failed' $_
     throw
 }
 Write-GeaWin11FileStage 'serial-sent' 'passed'
-if($shutdown) { & "$env:SystemRoot\System32\shutdown.exe" /s /t 0 }

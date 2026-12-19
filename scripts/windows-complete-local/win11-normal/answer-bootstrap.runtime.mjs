@@ -168,3 +168,31 @@ test("native observer streams only fixed first-command data and preserves the pr
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("the observer drains each bounded write before sending the next part of a terminal frame", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const pwsh = requirePowerShell();
+  const source = extractPowerShellCommand(await readFile(file, "utf8"), "function Sig(");
+  const send = source.slice(source.indexOf("function Send("), source.indexOf(";function Emit("));
+  const safe = send.replace("[IO.Ports.SerialPort]::new('COM1',115200)", "[GeaFramePort]::new()");
+  assert.ok(safe.startsWith("function Send(") && !safe.includes("SerialPort"));
+  const shim = `Add-Type 'public class GeaFramePort:System.IDisposable { public int WriteTimeout {get;set;} public GeaFramePort BaseStream {get{return this;}} string pending; public void Open(){} public void Write(string value){if(pending!=null||value.Length>256)throw new System.InvalidOperationException();pending=value;} public void Flush(){System.Console.Write(pending); pending=null;} public void Dispose(){} }';`;
+  const result = spawnSync(
+    pwsh,
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      shim +
+        safe +
+        ";$script:separated=$true;Send 'GEA_WIN11_STARTUP ' ('a'*4133);Send 'GEA_WIN11_BOOT ' ('b'*230)",
+    ],
+    { encoding: "utf8", timeout: 15000 },
+  );
+  assert.equal(result.status, 0, processSummary(result));
+  assert.equal(result.stderr, "");
+  assert.equal(
+    result.stdout,
+    `GEA_WIN11_STARTUP ${"a".repeat(4133)}\nGEA_WIN11_BOOT ${"b".repeat(230)}\n`,
+  );
+});
