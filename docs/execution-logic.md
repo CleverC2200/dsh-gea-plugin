@@ -107,6 +107,10 @@ M/Z 查询和审批复用原接口。`salesPlanAction` 从新鲜明细核对有�
 
 ## 通知与日志
 
+Workbench 通过本地 `POST /api/gea-proof/api-log/connection` 提交页面连接诊断。Host 校验当前登录范围和字段白名单，按连接 ID 接收累计步骤，忽略乱序到达的旧进度，防止恢复结果被覆盖。范围只用于校验。记录不含身份、会话 ID、请求参数、令牌、业务数据或异常原文，不参与接口重放。
+
+`api-log/snapshot` 中的 `connections` 独立保留最近 100 条连接记录，接口调用记录容量不变。退出、登录失效、切换身份或环境会撤销旧范围。进程退出后记录不保留。诊断上报不阻塞业务，不增加重试额度。若整个连接期间都无法送达 Host，可能没有记录。
+
 桌面消息导航以 Host 的当前身份与 receipt 完成交付。页面确认可见后的 finish 传输失败保留原 receipt 和阶段，重试同一 finish。Host 只在本身份和本次进程生命周期内保留最近完成的 receipt 用于幂等回读；切身份、退出或释放清除它，重复 finish 不清除新 active 任务或重复 ACK。旧壳 pending 404 可以返回不可用，已有 receipt 的 complete 404 保持 finish 失败。
 
 [Business.notifications](../src/host/business.ts) 通过固定通知端点读取列表、详情和未读数。读取不自动标已读或审批；显式 `read`、`dismiss`、`batch-read`、`approval-action` 已有 Host 接线，带当前身份、版本与幂等参数，实际权限与事务仍由服务端核对。忽略先核可忽略事实；通知审批桥与销售计划角色动作是独立接口，不将通知状态当销售审批权。通知来源引用不凭格式解释为 Core Session。

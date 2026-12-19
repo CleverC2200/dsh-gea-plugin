@@ -3,5 +3,6 @@
 
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
+| CHANGE-20261219-page-connection-log-gea | 业务工作台 | 待发布 | [按登录范围接收和保留连接诊断](CHANGE-20261219-page-connection-log-gea.md) |
 | CHANGE-20261219-memory-origin | 个人记忆 | 待发布 | [保留个人记忆的原句、主体与多项条件](CHANGE-20261219-memory-origin.md) |
 | CHANGE-20261219-business-connection-gea | 业务工作台 | 待发布 | [业务只读权限与对话授权分离](CHANGE-20261219-business-connection-gea.md) |

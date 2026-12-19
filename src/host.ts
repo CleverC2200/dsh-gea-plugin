@@ -393,6 +393,10 @@ export async function apply(
     "login/password",
   ]);
 
+  const diagnosticPages = new Set<string>(["gea-proof", "gea-inbox", "sales-plan-dashboard"]);
+  for (const item of ctx.workbenchPages.packages()) {
+    for (const page of item.manifest.pages ?? []) diagnosticPages.add(page.id);
+  }
   const htmlPackages = ctx.workbenchPages
     .packages()
     .filter((item) => item.manifest.gea?.contract === "gea-html-v2");
@@ -787,6 +791,7 @@ export async function apply(
     "workbench/prepare",
 
     "api-log/snapshot",
+    "api-log/connection",
     "api-log/replay",
     "api-log/clear",
     "api-log/batch/start",
@@ -813,7 +818,7 @@ export async function apply(
                 });
               return await business.capture.run(page?.sessionId, endpoint, async () => {
                 if (
-                  !/^(?:login(?:\/|$)|logout$|status$|navigation\/|api-log\/(?:snapshot|clear|batch\/read|batch\/stop)$)/.test(
+                  !/^(?:login(?:\/|$)|logout$|status$|navigation\/|api-log\/(?:snapshot|connection|clear|batch\/read|batch\/stop)$)/.test(
                     endpoint,
                   )
                 )
@@ -938,6 +943,9 @@ export async function apply(
                     break;
                   case "navigation/finish":
                     value = await desktopNavigation.finish(payload);
+                    break;
+                  case "api-log/connection":
+                    value = business.recordPageConnection(payload, diagnosticPages);
                     break;
                   case "api-log/snapshot":
                     value = business.apiLogSnapshot(payload);
