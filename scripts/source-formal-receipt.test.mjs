@@ -111,6 +111,7 @@ function hosted(workflow = sourceWorkflow) {
         ],
       },
       { name: "dependency-policy", conclusion: "skipped", steps: [] },
+      { name: "source-build", conclusion: "skipped", steps: [] },
     ];
     return names
       .map(
@@ -302,6 +303,7 @@ test("missing artifacts, admission, complete jobs and successful worker aggregat
   );
   f.jobs[100].find((job) => job.name === "dependency-review").conclusion = "success";
   f.jobs[100].find((job) => job.name === "dependency-policy").conclusion = "success";
+  f.jobs[100].find((job) => job.name === "source-build").conclusion = "success";
   const receipt = recordSourceInput({
     context: { ...context, runId: 100 },
     plan: { ...plan, mode: "code", engineering: true, "dependency-review": true },
@@ -315,13 +317,16 @@ test("missing artifacts, admission, complete jobs and successful worker aggregat
     (await verifyFormalSource({ context, selection, receipt, read: f.read })).verified,
     true,
   );
-  for (const conclusion of ["skipped", "failure", "cancelled"]) {
-    f.jobs[100].find((job) => job.name === "dependency-policy").conclusion = conclusion;
-    await assert.rejects(
-      verifyFormalSource({ context, selection, receipt, read: f.read }),
-      /formal job coverage/,
-    );
-  }
+  for (const jobName of ["source-build", "dependency-policy"])
+    for (const conclusion of ["skipped", "failure", "cancelled"]) {
+      const job = f.jobs[100].find((job) => job.name === jobName);
+      job.conclusion = conclusion;
+      await assert.rejects(
+        verifyFormalSource({ context, selection, receipt, read: f.read }),
+        /formal job coverage/,
+      );
+      job.conclusion = "success";
+    }
 });
 
 test("receipt and fresh API identities bind head, both bases, target, source, workflow, PR and attempt", async () => {

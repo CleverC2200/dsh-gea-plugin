@@ -169,7 +169,7 @@ try {
     delete process.env[key];
   if (
     (exportBuild &&
-      (!buildDirectory || sourceShard || process.env.GITHUB_JOB !== "dependency-policy")) ||
+      (!buildDirectory || sourceShard || process.env.GITHUB_JOB !== "source-build")) ||
     (buildDirectory &&
       (!values["source-only"] ||
         !values["prepare-inputs"] ||

@@ -353,7 +353,7 @@ else if (
             : "../dsh-agent-workbench/scripts/source-checks.mjs",
         );
   if (phase === "affected-build") {
-    if (process.env.GITHUB_JOB !== "dependency-policy" || !process.env.GEA_SOURCE_BUILD_DIR)
+    if (process.env.GITHUB_JOB !== "source-build" || !process.env.GEA_SOURCE_BUILD_DIR)
       throw Error("SOURCE_BUILD_PRODUCER_REQUIRED");
     process.env.GEA_SOURCE_BUILD_EXPORT = "true";
   } else if (

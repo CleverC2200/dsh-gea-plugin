@@ -158,10 +158,51 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       run-attempt: ${{ steps.prepare.outputs.run-attempt }}
       receipt-sha256: ${{ steps.prepare.outputs.receipt-sha256 }}
-      build-id: ${{ steps.build-upload.outputs.artifact-id }}
-      build-sha256: ${{ steps.build.outputs.manifest-sha256 }}
     needs: source-plan
     if: needs.source-plan.outputs.validate == 'true' && needs.source-plan.outputs.engineering == 'true' && needs.source-plan.outputs.dependency-policy-required == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: preparation/dsh-gea-plugin
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source-plan.outputs.gea-sha }}
+          path: preparation/dsh-gea-plugin
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.0
+      - uses: actions/checkout@v7
+        with:
+          repository: CleverC2200/deepseek-harness
+          ref: ${{ needs.source-plan.outputs.core-sha }}
+          path: preparation/official-core
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify fresh dependency policies once for this run
+        id: prepare
+        run: |
+          corepack enable
+          node scripts/dependency-policy.mjs --prepare --gea "$PWD" --core "$GITHUB_WORKSPACE/preparation/official-core" --directory "$RUNNER_TEMP/dependency-policy"
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: dependency-policy-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dependency-policy/receipt.json
+            ${{ runner.temp }}/dependency-policy/policy-cache.jsonl
+          if-no-files-found: error
+
+  source-build:
+    needs: [source-plan, dependency-policy]
+    if: needs.source-plan.outputs.parallel == 'true' && needs.dependency-policy.result == 'success'
+    outputs:
+      build-id: ${{ steps.build-upload.outputs.artifact-id }}
+      build-sha256: ${{ steps.build.outputs.manifest-sha256 }}
+      build-attempt: ${{ steps.published.outputs.attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -188,25 +229,9 @@ jobs:
           repository: CleverC2200/deepseek-harness
           ref: ${{ needs.source-plan.outputs.core-sha }}
           path: source/official-core
-          fetch-depth: ${{ needs.source-plan.outputs.parallel == 'true' && '0' || '1' }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Verify fresh dependency policies once for this run
-        id: prepare
-        run: |
-          corepack enable
-          git worktree add --detach "$RUNNER_TEMP/policy-gea" HEAD
-          git -C "$GITHUB_WORKSPACE/source/official-core" worktree add --detach "$RUNNER_TEMP/policy-core" HEAD
-          node scripts/dependency-policy.mjs --prepare --gea "$RUNNER_TEMP/policy-gea" --core "$RUNNER_TEMP/policy-core" --directory "$RUNNER_TEMP/dependency-policy"
-      - uses: actions/upload-artifact@v7
-        id: upload
-        with:
-          name: dependency-policy-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/dependency-policy/receipt.json
-            ${{ runner.temp }}/dependency-policy/policy-cache.jsonl
-          if-no-files-found: error
       - uses: actions/checkout@v7
-        if: needs.source-plan.outputs.parallel == 'true'
         with:
           repository: CleverC2200/dsh-agent-workbench
           ref: ${{ needs.source-plan.outputs.workbench-sha }}
@@ -214,7 +239,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@v7
-        if: needs.source-plan.outputs.parallel == 'true'
         with:
           repository: CleverC2200/dsh-agent-manage
           ref: ${{ needs.source-plan.outputs.manage-sha }}
@@ -222,37 +246,36 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Select inputs for the shared build
-        if: needs.source-plan.outputs.parallel == 'true'
         id: affected
         run: node scripts/source-quality.mjs --phase affected-plan
       - name: Verify selected Core source before dependency preparation
-        if: needs.source-plan.outputs.parallel == 'true'
         env:
           QUALITY_CORE_HEAD: ${{ needs.source-plan.outputs.core-sha }}
         run: |
           node --input-type=module -e "import { verifyOfficialSource } from '../dsh-agent-manage/scripts/prepare-official-sdk.mjs'; console.log(JSON.stringify(verifyOfficialSource(process.env.GITHUB_WORKSPACE + '/source/official-core', { coreHead: process.env.QUALITY_CORE_HEAD })))"
       - name: Check selected historical Core inputs before expensive preparation
-        if: needs.source-plan.outputs.parallel == 'true'
         run: node scripts/source-preparation.mjs --plan .runtime/source-checks-plan.json --core "$GITHUB_WORKSPACE/source/official-core" --head "${{ needs.source-plan.outputs.core-sha }}" > ../../source-preparation.json
+      - name: Download this run's native policy cache
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.dependency-policy.outputs.artifact-id }}
+          path: ${{ runner.temp }}/dependency-policy-input
       - name: Restore policies into this worker's private cache
         env:
-          DEPENDENCY_POLICY_PRODUCER_ATTEMPT: ${{ steps.prepare.outputs.run-attempt }}
-          DEPENDENCY_POLICY_RECEIPT_SHA256: ${{ steps.prepare.outputs.receipt-sha256 }}
-        if: needs.source-plan.outputs.parallel == 'true'
-        run: node scripts/dependency-policy.mjs --restore --gea "$PWD" --core "$GITHUB_WORKSPACE/source/official-core" --directory "$RUNNER_TEMP/dependency-policy" --cache "$PNPM_CONFIG_CACHE_DIR" > ../../dependency-policy-receipt.json
+          DEPENDENCY_POLICY_PRODUCER_ATTEMPT: ${{ needs.dependency-policy.outputs.run-attempt }}
+          DEPENDENCY_POLICY_RECEIPT_SHA256: ${{ needs.dependency-policy.outputs.receipt-sha256 }}
+        run: node scripts/dependency-policy.mjs --restore --gea "$PWD" --core "$GITHUB_WORKSPACE/source/official-core" --directory "$RUNNER_TEMP/dependency-policy-input" --cache "$PNPM_CONFIG_CACHE_DIR" > ../../dependency-policy-receipt.json
       - name: Enable build toolchain
-        if: needs.source-plan.outputs.parallel == 'true'
         run: |
+          corepack enable
           npm install --global npm@11.11.0
           node scripts/hosted-sdk-capacity.mjs --output "$GITHUB_WORKSPACE/official-latest-standard" --report "$GITHUB_WORKSPACE/hosted-sdk-capacity.json"
       - name: Locate existing package download cache
-        if: needs.source-plan.outputs.parallel == 'true'
         id: cache-path
         working-directory: candidate/dsh-agent-manage
         run: echo "store=$(corepack pnpm store path --silent)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: download-cache
-        if: needs.source-plan.outputs.parallel == 'true'
         with:
           path: |
             ~/.npm
@@ -261,39 +284,36 @@ jobs:
           key: downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/package-lock.json', '**/pnpm-lock.yaml') }}
           restore-keys: downloads-${{ runner.os }}-${{ runner.arch }}-
       - name: Prepare owned Core source without compiling
-        if: needs.source-plan.outputs.parallel == 'true'
         run: node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare-source --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ needs.source-plan.outputs.core-sha }}" --source "$GITHUB_WORKSPACE/source/official-core"
       - name: Locate SDK artifact cache paths
-        if: needs.source-plan.outputs.parallel == 'true'
         id: sdk-paths
         run: node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs" --github-paths "$GITHUB_WORKSPACE/official-latest-standard"
       - uses: actions/cache/restore@v4
-        if: needs.source-plan.outputs.parallel == 'true' && (github.event_name != 'workflow_dispatch' || inputs.sdk_cache != 'cold')
+        if: (github.event_name != 'workflow_dispatch' || inputs.sdk_cache != 'cold')
         id: sdk-cache
         with:
           path: ${{ steps.sdk-paths.outputs.paths }}
           key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ needs.source-plan.outputs.core-sha }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
       - name: Prepare or verify SDK through existing cache contract
-        if: needs.source-plan.outputs.parallel == 'true'
         run: node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare --reuse-prepared --with-flock --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ needs.source-plan.outputs.core-sha }}" --source "$GITHUB_WORKSPACE/source/official-core"
       - name: Prepare build dependencies
-        if: needs.source-plan.outputs.parallel == 'true'
         run: node scripts/source-quality.mjs --phase affected-prepare
       - name: Build plugins once for the selected source checks
         id: build
-        if: needs.source-plan.outputs.parallel == 'true'
         env:
           GEA_SOURCE_BUILD_DIR: ${{ runner.temp }}/source-build
         run: node scripts/source-quality.mjs --phase affected-build
       - uses: actions/upload-artifact@v7
         id: build-upload
-        if: needs.source-plan.outputs.parallel == 'true'
         with:
           name: source-build-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/source-build/manifest.json
             ${{ runner.temp }}/source-build/build.tar
           if-no-files-found: error
+      - name: Source build receipt ${{ github.run_attempt }} ${{ steps.build-upload.outputs.artifact-id }} ${{ steps.build.outputs.manifest-sha256 }}
+        id: published
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   source-checks:
     name: ${{ matrix.shard == 'single' && 'source-checks' || format('source-checks ({0})', matrix.shard) }}
@@ -484,17 +504,24 @@ jobs:
           getent ahostsv4 archive.ubuntu.com
           printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttps://mirrors.mit.edu/ubuntu/\tpriority:3\n' | sudo tee /etc/apt/apt-mirrors.txt
           sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update --error-on=any
+      - name: Wait for the verified shared build after independent preparation
+        if: needs.source-plan.outputs.parallel == 'true' && steps.reuse.outputs.hit != 'true'
+        id: shared
+        timeout-minutes: 31
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/source-check-shards.mjs --await-build
       - name: Download this run's shared plugin build
         if: needs.source-plan.outputs.parallel == 'true' && steps.reuse.outputs.hit != 'true'
         uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.dependency-policy.outputs.build-id }}
+          artifact-ids: ${{ steps.shared.outputs.build-id }}
           path: ${{ runner.temp }}/source-build
       - name: Run affected behavior and real TypeScript checks
         env:
           GEA_SOURCE_BUILD_DIR: ${{ needs.source-plan.outputs.parallel == 'true' && format('{0}/source-build', runner.temp) || '' }}
-          GEA_SOURCE_BUILD_SHA256: ${{ needs.dependency-policy.outputs.build-sha256 }}
-          GEA_SOURCE_BUILD_ATTEMPT: ${{ needs.dependency-policy.outputs.run-attempt }}
+          GEA_SOURCE_BUILD_SHA256: ${{ steps.shared.outputs.build-sha256 }}
+          GEA_SOURCE_BUILD_ATTEMPT: ${{ steps.shared.outputs.build-attempt }}
         if: needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'
         run: node scripts/source-quality.mjs --phase affected-check
       - uses: actions/cache/save@v4
@@ -590,7 +617,7 @@ jobs:
       contents: read
       actions: read
     if: always()
-    needs: [source-plan, source-checks, dependency-review]
+    needs: [source-plan, source-build, source-checks, dependency-review]
     runs-on: ubuntu-latest
     timeout-minutes: ${{ needs.source-plan.result == 'success' && needs.source-plan.outputs.validate == 'false' && 75 || 5 }}
     steps:
@@ -631,6 +658,10 @@ jobs:
           path: source-check-shards
       - name: Require complete source-check execution
         env:
+          SOURCE_BUILD_RESULT: ${{ needs.source-build.result }}
+          SOURCE_BUILD_ID: ${{ needs.source-build.outputs.build-id }}
+          SOURCE_BUILD_SHA256: ${{ needs.source-build.outputs.build-sha256 }}
+          SOURCE_BUILD_ATTEMPT: ${{ needs.source-build.outputs.build-attempt }}
           GITHUB_TOKEN: ${{ github.token }}
         if: (needs.source-plan.result != 'success' || needs.source-plan.outputs.validate != 'false') && needs.source-plan.outputs.parallel == 'true' && needs.source-checks.result == 'success'
         run: node scripts/source-check-shards.mjs --aggregate source-check-shards > source-check-execution.json

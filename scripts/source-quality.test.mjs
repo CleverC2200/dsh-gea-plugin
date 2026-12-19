@@ -373,7 +373,7 @@ test("source workflow keeps metadata edits outside active formal execution", () 
   );
   assert.match(
     workflow,
-    /if: always\(\)\n\s+needs: \[source-plan, source-checks, dependency-review\]/,
+    /if: always\(\)\n\s+needs: \[source-plan, source-build, source-checks, dependency-review\]/,
   );
 });
 

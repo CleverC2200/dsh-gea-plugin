@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 import {
@@ -103,6 +104,61 @@ export function sourceSelectionMarkdown(selection, workers) {
           .join("\n")}\n\n`
       : `Change triggers: ${reasons ? "none recorded" : unknown}.\n\n`) +
     `Triggered file counts reuse plan.reasons. Source counts reuse plan.reasonDetails. Trigger sets may overlap and must not be added to obtain total selection. Required files are included independently. Source categories may overlap after owner deduplication; their counts must not be added. Individual dependency paths are not recorded; older plans without source metadata report unknown. Test file counts do not represent total cost; preparation, builds, scheduling and finalization have separate costs.\n\n`
+  );
+}
+
+export function publishedSourceBuild(snapshot) {
+  verifyHostedSnapshot(snapshot);
+  const matches = snapshot.jobs.filter((job) => job.name === "source-build");
+  requireValue(
+    snapshot.jobFilter === "latest" && matches.length === 1,
+    "unique build job required",
+  );
+  const [job] = matches;
+  if (["queued", "waiting", "pending", "in_progress"].includes(job.status) && !job.conclusion)
+    return null;
+  const attempt = hostedProducerAttempt(snapshot, "source-build");
+  const steps = job.steps?.filter((step) => step.name.startsWith("Source build receipt "));
+  requireValue(
+    steps?.length === 1 && steps[0].status === "completed" && steps[0].conclusion === "success",
+    "completed build receipt required",
+  );
+  const match = /^Source build receipt ([1-9]\d*) ([1-9]\d*) ([a-f0-9]{64})$/.exec(steps[0].name);
+  requireValue(
+    match && Number(match[1]) === attempt && Number.isSafeInteger(Number(match[2])),
+    "invalid build receipt",
+  );
+  return { producerAttempt: match[1], artifactId: match[2], manifestSha256: match[3] };
+}
+
+export async function awaitSourceBuild(read, sleep = delay) {
+  for (let poll = 0; poll < 20; poll++) {
+    let snapshot;
+    try {
+      snapshot = await read();
+    } catch (error) {
+      if (!/^HOSTED_API_READ_FAILED(?:$|: 5\d\d$|: 429$)/.test(error.message) || poll >= 19)
+        throw error;
+    }
+    const receipt = snapshot && publishedSourceBuild(snapshot);
+    if (receipt) return receipt;
+    if (poll < 19)
+      await sleep(Math.min(120000, 4000 * 2 ** poll) + Math.floor(Math.random() * 2000));
+  }
+  throw Error("SOURCE_BUILD_TIMEOUT");
+}
+
+export function verifySourceBuildOutput(producers, shared, env) {
+  const published = publishedSourceBuild(producers);
+  requireValue(
+    published &&
+      env.SOURCE_BUILD_RESULT === "success" &&
+      published.artifactId === env.SOURCE_BUILD_ID &&
+      published.manifestSha256 === env.SOURCE_BUILD_SHA256 &&
+      published.producerAttempt === env.SOURCE_BUILD_ATTEMPT &&
+      shared.manifestSha256 === published.manifestSha256 &&
+      shared.producerAttempt === published.producerAttempt,
+    "source build outputs do not match worker receipts",
   );
 }
 
@@ -256,10 +312,31 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       scope: { type: "string" },
       output: { type: "string" },
       aggregate: { type: "string" },
+      "await-build": { type: "boolean" },
     },
   });
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  if (values.matrix && !values.scope && !values.output && !values.aggregate) {
+  const readProducers = () =>
+    readHostedRun({
+      repository: process.env.GITHUB_REPOSITORY,
+      runId: process.env.GITHUB_RUN_ID,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      headSha: head,
+      token: process.env.GITHUB_TOKEN,
+      jobFilter: "latest",
+    });
+  if (values["await-build"]) {
+    requireValue(
+      Object.keys(values).length === 1 && process.env.GITHUB_OUTPUT && sourceCheckShard(),
+      "worker required",
+    );
+    const build = await awaitSourceBuild(readProducers);
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `build-id=${build.artifactId}\nbuild-attempt=${build.producerAttempt}\nbuild-sha256=${build.manifestSha256}\n`,
+    );
+    console.log(JSON.stringify(build));
+  } else if (values.matrix && !values.scope && !values.output && !values.aggregate) {
     const selection = json(values.matrix);
     const { parallel, shards } = sourceCheckMatrix(selection);
     const { ciCores } = await import("./ci-core-policy.mjs");
@@ -310,22 +387,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     );
   } else {
     requireValue(values.aggregate && !values.scope && !values.output && !values.matrix, "command");
-    console.log(
-      JSON.stringify(
-        aggregateSourceCheckShards(values.aggregate, {
-          head,
-          runId: process.env.GITHUB_RUN_ID,
-          runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-          producers: await readHostedRun({
-            repository: process.env.GITHUB_REPOSITORY,
-            runId: process.env.GITHUB_RUN_ID,
-            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-            headSha: head,
-            token: process.env.GITHUB_TOKEN,
-            jobFilter: "latest",
-          }),
-        }),
-      ),
-    );
+    const producers = await readProducers();
+    const result = aggregateSourceCheckShards(values.aggregate, {
+      head,
+      runId: process.env.GITHUB_RUN_ID,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      producers,
+    });
+    verifySourceBuildOutput(producers, result.sharedBuild, process.env);
+    console.log(JSON.stringify(result));
   }
 }

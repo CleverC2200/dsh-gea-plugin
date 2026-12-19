@@ -13,6 +13,9 @@ import {
 } from "./quality-test-execution.mjs";
 import {
   aggregateSourceCheckShards,
+  publishedSourceBuild,
+  awaitSourceBuild,
+  verifySourceBuildOutput,
   sourceCheckShard,
   sourceCheckMatrix,
   sourceCheckCost,
@@ -661,30 +664,127 @@ test("a collapsed main matrix rechecks the original scope in its worker before s
   }
 });
 
-test("only a live shard matrix builds once and consumes the producer's exact artifact", () => {
+test("shared build and independent shard preparation run after policy, joining before execution", () => {
   const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
-  const producer = jobs["dependency-policy"];
-  const worker = jobs["source-checks"];
-  const builds = producer.steps.filter((step) => step.run?.endsWith("--phase affected-build"));
-  assert.equal(builds.length, 1);
-  assert.equal(builds[0].if, "needs.source-plan.outputs.parallel == 'true'");
+  const producer = jobs["source-build"],
+    worker = jobs["source-checks"],
+    gate = jobs["candidate-quality"];
+  assert.deepEqual(producer.needs, worker.needs);
+  assert.equal(
+    producer.if,
+    "needs.source-plan.outputs.parallel == 'true' && needs.dependency-policy.result == 'success'",
+  );
+  assert.equal(
+    producer.steps.filter((step) => step.run?.endsWith("--phase affected-build")).length,
+    1,
+  );
   const upload = producer.steps.find((step) => step.id === "build-upload");
-  assert.equal(upload.if, builds[0].if);
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.equal(producer.outputs["build-id"], "${{ steps.build-upload.outputs.artifact-id }}");
   assert.equal(producer.outputs["build-sha256"], "${{ steps.build.outputs.manifest-sha256 }}");
+  assert.equal(
+    producer.steps.at(-1).name,
+    "Source build receipt ${{ github.run_attempt }} ${{ steps.build-upload.outputs.artifact-id }} ${{ steps.build.outputs.manifest-sha256 }}",
+  );
   const download = worker.steps.find(
-    (step) => step.with?.["artifact-ids"] === "${{ needs.dependency-policy.outputs.build-id }}",
+    (step) => step.with?.["artifact-ids"] === "${{ steps.shared.outputs.build-id }}",
   );
+  const wait = worker.steps.find((step) => step.id === "shared");
   const check = worker.steps.find((step) => step.run?.endsWith("--phase affected-check"));
-  assert.equal(download.if, builds[0].if + " && steps.reuse.outputs.hit != 'true'");
-  assert.ok(worker.steps.indexOf(download) < worker.steps.indexOf(check));
+  const prepare = worker.steps.find((step) => step.run?.endsWith("--phase affected-prepare"));
   assert.equal(
-    check.env.GEA_SOURCE_BUILD_SHA256,
-    "${{ needs.dependency-policy.outputs.build-sha256 }}",
+    download.if,
+    "needs.source-plan.outputs.parallel == 'true' && steps.reuse.outputs.hit != 'true'",
   );
+  assert.equal(wait.if, download.if);
+  assert.ok(
+    worker.steps.indexOf(prepare) < worker.steps.indexOf(wait) &&
+      worker.steps.indexOf(wait) < worker.steps.indexOf(download) &&
+      worker.steps.indexOf(download) < worker.steps.indexOf(check),
+  );
+  assert.equal(check.env.GEA_SOURCE_BUILD_SHA256, "${{ steps.shared.outputs.build-sha256 }}");
+  assert.equal(check.env.GEA_SOURCE_BUILD_ATTEMPT, "${{ steps.shared.outputs.build-attempt }}");
+  assert.ok(gate.needs.includes("source-build"));
   assert.equal(
-    check.env.GEA_SOURCE_BUILD_ATTEMPT,
-    "${{ needs.dependency-policy.outputs.run-attempt }}",
+    gate.steps.find((step) => step.run?.includes("--aggregate")).env.SOURCE_BUILD_SHA256,
+    "${{ needs.source-build.outputs.build-sha256 }}",
   );
+});
+
+function sourceBuildSnapshot() {
+  const s = firstAttemptProducers();
+  const job = s.jobs[0];
+  job.name = "source-build";
+  job.steps = [
+    {
+      name: "Source build receipt 1 123 " + "a".repeat(64),
+      status: "completed",
+      conclusion: "success",
+    },
+  ];
+  return s;
+}
+
+test("worker waits for a successful producer and the gate independently binds the outputs", async () => {
+  const snapshot = sourceBuildSnapshot(),
+    running = sourceBuildSnapshot();
+  Object.assign(running.jobs[0], { status: "in_progress", conclusion: null });
+  const responses = [running, snapshot];
+  const receipt = await awaitSourceBuild(
+    async () => responses.shift(),
+    async () => {},
+  );
+  const shared = { producerAttempt: "1", manifestSha256: "a".repeat(64) };
+  assert.deepEqual(receipt, { ...shared, artifactId: "123" });
+  const env = {
+    SOURCE_BUILD_RESULT: "success",
+    SOURCE_BUILD_ID: "123",
+    SOURCE_BUILD_ATTEMPT: "1",
+    SOURCE_BUILD_SHA256: shared.manifestSha256,
+  };
+  verifySourceBuildOutput(snapshot, shared, env);
+  for (const key of Object.keys(env))
+    assert.throws(() => verifySourceBuildOutput(snapshot, shared, { ...env, [key]: "other" }));
+  assert.throws(() =>
+    verifySourceBuildOutput(snapshot, { ...shared, manifestSha256: "c".repeat(64) }, env),
+  );
+  await assert.rejects(
+    awaitSourceBuild(
+      async () => running,
+      async () => {},
+    ),
+    /SOURCE_BUILD_TIMEOUT/,
+  );
+});
+
+test("failed, duplicate, stale and foreign build identities cannot reach download", () => {
+  for (const mutate of [
+    (s) => (s.jobs[0].conclusion = "failure"),
+    (s) => (s.jobs[0].head_sha = "f".repeat(40)),
+    (s) => (s.jobs[0].run_id = 55),
+    (s) => (s.jobs[1].name = "source-build"),
+    (s) => (s.jobs[0].steps[0].conclusion = "skipped"),
+    (s) => (s.jobs[0].steps[0].name = "Source build receipt 2 123 " + "a".repeat(64)),
+    (s) => (s.jobs[0].steps[0].name = "Source build receipt 1 12 bad"),
+    (s) => s.jobs[0].steps.push(s.jobs[0].steps[0]),
+  ]) {
+    const snapshot = sourceBuildSnapshot();
+    mutate(snapshot);
+    assert.throws(() => publishedSourceBuild(snapshot));
+  }
+});
+
+test("failed-only workers restore the actual original build from the same run", () => {
+  const s = sourceBuildSnapshot();
+  Object.assign(s.jobs[0], {
+    runner_id: 5,
+    started_at: "2026-10-26T01:00:01Z",
+    completed_at: "2026-10-26T01:00:20Z",
+  });
+  s.producerJobs = [{ attempt: 1, pagination: s.pagination, jobs: structuredClone(s.jobs) }];
+  s.run.run_attempt = s.expected.runAttempt = 2;
+  for (const job of s.jobs) job.run_attempt = 2;
+  assert.equal(publishedSourceBuild(s).producerAttempt, "1");
+  s.producerJobs[0].jobs[0].steps = [];
+  assert.throws(() => publishedSourceBuild(s));
 });
