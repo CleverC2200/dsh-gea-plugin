@@ -1,9 +1,9 @@
-param([string]$Package,[ValidateSet('A','B')][string]$Location)
+param([string]$Package,[ValidateSet('A','B','fixed')][string]$Location)
 $Mode='guard'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $entry = (Get-Content "$PSScriptRoot/installer-comparison.json" -Raw | ConvertFrom-Json).$Package
-$dest = "D:\Study$Location"
+$dest = if ($Location -eq 'fixed') { 'D:\GEA' } else { "D:\Study$Location" }
 $parent=Split-Path $dest
 $leaf=Split-Path -Leaf $dest
 $data = [ordered]@{
@@ -15,7 +15,7 @@ $data = [ordered]@{
 }
 function Save-Stage($stage) {
     $data.stage=$stage
-    $data | ConvertTo-Json -Depth 8 | Set-Content "observation-$Location.json" -Encoding utf8
+    $data | ConvertTo-Json -Depth 8 | Set-Content "observation.json" -Encoding utf8
     Write-Host "$stage $([DateTime]::UtcNow.ToString('o'))"
 }
 function Read-Identity($file) {
@@ -39,9 +39,10 @@ function Test-Guard {
 try {
     Save-Stage 'preflight'
     if (!$entry -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Test-Path $dest) -or ((Test-Guard) -ne ($Location -eq 'B'))) { throw 'unexpected initial state' }
-    if ($Location -eq 'A') {
+    if ($Location -ne 'B') {
         $manifest=Get-Content "$PSScriptRoot/installer-comparison.json" -Raw | ConvertFrom-Json
-        foreach ($key in 'dsh','gea') {
+        $inputs=if ($Location -eq 'fixed') { @($Package) } else { @('dsh','gea') }
+        foreach ($key in $inputs) {
             $source=$manifest.$key
             $owner=if ($key -eq 'gea') { '^思念食品有限公司$' } else { '^Hangzhou DeepSeek' }
             $null=Get-Package $key $source.url $source.sha $owner
@@ -68,6 +69,7 @@ try {
     Start-Sleep -Seconds 3
     $arguments="/S /D=$dest"
     Save-Stage 'install'
+    Write-Host ('BASE ' + ($data | ConvertTo-Json -Depth 8 -Compress))
     $start=[DateTime]::UtcNow
     $timer=[Diagnostics.Stopwatch]::StartNew()
     try {
@@ -92,6 +94,9 @@ try {
     $data.installerPid=$proc.Id
     $data.installStart=$start.ToString("o")
     Save-Stage 'running'
+    Write-Host "Installer PID $($proc.Id) after $($timer.ElapsedMilliseconds) ms"
+    $next=0
+    $last=0
     $observed=@{}
     $staging=$null
     while (!$proc.WaitForExit(250) -and $timer.Elapsed.TotalSeconds -lt 300) {
@@ -104,12 +109,19 @@ try {
                 }
             }
         }
-        foreach ($child in (Get-Process -Name 'dsh-7za','360Tray','360Safe' -ErrorAction SilentlyContinue)) {
-            $key="$($child.Id)-$([bool]$child.MainWindowHandle)"
+        foreach ($child in (Get-Process -Name 'dsh-7za' -ErrorAction SilentlyContinue)) {
+            $key="proc-$($child.Id)"
             if (!$observed[$key]) {
                 $observed[$key]=$true
-                $data.events+=@{ms=$timer.ElapsedMilliseconds;process=$child.ProcessName;id=$child.Id;visible=[bool]$child.MainWindowHandle;titleHints=@([regex]::Matches($child.MainWindowTitle,'(?i)拦截|阻止|允许|防护|风险|d3dcompiler_47|GEA|DeepSeek|7za') | ForEach-Object Value)}
+                $data.events+=@{ms=$timer.ElapsedMilliseconds;process=$child.ProcessName;id=$child.Id}
             }
+        }
+        if ($timer.Elapsed.TotalSeconds -ge $next -or $last -ne $data.events.Count) {
+            $last=$data.events.Count
+            $next=$timer.Elapsed.TotalSeconds+15
+            $alerts=if ($job) { @(Receive-Job $job -Keep -ErrorAction SilentlyContinue | Select-Object timeUtc,pid,labels) }
+            $point=@{ms=$timer.ElapsedMilliseconds;events=$data.events;alerts=$alerts;active=(Test-Guard)}
+            Write-Host ('POINT ' + ($point | ConvertTo-Json -Depth 6 -Compress))
         }
     }
     $data.ms=$timer.ElapsedMilliseconds
@@ -117,6 +129,7 @@ try {
     if ($proc.HasExited) { $data.exit=$proc.ExitCode }
     $data.guardAfter=Test-Guard
     Save-Stage 'installed-observation'
+    Write-Host ("EXIT " + ($data | ConvertTo-Json -Depth 8 -Compress))
     if ($job) {
         $data.notices=@(Receive-Job $job -ErrorAction SilentlyContinue | Select-Object timeUtc,pid,labels)
         $data.observer=[string]$job.State
