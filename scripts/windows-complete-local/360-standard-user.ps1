@@ -257,7 +257,11 @@ function Read-GeaStandardBootEvidence {
             $stages+=$entry
         } catch { }
     }
-    $errorKind=if(!$ErrorText){'none'}elseif($ErrorText-match '(?i)access.{0,12}denied|unauthorized'){ 'access-denied' }elseif($ErrorText-match '(?i)execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }elseif($ErrorText-match '(?i)not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }else{'unclassified'}
+    $errorKind=if(!$ErrorText){'none'}
+    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'not digitally signed'){'script-unsigned-standard'}
+    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'running scripts is disabled'){'script-disabled-standard'}
+    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'PSSecurityException'){'script-security-standard'}
+    elseif($ErrorText-match '(?i)access.{0,12}denied|unauthorized'){ 'access-denied' }elseif($ErrorText-match '(?i)execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }elseif($ErrorText-match '(?i)not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }else{'unclassified'}
     @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind}
 }
 
@@ -470,11 +474,19 @@ function Get-GeaWin11MediaAdmission {
     $root=[IO.Path]::GetFullPath($Media)
     $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
     if($drive.DriveType-ne [IO.DriveType]::CDRom -or $drive.VolumeLabel-ne 'GEA_WIN11' -or $root.TrimEnd('\')-ine $drive.RootDirectory.FullName.TrimEnd('\')) { throw 'win11-readonly-media-required' }
+    $mediaHash=(Get-FileHash -LiteralPath (Join-Path $root 'manifest.json')).Hash
+    if($drive.DriveFormat-cne 'CDFS' -or (Get-ExecutionPolicy)-ne 'RemoteSigned' -or (Get-ExecutionPolicy -Scope Process)-eq 'Bypass') { throw 'win11-policy-or-source-unconfirmed' }
     $manifest=Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     $os=Get-CimInstance Win32_OperatingSystem
     $computer=Get-CimInstance Win32_ComputerSystem
     $product=Get-CimInstance Win32_ComputerSystemProduct
     $admission=Test-GeaWin11MediaContract $manifest $root @{productType=$os.ProductType;build=$os.BuildNumber;caption=$os.Caption;name=$computer.Name;manufacturer=$computer.Manufacturer;model=$computer.Model;vmId=$product.UUID;serial=$product.IdentifyingNumber;x64=([Environment]::Is64BitOperatingSystem -and [Environment]::Is64BitProcess)}
+    $homePath=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ('GEA Win11-'+$admission.nonce)
+    $null=Test-GeaStandardPhysicalTree $homePath
+    $streams=@(Get-Item -LiteralPath $PSCommandPath -Stream * -ErrorAction Stop)
+    if($PSCommandPath-ine (Join-Path $homePath '360-standard-user.ps1') -or (Get-Item -LiteralPath $PSCommandPath -Force).Attributes-band [IO.FileAttributes]::ReparsePoint -or
+        $streams.Count-ne 1 -or $streams[0].Stream-cne ':$DATA' -or $admission.roles.standard-ine (Join-Path $root '360-standard-user.ps1')) { throw 'win11-script-placement-invalid' }
+    $admission.mediaHash=$mediaHash
     if((Get-FileHash -LiteralPath $admission.roles.baseline).Hash-ine '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283' -or
         (Get-FileHash -LiteralPath $PSCommandPath).Hash-ine (Get-FileHash -LiteralPath $admission.roles.standard).Hash) { throw 'win11-baseline-or-script-untrusted' }
     return $admission
@@ -487,6 +499,7 @@ function Invoke-GeaStandardUserCase {
     $guest=$null
     if($GuestMedia) {
         try { $guest=Get-GeaWin11MediaAdmission $GuestMedia } catch { $result.reason='dedicated-win11-media-unconfirmed';return $result }
+        if($SyntheticUser -and $guest.mediaHash-ine $env:GEA_BOOT_MEDIA) { $result.reason='win11-case-inputs-unbound';return $result }
         if($CandidateSource-ine $guest.roles.candidate -or $Manifest-ine $guest.roles.manifest -or $SeedBaselineSource-ine $guest.roles.baseline -or $ExpectedVersion-ne $guest.version) { $result.reason='win11-case-inputs-unbound';return $result }
         if($SyntheticUser -and ([Security.Principal.WindowsIdentity]::GetCurrent().Name-notmatch '\\GeaSetup$' -or
             ![Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))) { $result.reason='win11-bootstrap-identity-required';return $result }
@@ -518,11 +531,15 @@ function Invoke-GeaStandardUserCase {
                 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
             }
             $request=Join-Path $CaseRoot 'request.json'
-            $script=Join-Path $CaseRoot '360-standard-user.ps1'
-            Copy-Item -LiteralPath $PSCommandPath -Destination $script
+            $script=$PSCommandPath
+            if(!$guest) {
+                $script=Join-Path $CaseRoot '360-standard-user.ps1'
+                Copy-Item -LiteralPath $PSCommandPath -Destination $script
+            }
             $arguments=@{CaseRoot=$CaseRoot;OldTarget=$OldTarget;CandidateSource=$CandidateSource;ExpectedVersion=$ExpectedVersion;Manifest=$Manifest;DesktopShortcut=$DesktopShortcut;ProgramsShortcut=$ProgramsShortcut;SeedBaselineSource=$SeedBaselineSource;TimeoutSeconds=$TimeoutSeconds;GuestMedia=$GuestMedia}
-            @{sid=$account.SID.Value;arguments=$arguments;sourceHash=(Get-FileHash -LiteralPath $CandidateSource).Hash;manifestHash=(Get-FileHash -LiteralPath $Manifest).Hash;run=if($guest){$guest.run}else{$env:GITHUB_RUN_ID};head=if($guest){$guest.head}else{$env:GITHUB_SHA};sourceKind=if($guest){'win11-normal'}else{'hosted'};baselineHash=if($SeedBaselineSource){(Get-FileHash -LiteralPath $SeedBaselineSource).Hash}} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $request
-            $result.launch=@{executableExists=[IO.File]::Exists((Join-Path $PSHOME 'pwsh.exe'));scriptExists=[IO.File]::Exists($script);requestExists=[IO.File]::Exists($request);scriptHashMatches=((Get-FileHash $script).Hash-eq (Get-FileHash $PSCommandPath).Hash)}
+            @{sid=$account.SID.Value;arguments=$arguments;sourceHash=(Get-FileHash -LiteralPath $CandidateSource).Hash;manifestHash=(Get-FileHash -LiteralPath $Manifest).Hash;run=if($guest){$guest.run}else{$env:GITHUB_RUN_ID};head=if($guest){$guest.head}else{$env:GITHUB_SHA};mediaHash=$guest.mediaHash;sourceKind=if($guest){'win11-normal'}else{'hosted'};baselineHash=if($SeedBaselineSource){(Get-FileHash -LiteralPath $SeedBaselineSource).Hash}} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $request
+            $expectedScript=if($guest){$guest.roles.standard}else{$PSCommandPath}
+            $result.launch=@{executableExists=[IO.File]::Exists((Join-Path $PSHOME 'pwsh.exe'));scriptExists=[IO.File]::Exists($script);requestExists=[IO.File]::Exists($request);scriptHashMatches=((Get-FileHash -LiteralPath $script).Hash-eq (Get-FileHash -LiteralPath $expectedScript).Hash)}
             if(!$result.launch.executableExists -or !$result.launch.scriptExists -or !$result.launch.requestExists -or !$result.launch.scriptHashMatches) { throw 'synthetic-launch-inputs-unconfirmed' }
             $launchInfo=$result.launch
             $stdout=Join-Path $CaseRoot 'child-startup.stdout'
@@ -785,7 +802,7 @@ if ($ChildRequest) {
         $stage='identity-verified'
         $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
         $sourceRun=$env:GITHUB_RUN_ID;$sourceHead=$env:GITHUB_SHA
-        if($request.sourceKind-eq 'win11-normal') { $bound=Get-GeaWin11MediaAdmission $request.arguments.GuestMedia;$sourceRun=$bound.run;$sourceHead=$bound.head }
+        if($request.sourceKind-eq 'win11-normal') { $bound=Get-GeaWin11MediaAdmission $request.arguments.GuestMedia;if($bound.mediaHash-ine $request.mediaHash){throw 'win11-worker-media-mismatch'};$sourceRun=$bound.run;$sourceHead=$bound.head }
         elseif($request.arguments.GuestMedia) { throw 'win11-request-kind-mismatch' }
         $facts=@{sidMatches=($identity.User.Value-eq $request.sid);fixtureAccount=($identity.Name-match '\\GeaT6[a-f0-9]{12}$');runMatches=($request.run-eq $sourceRun);headMatches=($request.head-eq $sourceHead)}
         if($facts.Values-contains $false) { throw 'synthetic-child-identity-mismatch' }

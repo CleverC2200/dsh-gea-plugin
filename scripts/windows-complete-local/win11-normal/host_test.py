@@ -8,6 +8,23 @@ host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 
 class Win11HostTest(unittest.TestCase):
+    def test_script_packaging_refuses_modified_or_marked_checkout(self):
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root=pathlib.Path(directory)
+            source=root/'normal-first.ps1'
+            dest=root/'media.ps1'
+            source.write_bytes(b'abc')
+            with patch.object(host.subprocess,'check_output',return_value=b'abc'), patch.object(os,'listxattr',return_value=[],create=True) as attrs:
+                host.package_script(root,'normal-first.ps1',dest,'a'*40)
+                self.assertEqual(dest.read_bytes(),b'abc')
+                attrs.return_value=['user.xdg.origin.url']
+                with self.assertRaisesRegex(ValueError,'script-source'):host.package_script(root,'normal-first.ps1',root/'blocked','a'*40)
+                attrs.return_value=[]
+                source.write_bytes(b'abd')
+                with self.assertRaisesRegex(ValueError,'script-source'):host.package_script(root,'normal-first.ps1',root/'blocked','a'*40)
+                self.assertFalse((root/'blocked').exists())
     def test_media_rejects_same_length_tamper_and_unlisted_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -109,6 +126,8 @@ class Win11HostTest(unittest.TestCase):
         manifest={'head':'b'*40,'run':'123','attempt':'1','nonce':'a'*32}
         policy={**manifest,'effective':'RemoteSigned','policies':dict(MachinePolicy='Undefined',UserPolicy='Undefined',Process='Undefined',CurrentUser='Undefined',LocalMachine='RemoteSigned'),'firstLogon':True}
         host.verify_policy(policy,manifest,require_safe=True)
+        for effective in ('AllSigned','Unrestricted','Undefined','Default','Restricted'):
+            with self.assertRaisesRegex(ValueError,'policy'): host.verify_policy({**policy,'effective':effective},manifest,require_safe=True)
         for bypass in ({**policy,'effective':'Bypass'},{**policy,'policies':{**policy['policies'],'Process':'Bypass'}}):
             host.verify_policy(bypass,manifest)
             with self.assertRaisesRegex(ValueError,'bypass'): host.verify_policy(bypass,manifest,require_safe=True)
@@ -295,6 +314,14 @@ class Win11HostTest(unittest.TestCase):
         state.feed(('GEA_WIN11_BOOT '+json.dumps({**context,'schema':'gea-win11-bootstrap/v1','bootCount':1,'phase':'launcher-returned','code':0,'pwshExitCode':-1073741515})+'\n').encode())
         self.assertEqual(state.stop_reason(),'file-returned-without-receipt')
         self.assertEqual(state.startup[-1]['fileStages'],stages)
+        refused={**state.startup[-1],'stderrClass':'script-unsigned-guest'}
+        host.verify_startup(refused,context)
+        with self.assertRaisesRegex(ValueError,'enum'):host.verify_startup({**refused,'stderrClass':'script-unsigned-PRIVATE'},context)
+        state.startup[-1]=refused
+        state.bootstrap.pop()
+        self.assertIsNone(state.stop_reason())
+        state.bootstrap.append({'phase':'launcher-returned','bootCount':1})
+        self.assertEqual(state.stop_reason(),'script-policy-rejected')
         self.assertEqual(state.rejected,0)
         self.assertIsNone(state.guest)
         for patch in ({'head':'private'},{'errorType':'PRIVATE_PATH'},{'errorLine':40000},{'errorScript':'C:/private'}):

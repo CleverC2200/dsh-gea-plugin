@@ -36,6 +36,17 @@ def verify_host(env):
             raise ValueError('host-identity-required')
 
 
+def package_script(repository, relative, destination, head):
+    source = repository / relative
+    if source.is_symlink() or not source.is_file() or os.listxattr(source):
+        raise ValueError('script-source-attributes')
+    content = source.read_bytes()
+    if not content or content != subprocess.check_output(['git', '-C', str(repository), 'cat-file', 'blob', head + ':' + relative]):
+        raise ValueError('script-source-mismatch')
+    with destination.open('xb') as stream:
+        stream.write(content)
+
+
 def verify_media(root, manifest):
     expected = set()
     for entry in manifest['files']:
@@ -97,6 +108,8 @@ def verify_policy(policy, manifest, require_safe=False):
         raise ValueError('policy-enum-invalid')
     if require_safe and (policy['effective'] == 'Bypass' or policy['policies']['Process'] == 'Bypass'):
         raise ValueError('policy-bypass-not-acceptable')
+    if require_safe and policy['effective'] != 'RemoteSigned':
+        raise ValueError('policy-baseline-unconfirmed')
 
 
 def verify_bootstrap(value, manifest):
@@ -171,11 +184,14 @@ def verify_file_stages(rows, manifest):
             raise ValueError('file-stage-exception-invalid')
 
 
+SCRIPT_REFUSALS = {f'script-{cause}-{role}' for cause in ('unsigned', 'disabled', 'security') for role in ('guest', 'standard', 'unknown')}
+
+
 def verify_startup(value, manifest):
     keys = {'schema', 'head', 'run', 'attempt', 'nonce', 'phase', 'observerPolicy', 'signatureStatus', 'moduleSignatures', 'fileStages', 'fileErrorLine', 'first', 'exitCode', 'errorType', 'errorCode', 'nativeErrorCode', 'stderrClass'}
     if set(value) != keys or value['schema'] != 'gea-win11-startup/v1' or any(value[k] != manifest[k] for k in ('head', 'run', 'attempt', 'nonce')):
         raise ValueError('startup-binding-invalid')
-    if value['observerPolicy'] not in POLICIES or value['signatureStatus'] not in SIGNATURES or value['stderrClass'] not in {'none', 'runtime-loader', 'execution-policy', 'application-control', 'script-parser', 'other'}:
+    if value['observerPolicy'] not in POLICIES or value['signatureStatus'] not in SIGNATURES or value['stderrClass'] not in {'none', 'runtime-loader', 'execution-policy', 'application-control', 'script-parser', 'other'} | SCRIPT_REFUSALS:
         raise ValueError('startup-enum-invalid')
     if set(value['moduleSignatures']) != {'manifest', 'assembly', 'types'} or any(item not in SIGNATURES for item in value['moduleSignatures'].values()):
         raise ValueError('startup-signatures-invalid')
@@ -412,6 +428,8 @@ class SerialEvidence:
             return 'runtime-deployment-blocked'
         if self.startup and self.startup[-1]['phase'] != 'first-command':
             first = self.startup[-1]['first']
+            if self.startup[-1]['stderrClass'] in SCRIPT_REFUSALS:
+                return 'script-policy-rejected' if self.file_parent_terminal() else None
             if first and first['status'] == 'blocked':
                 return 'script-policy-rejected'
             if first is None or first['status'] != 'passed':
@@ -572,9 +590,10 @@ def build_media(tmp, work):
         if any(pathlib.PurePosixPath(name).is_absolute() or '..' in pathlib.PurePosixPath(name).parts or '\\' in name for name in archive.namelist()):
             raise ValueError('portable-archive-path-invalid')
         archive.extractall(media/'pwsh')
-    shutil.copyfile(ROOT/'normal-first.ps1', media/'normal-first.ps1')
+    repository = ROOT.parents[2]
+    for source in (ROOT/'normal-first.ps1', ROOT.parent/'360-standard-user.ps1'):
+        package_script(repository, source.relative_to(repository).as_posix(), media/source.name, os.environ['GITHUB_SHA'])
     (media/'normal-launch.cmd').write_bytes(render_launcher())
-    shutil.copyfile(ROOT.parent/'360-standard-user.ps1', media/'360-standard-user.ps1')
     manifest = dict(schema='gea-win11-normal/v1', head=os.environ['GITHUB_SHA'], productSource=PRODUCT, run=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'], nonce=secrets.token_hex(16), vmId=str(uuid.uuid4()), version=prepared['version'], bootstrapUser='GeaSetup', intent='normal-no-cut-no-reboot', repository=os.environ['GITHUB_REPOSITORY'], ref=os.environ['GITHUB_REF_NAME'], assets=assets, files=[])
     roles = {'normal-launch.cmd':'bootstrap', 'normal-first.ps1':'guest', '360-standard-user.ps1':'standard', 'candidate/replay.exe':'candidate', 'candidate/manifest.txt':'manifest', 'previous.exe':'baseline', 'prepared.json':'metadata', 'pwsh/pwsh.exe':'pwsh'}
     for file in sorted(media.rglob('*')):
@@ -739,7 +758,7 @@ def run_guest(tmp):
         try:
             verify_guest(evidence.guest, manifest)
             verify_policy(evidence.policy or {}, manifest, require_safe=True)
-            valid = evidence.deployment is not None and evidence.deployment['status'] == 'passed' and bool(evidence.startup) and evidence.startup[0]['phase'] == 'first-command' and evidence.startup[0]['first'] is not None and evidence.startup[0]['first']['status'] == 'passed' and all(row['phase'] == 'first-command' or row['exitCode'] == 0 for row in evidence.startup) and all(row['phase'] != 'file-returned' or row['exitCode'] == 0 for row in evidence.launch) and all(stage['status'] != 'failed' for row in evidence.startup for stage in row['fileStages']) and evidence.rejected == 0 and not evidence.buffer and evidence.early is None and len(evidence.bootstrap) >= 4 and all(row['bootCount'] == 1 and row['code'] == 0 for row in evidence.bootstrap)
+            valid = evidence.deployment is not None and evidence.deployment['status'] == 'passed' and bool(evidence.startup) and evidence.startup[0]['phase'] == 'first-command' and evidence.startup[0]['first'] is not None and evidence.startup[0]['first']['status'] == 'passed' and evidence.startup[0]['first']['effectivePolicy'] == evidence.policy['effective'] and all(row['stderrClass'] not in SCRIPT_REFUSALS and (row['phase'] == 'first-command' or row['exitCode'] == 0) for row in evidence.startup) and all(row['phase'] != 'file-returned' or row['exitCode'] == 0 for row in evidence.launch) and all(stage['status'] != 'failed' for row in evidence.startup for stage in row['fileStages']) and evidence.rejected == 0 and not evidence.buffer and evidence.early is None and len(evidence.bootstrap) >= 4 and all(row['bootCount'] == 1 and row['code'] == 0 for row in evidence.bootstrap)
         except (ValueError, TypeError, KeyError):
             valid = False
     if proc.poll() == 0 and valid:

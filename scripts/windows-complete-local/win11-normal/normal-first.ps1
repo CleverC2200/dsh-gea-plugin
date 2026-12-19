@@ -41,6 +41,7 @@ $shutdown=$false
 $script:GeaFileContext=$null;$script:GeaFilePhase='entry'
 try {
     $script:GeaFileContext=New-GeaWin11EarlyReceipt @{schema='gea-win11-normal/v1';head=$env:GEA_BOOT_HEAD;run=$env:GEA_BOOT_RUN;attempt=$env:GEA_BOOT_ATTEMPT;nonce=$env:GEA_BOOT_NONCE}
+    $receipt=$script:GeaFileContext
     Write-GeaWin11FileStage 'entry'
     if(!$IsWindows) { throw 'win11-only' }
     if(!$MediaRoot) {
@@ -49,8 +50,9 @@ try {
         $MediaRoot=$media[0].RootDirectory.FullName
     }
     $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($MediaRoot)))
-    if($drive.DriveType-ne [IO.DriveType]::CDRom -or $drive.VolumeLabel-ne 'GEA_WIN11') { throw 'readonly-guest-media-required' }
+    if($drive.DriveType-ne [IO.DriveType]::CDRom -or $drive.VolumeLabel-cne 'GEA_WIN11' -or $drive.DriveFormat-cne 'CDFS' -or $drive.RootDirectory.FullName-ine $MediaRoot) { throw 'readonly-guest-media-required' }
     $mediaManifest=Join-Path $MediaRoot 'manifest.json'
+    if((Get-FileHash -LiteralPath $mediaManifest).Hash-ine $env:GEA_BOOT_MEDIA) { throw 'guest-media-binding-mismatch' }
     $inputManifest=Get-Content -LiteralPath $mediaManifest -Raw | ConvertFrom-Json -AsHashtable
     $receipt=New-GeaWin11EarlyReceipt $inputManifest
     Write-GeaWin11FileStage 'media'
@@ -65,11 +67,25 @@ try {
     if(!(Test-GeaWin11BootstrapIdentity $identity.Name ([Environment]::MachineName)) -or ![Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'dedicated-bootstrap-required' }
     $receipt.phase='script'
     Write-GeaWin11FileStage 'script'
-    $standard=@($inputManifest.files | Where-Object role -eq 'standard')
-    if($standard.Count-ne 1 -or $standard[0].path-ne '360-standard-user.ps1' -or $standard[0].sha256-cnotmatch '^[a-f0-9]{64}$') { throw 'standard-script-role-invalid' }
-    $script=Join-Path $MediaRoot '360-standard-user.ps1'
-    if((Get-FileHash $script).Hash-ine $standard[0].sha256) { throw 'standard-script-digest-mismatch' }
-    . $script
+    $homePath=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ('GEA Win11-'+$inputManifest.nonce)
+    if($PSScriptRoot-ine $homePath -or (Get-Item -LiteralPath $homePath -Force).Attributes-band [IO.FileAttributes]::ReparsePoint) { throw 'script-location-invalid' }
+    $guest=@($inputManifest.files | Where-Object role -ceq 'guest')
+    if($guest.Count-ne 1 -or $guest[0].path-cne 'normal-first.ps1' -or $PSCommandPath-ine (Join-Path $homePath $guest[0].path) -or
+        [IO.FileInfo]::new($PSCommandPath).Length-ne $guest[0].bytes -or (Get-FileHash -LiteralPath $PSCommandPath).Hash-ine $guest[0].sha256) { throw 'guest-script-digest-mismatch' }
+    $standard=@($inputManifest.files | Where-Object role -ceq 'standard')
+    if($standard.Count-ne 1 -or $standard[0].path-cne '360-standard-user.ps1' -or $standard[0].sha256-cnotmatch '^[a-f0-9]{64}$') { throw 'standard-script-role-invalid' }
+    $script=Join-Path $PSScriptRoot '360-standard-user.ps1'
+    if((Get-Item -LiteralPath $script -Force).Attributes-band [IO.FileAttributes]::ReparsePoint -or
+        [IO.FileInfo]::new($script).Length-ne $standard[0].bytes -or (Get-FileHash -LiteralPath $script).Hash-ine $standard[0].sha256) { throw 'standard-script-digest-mismatch' }
+    foreach($file in @($PSCommandPath,$script)) {
+        $streams=@(Get-Item -LiteralPath $file -Stream * -ErrorAction Stop)
+        if($streams.Count-ne 1 -or $streams[0].Stream-cne ':$DATA') { throw 'script-stream-invalid' }
+    }
+    try { . $script } catch [System.Management.Automation.PSSecurityException] {
+        $kind=if($_.Exception.Message-match 'not digitally signed'){'not digitally signed'}elseif($_.Exception.Message-match 'running scripts is disabled'){'running scripts is disabled'}else{'PSSecurityException'}
+        [Console]::Error.WriteLine('360-standard-user.ps1 '+$kind)
+        throw
+    }
     $receipt.phase='admission'
     Write-GeaWin11FileStage 'admission'
     $admission=Get-GeaWin11MediaAdmission $MediaRoot

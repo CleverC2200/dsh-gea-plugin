@@ -87,6 +87,24 @@ test("native observer streams only fixed first-command data and preserves the pr
         2,
         "none",
       ],
+      [
+        "[Console]::Error.WriteLine('normal-first.ps1 is not digitally signed PRIVATE_PATH');exit 1",
+        1,
+        "script-unsigned-guest",
+        1,
+      ],
+      [
+        "[Console]::Error.WriteLine('360-standard-user.ps1 running scripts is disabled PRIVATE_PATH');exit 1",
+        1,
+        "script-disabled-standard",
+        1,
+      ],
+      [
+        "[Console]::Error.WriteLine('PSSecurityException PRIVATE_PATH');exit 1",
+        1,
+        "script-security-unknown",
+        1,
+      ],
       ["[Console]::Error.WriteLine('hostfxr PRIVATE_PATH');exit 17", 1, "runtime-loader"],
       [
         "[Console]::Error.WriteLine('ParserError: X:\\normal-first.ps1:17 PRIVATE_PATH');exit 1",

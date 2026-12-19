@@ -38,6 +38,11 @@ GEA_T6_BOOT {"stage":"credential-secret","status":"failed","message":"secret"}
 '@ -ErrorText 'secret Access is denied C:\Users\secret' -WorkerExit 1
 if($boot.workerExit-ne 1 -or $boot.stages.Count-ne 2 -or $boot.stages[-1].stage-ne 'request-read' -or ($boot | ConvertTo-Json -Depth 8)-match 'secret|C:\\Users') { throw 'Boot evidence did not retain only allowed stage and exception metadata' }
 Write-Output 'PASS startup evidence is classified without private stdout or stderr'
+foreach($pair in @(@('not digitally signed','script-unsigned-standard'),@('running scripts is disabled','script-disabled-standard'),@('PSSecurityException','script-security-standard'))) {
+    $blocked=Read-GeaStandardBootEvidence -OutputText '' -ErrorText ('C:\private\360-standard-user.ps1 '+$pair[0]) -WorkerExit 1
+    if($blocked.stderrKind-cne $pair[1] -or $blocked.workerExit-ne 1 -or ($blocked|ConvertTo-Json)-match 'private') { throw 'Worker policy cause must remain specific and private' }
+}
+Write-Output 'PASS native worker refusal distinguishes unsigned, disabled and security without raw text'
 $missingRequest=Join-Path ([IO.Path]::GetTempPath()) ('gea-absent-request-'+[guid]::NewGuid().ToString('N')+'.json')
 $executable=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
 $startupOutput=(& $executable -NoProfile -File "$PSScriptRoot/360-standard-user.ps1" -ChildRequest $missingRequest 2>&1 | Out-String)

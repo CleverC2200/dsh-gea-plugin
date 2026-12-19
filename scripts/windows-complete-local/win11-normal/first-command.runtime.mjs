@@ -518,7 +518,9 @@ test("ordinary File entry preserves CMD exits and reports early and terminal ser
   const caller = await readFile(file, "utf8");
   const call = caller
     .split(/\r?\n/)
-    .find((line) => line.includes(' -File "%~dp0normal-first.ps1"'));
+    .find((line) =>
+      line.includes(' -File "%GEA_WIN11_SCRIPTS%\\normal-first.ps1" -MediaRoot %~d0\\'),
+    );
   assert.ok(call && !call.includes(">nul"));
   const constructor =
     "[IO.Ports.SerialPort]::new('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)";
@@ -552,6 +554,7 @@ test("ordinary File entry preserves CMD exits and reports early and terminal ser
               "@echo off",
               "setlocal DisableDelayedExpansion",
               `set "GEA_WIN11_RUNTIME_EXE=${pwsh}"`,
+              `set "GEA_WIN11_SCRIPTS=${root}"`,
               call,
               'set "GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%"',
               "echo GEA_FILE_EXIT=%GEA_NORMAL_FILE_EXIT%",
@@ -612,6 +615,111 @@ test("ordinary File entry preserves CMD exits and reports early and terminal ser
         if (process.platform === "win32")
           assert.ok(result.stdout.includes(`GEA_FILE_EXIT=${code}`));
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("bound script deployment installs only the two manifest roles and stops before File on invalid inputs", async () => {
+  const { createHash } = await import("node:crypto");
+  const { mkdir, chmod } = await import("node:fs/promises");
+  const hash = (value) => createHash("sha256").update(value).digest("hex");
+  const source = await readFile(file, "utf8");
+  const command = extractPowerShellCommand(source, "function Install-GeaScriptPair");
+  const context = { head: "a".repeat(40), run: "123", attempt: "1", nonce: "b".repeat(32) };
+  for (const [mode, expected] of Object.entries({
+    valid: 0,
+    binding: 40,
+    hardware: 41,
+    restricted: 42,
+    occupied: 43,
+    role: 50,
+    length: 61,
+    tampered: 51,
+    signature: 63,
+    marker: 52,
+    replaced: 55,
+  })) {
+    const root = await mkdtemp(join(tmpdir(), "gea-script-deploy-"));
+    try {
+      const target = join(root, "GEA Win11-" + context.nonce);
+      if (mode === "occupied") await mkdir(target);
+      const files = [];
+      for (const [role, path] of [
+        ["guest", "normal-first.ps1"],
+        ["standard", "360-standard-user.ps1"],
+      ]) {
+        const content = "TEST_" + role;
+        const pathOnMedia = join(root, path);
+        await writeFile(
+          pathOnMedia,
+          mode === "tampered" && role === "guest" ? "TEST_WRONG" : content,
+        );
+        if (mode === "marker" && role === "guest" && process.platform === "win32")
+          await writeFile(pathOnMedia + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        await chmod(pathOnMedia, 0o444);
+        files.push({ role, path, sha256: hash(content), bytes: content.length });
+      }
+      if (mode === "role") files.push({ ...files[0] });
+      if (mode === "length") files[1].bytes++;
+      const manifest = JSON.stringify({
+        schema: "gea-win11-normal/v1",
+        ...context,
+        vmId: "51c460cc-4be6-4548-9f68-cad35cd897ec",
+        files,
+      });
+      await writeFile(join(root, "manifest.json"), manifest);
+      const a = command.indexOf("$drive=[IO.DriveInfo]"),
+        b = command.indexOf("$manifest=Join-Path");
+      assert.ok(a > 0 && b > a);
+      const code = (command.slice(0, a) + command.slice(b))
+        .replace("%~dp0", root.replaceAll("'", "''"))
+        .replace("[Environment]::GetFolderPath('ProgramFiles')", "$env:GEA_TEST_ROOT")
+        .replace("[IO.DriveInfo]::new($parent).DriveFormat", "'NTFS'")
+        .replace("Assert-GeaProtected $target", "")
+        .replace("Assert-GeaProtected $to", "")
+        .replace(
+          "[IO.File]::Exists($from+':Zone.Identifier')",
+          process.platform === "win32"
+            ? "@(Get-Item -LiteralPath $from -Stream * -ErrorAction Stop | Where-Object {$_.Stream -ne ':$DATA'}).Count"
+            : mode === "marker"
+              ? "$true"
+              : "[IO.File]::Exists($from+':Zone.Identifier')",
+        )
+        .replace(
+          "Get-Item -LiteralPath $to -Stream * -ErrorAction Stop",
+          process.platform === "win32"
+            ? "Get-Item -LiteralPath $to -Stream * -ErrorAction Stop"
+            : "[pscustomobject]@{Stream=':$DATA'}",
+        )
+        .replace(
+          "[IO.File]::Copy($from,$to,$false)",
+          mode === "replaced"
+            ? "[IO.File]::WriteAllText($to,'TEST_CHANGED')"
+            : "[IO.File]::Copy($from,$to,$false)",
+        );
+      assert.ok(!code.includes("GetFolderPath('ProgramFiles')"));
+      const probes = `function Get-CimInstance {[pscustomobject]@{Name='GEA-VM';Manufacturer='QEMU';Model='GEA-WIN11-NORMAL';UUID='${mode === "hardware" ? "wrong" : "51c460cc-4be6-4548-9f68-cad35cd897ec"}';IdentifyingNumber='GEA-WIN11-'+$env:GEA_BOOT_NONCE;ProductType=1;BuildNumber='22631';Caption='Windows 11'}};function Get-ExecutionPolicy {param($Scope)if($Scope){'Undefined'}else{'${mode === "restricted" ? "AllSigned" : "RemoteSigned"}'}};function Get-AuthenticodeSignature {param($LiteralPath)[pscustomobject]@{Status=if('${mode}'-eq 'signature' -and $LiteralPath-like '*360-standard*'){'NotTrusted'}else{'NotSigned'}}};`;
+      const result = spawnSync(pwsh, ["-NoProfile", "-NonInteractive", "-Command", probes + code], {
+        encoding: "utf8",
+        timeout: 15000,
+        env: {
+          ...process.env,
+          GEA_BOOT_HEAD: context.head,
+          GEA_BOOT_RUN: context.run,
+          GEA_BOOT_ATTEMPT: context.attempt,
+          GEA_BOOT_NONCE: context.nonce,
+          GEA_BOOT_MEDIA: mode === "binding" ? "c".repeat(64) : hash(manifest),
+          GEA_WIN11_SCRIPTS: target,
+          GEA_TEST_ROOT: root,
+        },
+      });
+      assert.equal(result.status, expected, mode + processSummary(result));
+      assert.equal(result.stdout + result.stderr, "");
+      if (!expected)
+        for (const row of files)
+          assert.equal(hash(await readFile(join(target, row.path))), row.sha256);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

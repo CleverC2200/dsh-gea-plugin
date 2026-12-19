@@ -73,7 +73,7 @@ test("PowerShell behavior checks have one mandatory Windows owner and no source-
 
 test("normal ZIP deployment uses one verified protected-directory runtime without policy or permission overrides", async () => {
   const source = await readFile(file, "utf8");
-  assert.equal(source.split('"%GEA_WIN11_RUNTIME_EXE%"').length - 1, 3);
+  assert.equal(source.split('"%GEA_WIN11_RUNTIME_EXE%"').length - 1, 4);
   assert.ok(source.includes("GEA_NORMAL_DEPLOY_EXIT=%ERRORLEVEL%"));
   assert.ok(
     source.includes('if not "%GEA_NORMAL_DEPLOY_EXIT%"=="0" exit /b %GEA_NORMAL_DEPLOY_EXIT%'),
@@ -143,8 +143,14 @@ test("ordinary guest File entry exposes fixed progress and preserves native retu
   const launcher = await readFile(file, "utf8");
   const call = launcher
     .split(/\r?\n/)
-    .find((line) => line.includes(' -File "%~dp0normal-first.ps1"'));
+    .find((line) =>
+      line.includes(' -File "%GEA_WIN11_SCRIPTS%\\normal-first.ps1" -MediaRoot %~d0\\'),
+    );
   assert.ok(call && !call.includes(">nul"));
+  assert.ok(
+    launcher.includes('if not "%GEA_SCRIPT_DEPLOY_EXIT%"=="0" exit /b %GEA_SCRIPT_DEPLOY_EXIT%'),
+  );
+  assert.ok(launcher.indexOf("Install-GeaScriptPair") < launcher.indexOf(call));
   assert.ok(launcher.includes('set "GEA_NORMAL_FILE_EXIT=%ERRORLEVEL%"'));
   const script = await readFile(new URL("./normal-first.ps1", import.meta.url), "utf8");
   assert.ok(
@@ -155,6 +161,9 @@ test("ordinary guest File entry exposes fixed progress and preserves native retu
     script.indexOf("Write-GeaWin11FileStage 'case-returned'") >
       script.indexOf("$result=Invoke-GeaStandardUserCase"),
   );
+  assert.ok(script.includes("Join-Path $PSScriptRoot '360-standard-user.ps1'"));
+  assert.ok(script.includes("Get-FileHash -LiteralPath $mediaManifest"));
+  assert.ok(script.includes("Get-FileHash -LiteralPath $PSCommandPath"));
   assert.ok(script.includes("Write-GeaWin11FileStage 'serial-open' 'failed' $_"));
   assert.doesNotMatch(
     script,
