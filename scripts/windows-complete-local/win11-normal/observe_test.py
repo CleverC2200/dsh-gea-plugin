@@ -47,6 +47,13 @@ class ObservationTest(unittest.TestCase):
         self.channel.stream.sendall.assert_not_called()
         self.assertTrue(self.r.bad)
 
+    def test_large_qmp_reply(self):
+        items = []
+        reader = Lines(items.append, 262144)
+        reader.feed(b'x'*65536)
+        reader.feed(b'y'*4096+b'\r\n')
+        self.assertEqual([len(item) for item in items], [69632])
+
     def test_wrong_ack(self):
         self.frame('step confirmed')
         self.assertTrue(self.r.bad)

@@ -74,7 +74,8 @@ def media(tmp, work, vm):
 
 
 class Lines:
-    def __init__(self, receive):
+    def __init__(self, receive, limit=4096):
+        self.limit = limit
         self.buf = b''
         self.receive = receive
 
@@ -82,9 +83,9 @@ class Lines:
         self.buf += data
         while b'\n' in self.buf:
             row, self.buf = self.buf.split(b'\n', 1)
-            if len(row) <= 4096:
+            if len(row) <= self.limit:
                 self.receive(row.rstrip(b'\r').decode('ascii', 'replace'))
-        if len(self.buf) > 4096:
+        if len(self.buf) > self.limit:
             self.buf = b''
 
 
@@ -247,7 +248,7 @@ def run(tmp, vm, rec):
     rec.log('started', proc.pid)
     start = time.monotonic()
     ports = [SerialChannel(p, 0) for p in ['serial.sock', 'probe.sock', 'qmp']]
-    readers = [Lines(lambda s: rec.line(1,s)), Lines(lambda s: rec.line(2,s)), Lines(rec.qmp)]
+    readers = [Lines(lambda s: rec.line(1,s)), Lines(lambda s: rec.line(2,s)), Lines(rec.qmp, 262144)]
     previous = -60
     frame = None
     last_sample = -10
