@@ -91,13 +91,15 @@ export function createExecutionPlan({
   }
   const known = files.filter((file) => measured.has(file));
   const maximum = Math.max(0, ...files.map((file) => ordering.get(file) ?? 0));
-  const dispatchCost = (assigned, weights = ordering) => {
+  const dispatchCost = (assigned, weights, balanceLoad = false) => {
     const slots = Array(concurrency).fill(0);
     for (const file of assigned) {
       const slot = slots.indexOf(Math.min(...slots));
       slots[slot] += weights.get(file) ?? (maximum || 1);
     }
-    return Math.max(...slots);
+    const wall = Math.max(...slots);
+    if (!balanceLoad) return wall;
+    return Math.max(wall, slots.reduce((sum, slot) => sum + slot, 0) / 2);
   };
   const groups = Array.from({ length: Math.min(shardCount, files.length) }, (_, index) => ({
     id: String(index + 1),
@@ -105,6 +107,7 @@ export function createExecutionPlan({
   }));
   const runtimeFiles = new Set(files.filter((file) => selection.runtimeFiles?.includes(file)));
   const runtimeLimit = Math.ceil(runtimeFiles.size / groups.length);
+  const balanceLoad = concurrency === 3 && runtimeFiles.size > 0 && ordering.size > 0;
   for (const file of [...files].sort(
     (left, right) =>
       Number(ordering.has(left)) - Number(ordering.has(right)) ||
@@ -121,7 +124,8 @@ export function createExecutionPlan({
       eligible.find((entry) => !entry.files.length) ??
       [...eligible].sort(
         (left, right) =>
-          dispatchCost([...left.files, file]) - dispatchCost([...right.files, file]) ||
+          dispatchCost([...left.files, file], ordering, balanceLoad) -
+            dispatchCost([...right.files, file], ordering, balanceLoad) ||
           Number(left.id) - Number(right.id),
       )[0];
     group.files.push(file);

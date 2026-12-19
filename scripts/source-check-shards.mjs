@@ -18,7 +18,7 @@ import {
 } from "./quality-hosted-run.mjs";
 
 export const sourceCheckWorkerLimit = 40;
-export const sourceCheckWorkerTarget = 40;
+export const sourceCheckWorkerTarget = 28;
 const shardIds = (count) => Array.from({ length: count }, (_, index) => String(index + 1));
 const requireValue = (condition, detail) => {
   if (!condition) throw Error("SOURCE_CHECK_SHARDS_REJECTED: " + detail);
@@ -44,9 +44,13 @@ export function sourceCheckMatrix(plan) {
   const runtime = files.filter((file) => plan.runtimeFiles?.includes(file)).length;
   const count = Math.min(
     sourceCheckWorkerLimit,
-    sourceCheckWorkerTarget,
     files.length,
-    Math.max(1, Math.ceil(runtime / 3), Math.ceil((files.length - runtime) / 40)),
+    Math.max(
+      1,
+      Math.min(sourceCheckWorkerTarget, Math.ceil(runtime / 3)),
+      Math.ceil(runtime / 5),
+      Math.ceil((files.length - runtime) / 40),
+    ),
   );
   const parallel = plan.joint && count > 1;
   return { parallel, shards: parallel ? shardIds(count) : ["single"] };

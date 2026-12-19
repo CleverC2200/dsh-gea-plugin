@@ -197,6 +197,28 @@ test("source workers bind a bounded shard count and reject malformed assignment"
     assert.throws(() => sourceCheckShard(env), /shard/);
 });
 
+test("source matrices retain small runs, reserve room for long tests and expand at five profiles per worker", () => {
+  const files = Array.from({ length: 260 }, (_, i) => "tests/fixture-" + i + ".test.mjs");
+  for (const [runtime, count] of [
+    [4, 2],
+    [30, 10],
+    [84, 28],
+    [124, 28],
+    [140, 28],
+    [141, 29],
+    [200, 40],
+    [220, 40],
+  ]) {
+    const selected = files.slice(0, runtime);
+    const matrix = sourceCheckMatrix({ joint: true, files: selected, runtimeFiles: selected });
+    assert.equal(matrix.shards.length, count);
+  }
+  assert.equal(
+    sourceCheckMatrix({ joint: true, files, runtimeFiles: files.slice(0, 124) }).shards.length,
+    28,
+  );
+});
+
 test("large runtime selections expand within the shared account concurrency allowance", () => {
   const files = Array.from({ length: 209 }, (_, i) => `tests/fixture-${i}.test.mjs`);
   const matrix = sourceCheckMatrix({ joint: true, files, runtimeFiles: files.slice(0, 120) });

@@ -947,3 +947,50 @@ test("actual failing, skipped, todo, cancelled and signalled Node children retai
       if (name === "skipped") assert.equal(receipt.results[0].report.files[0].counts.skipped, 1);
     });
 });
+
+test("three-slot Profile routing balances total load without changing wall estimates or coverage", () => {
+  const durations = [20, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+  const files = durations.map((_, i) => String.fromCharCode(97 + i) + ".test.mjs");
+  const selection = { files, required: files, runtimeFiles: files.slice(0, 2) };
+  const args = {
+    selection,
+    platformPlan: selection,
+    binding: {},
+    concurrency: 3,
+    shardCount: 2,
+    timings: {
+      source: { kind: "worked-example" },
+      files: files.map((file, i) => ({ file, durationMs: durations[i] })),
+    },
+  };
+  const plan = createExecutionPlan(args);
+  assert.deepEqual(
+    plan.shards.map((s) => s.files.map((f) => durations[files.indexOf(f)])),
+    [
+      [20, 7, 6, 5, 4, 1],
+      [11, 10, 9, 8, 3, 2],
+    ],
+  );
+  assert.deepEqual(
+    plan.shards.map((s) => s.estimatedMs),
+    [20, 17],
+  );
+  assert.deepEqual(
+    plan.shards.map((s) => s.runtimeFiles),
+    [[files[0]], [files[1]]],
+  );
+  assert.deepEqual(plan.shards.flatMap((s) => s.files).sort(), files);
+  assert.deepEqual(plan.required, files);
+  const advisory = createExecutionPlan({
+    ...args,
+    timings: { source: args.timings.source, files: [], orderingFiles: args.timings.files },
+  });
+  assert.deepEqual(
+    advisory.shards.map((s) => s.files),
+    plan.shards.map((s) => s.files),
+  );
+  assert.ok(advisory.shards.every((s) => s.estimatedMs === null));
+  assert.equal(advisory.estimates.estimatedMs, null);
+  assert.equal(advisory.estimates.advisoryFiles, files.length);
+  assert.deepEqual(createExecutionPlan(args), plan);
+});
