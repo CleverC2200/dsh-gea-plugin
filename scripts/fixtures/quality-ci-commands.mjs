@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { sourceChecks, sourceCheckBinding } from "../quality-source-checks.mjs";
 import os from "node:os";
 import commands from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -41,10 +42,23 @@ const browserFixture = resolve(
   job,
   "candidate/dsh-gea-plugin/scripts/fixtures/quality-browser-install.cjs",
 );
-commands.spawn = (command, args, options = {}) =>
-  browserCommand(command, args)
-    ? originalAsyncSpawn(process.execPath, [browserFixture], options)
-    : originalAsyncSpawn(command, args, options);
+commands.spawn = (command, args, options = {}) => {
+  if (browserCommand(command, args))
+    return originalAsyncSpawn(process.execPath, [browserFixture], options);
+  if (
+    (command === "npm" && args[0] === "ci") ||
+    (command === "corepack" && args[1] === "install")
+  ) {
+    log(command, args, options.cwd);
+    const failed = process.env.FIXTURE_FAIL === command + "-install";
+    return originalAsyncSpawn(
+      process.execPath,
+      ["-e", failed ? "process.exit(2)" : "setTimeout(()=>{},50)"],
+      options,
+    );
+  }
+  return originalAsyncSpawn(command, args, options);
+};
 commands.spawnSync = (command, args, options = {}) => {
   if (command === "sudo") {
     log(command, args, options.cwd);
@@ -137,6 +151,19 @@ commands.spawnSync = (command, args, options = {}) => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     if (args.includes("quality:fast") && process.env.FIXTURE_FAIL === "checks")
       return { ...success, status: 1 };
+    if (args.includes("test:final-group") && process.env.FIXTURE_FAIL === "group")
+      return { ...success, status: 1 };
+    if (args.includes("--source-receipt-out")) {
+      const path = args[args.indexOf("--source-receipt-out") + 1];
+      mkdirSync(resolve(cwd, ".runtime"), { recursive: true });
+      const binding = sourceCheckBinding({
+        root: cwd,
+        inputSha256: args[args.indexOf("--input-sha256") + 1],
+      });
+      const checks = sourceChecks.map((name) => ({ name, status: "passed" }));
+      if (process.env.FIXTURE_FAIL === "partial") checks.pop();
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, status: "passed", checks, binding }));
+    }
     return success;
   }
   return originalSpawn(command, args, options);

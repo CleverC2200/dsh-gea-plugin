@@ -428,6 +428,7 @@ export function transferSourceBuild({
   producerAttempt,
   expectedSha256,
   action,
+  checks,
 }) {
   context(root, binding);
   if (
@@ -455,17 +456,21 @@ export function transferSourceBuild({
     for (const repo of binding.manifest.repositories) tree("candidate/" + repo.repo + "/lib");
     tree("candidate/dsh-agent-manage/client");
     validate(entries);
-    writeFileSync(file, JSON.stringify({ ...identity, entries }) + "\n", { flag: "wx" });
+    writeFileSync(file, JSON.stringify({ ...identity, checks, entries }) + "\n", { flag: "wx" });
     tar(action, root, file, bundle);
   } else {
     const bytes = readFileSync(file);
     if (hash(bytes) !== expectedSha256) refuse("build manifest digest changed");
-    const { entries, ...observed } = JSON.parse(bytes);
+    const { entries, checks: published, ...observed } = JSON.parse(bytes);
+    checks = published;
     if (JSON.stringify(identity) !== JSON.stringify(observed)) refuse("build inputs changed");
     validate(entries);
     tar(action, root, file, bundle);
   }
-  return { producerAttempt, manifestSha256: fileHash(file) };
+  const manifestSha256 = fileHash(file);
+  if (action === "receive" && manifestSha256 !== expectedSha256)
+    refuse("build manifest changed during restore");
+  return { producerAttempt, manifestSha256, ...(checks === undefined ? {} : { checks }) };
 }
 
 export function runPreparedTransport(args) {

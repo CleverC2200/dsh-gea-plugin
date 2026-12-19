@@ -32,7 +32,7 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
       step.includes("uses: actions/cache/save@") &&
       step.includes("steps.sdk-cache.outputs.cache-hit"),
   );
-  const enabled = (step, event, mode, hit) => {
+  const enabled = (step, event, mode, hit, shard = "1") => {
     const expression = step
       .match(/^        if: (.+)$/m)[1]
       .replace(/\.([a-zA-Z_][\w-]*)/g, (_, key) => `[${JSON.stringify(key)}]`);
@@ -41,6 +41,7 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
       "github",
       "inputs",
       "success",
+      "matrix",
       "needs",
       `return (${expression})`,
     )(
@@ -52,6 +53,7 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
       { event_name: event },
       { sdk_cache: mode },
       () => true,
+      { shard },
       { "source-plan": { outputs: { parallel: "true" } } },
     );
   };
@@ -61,6 +63,8 @@ test("manual cold SDK acceptance bypasses only the SDK artifact cache while ordi
         const reuse = event !== "workflow_dispatch" || mode !== "cold";
         for (const restore of restores) assert.equal(enabled(restore, event, mode, hit), reuse);
         assert.equal(enabled(save, event, mode, hit), reuse && hit !== "true");
+        assert.equal(enabled(save, event, mode, hit, "single"), reuse && hit !== "true");
+        assert.equal(enabled(save, event, mode, hit, "2"), false);
       }
   const prepare = steps.find((step) =>
     step.includes("name: Prepare or verify SDK through existing cache contract"),
@@ -975,4 +979,38 @@ test("only a main push may reduce allocation after complete execution verificati
   assert.equal(output("parallel", "true"), "false");
   assert.equal(output("shards", "true"), '["single"]');
   assert.equal(output("original-shards", "true"), '["1","2"]');
+});
+
+test("published source syntax checks bind the run, comparison and every source byte before worker reuse", (t) => {
+  const repo = fixture(
+    t,
+    { "src/code.mjs": "export const x=1;", "src/other.mjs": "export default 0;" },
+    { "scripts/change.mjs": "export const y=1;" },
+  );
+  const output = join(repo.root, ".git/outputs");
+  const producer = { GITHUB_JOB: "dependency-policy", GITHUB_RUN_ID: "654", GITHUB_OUTPUT: output };
+  const published = repo.run("publish-check", producer);
+  assert.equal(published.status, 0, published.stderr);
+  const fingerprint = readFileSync(output, "utf8").trim().split("=")[1];
+  assert.match(fingerprint, /^[a-f0-9]{64}$/);
+  const worker = {
+    GITHUB_JOB: "source-checks",
+    GEA_SOURCE_CHECK_SHARD: "2",
+    GEA_CHECKED_SOURCE: fingerprint,
+    GITHUB_RUN_ID: "654",
+  };
+  const valid = repo.run("check", worker);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(JSON.parse(valid.stdout).sourceCheck, "verified");
+  for (const extra of [
+    { GITHUB_RUN_ID: "655" },
+    { SOURCE_BASE_SHA: repo.head },
+    { GEA_CHECKED_SOURCE: "f".repeat(64) },
+  ])
+    assert.notEqual(repo.run("check", { ...worker, ...extra }).status, 0);
+  writeFileSync(join(repo.root, "src/other.mjs"), "bad syntax!");
+  assert.match(repo.run("check", worker).stderr, /SOURCE_CHECK_INPUT_CHANGED/);
+  assert.notEqual(repo.run("check", { ...worker, GEA_CHECKED_SOURCE: "" }).status, 0);
+  assert.notEqual(repo.run("publish-check", producer).status, 0);
+  assert.equal(readFileSync(output, "utf8").trim().split("\n").length, 1);
 });

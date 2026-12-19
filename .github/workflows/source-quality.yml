@@ -156,6 +156,7 @@ jobs:
 
   dependency-policy:
     outputs:
+      checked-source: ${{ steps.prepare.outputs.checked-source }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       run-attempt: ${{ steps.prepare.outputs.run-attempt }}
       receipt-sha256: ${{ steps.prepare.outputs.receipt-sha256 }}
@@ -187,7 +188,12 @@ jobs:
         id: prepare
         run: |
           corepack enable
-          node scripts/dependency-policy.mjs --prepare --gea "$PWD" --core "$GITHUB_WORKSPACE/preparation/official-core" --directory "$RUNNER_TEMP/dependency-policy"
+          node scripts/source-quality.mjs --phase publish-check &
+          checks=$!
+          policy_status=0
+          node scripts/dependency-policy.mjs --prepare --gea "$PWD" --core "$GITHUB_WORKSPACE/preparation/official-core" --directory "$RUNNER_TEMP/dependency-policy" || policy_status=$?
+          wait "$checks" || policy_status=$?
+          exit "$policy_status"
       - uses: actions/upload-artifact@v7
         id: upload
         with:
@@ -294,12 +300,21 @@ jobs:
         id: sdk-cache
         with:
           path: ${{ steps.sdk-paths.outputs.paths }}
-          key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ needs.source-plan.outputs.core-sha }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
+          key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ needs.source-plan.outputs.core-sha }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}-web-v1
+          restore-keys: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ needs.source-plan.outputs.core-sha }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
       - name: Prepare or verify SDK through existing cache contract
-        run: node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare --reuse-prepared --with-flock --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ needs.source-plan.outputs.core-sha }}" --source "$GITHUB_WORKSPACE/source/official-core"
+        shell: bash
+        run: |
+          node scripts/quality-upstreams.mjs --prepare --root "$GITHUB_WORKSPACE/quality-upstreams" --receipt "$RUNNER_TEMP/verified-upstreams.json" &
+          upstream_pid=$!
+          status=0
+          node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare --reuse-prepared --with-flock --with-web --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ needs.source-plan.outputs.core-sha }}" --source "$GITHUB_WORKSPACE/source/official-core" || status=$?
+          wait "$upstream_pid" || status=$?
+          exit "$status"
       - name: Build plugins once for the selected source checks
         id: build
         env:
+          GEA_SOURCE_UPSTREAM_RECEIPT: ${{ runner.temp }}/verified-upstreams.json
           GEA_SOURCE_BUILD_DIR: ${{ runner.temp }}/source-build
         run: node scripts/source-quality.mjs --phase affected-build
       - uses: actions/upload-artifact@v7
@@ -387,6 +402,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node ../../source/dsh-agent-workbench/scripts/source-result.mjs --phase lookup
       - name: Check applicable repository source
+        env:
+          GEA_CHECKED_SOURCE: ${{ needs.dependency-policy.outputs.checked-source }}
         if: steps.reuse.outputs.hit != 'true'
         run: node scripts/source-quality.mjs --phase check
       - name: Check committed package version
@@ -476,28 +493,49 @@ jobs:
         id: sdk-cache
         with:
           path: ${{ steps.sdk-paths.outputs.paths }}
-          key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ steps.core.outputs.head }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
+          key: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ steps.core.outputs.head }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}${{ needs.source-plan.outputs.parallel == 'true' && '-web-v1' || '' }}
+          restore-keys: sdk-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ steps.core.outputs.head }}-${{ hashFiles('candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs', 'candidate/dsh-agent-manage/scripts/sdk-artifact-cache.mjs', 'candidate/dsh-gea-plugin/scripts/supported-cores.json', 'source/official-core/pnpm-lock.yaml') }}
       - name: Prepare or verify SDK through existing cache contract
-        if: steps.affected.outputs.sdk == 'true' && steps.reuse.outputs.hit != 'true'
-        run: node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare --reuse-prepared --with-flock --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ steps.core.outputs.head }}" --source "$GITHUB_WORKSPACE/source/official-core"
-      - uses: actions/cache/save@v4
-        if: success() && steps.affected.outputs.sdk == 'true' && steps.sdk-cache.outputs.cache-hit != 'true' && steps.reuse.outputs.hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.sdk_cache != 'cold')
-        continue-on-error: true
-        timeout-minutes: 1
-        with:
-          path: ${{ steps.sdk-paths.outputs.paths }}
-          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
-      - name: Prepare signed Ubuntu indexes from HTTPS archive mirrors
         if: needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'
-        timeout-minutes: 5
+        shell: bash
+        env:
+          PREPARE_SDK: ${{ steps.affected.outputs.sdk }}
+          PREPARE_UPSTREAMS: ${{ needs.source-plan.outputs.parallel }}
         run: |
+          timeout 300 bash -eo pipefail <<'APT' &
           sudo install -d /etc/apt/ubuntu-ci-sources.list.d
           sudo install -m 644 /etc/apt/sources.list.d/ubuntu.sources /etc/apt/ubuntu-ci-sources.list.d/ubuntu.sources
           printf 'Dir::Etc::sourceparts "/etc/apt/ubuntu-ci-sources.list.d";\n' | sudo tee /etc/apt/apt.conf.d/99-gea-ubuntu-ci-sources
           getent ahostsv4 archive.ubuntu.com
           printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttps://mirrors.mit.edu/ubuntu/\tpriority:3\n' | sudo tee /etc/apt/apt-mirrors.txt
           sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update --error-on=any
+          APT
+          apt_pid=$!
+          if [[ "$PREPARE_UPSTREAMS" == true ]]; then
+            node scripts/quality-upstreams.mjs --prepare --root "$GITHUB_WORKSPACE/quality-upstreams" --receipt "$RUNNER_TEMP/verified-upstreams.json" &
+            upstream_pid=$!
+          fi
+          status=0
+          if [[ "$PREPARE_SDK" == true ]]; then
+            web=()
+            if [[ "$PREPARE_UPSTREAMS" == true ]]; then web+=(--with-web); fi
+            node "$GITHUB_WORKSPACE/candidate/dsh-agent-manage/scripts/prepare-official-sdk.mjs" --prepare --reuse-prepared --with-flock "${web[@]}" --core "$GITHUB_WORKSPACE/official-latest-standard" --core-head "${{ steps.core.outputs.head }}" --source "$GITHUB_WORKSPACE/source/official-core" || status=$?
+          fi
+          wait "$apt_pid" || status=$?
+          if [[ "$PREPARE_UPSTREAMS" == true ]]; then
+            wait "$upstream_pid" || status=$?
+          fi
+          exit "$status"
+      - uses: actions/cache/save@v4
+        if: success() && (matrix.shard == 'single' || matrix.shard == '1') && steps.affected.outputs.sdk == 'true' && steps.sdk-cache.outputs.cache-hit != 'true' && steps.reuse.outputs.hit != 'true' && (github.event_name != 'workflow_dispatch' || inputs.sdk_cache != 'cold')
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ${{ steps.sdk-paths.outputs.paths }}
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
       - name: Prepare dependencies consumed by selected checks
+        env:
+          GEA_SOURCE_UPSTREAM_RECEIPT: ${{ needs.source-plan.outputs.parallel == 'true' && format('{0}/verified-upstreams.json', runner.temp) || '' }}
         if: steps.affected.outputs.dependencies == 'true' && steps.reuse.outputs.hit != 'true'
         run: node scripts/source-quality.mjs --phase affected-prepare
       - uses: actions/cache/save@v4

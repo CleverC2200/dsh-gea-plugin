@@ -159,6 +159,9 @@ try {
   const exportBuild = process.env.GEA_SOURCE_BUILD_EXPORT === "true";
   const installWorker = process.env.GEA_SOURCE_WORKER_INSTALL === "true";
   const resumeWorker = Boolean(sourceShard && buildDirectory);
+  const upstreamReceipt = process.env.GEA_SOURCE_UPSTREAM_RECEIPT;
+  delete process.env.GEA_SOURCE_UPSTREAM_RECEIPT;
+  if (upstreamReceipt && !(installWorker || exportBuild)) refuse("SOURCE_UPSTREAM_ROLE_REQUIRED");
   const producerAttempt = process.env.GEA_SOURCE_BUILD_ATTEMPT;
   const expectedSha256 = process.env.GEA_SOURCE_BUILD_SHA256;
   for (const key of [
@@ -848,11 +851,20 @@ try {
       resolve(dirname(dirname(process.cwd())), "quality-test-plan.json"),
       JSON.stringify(plan, null, 2) + "\n",
     );
-    if (prepareInputs)
+    if (prepareInputs && !upstreamReceipt)
       await prepareQualityUpstreams(existsSync(upstream) ? realpathSync(upstream) : upstream);
-    await bindQualityUpstreamInputs(upstream, resolve("../../upstream-inputs"), {
-      prepare: prepareInputs === true,
-    });
+    const verifiedUpstreams = await bindQualityUpstreamInputs(
+      upstream,
+      resolve("../../upstream-inputs"),
+      {
+        prepare: prepareInputs === true,
+      },
+    );
+    if (
+      upstreamReceipt &&
+      !isDeepStrictEqual(verifiedUpstreams, JSON.parse(readFileSync(upstreamReceipt)))
+    )
+      refuse("SOURCE_UPSTREAM_INPUT_CHANGED");
     run(process.execPath, [
       resolve(workbench.path, "scripts/verify-candidate-input.mjs"),
       "--input",
@@ -908,29 +920,61 @@ try {
         preparedWorkbench,
         workbench.head,
       ]);
-      run(
+      const workbenchInstalls = [
+        preparedWorkbench,
+        ...(fullWorkbench ? [resolve(preparedWorkbench, "business/inventory-apsplan/source")] : []),
+      ].map((cwd) => [
         "npm",
         ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"],
-        preparedWorkbench,
-      );
-      if (fullWorkbench)
-        run(
-          "npm",
-          ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"],
-          resolve(preparedWorkbench, "business/inventory-apsplan/source"),
-        );
-      run(
+        cwd,
+      ]);
+      const pluginInstalls = [manage.path, process.cwd()].map((cwd) => [
         "corepack",
         ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"],
-        manage.path,
-      );
-      run("corepack", [
-        "pnpm",
-        "install",
-        "--frozen-lockfile",
-        "--ignore-scripts",
-        "--prefer-offline",
+        cwd,
       ]);
+      if ((installWorker || exportBuild) && process.platform === "linux") {
+        const roots = [preparedWorkbench, manage.path, process.cwd()].map((path) =>
+          realpathSync(path),
+        );
+        if (
+          roots.some((root, i) =>
+            roots.some((other, j) => i !== j && (root === other || root.startsWith(other + sep))),
+          )
+        )
+          refuse("SOURCE_INSTALL_ROOT_CONFLICT");
+        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
+          operation: "parallel-prepare",
+          scopes: roots,
+        });
+        const commands = installCommands({ errorCode: "SOURCE_INSTALL_FAILED" });
+        try {
+          const lane = async (name, sequence) => {
+            for (const [binary, args, cwd] of sequence) {
+              commands.signal.throwIfAborted();
+              finalGroup.verifyUnchanged();
+              await stages.step("install-" + name, { directory: relative(jobRoot, cwd) }, () =>
+                commands.run(binary, args, cwd, { forwardOutput: true }),
+              );
+              finalGroup.verifyUnchanged();
+            }
+          };
+          const pending = [lane("workbench", workbenchInstalls), lane("plugin", pluginInstalls)];
+          try {
+            await Promise.all(pending);
+          } catch (error) {
+            const cause = commands.stop(error);
+            await Promise.allSettled(pending);
+            throw cause;
+          }
+        } finally {
+          try {
+            await commands.close();
+          } finally {
+            release();
+          }
+        }
+      } else for (const args of [...workbenchInstalls, ...pluginInstalls]) run(...args);
     }
     if (installWorker) {
       await prepareBrowser(true);
@@ -943,14 +987,36 @@ try {
       if (values.stage === "prepare") process.exit(0);
       if (values.stage === "full" && !resumeWorker) stages.start("build");
     }
+    const checkFinalGroup = () =>
+      run("corepack", ["pnpm", "test:final-group"], process.cwd(), {
+        GEA_FINAL_GROUP_WORKBENCH_SOURCE: workbench.path,
+        GEA_FINAL_GROUP_MANAGE_SOURCE: manage.path,
+        GEA_FINAL_GROUP_CORE_SOURCE: core,
+      });
+    let verifiedGroup = false;
+    const sourceReceipt = resolve(".runtime/shared-source-checks.json");
+    const verifySharedChecks = async (checks) => {
+      const { sourceCheckBinding, verifySourceChecks } =
+        await import("./quality-source-checks.mjs");
+      if (checks?.finalGroup !== "passed") refuse("SOURCE_FINAL_GROUP_REQUIRED");
+      verifySourceChecks({
+        receipt: checks.source,
+        binding: sourceCheckBinding({
+          root: process.cwd(),
+          inputSha256: finalGroup.receipt.inputSha256,
+        }),
+      });
+      finalGroup.verifyUnchanged();
+    };
     if (building && values["prepare-inputs"]) {
-      const transfer = async (action) => {
+      const transfer = async (action, checks) => {
         const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
         finalGroup.verifyUnchanged();
         return transferSourceBuild({
           root: jobRoot,
           directory: buildDirectory,
           action,
+          checks,
           binding: { ...executionPlan.binding, selectionSha256: executionPlan.selectionSha256 },
           producerAttempt: exportBuild ? process.env.GITHUB_RUN_ATTEMPT : producerAttempt,
           expectedSha256,
@@ -958,6 +1024,15 @@ try {
       };
       if (buildDirectory && !exportBuild) {
         stages.record.sharedBuild = await transfer("receive");
+        if (stages.record.sharedBuild.checks !== undefined) {
+          await verifySharedChecks(stages.record.sharedBuild.checks);
+          verifiedGroup = true;
+          mkdirSync(dirname(sourceReceipt), { recursive: true });
+          writeFileSync(sourceReceipt, JSON.stringify(stages.record.sharedBuild.checks.source), {
+            flag: "wx",
+          });
+          values["source-check-receipt"] = sourceReceipt;
+        }
         console.log("Restored shared plugin build", stages.record.sharedBuild);
       } else {
         if (fullWorkbench)
@@ -998,7 +1073,20 @@ try {
         run("corepack", ["pnpm", "build:plugin"]);
         if (exportBuild) {
           mkdirSync(buildDirectory);
-          const receipt = await transfer("export");
+          checkFinalGroup();
+          run("corepack", [
+            "pnpm",
+            "quality:fast",
+            "--checks-only",
+            "--source-only",
+            "--source-receipt-out",
+            sourceReceipt,
+            "--input-sha256",
+            finalGroup.receipt.inputSha256,
+          ]);
+          const checks = { finalGroup: "passed", source: JSON.parse(readFileSync(sourceReceipt)) };
+          await verifySharedChecks(checks);
+          const receipt = await transfer("export", checks);
           appendFileSync(
             process.env.GITHUB_OUTPUT,
             "manifest-sha256=" + receipt.manifestSha256 + "\n",
@@ -1216,12 +1304,10 @@ try {
         const checks = runQualityChecks([
           {
             name: "final-group",
-            execute: () =>
-              run("corepack", ["pnpm", "test:final-group"], process.cwd(), {
-                GEA_FINAL_GROUP_WORKBENCH_SOURCE: workbench.path,
-                GEA_FINAL_GROUP_MANAGE_SOURCE: manage.path,
-                GEA_FINAL_GROUP_CORE_SOURCE: core,
-              }),
+            execute: () => {
+              if (!verifiedGroup) return checkFinalGroup();
+              finalGroup.verifyUnchanged();
+            },
           },
           {
             name: "fast",
@@ -1241,6 +1327,7 @@ try {
               ]),
           },
         ]);
+        if (verifiedGroup) checks[0].evidence = "verified-shared-build";
         stages.record.checks.push(...checks);
         const failed = checks.some((check) => check.status !== "passed");
         stages.finish(failed ? Error("QUALITY_CHECKS_FAILED") : undefined);

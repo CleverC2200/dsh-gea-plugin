@@ -1,5 +1,6 @@
 import { workflowFiles, checkWorkflows } from "./workflow-preflight.mjs";
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import {
   appendFileSync,
   readFileSync,
@@ -226,7 +227,16 @@ function checkResources(result) {
   console.log(JSON.stringify({ mode: result.mode, checked: files.length }));
 }
 
-function check(result) {
+async function sourceFingerprint(result) {
+  const { sourceCheckBinding } = await import("./quality-source-checks.mjs");
+  const runId = process.env.GITHUB_RUN_ID;
+  if (!/^[1-9]\d*$/.test(runId) || result.mode !== "code") throw Error("SOURCE_CHECK_RUN_REQUIRED");
+  const inputSha256 = createHash("sha256").update(JSON.stringify({ runId, result })).digest("hex");
+  const binding = sourceCheckBinding({ root: process.cwd(), inputSha256 });
+  return createHash("sha256").update(JSON.stringify(binding)).digest("hex");
+}
+
+async function check(result, parallel = false) {
   const tracked = listed(
     "ls-files",
     "-z",
@@ -288,12 +298,19 @@ function check(result) {
           result.head,
         )
       : availableFiles();
+  const scripts = [];
   for (const file of files) {
     if (file.split("/").includes("fixtures")) continue;
-    if (/\.(?:mjs|cjs|js)$/.test(file))
-      execFileSync(process.execPath, ["--check", file], { stdio: "inherit" });
+    if (/\.(?:mjs|cjs|js)$/.test(file)) scripts.push(file);
     else if (file.endsWith(".json")) JSON.parse(readFileSync(file, "utf8"));
   }
+  const execute = promisify(execFile);
+  let index = 0;
+  await Promise.all(
+    Array.from({ length: parallel ? 3 : 1 }, async () => {
+      while (index < scripts.length) await execute(process.execPath, ["--check", scripts[index++]]);
+    }),
+  );
 }
 
 const phase = process.argv[process.argv.indexOf("--phase") + 1];
@@ -335,8 +352,25 @@ if (phase === "plan" || phase === "event") {
     for (const key of Object.keys(result).filter((key) => !["files", "base", "head"].includes(key)))
       appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${result[key]}\n`);
   console.log(JSON.stringify(result));
-} else if (phase === "check") check(result);
-else if (
+} else if (phase === "publish-check") {
+  if (process.env.GITHUB_JOB !== "dependency-policy" || !process.env.GITHUB_OUTPUT)
+    throw Error("SOURCE_CHECK_PRODUCER_REQUIRED");
+  const before = await sourceFingerprint(result);
+  await check(result, true);
+  if ((await sourceFingerprint(result)) !== before) throw Error("SOURCE_CHECK_INPUT_CHANGED");
+  appendFileSync(process.env.GITHUB_OUTPUT, "checked-source=" + before + "\n");
+} else if (phase === "check") {
+  const expected = process.env.GEA_CHECKED_SOURCE;
+  if (
+    !workingTree &&
+    process.env.GITHUB_JOB === "source-checks" &&
+    process.env.GEA_SOURCE_CHECK_SHARD &&
+    expected
+  ) {
+    if ((await sourceFingerprint(result)) !== expected) throw Error("SOURCE_CHECK_INPUT_CHANGED");
+    console.log(JSON.stringify({ sourceCheck: "verified", fingerprint: expected }));
+  } else await check(result);
+} else if (
   ["affected-plan", "affected-prepare", "affected-check", "affected-build"].includes(phase)
 ) {
   if (result.mode !== "code") throw Error("SOURCE_CODE_PHASE_REQUIRED");

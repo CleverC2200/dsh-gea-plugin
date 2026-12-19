@@ -847,3 +847,36 @@ test("concurrent source batches share bounded worker slots, rotate long checks a
   ])
     assert.throws(() => sourceWorkerSlots(count, run), /SOURCE_CHECK_SHARDS_REJECTED/);
 });
+
+test("source matrices publish syntax evidence and require SDK, upstream and signed index preparation", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const policy = jobs["dependency-policy"];
+  const prepare = policy.steps.find((step) => step.id === "prepare");
+  assert.match(prepare.run, /--phase publish-check &/);
+  assert.match(prepare.run, /wait "\$checks" \|\| policy_status=\$\?/);
+  assert.equal(policy.outputs["checked-source"], "${{ steps.prepare.outputs.checked-source }}");
+  const worker = jobs["source-checks"];
+  assert.equal(
+    worker.steps.find((s) => s.name === "Check applicable repository source").env
+      .GEA_CHECKED_SOURCE,
+    "${{ needs.dependency-policy.outputs.checked-source }}",
+  );
+  for (const name of ["source-build", "source-checks"]) {
+    const step = jobs[name].steps.find(
+      (s) => s.name === "Prepare or verify SDK through existing cache contract",
+    );
+    assert.match(step.run, /quality-upstreams\.mjs --prepare/);
+    assert.match(step.run, /--with-web/);
+    assert.match(step.run, /--with-flock/);
+    assert.match(step.run, /wait "\$upstream_pid" \|\| status=\$\?/);
+    assert.match(step.run, /exit "\$status"/);
+    const restore = jobs[name].steps.find((s) => s.id === "sdk-cache");
+    assert.match(restore.with.key, /-web-v1/);
+    assert.ok(restore.with.key.startsWith(restore.with["restore-keys"]));
+    if (name === "source-checks") {
+      assert.match(step.run, /timeout 300 bash -eo pipefail/);
+      assert.match(step.run, /update --error-on=any/);
+      assert.match(step.run, /wait "\$apt_pid" \|\| status=\$\?/);
+    }
+  }
+});

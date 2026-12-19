@@ -30,6 +30,7 @@ for (const [operation, requiredGiB] of [
   ["package", 3],
   ["watch", 3],
   ["prepare", 5],
+  ["parallel-prepare", 8],
   ["desktop", 28],
   ["sdk", 28],
 ]) {
