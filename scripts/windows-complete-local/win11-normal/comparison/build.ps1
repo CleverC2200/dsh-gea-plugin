@@ -42,7 +42,10 @@ $null=New-Item -ItemType Directory "$media/paused"
 Copy-Item successor/replay.exe "$media/paused/replay.exe"
 "namespace GeaUpdate { static class Catalog { public static readonly string[] Old = { $($all[913]) }; public static readonly string[] Next = { $($all[914]) }; } }" | Set-Content Catalog.cs
 $build=Join-Path $PWD 'gea/desktop/build'
-& $compiler /nologo /target:winexe /r:System.Management.dll "/out:$media\Launcher.exe" Catalog.cs "$PSScriptRoot/Launcher.cs" "$build/InstallationReadiness.cs" "$build/ReadinessChannel.cs"
+$sources=foreach($source in 'Catalog.cs',"$PSScriptRoot/Launcher.cs","$build/InstallationReadiness.cs","$build/ReadinessChannel.cs"){
+    (Resolve-Path -LiteralPath $source).ProviderPath
+}
+& $compiler /nologo /target:winexe /r:System.Management.dll "/out:$media\Launcher.exe" @sources
 if($LASTEXITCODE){throw 'launcher'}
 $runtime=(Get-Command node).Source
 if((Get-AuthenticodeSignature $runtime).Status -ne 'Valid'){throw 'node-signature'}
