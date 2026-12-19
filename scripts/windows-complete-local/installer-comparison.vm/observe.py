@@ -14,11 +14,11 @@ import zipfile
 from host import ROOT, SerialChannel, create_diagnostic, digest, download, monitor, observe_screen, qemu_arguments, verify_host, verify_iso
 
 GUARD = 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
-EXPECTED = [('B',stage) for stage in ('prepared','verified','returned','ready','client-before','client-end','terminal')]
+EXPECTED = [('B',stage) for stage in ('prepared','verified','returned','ready','client-before','client-end','terminal','client-before','client-end','terminal')]
 PHASE = '(?:bootstrap|runtime|entry|disk|processes|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
 FIELDS = {
     'step': PHASE,
-    'probe': r'(?:child|dll|app|pak|dx|match|active|exit|seconds|denied|launch|failed|exactdll|exactapp|compressor|check) -?\d{1,12}',
+    'probe': r'(?:slot|child|dll|app|pak|dx|match|active|exit|seconds|denied|launch|failed|exactdll|exactapp|compressor|check) -?\d{1,12}',
     'pulse': r'\d{1,10} \d{1,14}',
     'sample': r'[01] [01] \d{1,2} \d{1,2}',
     'installer': r'\d{1,10}',
@@ -46,9 +46,13 @@ def media(tmp, work, vm):
     for name in ('state.ps1', 'observe.ps1'):
         shutil.copyfile(ROOT/name, root/name)
     key = os.environ['TEST_PRODUCT']
-    product = json.loads((ROOT.parent/'installer-comparison.json').read_text())[key]
-    download(product['url'],root/'installer.exe',product['sha'])
-    (root/'input.json').write_text(json.dumps(product))
+    sources = json.loads((ROOT.parent/'installer-comparison.json').read_text())
+    products = [sources[name] for name in key.split('_')]
+    if key not in ('gea_dsh','dsh_gea','gea_dshrc2','dshrc2_gea'):
+        raise ValueError('unexpected product order')
+    for i,product in enumerate(products):
+        download(product['url'], root/f'installer{i}.exe', product['sha'])
+    (root/'input.json').write_text(json.dumps(products))
     files = [dict(path=str(f.relative_to(root)), sha256=digest(f)) for f in sorted(root.rglob('*')) if f.is_file()]
     (root/'manifest.json').write_text(json.dumps(dict(**vm, files=files)))
     vm['mediaSha256'] = digest(root/'manifest.json')
@@ -62,7 +66,7 @@ def media(tmp, work, vm):
         iso = work/(folder.name+'.iso')
         subprocess.run(['genisoimage', '-quiet', '-J', '-r', '-V', label, '-o', str(iso), str(folder)], check=True)
         verify_iso(iso, folder)
-    return dict(iso=assets['iso']['sha256'], guard=GUARD, product=key, sha=product['sha'], manifest=vm['mediaSha256'])
+    return dict(iso=assets['iso']['sha256'], guard=GUARD, product=key, sha=[product['sha'] for product in products], manifest=vm['mediaSha256'])
 
 
 class Lines:
@@ -387,7 +391,7 @@ def run(tmp, vm, rec):
             if free < 4096:
                 rec.log('low-storage', free)
                 break
-        if (not rec.guest and elapsed > 1500) or (rec.guest and (now-rec.guest > 1000 or now-rec.last > 240)):
+        if (not rec.guest and elapsed > 1500) or (rec.guest and (now-rec.guest > 1300 or now-rec.last > 240)):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)

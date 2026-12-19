@@ -100,71 +100,78 @@ try {
             if($status -ne 'Valid' -or $main.VersionInfo.FileVersion -ne '14.0.1.1410'){throw 'version'}
         }
         Point ready
-        Phase preflight
-        $target='C:\Study'
-        $inputFile=Get-Content "$PSScriptRoot\input.json" -Raw | ConvertFrom-Json
-        $file=Join-Path $env:TEMP 'installer.exe'
-        Copy-Item "$PSScriptRoot\installer.exe" $file
-        if((Get-FileHash $file).Hash -ne $inputFile.sha -or (Test-Path $target)){throw 'input'}
-        Send signature "$((Get-AuthenticodeSignature $file).Status)"
-        Point client-before
-        Phase install
-        $clock=[Diagnostics.Stopwatch]::StartNew()
-        $start=[DateTime]::UtcNow
-        try {
-            $app=Start-Process $file -ArgumentList "/S /D=$target" -PassThru
-        }catch{
-            Send probe "launch $($_.Exception.HResult)"
-            throw
-        }
-        Send probe "child $($app.Id)"
-        $seen=@{}
-        $next=0
-        while(!$app.WaitForExit(500)){
-            $elapsed=[int]$clock.Elapsed.TotalSeconds
-            if($elapsed -ge 300){Send probe "seconds $elapsed"; throw 'timeout'}
-            if($elapsed -ge $next){
-                Send probe "seconds $elapsed"
-                $next=$elapsed+15
+        $products=Get-Content "$PSScriptRoot\input.json" -Raw | ConvertFrom-Json
+        foreach($slot in 0,1){
+            Phase preflight
+            Send probe "slot $slot"
+            $leaf=if($slot -eq 0){'Study'}else{'StudyB'}
+            $target="C:\$leaf"
+            $inputFile=$products[$slot]
+            $source=Join-Path $env:TEMP "Source$slot"
+            [void][IO.Directory]::CreateDirectory($source)
+            $file=Join-Path $source 'installer.exe'
+            Copy-Item "$PSScriptRoot\installer$slot.exe" $file
+            if((Get-FileHash $file).Hash -ne $inputFile.sha -or (Test-Path $target)){throw 'input'}
+            Send signature "$((Get-AuthenticodeSignature $file).Status)"
+            Point client-before
+            Phase install
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $start=[DateTime]::UtcNow
+            try {
+                $app=Start-Process $file -ArgumentList "/S /D=$target" -PassThru
+            }catch{
+                Send probe "launch $($_.Exception.HResult)"
+                throw
             }
-            if(!$seen.compressor -and (Get-Process dsh-7za -ErrorAction SilentlyContinue)){
-                Send probe "compressor $elapsed"
-                $seen.compressor=1
-            }
-            $stage=Get-ChildItem C:\ -Directory -Filter 'Study.new-*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-            if ($stage) {
-                $names=@{dll='d3dcompiler_47.dll'; app=$inputFile.app; pak='chrome_200_percent.pak'; dx='dxcompiler.dll'}
-                foreach($k in $names.Keys){
-                    if(!$seen[$k] -and [IO.File]::Exists((Join-Path $stage $names[$k]))){
-                        Send probe "$k $elapsed"
-                        $seen[$k]=1
+            Send probe "child $($app.Id)"
+            $seen=@{}
+            $next=0
+            while(!$app.WaitForExit(500)){
+                $elapsed=[int]$clock.Elapsed.TotalSeconds
+                if($elapsed -ge 300){Send probe "seconds $elapsed"; throw 'timeout'}
+                if($elapsed -ge $next){
+                    Send probe "seconds $elapsed"
+                    $next=$elapsed+15
+                }
+                if(!$seen.compressor -and (Get-Process dsh-7za -ErrorAction SilentlyContinue)){
+                    Send probe "compressor $elapsed"
+                    $seen.compressor=1
+                }
+                $stage=Get-ChildItem C:\ -Directory -Filter "$leaf.new-*" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+                if ($stage) {
+                    $names=@{dll='d3dcompiler_47.dll'; app=$inputFile.app; pak='chrome_200_percent.pak'; dx='dxcompiler.dll'}
+                    foreach($k in $names.Keys){
+                        if(!$seen[$k] -and [IO.File]::Exists((Join-Path $stage $names[$k]))){
+                            Send probe "$k $elapsed"
+                            $seen[$k]=1
+                        }
                     }
                 }
             }
-        }
-        Send probe "exit $($app.ExitCode)"
-        Point client-end
-        Phase content
-        $denied=0
-        foreach($f in (Get-ChildItem "$env:LOCALAPPDATA\*-updater\installer-logs\extract-failure-*.log" -File -ErrorAction SilentlyContinue | Where-Object LastWriteTimeUtc -ge $start)){
-            foreach($line in (Get-Content $f.FullName -TotalCount 500)){
-                if($line -match 'access (is )?denied'){
-                    $denied=1
-                    if($line -match 'd3dcompiler_47\.dll'){$denied=2;break}
+            Send probe "exit $($app.ExitCode)"
+            Point client-end
+            Phase content
+            $denied=0
+            foreach($f in (Get-ChildItem "$env:LOCALAPPDATA\*-updater\installer-logs\extract-failure-*.log" -File -ErrorAction SilentlyContinue | Where-Object LastWriteTimeUtc -ge $start)){
+                foreach($line in (Get-Content $f.FullName -TotalCount 500)){
+                    if($line -match 'access (is )?denied'){
+                        $denied=1
+                        if($line -match 'd3dcompiler_47\.dll'){$denied=2;break}
+                    }
                 }
             }
+            Send probe "denied $denied"
+            $pass=$app.ExitCode -eq 0
+            foreach($k in 'app','dll'){
+                $name=if($k -eq 'app'){$inputFile.app}else{'d3dcompiler_47.dll'}
+                $expected=if($k -eq 'app'){$inputFile.exe}else{$inputFile.compiler}
+                $ok=(Test-Path "$target\$name") -and (Get-FileHash "$target\$name").Hash -eq $expected
+                Send probe "exact$k $([int]$ok)"
+                $pass=$pass -and $ok
+            }
+            Point terminal
+            Send probe "match $([int]$pass)"
         }
-        Send probe "denied $denied"
-        $pass=$app.ExitCode -eq 0
-        foreach($k in 'app','dll'){
-            $name=if($k -eq 'app'){$inputFile.app}else{'d3dcompiler_47.dll'}
-            $expected=if($k -eq 'app'){$inputFile.exe}else{$inputFile.compiler}
-            $ok=(Test-Path "$target\$name") -and (Get-FileHash "$target\$name").Hash -eq $expected
-            Send probe "exact$k $([int]$ok)"
-            $pass=$pass -and $ok
-        }
-        Point terminal
-        Send probe "match $([int]$pass)"
     }
     Phase complete
 }catch{
