@@ -141,6 +141,10 @@ $env:CASE='committed'
 SmallPayload
 if(Test-Path -LiteralPath 'payload/old-managed-only.dll') { throw 'Small fault payload forbidden' }
 $env:CASE='small'
+if($env:GEA_DIRECTORY_STUDY -ceq 'true'){
+    & "$PSScriptRoot/comparison/build.ps1" -Packages $packages
+    return
+}
 node "$PSScriptRoot/../resume-check.mjs" $packages['0.2.0-rc.2.20261211.2'] $packages['0.2.0-rc.2.20261214.1']
 if($LASTEXITCODE) { throw 'Comparable candidate build failed' }
 $msiRouting=Get-GeaMsiRouting (Join-Path $PWD "candidate/Synear-GEA-$version.msi")

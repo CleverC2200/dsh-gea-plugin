@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       windows_win11_only:
-        description: "Unsigned Win11 normal case, or offline observation with windows_guard_only=true and reuse_prepared_inputs=false. Requires windows_signed=false"
+        description: "Unsigned Win11 only. Cold guard mode observes 360. Cold recovery mode compares MSI and version directories. Requires windows_signed=false"
         default: false
         required: false
         type: boolean
@@ -121,6 +121,13 @@ permissions:
   contents: read
 
 jobs:
+  windows-directory-study:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.reuse_prepared_inputs && inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == '')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/compare-win11.yml
+
   windows-win11-observation:
     if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && inputs.windows_guard_only && !inputs.reuse_prepared_inputs && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == '')
     permissions:

@@ -1,0 +1,158 @@
+name: Win11 isolated directory study
+on:
+  workflow_call:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  receiver:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 155
+    env:
+      GEA_WIN11_ONLY: "true"
+      GEA_DIRECTORY_STUDY: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Check the receiver and transfer protocol
+        run: |
+          node --test scripts/windows-complete-local/360-transfer.test.mjs scripts/windows-complete-local/win11-normal/host.test.mjs scripts/windows-complete-local/win11-normal/pre-sign.test.mjs
+      - name: Create receiver for this run only
+        run: node scripts/windows-complete-local/win11-normal/transport.mjs generate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: study-public-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public.pem
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify isolated host and enable existing KVM access
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h / /mnt
+          nproc
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          python3 -c 'import os,fcntl; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0)==12'
+      - name: Verify and decrypt the same attempt before provisioning
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/windows-complete-local/win11-normal/comparison/machine.py receive
+      - name: Prepare offline VM tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools
+      - name: Retrieve and verify fixed Microsoft evaluation ISO
+        run: python3 scripts/windows-complete-local/win11-normal/host.py assets
+      - name: Compare five isolated desktops with a shared cold base
+        run: python3 -B scripts/windows-complete-local/win11-normal/comparison/machine.py run
+      - name: Retain only the structured study record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: study-result-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/study.jsonl
+          retention-days: 5
+          if-no-files-found: error
+      - name: Remove study receiver files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/private.pem" "$RUNNER_TEMP/public.pem" "$RUNNER_TEMP/key.bin" "$RUNNER_TEMP/gea-updates.enc" "$RUNNER_TEMP/gea-updates.tar"
+  prepare:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      GEA_WINDOWS_SIGNED: "0"
+      ELECTRON_BUILDER_7Z_FILTER: BCJ
+      GEA_WIN11_ONLY: "true"
+      GEA_DIRECTORY_STUDY: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Parse scripts and verify the bootstrap and identity contracts
+        working-directory: gea/scripts/windows-complete-local/win11-normal
+        shell: pwsh
+        run: |
+          ./preflight.ps1
+          foreach ($file in 'comparison/build.ps1','comparison/compare.ps1') {
+            [void][scriptblock]::Create((Get-Content $file -Raw))
+          }
+          ./normal-first.test.ps1
+          node --test first-command.test.mjs answer-bootstrap.test.mjs ../360-transfer.test.mjs
+          if ($LASTEXITCODE) { throw 'static-contracts' }
+      - name: Verify owned PowerShell runtime contracts
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5) { throw 'windows-powershell-parent-required' }
+          $env:GEA_TEST_PWSH=(Get-Command pwsh -CommandType Application).Source
+          $env:GEA_TEST_PWSH_REQUIRED='true'
+          node --test --test-concurrency=1 ./gea/scripts/windows-complete-local/win11-normal/first-command.runtime.mjs ./gea/scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs
+          if ($LASTEXITCODE) { throw 'win11-runtime-contracts-failed' }
+      - name: Check isolated installer paths
+        shell: pwsh
+        run: ./gea/scripts/windows-complete-local/360-path.test.ps1
+      - name: Prepare only small fixture MSI tools
+        shell: pwsh
+        run: |
+          npm install --prefix runtime --ignore-scripts --no-audit --no-fund --no-package-lock electron-builder@26.15.3 app-builder-lib@26.15.3
+          if ($LASTEXITCODE) { throw 'tools' }
+          Set-Content -Path runtime/package.json -Value '{"name":"synear-gea-desktop","version":"0.2.0-rc.2.20261215.913","description":"GEA MSI test","author":"Synear","devDependencies":{"electron":"44.0.0"}}'
+      - name: Build two unsigned fixtures with identical bodies for both paths
+        shell: pwsh
+        run: ./gea/scripts/windows-complete-local/win11-normal/prepare.ps1
+      - name: Obtain this attempt's ephemeral receiver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $found=$false
+          foreach($n in 1..30) {
+            $rows=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts" | ConvertFrom-Json
+            if($LASTEXITCODE) { throw 'receiver-query-failed' }
+            $matches=@($rows.artifacts | Where-Object { $_.name-eq "study-public-$env:GITHUB_RUN_ATTEMPT" -and !$_.expired })
+            if($matches.Count-gt 1) { throw 'duplicate-receiver' }
+            if($matches.Count-eq 1) {
+              $zip=Join-Path $env:RUNNER_TEMP 'public.zip'
+              gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($matches[0].id)/zip" > $zip
+              if($LASTEXITCODE) { throw 'receiver-download-failed' }
+              Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'receiver')
+              $files=@(Get-ChildItem -LiteralPath (Join-Path $env:RUNNER_TEMP 'receiver') -Recurse -File)
+              if($files.Count-ne 1 -or $files[0].Name-ne 'public.pem') { throw 'unexpected-receiver-file' }
+              Copy-Item -LiteralPath $files[0].FullName -Destination (Join-Path $env:RUNNER_TEMP 'public.pem')
+              $found=$true;break
+            }
+            Start-Sleep -Seconds 5
+          }
+          if(!$found) { throw 'receiver-not-ready' }
+      - name: Encrypt candidate for this isolated VM host
+        run: node gea/scripts/windows-complete-local/win11-normal/transport.mjs seal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: study-sealed-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gea-updates.enc
+            ${{ runner.temp }}/key.bin
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Remove study sender files
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($file in 'public.zip','public.pem','receiver/public.pem','key.bin','gea-updates.enc','gea-updates.tar'){
+            $path=Join-Path $env:RUNNER_TEMP $file
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+          }

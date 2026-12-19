@@ -223,3 +223,30 @@ test("Win11 preparation and transfer checks block costly work on failure", () =>
     ["./.github/actions/observe-win11"],
   );
 });
+
+test("cold directory study cannot request signing or publish normal acceptance evidence", () => {
+  const selection = {
+    windows_win11_only: true,
+    windows_recovery_only: true,
+    reuse_prepared_inputs: false,
+    windows_signed: false,
+  };
+  assert.deepEqual(enabled(selection), ["windows-directory-study"]);
+  for (const key of [
+    "windows_signed",
+    "windows_guard_only",
+    "windows_candidate_acceptance",
+    "reuse_prepared_inputs",
+  ])
+    assert.deepEqual(enabled({ ...selection, [key]: true }), []);
+  const job = workflow.jobs["windows-directory-study"];
+  assert.equal(job.secrets, undefined);
+  const source = readFileSync(
+    new URL("../../../.github/workflows/compare-win11.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(source, /windows-certum|secrets\.|win11-normal-\$|msi-evidence|study\.zip/);
+  assert.ok(source.indexOf("machine.py receive") < source.indexOf("host.py assets"));
+  assert.match(source, /GEA_WINDOWS_SIGNED: "0"/);
+  assert.match(source, /transport.mjs seal/);
+});

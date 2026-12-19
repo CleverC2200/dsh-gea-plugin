@@ -1019,7 +1019,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/win11-normal/[^/]+|\\.github/actions/observe-win11/(?:action\\.yml|index\\.mjs)|\\.github/workflows/(?:observe-win11|verify-win11-normal|delivery-fixtures)\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/win11-normal/(?:comparison/)?[^/]+|\\.github/actions/observe-win11/(?:action\\.yml|index\\.mjs)|\\.github/workflows/(?:compare-win11|observe-win11|verify-win11-normal|delivery-fixtures)\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/win11-normal/workflow.test.mjs",
         "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs",
