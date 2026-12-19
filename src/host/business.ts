@@ -768,7 +768,7 @@ export class Business {
   private skusByVersion = new Map<string, Collection>();
   private readonly visibleWorkbenchContexts = new Map<
     string,
-    { sequence: number; receivedAt: string; context: VisibleWorkbenchContext }
+    { sequence: number; receivedAt: string; context: VisibleWorkbenchContext | null }
   >();
 
   private readonly pageIdentities = new Map<string, PageIdentity>();
@@ -890,10 +890,33 @@ export class Business {
     return this.auth ? `${this.runId}:${this.pageIdentityGeneration}` : undefined;
   }
 
-  salesPlanStartupSignal(scope: string, endpoint: string, kind: unknown): AbortSignal {
+  salesPlanStartupSignal(
+    scope: string,
+    endpoint: string,
+    payload: Record<string, unknown>,
+  ): AbortSignal {
+    const queryRead =
+      endpoint === "workbench/query" &&
+      typeof payload.kind === "string" &&
+      [
+        "periods",
+        "list",
+        "versionSkus",
+        "detail",
+        "versions",
+        "logs",
+        "compare",
+        "skuReview",
+        "skuQuotes",
+        "reportList",
+        "reportBatch",
+      ].includes(payload.kind);
+    const draftRead = endpoint === "sales-plan/draft" && !Object.hasOwn(payload, "draft");
     if (
       endpoint !== "workflow/config" &&
-      !(endpoint === "workbench/query" && (kind === "periods" || kind === "list"))
+      !(endpoint === "approval/roles" && Object.keys(payload).length === 0) &&
+      !queryRead &&
+      !draftRead
     )
       throw Error("GEA_SALES_PLAN_STARTUP_READ_ONLY");
     this.authenticated();
@@ -1236,14 +1259,21 @@ export class Business {
   updateVisibleWorkbenchContext(sessionId: string, payload: Record<string, unknown>): void {
     this.authenticated();
     if (!/^session-[0-9a-f-]{36}$/.test(sessionId)) throw new Error("INVALID_WORKBENCH_SESSION");
-    const context = validateVisibleWorkbenchContext(payload);
+    const sequence = integer(payload.sequence, 1);
     const previous = this.visibleWorkbenchContexts.get(sessionId);
-    if (previous && context.sequence < previous.sequence) return;
-    this.visibleWorkbenchContexts.set(sessionId, {
-      sequence: context.sequence,
-      receivedAt: new Date().toISOString(),
-      context,
-    });
+    if (
+      previous &&
+      (sequence < previous.sequence || (sequence === previous.sequence && !previous.context))
+    )
+      return;
+    const receivedAt = new Date().toISOString();
+    this.visibleWorkbenchContexts.set(sessionId, { sequence, receivedAt, context: null });
+    if (payload.format === "gea-workbench-unavailable-v1") {
+      keys(payload, ["format", "sequence"]);
+      return;
+    }
+    const context = validateVisibleWorkbenchContext(payload);
+    this.visibleWorkbenchContexts.set(sessionId, { sequence, receivedAt, context });
   }
 
   clearVisibleWorkbenchContext(sessionId: string): void {
@@ -1255,7 +1285,7 @@ export class Business {
     sessionId: string,
   ): { sequence: number; state: VisibleWorkbenchContext } | undefined {
     const value = this.visibleWorkbenchContexts.get(sessionId);
-    return value ? { sequence: value.sequence, state: value.context } : undefined;
+    return value?.context ? { sequence: value.sequence, state: value.context } : undefined;
   }
 
   touchPageIdentity(sessionId: string, identity: Omit<PageIdentity, "at">): void {
@@ -1333,7 +1363,7 @@ export class Business {
           "确实需要“这一屏”时，说清需要哪一页，让用户从左侧功能区点开对应菜单。",
       });
     }
-    if (!value) {
+    if (!value?.context) {
       const identity = this.currentPageIdentity(sessionId);
       if (identity) return currentPageEnvelope(identity);
       return JSON.stringify({

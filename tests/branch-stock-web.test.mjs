@@ -403,7 +403,10 @@ for (const mode of ["denied", "error", "empty", "empty-error", "missing"]) {
           if (!request.url().endsWith("/api/agent-workbench/page") || !request.postData())
             return false;
           const input = request.postDataJSON();
-          return input.operation === "open" && input.pageId === "inventory-fc";
+          return (
+            input.operation === (mode === "denied" ? "open-view" : "open") &&
+            input.pageId === "inventory-fc"
+          );
         }),
         openWorkbenchPage(page, "分仓库存"),
       ]);
@@ -424,7 +427,7 @@ for (const mode of ["denied", "error", "empty", "empty-error", "missing"]) {
       const frame = htmlFrameElement(page, "inventory-fc").contentFrame();
       try {
         if (mode === "denied") {
-          const failure = page.getByRole("alert").filter({ hasText: "对话操作失败" });
+          const failure = page.getByRole("alert").filter({ hasText: "业务页面连接失败" });
           await expect(failure).toBeVisible({
             timeout: 15000,
           });

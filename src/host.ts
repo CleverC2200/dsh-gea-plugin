@@ -478,7 +478,8 @@ export async function apply(
         const referenceScope = businessIdentityKey(business);
         if (!referenceScope) throw Error("GEA_IDENTITY_INCOMPLETE");
         const agent = ctx.agents.get(sessionId as SessionId);
-        if (!agent || ctx.sessionProjections.stateOf(agent.session, "agentPreset") !== resourceId)
+        if (!agent) throw Error("PAGE_AGENT_NOT_READY");
+        if (ctx.sessionProjections.stateOf(agent.session, "agentPreset") !== resourceId)
           throw Error("PAGE_AGENT_SESSION_MISMATCH");
         signal.throwIfAborted();
         const surface = business.setSurface(sessionId, {
@@ -806,14 +807,6 @@ export async function apply(
             const pageOwner = request.headers.get("X-Workbench-Page-Owner");
             try {
               const page = pageOwner ? ctx.workbenchPages.requestContext(pageOwner) : undefined;
-              const generation = request.headers.get("X-Sales-Plan-Detail-Load");
-              const detailLoad =
-                page &&
-                pageOwner &&
-                generation &&
-                /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(generation)
-                  ? { pageOwner, generation }
-                  : undefined;
               if (page)
                 request = new Request(request, {
                   signal: AbortSignal.any([request.signal, page.signal]),
@@ -833,7 +826,19 @@ export async function apply(
                 const startupSignal =
                   scope === null
                     ? undefined
-                    : business.salesPlanStartupSignal(scope, endpoint, payload.kind);
+                    : business.salesPlanStartupSignal(scope, endpoint, payload);
+                const generation = request.headers.get("X-Sales-Plan-Detail-Load");
+                const detailScope = startupSignal
+                  ? "identity:" + scope
+                  : page
+                    ? pageOwner
+                    : undefined;
+                const detailLoad =
+                  detailScope &&
+                  generation &&
+                  /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(generation)
+                    ? { pageOwner: detailScope, generation }
+                    : undefined;
                 const readSignal = startupSignal
                   ? AbortSignal.any([request.signal, startupSignal])
                   : request.signal;
@@ -1007,7 +1012,7 @@ export async function apply(
                     value = await business.salesPlanSubmit(payload, request.signal);
                     break;
                   case "sales-plan/draft":
-                    value = await business.salesPlanDraft(payload, request.signal, detailLoad);
+                    value = await business.salesPlanDraft(payload, readSignal, detailLoad);
                     break;
                   case "sales-plan/dashboard":
                     value = await readSalesDashboard(payload, request.signal);
@@ -1021,9 +1026,10 @@ export async function apply(
 
                   case "approval/roles":
                     business.assertExecutionAllowed(config.analysisAgentCode);
-                    await business.refreshApprovalRoles(request.signal, {
+                    await business.refreshApprovalRoles(readSignal, {
                       force: true,
                     });
+                    readSignal.throwIfAborted();
                     value = { roles: business.status().roles ?? [] };
                     break;
                   case "notifications":
@@ -1052,6 +1058,7 @@ export async function apply(
                     value = {
                       ...business.status(),
                       salesPlanStartupReads: true,
+                      salesPlanDetailReads: true,
                       htmlPlugins: htmlPackages.length > 0,
                       modules: capability.modules(),
                     };

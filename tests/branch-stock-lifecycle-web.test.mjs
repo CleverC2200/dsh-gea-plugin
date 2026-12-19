@@ -40,7 +40,14 @@ test(
     }, session);
     assert.equal(retiredOpen.status, 404);
     const missing = "session-00000000-0000-0000-0000-000000000001";
-    const missingOpen = await pageRequest(page, { ...openRequest, sessionId: missing });
+    const crossView = await pageRequest(page, { ...openRequest, sessionId: missing });
+    assert.equal(crossView.status, 400);
+    assert.equal(crossView.value.error, "PAGE_VIEW_SESSION_MISMATCH");
+    const missingOpen = await pageRequest(page, {
+      ...openRequest,
+      viewOwner: undefined,
+      sessionId: missing,
+    });
     assert.equal(missingOpen.status, 400);
     assert.equal(missingOpen.value.error, `session "${missing}" not found`);
     const wrongResource = await pageRequest(page, {
