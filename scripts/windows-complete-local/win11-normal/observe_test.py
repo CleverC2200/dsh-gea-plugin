@@ -1,0 +1,70 @@
+import contextlib
+import io
+import pathlib
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from observe import EXPECTED, Lines, Recorder
+
+
+class ObservationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        self.r = Recorder(self.tmp, dict(head='h', run='1', attempt='1', nonce='n'))
+        self.channel = Mock()
+
+    def frame(self, text):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.r.line(2, 'n '+text.replace(' ', ' 1800000000000 ', 1))
+
+    def test_roundtrip(self):
+        self.assertEqual(len(EXPECTED), 27)
+        for n, (group, stage) in enumerate(EXPECTED, 1):
+            bit = int(group == 'B' and stage not in ('prepared', 'verified'))
+            self.frame(f'point {n} {group} {stage} {bit} {bit} 0')
+            self.r.ack(self.channel)
+            self.assertEqual(self.r.sent, n-1)
+            (self.tmp/f'ack-{n}').write_text(str(n))
+            self.r.ack(self.channel)
+            self.channel.stream.sendall.assert_called_with(f'ACK n {n}\n'.encode())
+            self.assertEqual(self.r.confirmed, n-1)
+            self.frame('step confirmed')
+        self.assertFalse(self.r.bad)
+        self.assertEqual(self.r.confirmed, 27)
+
+    def test_missing(self):
+        self.frame('point 2 A verified 0 0 0')
+        self.assertTrue(self.r.bad)
+        self.assertIsNone(self.r.pending)
+
+    def test_failed_upload(self):
+        self.frame('point 1 A prepared 0 0 0')
+        (self.tmp/'ack-1').write_text('failed')
+        self.r.ack(self.channel)
+        self.channel.stream.sendall.assert_not_called()
+        self.assertTrue(self.r.bad)
+
+    def test_wrong_ack(self):
+        self.frame('step confirmed')
+        self.assertTrue(self.r.bad)
+
+    def test_serial_boundaries_and_reset(self):
+        lines = Lines(lambda s: self.r.line(1,s))
+        lines.feed(b'wrong step 1800000000000 entry\nn pulse 1800000')
+        self.assertIsNone(self.r.last)
+        lines.feed(b'000000 22 3000 1 0 0 0\r\n')
+        self.assertIsNotNone(self.r.last)
+        self.r.qmp('{"event":"RESET"}')
+        self.assertTrue(self.r.bad)
+
+    def test_reject_private_data(self):
+        self.frame('step forbidden')
+        self.assertTrue(self.r.bad)
+        self.assertNotIn('forbidden', (self.tmp/'timeline.jsonl').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

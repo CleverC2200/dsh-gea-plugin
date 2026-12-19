@@ -155,3 +155,28 @@ test("real PowerShell contracts are a mandatory Windows preparation prerequisite
     index < job.steps.findIndex((step) => step.name === "Prepare only small fixture MSI tools"),
   );
 });
+
+test("cold offline observation cannot select signing or Server cases", () => {
+  const selection = {
+    windows_win11_only: true,
+    windows_signed: false,
+    windows_guard_only: true,
+    reuse_prepared_inputs: false,
+  };
+  assert.deepEqual(enabled(selection), ["windows-win11-observation"]);
+  for (const key of [
+    "windows_signed",
+    "windows_candidate_acceptance",
+    "windows_diagnostics",
+    "reuse_prepared_inputs",
+  ])
+    assert.deepEqual(enabled({ ...selection, [key]: true }), []);
+  for (const key of [
+    "actor",
+    "triggering_actor",
+    "event_name",
+    "ref",
+    "repository",
+  ])
+    assert.deepEqual(enabled(selection, { ...github, [key]: "other" }), []);
+});
