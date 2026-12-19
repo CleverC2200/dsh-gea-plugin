@@ -272,6 +272,43 @@ if($installEvidence.nativeMsiCode-ne 1625 -or $installEvidence.innerWrapperMsiCo
 $wrapperOnly=Convert-GeaStandardInstallLogs -MsiText '' -RecoveryText '2026-12-18T00:00:00Z finished 1625'
 if($null-ne $wrapperOnly.nativeMsiCode -or $wrapperOnly.blockReason-ne 'unconfirmed') { throw 'Wrapper result was incorrectly promoted to native policy evidence' }
 Write-Output 'PASS installer evidence separates native inner coordinator codes and fixed policy reasons without raw logs'
+$shortcutEvents=(Convert-GeaStandardInstallLogs -MsiText '' -RecoveryText @'
+2026-12-19T06:12:44Z shortcut desktop legacy verified
+2026-12-19T06:12:44Z shortcut menu legacy-conflict arguments
+2026-12-19T06:12:44Z shortcut menu retry ownership-conflict
+2026-12-19T06:12:44Z shortcut desktop failed private
+2026-12-19T06:12:44Z shortcut private failed access-denied
+2026-12-19T06:12:44Z shortcut source failed legacy-registration
+'@).recoveryTrace.shortcutEvents
+if($shortcutEvents.Count-ne 4 -or $shortcutEvents[0].role-ne 'desktop' -or $shortcutEvents[1].reason-ne 'arguments' -or $shortcutEvents[2].outcome-ne 'retry' -or ($shortcutEvents|ConvertTo-Json)-match 'private') {throw 'Shortcut diagnostics lost role and reason or disclosed arbitrary text'}
+$folder=Join-Path $tempRoot ('gea-legacy-probe-'+[guid]::NewGuid().ToString('N'))
+$exe=Join-Path $folder 'GEA Desktop.exe'
+$legacyLink=@{TargetPath=$exe;Arguments='';WorkingDirectory=$folder;IconLocation=$exe+', 0';Description='Electron desktop shell for a bundled dsh runtime and external plugins';Hotkey='';WindowStyle=1}
+$metadata=Get-GeaStandardShortcutFields $legacyLink $folder $true
+if($metadata.Count-ne 7 -or $metadata.Values-contains $false) {throw 'Published NSIS metadata did not match'}
+$legacyLink.Arguments='--private'
+$legacyLink.IconLocation='private,0'
+$metadata=Get-GeaStandardShortcutFields $legacyLink $folder $true
+if($metadata.arguments -or $metadata.icon -or ($metadata|ConvertTo-Json)-match 'private') { throw 'Custom metadata escaped diagnostics or was disclosed' }
+$newLink=@{TargetPath=$exe;Arguments='';WorkingDirectory=$folder;IconLocation=$exe+',0';Description='';Hotkey='';WindowStyle=1}
+$newFields=Get-GeaStandardShortcutFields $newLink $folder $false
+if($newFields.Values-contains $false){throw 'Recovery shortcut defaults did not match'}
+$path=Join-Path $folder 'Synear GEA.lnk'
+$state=Join-Path $folder 'state'
+$key=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($path).ToUpperInvariant()))).ToLowerInvariant()
+$entry=Join-Path $state $key
+$null=New-Item -ItemType Directory -Path $entry -Force
+try {
+    $oldDigest='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    $newDigest='a'*64
+    [IO.File]::WriteAllText((Join-Path $entry ($oldDigest+'.lnk')),'abc')
+    [IO.File]::WriteAllLines((Join-Path $entry 'identity'),[string[]]@('gea-shortcut-v1','YWJj',$oldDigest,$newDigest))
+    $proof=Get-GeaStandardShortcutProof $path @{digest=$oldDigest} @{digest=$newDigest} $state
+    if(!$proof.backupMatches -or !$proof.ledgerMatches -or ($proof|ConvertTo-Json)-match 'YWJj|Synear GEA|ba7816bf'){throw 'Shortcut ownership proof was missing or exposed private details'}
+    $proof=Get-GeaStandardShortcutProof $path @{digest=$newDigest} @{digest=$oldDigest} $state
+    if($proof.backupMatches -or $proof.ledgerMatches){throw 'Old and new shortcut identities were not distinguished'}
+} finally {Remove-Item $folder -Recurse -Force}
+Write-Output 'PASS bounded desktop/menu shortcut events and seven-field matching'
 $msiFailure=Convert-GeaStandardInstallLogs -OldTarget 'C:\private\old' -Destination 'C:\private\new' -MsiText @'
 MSI (c) (18:22) [10:30:00]: Command Line: APPLICATIONFOLDER=C:\private\new GEA_FRESH=1 GEA_READY_BROKER=secret
 MSI (s) (20:14) [10:30:00]: PROPERTY CHANGE: Adding APPLICATIONFOLDER property. Its value is 'C:\private\new'.
@@ -387,7 +424,7 @@ try {
         $name=if($role-eq 'bootstrap'){'normal-launch.cmd'}else{$role+'.bin'};[IO.File]::WriteAllText((Join-Path $mediaTest $name),$role)
         $files+=@{role=$role;path=$name;sha256=(Get-FileHash (Join-Path $mediaTest $name)).Hash.ToLowerInvariant()}
     }
-    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='b05ccccc7f67449e9d9c02381e79a060b7392ddc';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
+    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='77dde93b3f11f010a0d7a1c6c770ab549a9acba3';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
     $facts=@{productType=1;build=26100;caption='Windows 11 Enterprise';name='GEA-VM';manufacturer='QEMU';model='GEA-WIN11-NORMAL';vmId=$mediaCase.vmId;serial=('GEA-WIN11-'+$mediaCase.nonce);x64=$true}
     $accepted=Test-GeaWin11MediaContract $mediaCase $mediaTest $facts
     if($accepted.head-ne $mediaCase.head) {throw 'Dedicated media lost its source binding'}

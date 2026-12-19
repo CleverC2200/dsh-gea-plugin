@@ -100,7 +100,7 @@ function Get-GeaMsiRouting {
 if($MyInvocation.InvocationName-eq '.') { return }
 $ErrorActionPreference='Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT-ne 'github-hosted' -or $env:GITHUB_REPOSITORY-ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_REF_NAME-ne 'codex/gea-360-signed-1215' -or $env:GITHUB_EVENT_NAME-ne 'workflow_dispatch' -or $env:GITHUB_ACTOR-ne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR-ne 'CleverC2200' -or $env:GEA_WINDOWS_SIGNED-ne '0') { throw 'Dedicated unsigned preparation required' }
-$product='b05ccccc7f67449e9d9c02381e79a060b7392ddc'
+$product='77dde93b3f11f010a0d7a1c6c770ab549a9acba3'
 & git -C gea merge-base --is-ancestor $product $env:GITHUB_SHA
 if($LASTEXITCODE) { throw 'Verified product ancestor required' }
 & git -C gea diff --exit-code $product -- desktop/build scripts/windows-complete-local/resume-check.mjs scripts/windows-complete-local/resume-check.ps1 scripts/windows-complete-local/resume-fixture.mjs scripts/windows-complete-local/windows-update.mjs scripts/windows-complete-local/360-msi.mjs scripts/windows-complete-local/360-migration.mjs scripts/windows-complete-local/installer-recovery.mjs scripts/windows-complete-local/windows-predecessors.json

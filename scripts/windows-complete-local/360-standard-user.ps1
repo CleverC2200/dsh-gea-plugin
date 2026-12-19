@@ -207,14 +207,57 @@ function Get-GeaStandardRegistration {
     @{ hkcu=@{location=$installer.InstallLocation;version=$installer.Version;compilerSource=$installer.CompilerSource;legacyLocation=$legacy.InstallLocation;legacyVersion=$uninstall.DisplayVersion}; msi=$msi }
 }
 
+function Get-GeaStandardShortcutFields {
+    param($Link,[string]$Root,[bool]$Legacy)
+    $exe=Join-Path $Root 'GEA Desktop.exe'
+    $description=if($Legacy){'Electron desktop shell for a bundled dsh runtime and external plugins'}else{''}
+    return @{
+        target=($Link.TargetPath-ieq $exe)
+        arguments=[string]::IsNullOrEmpty($Link.Arguments)
+        directory=(([string]$Link.WorkingDirectory).TrimEnd('\')-ieq $Root.TrimEnd('\'))
+        icon=($Link.IconLocation-in @(($exe+',0'),($exe+', 0')))
+        description=([string]$Link.Description-ceq $description)
+        hotkey=[string]::IsNullOrEmpty($Link.Hotkey)
+        style=($Link.WindowStyle-eq 1)
+    }
+}
+
+function Get-GeaStandardShortcutProof {
+    param([string]$Path,$Before,$After,[string]$State)
+    $proof=@{before=$Before.fields;after=$After.fields;backupMatches=$false;ledgerMatches=$false}
+    try {
+        $key=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($Path).ToUpperInvariant()))).ToLowerInvariant()
+        $entry=Join-Path $State $key
+        $null=Test-GeaStandardPhysicalTree $entry
+        if($Before.digest-match '^[a-fA-F0-9]{64}$') {
+            $backup=Join-Path $entry ($Before.digest.ToLowerInvariant()+'.lnk')
+            if([IO.File]::Exists($backup) -and !([IO.File]::GetAttributes($backup)-band [IO.FileAttributes]::ReparsePoint)) {
+                $proof.backupMatches=((Get-FileHash -LiteralPath $backup).Hash-ieq $Before.digest)
+            }
+        }
+        $ledger=Join-Path $entry 'identity'
+        if($After.digest -and [IO.File]::Exists($ledger) -and !([IO.File]::GetAttributes($ledger)-band [IO.FileAttributes]::ReparsePoint)) {
+            $lines=[IO.File]::ReadAllLines($ledger)
+            $proof.ledgerMatches=($lines.Length-eq 4 -and $lines[0]-ceq 'gea-shortcut-v1' -and $lines[3]-ieq $After.digest -and
+                [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Convert]::FromBase64String($lines[1])))-ieq $lines[2])
+        }
+    } catch { $proof.unreadable=$true }
+    return $proof
+}
+
 function Get-GeaStandardShortcut {
-    param([string]$Path,[string]$Role)
+    param([string]$Path,[string]$Role,[string]$ExpectedRoot,[bool]$Legacy)
     $row = @{ role=$Role; exists=[IO.File]::Exists($Path); target=$null; argumentsPresent=$null }
     if ($row.exists) {
         $shell = New-Object -ComObject WScript.Shell
         try {
             $link = $shell.CreateShortcut($Path)
-            try { $row.target=$link.TargetPath; $row.argumentsPresent=![string]::IsNullOrEmpty($link.Arguments) }
+            try {
+                $row.target=$link.TargetPath
+                $row.argumentsPresent=![string]::IsNullOrEmpty($link.Arguments)
+                $row.fields=Get-GeaStandardShortcutFields $link $ExpectedRoot $Legacy
+                $row.digest=(Get-FileHash -LiteralPath $Path).Hash
+            }
             finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
         } finally { $null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
     }
@@ -230,7 +273,10 @@ function Get-GeaStandardSnapshot {
     }
     $pending=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate' -ErrorAction SilentlyContinue
     $once=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue
-    @{ hashes=@($hashes);registration=(Get-GeaStandardRegistration);shortcuts=@((Get-GeaStandardShortcut $DesktopShortcut desktop),(Get-GeaStandardShortcut $ProgramsShortcut programs));pending=@{exists=($null-ne $pending);phase=$pending.Phase;state=$pending.State;activeWorker=$pending.ActiveWorker;runOncePresent=($null-ne $once.'!Synear GEA Update')} }
+    $registration=Get-GeaStandardRegistration
+    $legacy=!$registration.hkcu.location
+    $expected=if($legacy){$OldTarget}else{$registration.hkcu.location}
+    @{ hashes=@($hashes);registration=$registration;shortcuts=@((Get-GeaStandardShortcut $DesktopShortcut desktop $expected $legacy),(Get-GeaStandardShortcut $ProgramsShortcut programs $expected $legacy));pending=@{exists=($null-ne $pending);phase=$pending.Phase;state=$pending.State;activeWorker=$pending.ActiveWorker;runOncePresent=($null-ne $once.'!Synear GEA Update')} }
 }
 
 function Assert-GeaCredentialTemp {
@@ -564,7 +610,7 @@ function Convert-GeaStandardInstallLogs {
     if(!$RecoveryReader){$RecoveryReader=[IO.StringReader]::new($RecoveryText)}
     $result=@{nativeMsiCode=$null;innerWrapperMsiCode=$null;coordinatorChildCode=$null;coordinatorCode=$null;effectiveDisableMsi=$null;blockReason='unconfirmed';actualContext='unknown';phase='unknown';progressResult=$null;progressError=$null}
     $result.nativeTrace=Get-GeaStandardMsiTrace $MsiReader $OldTarget $Destination $result
-    $recovery=@{stages=@();processes=@();exceptions=@();unknownLines=0;overflow=$false}
+    $recovery=@{stages=@();processes=@();exceptions=@();shortcutEvents=@();unknownLines=0;overflow=$false}
     $result.recoveryTrace=$recovery
     $knownStages=@('installer-source-retained','armed','previous-baseline-verified-snapshot','phase-verifying-files','phase-applying','phase-verifying-registration','phase-verifying-readiness','phase-repairing-shortcuts','phase-committing','phase-readiness-unresolved','phase-postcommit-recovery-blocked',
         'install-start-failed','install-worker-settled','install-wait-timeout','install-worker-unconfirmed','install-engine-unconfirmed','install-budget-exhausted','waiting-for-engine','install-exit','native-msi-result',
@@ -585,6 +631,9 @@ function Convert-GeaStandardInstallLogs {
             if($line-cmatch ' managed-scope-stage (products|package|registration|tables|components|capture)$') { $stage='managed-'+$Matches[1] }
             if($line-cmatch ' managed-scope-rejected (target|unregistered)$') { $stage='managed-rejected-'+$Matches[1] }
             if(!$seen.ContainsKey($stage)){ $seen[$stage]=$true;$recovery.stages+=$stage }
+            if($stage-eq 'shortcut' -and $line-cmatch ' shortcut (desktop|menu|source) (legacy|legacy-conflict|failed|retry|custom-preserved|recovered)(?: (missing|verified|target|arguments|directory|icon|description|hotkey|style|legacy-registration|invalid-link|folder-unavailable|occupied|ownership-conflict|changed-during-repair|access-denied|write-error|custom-conflict|unowned-invalid-link|backup-conflict|invalid-source))?$') {
+                if($recovery.shortcutEvents.Count-lt 24){$recovery.shortcutEvents+=@{role=$Matches[1];outcome=$Matches[2];reason=$Matches[3]}}else{$recovery.overflow=$true}
+            }
             if($line-match ' readiness-process ([0-9]{1,9}) parent-([0-9]{1,9})$'){
                 if($recovery.processes.Count-lt 8){$recovery.processes+=@{pid=[int]$Matches[1];parentPid=[int]$Matches[2]}}else{$recovery.overflow=$true}
             }
@@ -713,7 +762,7 @@ function Test-GeaWin11MediaContract {
     if($Manifest.schema-ne 'gea-win11-normal/v1' -or $Manifest.intent-ne 'normal-no-cut-no-reboot' -or
         $Manifest.repository-ne 'CleverC2200/dsh-gea-plugin' -or $Manifest.ref-ne 'codex/gea-360-signed-1215' -or
         $Manifest.bootstrapUser-ne 'GeaSetup' -or $Manifest.head-cnotmatch '^[a-f0-9]{40}$' -or
-        $Manifest.productSource-ne 'b05ccccc7f67449e9d9c02381e79a060b7392ddc' -or
+        $Manifest.productSource-ne '77dde93b3f11f010a0d7a1c6c770ab549a9acba3' -or
         [string]$Manifest.run-notmatch '^[0-9]+$' -or [string]$Manifest.attempt-notmatch '^[0-9]+$' -or
         $Manifest.nonce-cnotmatch '^[a-f0-9]{32}$' -or $Manifest.version-notmatch '^0\.2\.0-rc\.2\.[0-9]{8}\.[0-9]+$') { throw 'win11-media-contract-invalid' }
     $uuid=[guid]::ParseExact($Manifest.vmId,'D')
@@ -1099,6 +1148,13 @@ function Invoke-GeaStandardUserCase {
         $result.caseFacts.actualTargetMatches=($result.newTarget-ieq (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop'))
         $result.caseFacts.msiMainTargetMatches=([bool]$result.newTarget -and @($after.registration.msi | Where-Object { $_.mainPath-ieq (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 1)
         $result.caseFacts.originalEntriesMatch=([bool]$result.newTarget -and @($after.shortcuts | Where-Object { !$_.exists -or $_.target-ine (Join-Path $result.newTarget 'GEA Desktop.exe') }).Count-eq 0)
+        if($guest) {
+            $state=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'synear-gea-desktop-updater/shortcut-ownership'
+            $result.caseFacts.shortcuts=@{
+                desktop=Get-GeaStandardShortcutProof $DesktopShortcut $before.shortcuts[0] $after.shortcuts[0] $state
+                menu=Get-GeaStandardShortcutProof $ProgramsShortcut $before.shortcuts[1] $after.shortcuts[1] $state
+            }
+        }
         $result.caseFacts.fullManifestStatus=$result.manifest.status
         Set-GeaStandardCaseStage $result 'readiness-check'
         if ($worker.HasExited -and $worker.ExitCode-eq 0 -and $result.oldPreserved -and $result.registeredVersionMatches -and
