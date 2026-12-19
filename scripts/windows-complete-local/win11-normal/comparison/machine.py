@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tarfile
 import time
+import tempfile
+import socket
 import uuid
 import zipfile
 
@@ -107,21 +109,16 @@ def bounded(value):
     return value is None or (isinstance(value,int) and abs(value)<2**50)
 
 
-def drive(tmp, vm, case, log):
-    base=tmp/'base'
-    root=tmp/case
-    fresh=case=='base'
-    if not fresh:
-        root.mkdir(mode=0o700)
-        for name in ('vars.fd','diagnostic.img'):
-            shutil.copyfile(base/name,root/name)
-        for name in ('answer.iso','media.iso'):
-            os.link(base/name,root/name)
-        shutil.copytree(base/'tpm',root/'tpm')
-        subprocess.run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',str(base/'system.qcow2'),str(root/'system.qcow2')],check=True)
-    os.chdir(root)
-    if shutil.disk_usage(root).free<6000*1048576:
-        raise ValueError('capacity')
+def clone(base,root):
+    for name in ('vars.fd','diagnostic.img'):
+        shutil.copyfile(base/name,root/name)
+    for name in ('answer.iso','media.iso'):
+        os.link(base/name,root/name)
+    shutil.copytree(base/'tpm',root/'tpm')
+    subprocess.run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',str(base/'system.qcow2'),str(root/'system.qcow2')],check=True)
+
+
+def start_vm(vm, fresh, paused):
     tpm=subprocess.Popen(['swtpm','socket','--tpm2','--tpmstate','dir=tpm','--ctrl','type=unixio,path=tpm.sock','--terminate'],stdout=subprocess.DEVNULL)
     for _ in range(120):
         if pathlib.Path('tpm.sock').exists():
@@ -131,7 +128,70 @@ def drive(tmp, vm, case, log):
     if not fresh:
         args[args.index('order=c,once=d')]='order=c'
     args+=['-qmp','unix:qmp,server=on,wait=off']
-    proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    if paused:
+        args.append('-S')
+    proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    for _ in range(100):
+        if proc.poll() is not None:
+            error=proc.stderr.read(8192).decode('utf-8','replace')
+            if tpm.poll() is None:
+                tpm.terminate()
+                tpm.wait(timeout=10)
+            cause=next((k for k in ('Failed to get','Permission denied','No such file','is locked','Invalid argument','Could not open','Cannot open','tpm','KVM','backing','No space','Could not initialize','Failed to connect') if k in error),'other')
+            if paused:
+                print(re.sub(r'[^A-Za-z0-9 ./_:-]', '', error)[:450],file=sys.stderr)
+            raise RuntimeError('qemu-start-'+cause+'-'+str(proc.returncode))
+        if pathlib.Path('qmp').exists() and pathlib.Path('console').exists():
+            time.sleep(.6)
+            if proc.poll() is None:
+                return proc,tpm
+        time.sleep(.1)
+    raise TimeoutError('qemu-monitor')
+
+
+def smoke(vm):
+    with tempfile.TemporaryDirectory() as name:
+        previous=pathlib.Path.cwd()
+        try:
+            tmp=pathlib.Path(name)
+            for folder in ('base','locked'):
+                root=tmp/folder
+                root.mkdir()
+                os.chdir(root)
+                if folder=='base':
+                    for file in ('../windows.iso','answer.iso','media.iso','diagnostic.img'):
+                        pathlib.Path(file).write_bytes(bytes(1024*1024))
+                    shutil.copyfile('/usr/share/OVMF/OVMF_VARS_4M.ms.fd','vars.fd')
+                    pathlib.Path('tpm').mkdir()
+                    subprocess.run(['qemu-img','create','-f','qcow2','system.qcow2','84G'],check=True)
+                else:
+                    clone(tmp/'base',root)
+                proc,tpm=start_vm(vm,folder=='base',True)
+                with socket.socket(socket.AF_UNIX) as qmp:
+                    qmp.settimeout(5)
+                    qmp.connect('qmp')
+                    qmp.recv(8192)
+                    qmp.sendall(b'{"execute":"qmp_capabilities"}\n')
+                    qmp.recv(8192)
+                    qmp.sendall(b'{"execute":"quit"}\n')
+                    qmp.recv(8192)
+                if proc.wait(timeout=15)!=0 or tpm.wait(timeout=15)!=0:
+                    raise ValueError('smoke-exit')
+        finally:
+            os.chdir(previous)
+
+
+def drive(tmp, vm, case, log):
+    base=tmp/'base'
+    root=tmp/case
+    fresh=case=='base'
+    if not fresh:
+        root.mkdir(mode=0o700)
+        clone(base,root)
+    os.chdir(root)
+    if shutil.disk_usage(root).free<6000*1048576:
+        raise ValueError('capacity')
+    proc,tpm=start_vm(vm,fresh,False)
     log('start',case,proc.pid)
     port=SerialChannel('serial.sock',0)
     qmp=SerialChannel('qmp',0)
@@ -187,6 +247,7 @@ def drive(tmp, vm, case, log):
         time.sleep(.2)
     port.close()
     qmp.close()
+    log('qemu-exit',case,proc.returncode)
     tpm.wait(timeout=20)
     stages=[r['stage'] for r in marks]
     reboot=(case!='restart' or ('reboot' in stages and 'restarted' in stages and
@@ -210,6 +271,9 @@ def main():
                 (tmp/name).unlink(missing_ok=True)
         return
     vm=dict(head=os.environ['GITHUB_SHA'],run=os.environ['GITHUB_RUN_ID'],attempt='1',vmId=str(uuid.uuid4()),nonce=secrets.token_hex(16))
+    if sys.argv[1]=='smoke':
+        smoke(vm)
+        return
     base=tmp/'base'
     base.mkdir(mode=0o700)
     def log(kind,case,data):
