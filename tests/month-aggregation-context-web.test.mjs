@@ -240,7 +240,7 @@ test(
     assert.equal(typeof opened.sessionId, "string");
     assert.equal(typeof opened.owner, "string");
     assert.ok(contextOwners.every((owner) => openedPages.some((page) => page.owner === owner)));
-    await expect.poll(() => acceptedContexts.at(-1)?.scope.month).toBe("2026-10");
+    await expect.poll(() => acceptedContexts.at(-1)?.scope?.month).toBe("2026-10");
     assert.ok(readContexts().every((row) => !Object.hasOwn(row, "quickQuestions")));
     const combined = readContexts().at(-1);
     assert.ok(

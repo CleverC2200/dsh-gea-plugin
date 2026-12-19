@@ -379,3 +379,47 @@ test("untyped period discovery keeps tuple deduplication, month filtering and re
     ["1", "2", "1", "2"],
   );
 });
+
+test("a rejected month retires the previous visible page even if a late heartbeat arrives", (t) => {
+  const business = makeBusiness();
+  t.after(() => business.dispose());
+  const session = "session-10000000-0000-4000-8000-000000000001";
+  business.setSurface(session, { menu: "gea-proof", title: "销售计划" });
+  const send = (sequence, month, count = 1) =>
+    business.updateVisibleWorkbenchContext(session, {
+      format: "gea-workbench-visible-v1",
+      sequence,
+      view: "regional-approval",
+      scope: { month, planType: "Y", approvalStage: "region", dimension: null },
+      visibleRows: Array.from({ length: count }, (_, i) => ({ planId: String(i) })),
+      selectedPlanIds: [],
+      pagination: { page: 1, pageSize: 20, total: count },
+      evidence: {
+        source: "gea-user-session",
+        completeness: "paged-queue",
+        queryState: "success",
+        dataVersion: "v1",
+      },
+    });
+  send(1, "2026-10");
+  assert.equal(business.workbenchStateSnapshot(session).state.scope.month, "2026-10");
+  assert.throws(() => send(2, "2026-11", 101), /INVALID_WORKBENCH_CONTEXT/);
+  send(1, "2026-10");
+  assert.equal(business.workbenchStateSnapshot(session), undefined);
+  assert.equal(JSON.parse(business.visibleWorkbenchContext(session)).coverage, "none");
+  send(3, "2026-12");
+  business.updateVisibleWorkbenchContext(session, {
+    format: "gea-workbench-unavailable-v1",
+    sequence: 2,
+  });
+  assert.equal(business.workbenchStateSnapshot(session).state.scope.month, "2026-12");
+  business.updateVisibleWorkbenchContext(session, {
+    format: "gea-workbench-unavailable-v1",
+    sequence: 4,
+  });
+  send(3, "2026-12");
+  assert.equal(business.workbenchStateSnapshot(session), undefined);
+  business.clearVisibleWorkbenchContext(session);
+  send(1, "2027-01");
+  assert.equal(business.workbenchStateSnapshot(session).state.scope.month, "2027-01");
+});
