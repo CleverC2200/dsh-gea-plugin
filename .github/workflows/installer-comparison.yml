@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/installer-comparison.yml
       - scripts/windows-complete-local/installer-comparison.*
+      - scripts/windows-complete-local/installer-comparison.vm/**
 permissions:
   contents: read
 jobs:
@@ -14,31 +15,45 @@ jobs:
       fail-fast: false
       max-parallel: 6
       matrix:
-        include:
-          - first: dsh
-            second: gea
-          - first: gea
-            second: dsh
-    runs-on: windows-2022
-    timeout-minutes: 16
+        package: [dshrc2, gea, dsh]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 46
+    env:
+      GEA_WIN11_ONLY: "true"
+      TEST_PRODUCT: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: |
             scripts/windows-complete-local
-      - name: Prepare offline text recognition for alert categories
-        shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/ocr" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund tesseract.js@6.0.1 @tesseract.js-data/chi_sim@1.0.0 @tesseract.js-data/eng@1.0.0
-      - shell: pwsh
+      - name: Parse observation scripts
+        working-directory: scripts/windows-complete-local/installer-comparison.vm
         run: |
-          ./scripts/windows-complete-local/installer-comparison.ps1 ${{ matrix.first }} A
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          ./scripts/windows-complete-local/installer-comparison.ps1 ${{ matrix.second }} B
-      - if: always()
+          python3 -B -c "import observe"
+          pwsh -NoProfile -Command '[void][scriptblock]::Create((Get-Content observe.ps1 -Raw))'
+      - name: Verify isolated host and enable existing KVM access
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h / /mnt
+          nproc
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          python3 -c 'import os,fcntl; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0)==12'
+      - name: Prepare offline VM tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools wixl python3-pil
+      - name: Prepare verified evaluation media
+        working-directory: scripts/windows-complete-local/installer-comparison.vm
+        run: python3 -B host.py assets
+      - name: Measure isolated installation over the serial console
+        working-directory: scripts/windows-complete-local/installer-comparison.vm
+        run: /usr/bin/python3 -B observe.py
+      - name: Retain bounded host timeline even on guest failure
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: paired-${{ matrix.first }}-${{ matrix.second }}-${{ github.run_attempt }}
-          path: observation-*.json
-          retention-days: 5
+          name: offline-${{ matrix.package }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timeline.jsonl
+          retention-days: 7
           if-no-files-found: error
