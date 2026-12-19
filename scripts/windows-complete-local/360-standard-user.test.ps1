@@ -56,6 +56,9 @@ foreach($text in @('','GEA_T6_WORKER_STDERR private',("GEA_T6_WORKER_STDERR none
     if($boot.stderrKind-ceq 'none' -or $boot.nativeWorkerStderrKind-cne 'not-observed' -or ($boot|ConvertTo-Json)-match 'private') {throw 'Missing, duplicate or unknown native stderr markers must not pass'}
 }
 Write-Output 'PASS native and credential worker stderr require separate clean evidence including whitespace and CLIXML'
+$missingExit=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText '' -WorkerExit $null
+if($null-ne $missingExit.workerExit -or $missingExit.stderrKind-cne 'none') {throw 'Unavailable worker exit must remain null and an empty error stream must bind correctly'}
+Write-Output 'PASS null process exit is not a successful worker code'
 $missingRequest=Join-Path ([IO.Path]::GetTempPath()) ('gea-absent-request-'+[guid]::NewGuid().ToString('N')+'.json')
 $executable=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
 $startupOutput=(& $executable -NoProfile -File "$PSScriptRoot/360-standard-user.ps1" -ChildRequest $missingRequest 2>&1 | Out-String)
@@ -63,6 +66,88 @@ $startupCode=$LASTEXITCODE
 $startupReceipt=Read-GeaStandardBootEvidence -OutputText $startupOutput -WorkerExit $startupCode
 if($startupCode-ne 1 -or $startupReceipt.stages.Count-ne 2 -or $startupReceipt.stages[-1].stage-ne 'request-read' -or $startupReceipt.stages[-1].status-ne 'failed' -or $startupOutput.Contains($missingRequest)) { throw 'Actual child request failure was not classified without disclosing its path' }
 Write-Output 'PASS actual child process reports request-read failure and exit code without raw exception or path'
+$capture=Join-Path $tempRoot ('gea-observer-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory -Path $capture
+try {
+    $outFile=Join-Path $capture 'child.stdout'
+    $errFile=Join-Path $capture 'child.stderr'
+    $terminal=Join-Path $capture 'result.json'
+    $case=New-GeaStandardResult
+    $case.caseStage='readiness-check'
+    $case.caseFacts.candidateMediaMatched=$true
+    $case.status='unknown'
+    $case.reason='retained-evidence-requires-readiness-verification'
+    $case|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $terminal
+    $startupLines=@()
+    foreach($stage in @('entered','request-read','identity-verified','inputs-verified','user-environment-built','user-environment-worker','entered','request-read','identity-verified','inputs-verified','profile-verified','environment-ready','case-running','case-finished','receipt-written')){
+        $startupLines+='GEA_T6_BOOT '+(@{stage=$stage;status='passed'}|ConvertTo-Json -Compress)
+    }
+    $startupLines+='GEA_T6_NATIVE True 0 True True 21 3'
+    $startupLines+='GEA_T6_WORKER_STDERR none'
+    [IO.File]::WriteAllLines($outFile,[string[]]$startupLines,[Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllText($errFile,'')
+    $bom=Join-Path $capture 'bom-only'
+    [IO.File]::WriteAllBytes($bom,[byte[]]@(239,187,191))
+    if((Get-GeaStandardErrorKind -ErrorText (Read-GeaStandardObservationFile $bom -PreservePreamble))-eq 'none'){throw 'Nonempty stderr preamble was discarded'}
+    foreach($mode in @('normal','denied-stderr','missing-stdout','bad-result','nonzero','timeout','null-exit','shared-writer','truncated','drain-timeout','native-unknown')) {
+        $log=New-GeaStandardResult
+        $log.launch=@{scriptHashMatches=$true}
+        $log.workerExit=if($mode-eq 'nonzero'){17}elseif($mode-ne 'null-exit'){0}
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $log.observer=New-GeaStandardObserver
+        $log.observer.waitCompleted=($mode-ne 'timeout')
+        $stdoutPath=if($mode-eq 'missing-stdout'){Join-Path $capture 'missing'}else{$outFile}
+        if($mode-in @('truncated','drain-timeout','native-unknown')){
+            $stdoutPath=Join-Path $capture $mode
+            $body=[IO.File]::ReadAllText($outFile)
+            if($mode-eq 'truncated') {$body=$body.Replace('receipt-written','unknown')}
+            if($mode-eq 'drain-timeout') {$body=$body.Replace('True 0 True True','True 0 True False')}
+            if($mode-eq 'native-unknown') {$body=$body.Replace('True 0 True True','True - True True')}
+            [IO.File]::WriteAllText($stdoutPath,$body)
+        }
+        $reportPath=if($mode-eq 'bad-result'){$outFile}else{$terminal}
+        $lock=$null
+        try {
+            if($mode-eq 'shared-writer') { $lock=[IO.File]::Open($outFile,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite) }
+            if($mode-eq 'denied-stderr') { $lock=[IO.File]::Open($errFile,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None) }
+            $result=Read-GeaStandardObserverResult $log $clock $stdoutPath $errFile $reportPath
+        } finally { if($lock){$lock.Dispose()} }
+        $public=Get-GeaStandardPublicEvidence $result
+        if($public.workerExit-ne $log.workerExit -or !$public.launch.scriptHashMatches -or ($public|ConvertTo-Json -Depth 14).Contains($capture)) {throw 'Lost exit or leaked observer path'}
+        if($mode-ne 'bad-result' -and (!$public.caseFacts.candidateMediaMatched -or $public.caseStage-ne 'readiness-check')) {throw 'Independent case receipt was discarded'}
+        if($mode-ne 'missing-stdout' -and $public.startup.stages[0].stage-ne 'entered') {throw 'Available startup sequence was discarded'}
+        if($mode-in @('normal','shared-writer')) {
+            if(!$public.observer.complete -or $public.status-ne 'unknown' -or $public.observer.errors.Count) {throw 'Valid observation must not promote unknown case'}
+        } elseif($public.observer.complete -or $public.status-eq 'passed') {throw 'Incomplete observation was accepted'}
+        if($mode-in @('denied-stderr','missing-stdout','bad-result')) {
+            $fault=$public.observer.errors[0]
+            if(!$fault.errorType -or !$fault.category -or !$fault.kind -or $null-eq $fault.errorCode -or !$fault.line -or !$fault.stage) {throw 'Observer failure location or category was lost'}
+        }
+    }
+    Write-Output 'PASS startup, exit and independent case receipt survive a locked, absent or malformed observation input'
+} finally { Remove-Item -LiteralPath $capture -Recurse -Force }
+$budget=Get-GeaStandardObserverBudget 240 $true
+if($budget.workerMs-ne 900000 -or $budget.credentialMs-ne 930000) {throw 'Win11 observation budget must include profile setup, original ACL inventory and cold reopen'}
+$hostedBudget=Get-GeaStandardObserverBudget 240 $false
+if($hostedBudget.workerMs-ne 525000 -or $hostedBudget.credentialMs-ne 555000) {throw 'Other observation budgets must not change'}
+Write-Output 'PASS Win11 observation covers fixture preparation independently of bounded installer timeouts'
+if(!$IsWindows) {
+    $plan=[Diagnostics.ProcessStartInfo]::new('/bin/sh')
+    $plan.UseShellExecute=$false
+    $plan.RedirectStandardOutput=$true
+    $plan.RedirectStandardError=$true
+    $plan.ArgumentList.Add('-c')
+    $plan.ArgumentList.Add('sleep 2 & echo marker; exit 11')
+    $process=[Diagnostics.Process]::Start($plan)
+    try {
+        $out=$process.StandardOutput.ReadToEndAsync()
+        $err=$process.StandardError.ReadToEndAsync()
+        $observed=Wait-GeaStandardNativeWorker $process $out $err 1000 50
+        if(!$observed.waitCompleted -or $observed.exitCode-ne 11 -or $observed.stdoutComplete -or $observed.stderrComplete) { throw 'Worker exit was conflated with completion of inherited diagnostic pipes' }
+        if(!$out.Wait(5000) -or !$err.Wait(5000) -or $out.Result.Trim()-ne 'marker') { throw 'Descendant output did not complete naturally' }
+    } finally { $process.Dispose() }
+    Write-Output 'PASS process exit remains available when a live descendant holds both output pipes'
+}
 $observerFailure=@{status='failed';reason='standard-user-observation-failed';wrapper=@{pid=42;exited=$false};pending=$null;installation=@{baseline='settled';candidate='starting';terminalVerified=$false}}
 $decision=Get-GeaStandardCleanupDecision -Evidence $observerFailure -ObserverLaunched $true -ObserverExited $true -ReceiptVerified $true
 if($decision.remove) { throw 'Exited observer incorrectly permits removing an unresolved wrapper identity' }
@@ -250,7 +335,7 @@ try {
     if(!$rejected -or [IO.File]::ReadAllText($staged)-cne 'abc'){throw 'An occupied pending cache was reused'}
     Write-Output 'PASS Win11 installs only the verified fixed-drive update while retaining the optical source and rejecting occupied caches'
 } finally { Remove-Item -LiteralPath $candidateRoot -Recurse -Force }
-$win11Valid=@{startup=@{stderrKind='none';nativeWorkerStderrKind='none'};status='passed';scope='unsigned-small-fixture-standard-user';user=@{isAdmin=$false;isElevated=$false;integrity=8192;elevationType=1};writeProbes=@(@{result='access-denied'},@{result='access-denied'},@{result='access-denied'});manifest=@{status='matched';expected=3;matched=3};windowHostStatus='version-and-owner-confirmed-ready';cleanup=@{account='removed';reason='verified-installer-terminal'};pending=@{exists=$false};installation=@{terminalVerified=$true};caseFacts=@{};installerEvidence=@{nativeMsiCode=0;innerWrapperMsiCode=0;coordinatorChildCode=0;coordinatorCode=0};coldReopen=@{normalExit=$true;originalShortcut=$true;sameUser=$true;host=$true;window=$true;versionFiles='matched';pid=2;priorPid=1;createdUtc='2026-12-18T00:00:00.0000000Z'}}
+$win11Valid=@{observer=@{complete=$true;errors=@()};startup=@{stderrKind='none';nativeWorkerStderrKind='none'};status='passed';scope='unsigned-small-fixture-standard-user';user=@{isAdmin=$false;isElevated=$false;integrity=8192;elevationType=1};writeProbes=@(@{result='access-denied'},@{result='access-denied'},@{result='access-denied'});manifest=@{status='matched';expected=3;matched=3};windowHostStatus='version-and-owner-confirmed-ready';cleanup=@{account='removed';reason='verified-installer-terminal'};pending=@{exists=$false};installation=@{terminalVerified=$true};caseFacts=@{};installerEvidence=@{nativeMsiCode=0;innerWrapperMsiCode=0;coordinatorChildCode=0;coordinatorCode=0};coldReopen=@{normalExit=$true;originalShortcut=$true;sameUser=$true;host=$true;window=$true;versionFiles='matched';pid=2;priorPid=1;createdUtc='2026-12-18T00:00:00.0000000Z'}}
 foreach($name in @('candidateFixedDrive','candidateMediaMatched','candidateMetadataPreserved','oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {$win11Valid.caseFacts[$name]=$true}
 if(!(Assert-GeaWin11NormalSuccess $win11Valid)){throw 'Complete exact public evidence should pass guest final verification'}
 foreach($field in @('stderrKind','nativeWorkerStderrKind')){

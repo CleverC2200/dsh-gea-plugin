@@ -57,6 +57,20 @@ public static class GeaStandardToken {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr value);
     [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int size, out int needed);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr GetStdHandle(int stream);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetHandleInformation(IntPtr handle, out uint flags);
+    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    public static void RestrictWorkerStreams() {
+        if(!Console.IsOutputRedirected || !Console.IsErrorRedirected) throw new InvalidOperationException("worker-redirection-required");
+        foreach(int stream in new[] {-11,-12}) {
+            IntPtr handle=GetStdHandle(stream);
+            uint flags;
+            if(!GetHandleInformation(handle,out flags)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if((flags & 1)!=0 && !SetHandleInformation(handle,1,0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if(!GetHandleInformation(handle,out flags)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if((flags & 1)!=0) throw new InvalidOperationException("worker-stream-inheritance-unconfirmed");
+        }
+    }
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -251,7 +265,7 @@ function Get-GeaStandardErrorKind {
 }
 
 function Read-GeaStandardBootEvidence {
-    param([string]$OutputText,[string]$ErrorText,[int]$WorkerExit)
+    param([string]$OutputText,[string]$ErrorText,[Nullable[int]]$WorkerExit)
     $stages=@()
     $allowed=@('entered','request-read','identity-verified','inputs-verified','user-environment-built','user-environment-worker','profile-verified','environment-ready','case-running','case-finished','receipt-written')
     foreach($line in ($OutputText-split "`n")) {
@@ -263,20 +277,27 @@ function Read-GeaStandardBootEvidence {
             if($row.errorType-match '^[A-Za-z][A-Za-z0-9]{0,80}(Exception|Error)$') { $entry.errorType=[string]$row.errorType }
             if($null-ne $row.errorCode) { $entry.errorCode=[int]$row.errorCode }
             if($null-ne $row.nativeErrorCode) { $entry.nativeErrorCode=[int]$row.nativeErrorCode }
+            if($row.status-eq 'failed' -and $row.line-gt 0 -and $row.line-lt 32768) { $entry.line=[int]$row.line }
+            if($row.status-eq 'failed' -and $row.kind-in @('access-denied','path-not-found','timeout','com','native','observation')) { $entry.kind=$row.kind }
             foreach($name in @('sidMatches','fixtureAccount','runMatches','headMatches','registeredProfileAvailable','localProfileMatches','nativeProfileMatches','nativeLocalMatches','environmentProfileMatches','knownProfileMatches')) {
                 if($null-ne $row.facts.$name -and $row.facts.$name-is [bool]) { if(!$entry.facts){$entry.facts=@{}};$entry.facts[$name]=$row.facts.$name }
             }
             $stages+=$entry
         } catch { }
     }
-    $errorKind=Get-GeaStandardErrorKind $ErrorText
+    $errorKind=Get-GeaStandardErrorKind -ErrorText $ErrorText
     $native='not-observed'
     $markers=@($OutputText-split "`n" | Where-Object { $_.StartsWith('GEA_T6_WORKER_STDERR ') })
     if($markers.Count-eq 1 -and $markers[0]-cmatch '^GEA_T6_WORKER_STDERR (none|crlf|whitespace|clixml|script-unsigned-standard|script-disabled-standard|script-security-standard|access-denied|script-policy|path-or-command-unavailable|unclassified)\r?$') {
         $native=$Matches[1]
     }
     if($errorKind-eq 'none' -and $native-ne 'none') { $errorKind=$native }
-    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind;nativeWorkerStderrKind=$native}
+    $timing=$null
+    $records=@($OutputText-split "`n" | Where-Object { $_.StartsWith('GEA_T6_NATIVE ') })
+    if($records.Count-eq 1 -and $records[0]-cmatch '^GEA_T6_NATIVE (True|False) (-?[0-9]{1,10}|-) (True|False) (True|False) ([0-9]{1,9}) ([0-9]{1,9})\r?$') {
+        $timing=@{waitCompleted=($Matches[1]-eq 'True');exitCode=if($Matches[2]-ne '-') {[long]$Matches[2]};stdoutComplete=($Matches[3]-eq 'True');stderrComplete=($Matches[4]-eq 'True');waitMs=[int]$Matches[5];drainMs=[int]$Matches[6]}
+    }
+    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind;nativeWorkerStderrKind=$native;native=$timing}
 }
 
 function Write-GeaStandardBoot {
@@ -287,10 +308,110 @@ function Write-GeaStandardBoot {
         $exception=$ErrorRecord.Exception
         for($depth=0;$depth-lt 8 -and $exception.InnerException;$depth++) { $exception=$exception.InnerException }
         $value.errorType=$exception.GetType().Name;$value.errorCode=$exception.HResult
+        $fault=Get-GeaStandardCaseFailure $Stage $ErrorRecord
+        $value.line=$fault.line;$value.kind=$fault.kind
         if($exception-is [ComponentModel.Win32Exception]) { $value.nativeErrorCode=$exception.NativeErrorCode }
     }
     [Console]::Out.WriteLine('GEA_T6_BOOT '+($value | ConvertTo-Json -Compress))
     [Console]::Out.Flush()
+}
+
+function Wait-GeaStandardNativeWorker {
+    param([Diagnostics.Process]$Process,$Stdout,$Stderr,[int]$WaitMs,[int]$DrainMs)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $waited=$Process.WaitForExit($WaitMs)
+    $exitCode=if($Process.HasExited){$Process.ExitCode}
+    $waitElapsed=$clock.ElapsedMilliseconds
+    $outputDone=$waited -and $Stdout.Wait($DrainMs)
+    $errorDone=$waited -and $Stderr.Wait($DrainMs)
+    return @{waitCompleted=$waited;exitCode=$exitCode;stdoutComplete=$outputDone;stderrComplete=$errorDone;waitMs=$waitElapsed;drainMs=($clock.ElapsedMilliseconds-$waitElapsed)}
+}
+
+function Get-GeaStandardObserverBudget {
+    param([int]$TimeoutSeconds,[bool]$Win11)
+    $worker=if($Win11){900000}else{(2*$TimeoutSeconds+45)*1000}
+    return @{workerMs=$worker;credentialMs=$worker+30000}
+}
+
+function New-GeaStandardObserver {
+    @{stage='initial';atMs=[ordered]@{};errors=@();waitCompleted=$false;receiptRead=$false;complete=$false;caseStatus=$null}
+}
+
+function Set-GeaStandardObserverStage {
+    param($Observation,$Clock,[string]$Stage)
+    $Observation.stage=$Stage
+    $Observation.atMs[$Stage]=$Clock.ElapsedMilliseconds
+}
+
+function Add-GeaStandardObserverFailure {
+    param($Observation,$Record)
+    $errorRow=Get-GeaStandardCaseFailure $Observation.stage $Record
+    if(($errorRow.errorCode-band 65535)-in @(32,33) -and $errorRow.errorType-eq 'IOException') { $errorRow.kind='sharing-conflict' }
+    $Observation.errors+=$errorRow
+}
+
+function Read-GeaStandardObservationFile {
+    param([string]$Path,[switch]$PreservePreamble)
+    $entry=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if($entry.PSIsContainer -or $entry.Attributes-band [IO.FileAttributes]::ReparsePoint) {throw 'observer-path-invalid'}
+    $file=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        $length=$file.Length
+        if($length-gt 4194304){throw 'observer-input-too-large'}
+        $bytes=[byte[]]::new($length)
+        $file.ReadExactly($bytes,0,$bytes.Length)
+        if($file.Length-ne $length){throw 'observer-input-changing'}
+        $start=if(!$PreservePreamble -and $length-ge 3 -and $bytes[0]-eq 239 -and $bytes[1]-eq 187 -and $bytes[2]-eq 191){3}else{0}
+        return [Text.UTF8Encoding]::new($false,$true).GetString($bytes,$start,$bytes.Length-$start)
+    } finally { $file.Dispose() }
+}
+
+function Read-GeaStandardObserverResult {
+    param($Initial,$Clock,[string]$OutputPath,[string]$ErrorPath,[string]$ReceiptPath)
+    $observation=$Initial.observer
+    $current=$Initial
+    $streams=@{}
+    foreach($key in @('stdout','stderr')) {
+        Set-GeaStandardObserverStage $observation $Clock $key
+        $path=if($key-eq 'stdout'){$OutputPath}else{$ErrorPath}
+        try { $streams[$key]=Read-GeaStandardObservationFile $path -PreservePreamble:($key-eq 'stderr') }
+        catch { Add-GeaStandardObserverFailure $observation $_ }
+    }
+    Set-GeaStandardObserverStage $observation $Clock 'startup'
+    try {
+        $Initial.startup=Read-GeaStandardBootEvidence -OutputText $streams.stdout -ErrorText $streams.stderr -WorkerExit $Initial.workerExit
+        if(!$streams.ContainsKey('stderr')) { $Initial.startup.stderrKind='not-observed' }
+    } catch { Add-GeaStandardObserverFailure $observation $_ }
+    if($ReceiptPath) {
+        Set-GeaStandardObserverStage $observation $Clock 'receipt-read'
+        try {
+            $text=Read-GeaStandardObservationFile $ReceiptPath
+            Set-GeaStandardObserverStage $observation $Clock 'receipt-parse'
+            $report=$text|ConvertFrom-Json -AsHashtable -ErrorAction Stop
+            if($report-isnot [Collections.IDictionary] -or $report.status-notin @('passed','unknown','failed','blocked','observed-safe-rejection') -or
+                $report.caseFacts-isnot [Collections.IDictionary] -or $report.installation-isnot [Collections.IDictionary]) {throw 'observer-receipt-invalid'}
+            $current=$report
+            $observation.receiptRead=$true
+            $observation.caseStatus=$report.status
+        } catch { Add-GeaStandardObserverFailure $observation $_ }
+    }
+    $current.observer=$observation
+    $current.workerExit=$Initial.workerExit
+    $current.startup=$Initial.startup
+    $current.launch=$Initial.launch
+    Set-GeaStandardObserverStage $observation $Clock 'evaluate'
+    $native=$current.startup.native
+    $expected='entered,request-read,identity-verified,inputs-verified,user-environment-built,user-environment-worker,entered,request-read,identity-verified,inputs-verified,profile-verified,environment-ready,case-running,case-finished,receipt-written'
+    $stages=$current.startup.stages
+    $observation.complete=(($stages.stage -join ',')-ceq $expected -and !@($stages|Where-Object status -ne 'passed').Count -and
+        $native.waitCompleted -and $null-ne $native.exitCode -and $native.exitCode-eq 0 -and $native.stdoutComplete -and $native.stderrComplete -and
+        $observation.waitCompleted -and $observation.receiptRead -and !$observation.errors.Count -and
+        $null-ne $current.workerExit -and $current.workerExit-eq 0 -and $current.startup.stderrKind-ceq 'none' -and $current.startup.nativeWorkerStderrKind-ceq 'none')
+    if(!$observation.complete) {
+        $current.status=if($observation.waitCompleted){'failed'}else{'unknown'}
+        $current.reason=if(!$observation.waitCompleted){'standard-worker-pending-retain-recovery'}elseif(!$observation.receiptRead){'standard-worker-receipt-unavailable'}else{'standard-worker-observation-incomplete'}
+    }
+    return $current
 }
 
 function Get-GeaStandardCleanupDecision {
@@ -502,6 +623,7 @@ function Copy-GeaWin11UpdateCandidate {
 function Assert-GeaWin11NormalSuccess {
     param($Evidence)
     if($Evidence.status-ne 'passed' -or $Evidence.scope-ne 'unsigned-small-fixture-standard-user' -or
+        $Evidence.observer.complete-isnot [bool] -or !$Evidence.observer.complete -or $Evidence.observer.errors.Count -or
         $Evidence.startup.stderrKind-cne 'none' -or $Evidence.startup.nativeWorkerStderrKind-cne 'none' -or
         $Evidence.user.isAdmin-isnot [bool] -or $Evidence.user.isAdmin -or $Evidence.user.isElevated-isnot [bool] -or $Evidence.user.isElevated -or
         $Evidence.user.integrity-ne 8192 -or $Evidence.user.elevationType-ne 1 -or
@@ -567,7 +689,12 @@ function Invoke-GeaStandardUserCase {
         $secret=$null
         $observerLaunchRequested=$false
         $receiptVerified=$false
+        $child=$null
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $observation=New-GeaStandardObserver
+        $result.observer=$observation
         try {
+            Set-GeaStandardObserverStage $observation $clock 'preflight'
             if (!(Get-Command New-LocalUser -ErrorAction SilentlyContinue)) { $result.reason='local-account-command-unavailable'; return $result }
             $allowedRoot=if($guest){(Split-Path $guest.caseRoot)+'\'}else{[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'}
             if($guest -and $CaseRoot-ine $guest.caseRoot) { $result.reason='win11-case-root-unbound';return $result }
@@ -577,6 +704,7 @@ function Invoke-GeaStandardUserCase {
             }
             if (Test-Path -LiteralPath $CaseRoot) { $result.reason='case-root-occupied'; return $result }
             $null=New-Item -ItemType Directory -Path $CaseRoot
+            Set-GeaStandardObserverStage $observation $clock 'account'
             $name='GeaT6'+[guid]::NewGuid().ToString('N').Substring(0,12)
             $secret=[Security.SecureString]::new()
             foreach($c in ('G!a9'+[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))).ToCharArray()) { $secret.AppendChar($c) }
@@ -585,6 +713,7 @@ function Invoke-GeaStandardUserCase {
             if(!@(Get-LocalGroupMember -SID 'S-1-5-32-545' | Where-Object { $_.SID.Value-eq $account.SID.Value }).Count) {
                 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
             }
+            Set-GeaStandardObserverStage $observation $clock 'request'
             $request=Join-Path $CaseRoot 'request.json'
             $script=$PSCommandPath
             if(!$guest) {
@@ -596,41 +725,52 @@ function Invoke-GeaStandardUserCase {
             $expectedScript=if($guest){$guest.roles.standard}else{$PSCommandPath}
             $result.launch=@{executableExists=[IO.File]::Exists((Join-Path $PSHOME 'pwsh.exe'));scriptExists=[IO.File]::Exists($script);requestExists=[IO.File]::Exists($request);scriptHashMatches=((Get-FileHash -LiteralPath $script).Hash-eq (Get-FileHash -LiteralPath $expectedScript).Hash)}
             if(!$result.launch.executableExists -or !$result.launch.scriptExists -or !$result.launch.requestExists -or !$result.launch.scriptHashMatches) { throw 'synthetic-launch-inputs-unconfirmed' }
-            $launchInfo=$result.launch
             $stdout=Join-Path $CaseRoot 'child-startup.stdout'
             $stderr=Join-Path $CaseRoot 'child-startup.stderr'
             $credential=[pscredential]::new("$env:COMPUTERNAME\$name",$secret)
+            Set-GeaStandardObserverStage $observation $clock 'launch'
             $observerLaunchRequested=$true
             $child=Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList @('-NoProfile','-File',('"'+$script+'"'),'-ChildRequest',('"'+$request+'"')) -Credential $credential -LoadUserProfile -WorkingDirectory $CaseRoot -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
-            if (!$child.WaitForExit((2*$TimeoutSeconds+75)*1000)) { $result.status='unknown';$result.reason='standard-worker-pending-retain-recovery'; return $result }
-            $boot=Read-GeaStandardBootEvidence -OutputText ([IO.File]::ReadAllText($stdout)) -ErrorText ([IO.File]::ReadAllText($stderr)) -WorkerExit $child.ExitCode
-            $result.startup=$boot
-            $result.workerExit=$child.ExitCode
-            $profile=(Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.SID.Value)").ProfileImagePath
-            $receiptRun=if($guest){$guest.run}else{$env:GITHUB_RUN_ID}
-            $receipt=Join-Path $profile "AppData\Local\GEA-T6env\$receiptRun\result.json"
-            if (![IO.File]::Exists($receipt)) { $result.reason='standard-worker-receipt-unavailable';return $result }
-            $result=Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
-            $receiptVerified=$true
-            $result.workerExit=$child.ExitCode
-            $result.startup=$boot
-            $result.launch=$launchInfo
+            Set-GeaStandardObserverStage $observation $clock 'wait'
+            $observation.budget=Get-GeaStandardObserverBudget $TimeoutSeconds ([bool]$guest)
+            try { $observation.waitCompleted=$child.WaitForExit($observation.budget.credentialMs) }
+            catch { Add-GeaStandardObserverFailure $observation $_ }
+            Set-GeaStandardObserverStage $observation $clock 'exit'
+            try { if($child.HasExited) { $result.workerExit=$child.ExitCode } }
+            catch { Add-GeaStandardObserverFailure $observation $_ }
+            $receipt=$null
+            Set-GeaStandardObserverStage $observation $clock 'profile'
+            try {
+                $profile=(Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($account.SID.Value)").ProfileImagePath
+                $receiptRun=if($guest){$guest.run}else{$env:GITHUB_RUN_ID}
+                $directory=Join-Path $profile "AppData\Local\GEA-T6env\$receiptRun"
+                $null=Test-GeaStandardPhysicalTree $directory
+                $receipt=Join-Path $directory 'result.json'
+            } catch { Add-GeaStandardObserverFailure $observation $_ }
+            $result=Read-GeaStandardObserverResult $result $clock $stdout $stderr $receipt
+            $receiptVerified=$observation.complete
             return $result
         } catch {
+            Add-GeaStandardObserverFailure $observation $_
             $result.status='failed';$result.reason='synthetic-standard-worker-failed';$result.errorCode=$_.Exception.HResult
             return $result
         } finally {
             if($account) {
+                Set-GeaStandardObserverStage $observation $clock 'cleanup'
                 $observerExited=$false
-                try { $observerExited=($null-ne $child -and $child.HasExited) } catch { }
+                try {
+                    $observerExited=($null-ne $child -and $child.HasExited)
+                    if($observerExited -and $null-eq $result.workerExit) { $result.workerExit=$child.ExitCode }
+                } catch { Add-GeaStandardObserverFailure $observation $_;$receiptVerified=$false }
                 $decision=Get-GeaStandardCleanupDecision -Evidence $result -ObserverLaunched $observerLaunchRequested -ObserverExited $observerExited -ReceiptVerified $receiptVerified
                 if(!$decision.remove) { $result.cleanup=@{account='retained-unresolved';profile='retained';reason=$decision.reason} }
                 else {
                     try { Remove-LocalUser -SID $account.SID;$result.cleanup=@{account='removed';profile='retained';reason=$decision.reason} }
-                    catch { $result.cleanup=@{account='failed';profile='retained'};$result.status='failed';$result.reason='synthetic-account-cleanup-failed' }
+                    catch { Add-GeaStandardObserverFailure $observation $_;$result.cleanup=@{account='failed';profile='retained'};$result.status='failed';$result.reason='synthetic-account-cleanup-failed' }
                 }
             }
             if ($secret) { $secret.Dispose() }
+            Set-GeaStandardObserverStage $observation $clock 'finished'
         }
     }
     try {
@@ -869,6 +1009,10 @@ if ($ChildRequest) {
         $stage='inputs-verified'
         if ((Get-FileHash -LiteralPath $request.arguments.CandidateSource).Hash-ne $request.sourceHash -or (Get-FileHash -LiteralPath $request.arguments.Manifest).Hash-ne $request.manifestHash) { throw 'synthetic-child-input-mismatch' }
         if ($request.arguments.SeedBaselineSource -and (Get-FileHash -LiteralPath $request.arguments.SeedBaselineSource).Hash-ne $request.baselineHash) { throw 'synthetic-child-baseline-mismatch' }
+        if($request.sourceKind-eq 'win11-normal') {
+            $null=Get-GeaStandardToken
+            [GeaStandardToken]::RestrictWorkerStreams()
+        }
         Write-GeaStandardBoot $stage
         if(!$UserEnvironmentReady) {
             $stage='user-environment-built'
@@ -888,13 +1032,19 @@ if ($ChildRequest) {
             Write-GeaStandardBoot $stage
             $output=$fresh.StandardOutput.ReadToEndAsync()
             $errors=$fresh.StandardError.ReadToEndAsync()
-            if(!$fresh.WaitForExit((2*[int]$request.arguments.TimeoutSeconds+45)*1000)) { throw 'native-user-environment-worker-unresolved' }
-            if(!$output.Wait(5000) -or !$errors.Wait(5000)) { throw 'native-user-environment-output-unresolved' }
-            [Console]::Out.Write($output.GetAwaiter().GetResult())
+            $budget=Get-GeaStandardObserverBudget $request.arguments.TimeoutSeconds ($request.sourceKind-eq 'win11-normal')
+            $observed=Wait-GeaStandardNativeWorker $fresh $output $errors $budget.workerMs 5000
+            $exitText=if($null-ne $observed.exitCode){[string]$observed.exitCode}else{'-'}
+            [Console]::Out.WriteLine((@('GEA_T6_NATIVE',$observed.waitCompleted,$exitText,$observed.stdoutComplete,$observed.stderrComplete,$observed.waitMs,$observed.drainMs) -join ' '))
+            if($observed.stdoutComplete) { [Console]::Out.Write($output.GetAwaiter().GetResult()) }
+            if(!$observed.waitCompleted) { throw [TimeoutException]::new('native-user-environment-worker-unresolved') }
+            if(!$observed.stderrComplete) { throw [TimeoutException]::new('native-user-environment-stderr-unresolved') }
             $nativeError=$errors.GetAwaiter().GetResult()
-            [Console]::Out.WriteLine('GEA_T6_WORKER_STDERR '+(Get-GeaStandardErrorKind $nativeError))
+            [Console]::Out.WriteLine('GEA_T6_WORKER_STDERR '+(Get-GeaStandardErrorKind -ErrorText $nativeError))
             if($nativeError.Length) { [Console]::Error.Write($nativeError) }
-            $code=$fresh.ExitCode
+            if(!$observed.stdoutComplete) { throw [TimeoutException]::new('native-user-environment-stdout-unresolved') }
+            if($null-eq $observed.exitCode) { throw 'native-worker-exit-unavailable' }
+            $code=$observed.exitCode
             $fresh.Dispose()
             exit $code
         }
@@ -940,5 +1090,5 @@ if ($ChildRequest) {
 
 function Get-GeaStandardPublicEvidence {
     param($Evidence)
-    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;installerEvidence=$Evidence.installerEvidence;caseStage=$Evidence.caseStage;caseStages=$Evidence.caseStages;caseFacts=$Evidence.caseFacts;caseError=$Evidence.caseError;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result;error=$_.error} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole;error=$_.error} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
+    @{status=$Evidence.status;reason=$Evidence.reason;scope=$Evidence.scope;observer=$Evidence.observer;installerEvidence=$Evidence.installerEvidence;caseStage=$Evidence.caseStage;caseStages=$Evidence.caseStages;caseFacts=$Evidence.caseFacts;caseError=$Evidence.caseError;installation=$Evidence.installation;startup=$Evidence.startup;launch=$Evidence.launch;workerExit=$Evidence.workerExit;user=$Evidence.user;writeProbes=@($Evidence.writeProbes | ForEach-Object { @{file=$_.file;result=$_.result;error=$_.error} });baselineVersion=$Evidence.baseline.version;baselineType=$Evidence.baseline.type;oldPreserved=$Evidence.oldPreserved;userDataPreserved=$Evidence.userDataPreserved;registeredVersionMatches=$Evidence.registeredVersionMatches;manifest=$Evidence.manifest;windowHostStatus=$Evidence.windowHost.status;processes=@($Evidence.windowHost.processes | Where-Object { $null-ne $_ } | ForEach-Object { @{pid=$_.pid;parentPid=$_.parentPid;createdUtc=$_.createdUtc;sameUser=$_.sameUser;sameSession=$_.sameSession;isElevated=$_.isElevated;integrity=$_.integrity;visible=$_.visible;hostRole=$_.hostRole;error=$_.error} });coldReopen=$Evidence.coldReopen;pending=@{exists=$Evidence.pending.exists;phase=$Evidence.pending.phase};cleanup=$Evidence.cleanup}
 }
