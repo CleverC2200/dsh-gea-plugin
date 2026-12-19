@@ -15,7 +15,7 @@ $data = [ordered]@{
 }
 function Save-Stage($stage) {
     $data.stage=$stage
-    $data | ConvertTo-Json -Depth 8 | Set-Content "observation.json" -Encoding utf8
+    $data | ConvertTo-Json -Depth 8 | Set-Content "observation-$Location.json" -Encoding utf8
     Write-Host "$stage $([DateTime]::UtcNow.ToString('o'))"
 }
 function Read-Identity($file) {
@@ -52,6 +52,10 @@ try {
         $q=Start-Process $guard -ArgumentList '/S' -PassThru
         if (!$q.WaitForExit(300000) -or $q.ExitCode -notin 0,1) { throw 'guard installation incomplete' }
         $data.guardExit=$q.ExitCode
+        foreach ($tick in 1..6) {
+            Start-Sleep -Seconds 10
+            Write-Host "Ready check $tick active=$(Test-Guard)"
+        }
         for ($i=0;$i -lt 40 -and !(Test-Guard);$i++) { Start-Sleep -Seconds 2 }
     }
     $main=@($env:ProgramFiles,[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) | ForEach-Object { Join-Path $_ '360\360safe\360safe.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -89,6 +93,7 @@ try {
         $data.result='launch-failed'
         Save-Stage 'launch-failed'
         Write-Host ($data | ConvertTo-Json -Depth 8 -Compress)
+        $global:LASTEXITCODE=0
         return
     }
     $data.installerPid=$proc.Id
@@ -150,6 +155,7 @@ try {
     Save-Stage 'complete'
     Write-Host ($data | ConvertTo-Json -Depth 8 -Compress)
     if (!$data.exited) { throw 'timeout' }
+    $global:LASTEXITCODE=0
 } catch {
     $data.errorType=$_.Exception.GetType().Name
     $data.line=$_.InvocationInfo.ScriptLineNumber
