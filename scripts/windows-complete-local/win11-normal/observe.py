@@ -222,6 +222,10 @@ STOP_CODES = (
     'ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY', 'INVALID_PROCESS_ATTACH_ATTEMPT', 'DRIVER_UNLOADED_WITHOUT_CANCELLING_PENDING_OPERATIONS',
     'KERNEL_THREAD_PRIORITY_FLOOR_VIOLATION', 'DRIVER_VERIFIER_DETECTED_VIOLATION', 'UNEXPECTED_STORE_EXCEPTION',
     'MULTIPLE_IRP_COMPLETE_REQUESTS', 'VIDEO_TDR_FAILURE', 'PFN_LIST_CORRUPT', 'SECURE_KERNEL_ERROR', 'WIN32K_SECURITY_FAILURE',
+    'DRIVER_VERIFIER_IOMANAGER_VIOLATION', 'DRIVER_PORTION_MUST_BE_NONPAGED', 'KERNEL_APC_PENDING_DURING_EXIT',
+    'KERNEL_AUTO_BOOST_LOCK_ACQUISITION_WITH_RAISED_IRQL', 'SYSTEM_PTE_MISUSE', 'INVALID_KERNEL_HANDLE',
+    'CRITICAL_STRUCTURE_CORRUPTION', 'INVALID_MDL_RANGE',
+    'PROCESS_HAS_LOCKED_PAGES', 'BAD_POOL_HEADER', 'INACCESSIBLE_BOOT_DEVICE', 'ATTEMPTED_SWITCH_FROM_DPC',
     'MEMORY_MANAGEMENT', 'WHEA_UNCORRECTABLE_ERROR', 'DRIVER_POWER_STATE_FAILURE', 'KERNEL_DATA_INPAGE_ERROR',
     'ATTEMPTED_WRITE_TO_READONLY_MEMORY', 'REFERENCE_BY_POINTER', 'KERNEL_AUTO_BOOST_INVALID_LOCK_RELEASE',
 )
@@ -245,6 +249,27 @@ def screen_signal(pixels):
     red = rgb[::3]
     blue = sum(r < 70 and g > 50 and b > 130 and b > g for r,g,b in zip(red[::127],rgb[1::381],rgb[2::381]))
     return (width, height, red, round(100*blue/len(red[::127])))
+
+
+def stop_details(width, height, red):
+    from PIL import Image, ImageOps
+    screen = Image.frombytes('L', (width,height), red)
+    area = screen.crop((0,height*2//5,width,height))
+    ink = area.point(lambda x: 255 if x > 55 else 0)
+    bounds = ink.getbbox()
+    if not bounds:
+        return
+    x0, y0, x1, y1 = bounds
+    if x1-x0 < 80 or y1-y0 < 16:
+        return
+    cropped = area.crop((x0, max(0, y1-min(height//4, 180)), x1, y1))
+    for factor, level in ((3, None), (4, 90)):
+        large = cropped.resize((cropped.width*factor, cropped.height*factor), Image.Resampling.LANCZOS)
+        gray = ImageOps.invert(large) if level is None else large.point(lambda x: 0 if x >= level else 255)
+        padded = ImageOps.expand(gray, border=24, fill=255)
+        source = f'P5\n{padded.width} {padded.height}\n255\n'.encode()+padded.tobytes()
+        result = subprocess.run(['tesseract','stdin','stdout','--psm','6','-c','load_system_dawg=0','-c','load_freq_dawg=0'], input=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH':os.environ['PATH'],'OMP_THREAD_LIMIT':'1'}, timeout=5)
+        yield dict(scale=factor, **stop_text(result.stdout.decode('utf8','replace')))
 
 
 def display(previous, classify, record):
@@ -274,6 +299,11 @@ def display(previous, classify, record):
                         if word in text:
                             state = label
                             break
+            if blue >= 80 and record.guest:
+                for details in stop_details(width, height, red):
+                    record.log('stop-details', details)
+                    if details['code']:
+                        state = 'stop-screen'
         return current, state, current != previous
     except (OSError,subprocess.SubprocessError):
         return previous, 'unavailable', None

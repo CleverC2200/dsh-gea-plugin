@@ -7,10 +7,14 @@ import { createInterface } from "node:readline";
 import { probeEnvironment } from "../../../scripts/windows-complete-local/360-checkpoint.mjs";
 
 const sdk = new DefaultArtifactClient();
-const child = spawn("python3", ["scripts/windows-complete-local/win11-normal/observe.py"], {
-  env: probeEnvironment(process.env),
-  stdio: ["ignore", "pipe", "inherit"],
-});
+const child = spawn(
+  "/usr/bin/python3",
+  ["scripts/windows-complete-local/win11-normal/observe.py"],
+  {
+    env: probeEnvironment(process.env),
+    stdio: ["ignore", "pipe", "inherit"],
+  },
+);
 const terminal = once(child, "exit");
 const dir = process.env.RUNNER_TEMP;
 for await (const line of createInterface({ input: child.stdout })) {
