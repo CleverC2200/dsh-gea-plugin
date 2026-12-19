@@ -188,7 +188,7 @@ jobs:
           repository: CleverC2200/deepseek-harness
           ref: ${{ needs.source-plan.outputs.core-sha }}
           path: source/official-core
-          fetch-depth: 0
+          fetch-depth: ${{ needs.source-plan.outputs.parallel == 'true' && '0' || '1' }}
           persist-credentials: false
       - name: Verify fresh dependency policies once for this run
         id: prepare

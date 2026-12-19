@@ -76,6 +76,11 @@ function fixture(t, { joint = true, parallel = true, selectionDetails = {} } = {
           inputSha256: plan.binding.inputSha256,
         },
         artifacts,
+        ...(parallel
+          ? {
+              sharedBuild: { producerAttempt: identity.runAttempt, manifestSha256: "d".repeat(64) },
+            }
+          : {}),
         stages: Object.fromEntries(
           ["prepare", "build", "checks", "tests"].map((name) => [
             name,
@@ -422,4 +427,16 @@ test("companion peer selection shows the compatibility contract recorded by the 
     coverage: f.read(),
   });
   assert.match(text, /companion peer compatibility contract/);
+});
+
+test("parallel coverage requires a shared build receipt from every shard", (t) => {
+  const f = fixture(t);
+  const file = join(f.directory, "source-checks-1/quality-stages.json");
+  const stages = JSON.parse(readFileSync(file));
+  delete stages.sharedBuild;
+  write(file, stages);
+  const result = f.read();
+  assert.equal(result.execution.status, "unverified");
+  assert.equal(result.execution.counts, null);
+  assert.match(result.execution.verificationError, /missing shared build/);
 });
