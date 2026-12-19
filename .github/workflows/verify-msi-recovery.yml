@@ -1,16 +1,37 @@
 name: Windows Installer interruption fixtures
 on:
   workflow_call:
+    inputs:
+      selection:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
   preflight:
     runs-on: windows-2025
     timeout-minutes: 12
+    outputs:
+      cases: ${{ steps.select.outputs.cases }}
+      prefix: ${{ steps.select.outputs.prefix }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Select exact recovery scope
+        id: select
+        env:
+          SELECTION: ${{ inputs.selection }}
+        shell: node {0}
+        run: |
+          const cases = ["small", "committed", "rollback", "logon"];
+          const selection = process.env.SELECTION;
+          const all = selection === "all";
+          if (!all && !cases.includes(selection)) throw Error("invalid-recovery-case");
+          const chosen = all ? cases : [selection];
+          const prefix = all ? "msi-evidence" : "msi-diagnostic";
+          require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT,
+            "cases=" + JSON.stringify(chosen) + "\nprefix=" + prefix + "\n");
       - name: Run isolated desktop probe and installer path checks
         shell: pwsh
         run: |
@@ -21,11 +42,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Failed $($test.Name)" }
           }
   msi:
+    needs: preflight
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200'
     strategy:
       fail-fast: false
       matrix:
-        case: [small, committed, rollback, logon]
+        case: ${{ fromJSON(needs.preflight.outputs.cases) }}
     runs-on: windows-2025
     timeout-minutes: 40
     env:
@@ -54,6 +76,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: msi-evidence-${{ matrix.case }}
+          name: ${{ needs.preflight.outputs.prefix }}-${{ matrix.case }}
           path: resume.jsonl
+          if-no-files-found: error
           retention-days: 5

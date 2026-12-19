@@ -65,6 +65,10 @@ test("Win11 normal harness changes select only the corresponding offline guards"
   const regression = "scripts/windows-complete-local/win11-normal/workflow.test.mjs";
   for (const file of [
     ".github/workflows/verify-win11-normal.yml",
+    ".github/workflows/observe-win11.yml",
+    ".github/actions/observe-win11/action.yml",
+    ".github/actions/observe-win11/index.mjs",
+    "scripts/windows-complete-local/win11-normal/preflight.ps1",
     "scripts/windows-complete-local/win11-normal/host.py",
     "scripts/windows-complete-local/win11-normal/prepare.ps1",
     "scripts/windows-complete-local/win11-normal/normal-first.ps1",
@@ -77,6 +81,10 @@ test("Win11 normal harness changes select only the corresponding offline guards"
     const plan = fixture.plan({ sourceOnly });
     for (const file of [
       ".github/workflows/verify-win11-normal.yml",
+      ".github/workflows/observe-win11.yml",
+      ".github/actions/observe-win11/action.yml",
+      ".github/actions/observe-win11/index.mjs",
+      "scripts/windows-complete-local/win11-normal/preflight.ps1",
       "scripts/windows-complete-local/win11-normal/host.py",
       "scripts/windows-complete-local/win11-normal/prepare.ps1",
       "scripts/windows-complete-local/win11-normal/normal-first.ps1",

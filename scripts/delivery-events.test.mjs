@@ -168,6 +168,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_guard_only",
     "windows_online_update",
     "windows_overwrite_artifact_run",
+    "windows_recovery_case",
     "windows_recovery_only",
     "windows_signed",
     "windows_store_probe",
@@ -176,7 +177,7 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "windows_win11_evidence_run",
     "windows_win11_only",
   ]);
-  assert.equal(Object.keys(inputs).length, 22);
+  assert.equal(Object.keys(inputs).length, 23);
   assert.deepEqual(inputs.windows_win11_evidence_run, {
     description: "Successful same-HEAD Win11-only run required before candidate signing",
     default: "",
@@ -220,6 +221,12 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
       });
       continue;
     }
+    if (name === "windows_recovery_case") {
+      assert.equal(input.type, "choice");
+      assert.equal(input.default, "all");
+      assert.deepEqual(input.options, ["all", "small", "committed", "rollback", "logon"]);
+      continue;
+    }
     assert.equal(input.type, "string");
     assert.equal(input.required, false);
   }
@@ -246,7 +253,7 @@ test("macOS complete delivery uses the main-only signed reusable workflow", () =
   const job = workflow.jobs["mac-complete-package"];
   assert.equal(
     job.if,
-    "inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != '')",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''))",
   );
   assert.equal(job.uses, "./.github/workflows/mac-source-package.yml");
   assert.deepEqual(job.with, { desktop_input: "${{ inputs.mac_complete_input }}" });
@@ -359,7 +366,7 @@ test("Windows delivery selects checkout and build metadata from the required Cor
 test("Windows complete packaging uses its own input or Native bundle without selecting macOS", () => {
   assert.equal(
     workflow.jobs["windows-complete-package"].if,
-    "inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != ''))",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')))",
   );
 });
 
@@ -368,7 +375,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "inputs.windows_win11_only != true && ((github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && ((github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)))",
   );
   assert.deepEqual(
     steps
@@ -511,7 +518,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '')",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''))",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);
@@ -896,9 +903,10 @@ test("Win11 normal dispatch isolates one unsigned case and its sealed inputs wit
   assert.equal(prepare.run, "./gea/scripts/windows-complete-local/win11-normal/prepare.ps1");
 });
 
-test("recovery-only dispatch runs the unsigned Windows preflight and all four interruption cases", () => {
+test("recovery-only dispatch requires Windows preflight and separates diagnostic evidence", (t) => {
   const job = workflow.jobs["windows-recovery-only"];
-  assert.deepEqual(Object.keys(job).sort(), ["if", "uses"]);
+  assert.deepEqual(Object.keys(job).sort(), ["if", "uses", "with"]);
+  assert.deepEqual(job.with, { selection: "${{ inputs.windows_recovery_case }}" });
   assert.equal(job.uses, "./.github/workflows/verify-msi-recovery.yml");
   const recovery = parse(readFileSync(job.uses, "utf8"));
   assert.doesNotMatch(
@@ -907,12 +915,46 @@ test("recovery-only dispatch runs the unsigned Windows preflight and all four in
   );
   assert.deepEqual(Object.keys(recovery.jobs).sort(), ["msi", "preflight"]);
   assert.equal(recovery.jobs.msi.env.GEA_WINDOWS_SIGNED, "0");
-  assert.deepEqual(recovery.jobs.msi.strategy.matrix.case, [
-    "small",
-    "committed",
-    "rollback",
-    "logon",
-  ]);
+  assert.equal(recovery.jobs.msi.needs, "preflight");
+  assert.equal(
+    recovery.jobs.msi.strategy.matrix.case,
+    "${{ fromJSON(needs.preflight.outputs.cases) }}",
+  );
+  const evidence = recovery.jobs.msi.steps.at(-1).with;
+  assert.equal(evidence.name, "${{ needs.preflight.outputs.prefix }}-${{ matrix.case }}");
+  assert.equal(evidence.path, "resume.jsonl");
+  assert.equal(evidence["if-no-files-found"], "error");
+  const step = recovery.jobs.preflight.steps.find((item) => item.id === "select");
+  assert.equal(step.env.SELECTION, "${{ inputs.selection }}");
+  const dir = mkdtempSync(join(tmpdir(), "recovery-selection-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cases = ["small", "committed", "rollback", "logon"];
+  for (const [i, value] of [
+    "all",
+    ...cases,
+    "",
+    "ALL",
+    "full",
+    "small,logon",
+    "a\nprefix=x",
+  ].entries()) {
+    const output = join(dir, String(i));
+    const result = spawnSync(process.execPath, ["-e", step.run], {
+      env: { ...process.env, SELECTION: value, GITHUB_OUTPUT: output },
+    });
+    if (i > cases.length) {
+      assert.notEqual(result.status, 0);
+      assert.throws(() => readFileSync(output), { code: "ENOENT" });
+      continue;
+    }
+    assert.equal(result.status, 0);
+    const selected = i ? [value] : cases;
+    const prefix = i ? "msi-diagnostic" : "msi-evidence";
+    assert.equal(
+      readFileSync(output, "utf8"),
+      `cases=${JSON.stringify(selected)}\nprefix=${prefix}\n`,
+    );
+  }
   assert.ok(recovery.jobs.preflight.steps.some((step) => step.run?.includes("360-*.test.ps1")));
 });
 

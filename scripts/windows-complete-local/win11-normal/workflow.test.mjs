@@ -171,12 +171,55 @@ test("cold offline observation cannot select signing or Server cases", () => {
     "reuse_prepared_inputs",
   ])
     assert.deepEqual(enabled({ ...selection, [key]: true }), []);
-  for (const key of [
-    "actor",
-    "triggering_actor",
-    "event_name",
-    "ref",
-    "repository",
-  ])
+  for (const key of ["actor", "triggering_actor", "event_name", "ref", "repository"])
     assert.deepEqual(enabled(selection, { ...github, [key]: "other" }), []);
+});
+
+test("single recovery cannot turn on signing, a VM, or another delivery path", () => {
+  for (const windows_recovery_case of ["small", "committed", "rollback", "logon", "bad"]) {
+    const input = { windows_recovery_case };
+    assert.deepEqual(enabled(input), []);
+    assert.deepEqual(enabled({ ...input, windows_candidate_acceptance: true }), []);
+    assert.deepEqual(enabled({ ...input, windows_win11_only: true, windows_signed: false }), []);
+    assert.deepEqual(enabled({ ...input, windows_recovery_only: true }), ["windows-recovery-only"]);
+  }
+});
+
+test("Win11 preparation and transfer checks block costly work on failure", () => {
+  const read = (name) =>
+    parse(readFileSync(new URL("../../../.github/workflows/" + name, import.meta.url), "utf8"));
+  const normal = read("verify-win11-normal.yml").jobs;
+  const observe = read("observe-win11.yml").jobs.observer;
+  const before = (job, required, cost) => {
+    const index = (token) => job.steps.findIndex((s) => s.run?.includes(token));
+    assert.ok(index(cost) >= 0, cost);
+    for (const token of required) {
+      const n = index(token);
+      assert.ok(n >= 0 && n < index(cost), token);
+      assert.equal(job.steps[n].if, undefined);
+      assert.equal(job.steps[n]["continue-on-error"], undefined);
+    }
+  };
+  before(
+    normal.prepare,
+    [
+      "preflight.ps1",
+      "360-path.test.ps1",
+      "normal-first.test.ps1",
+      "answer-bootstrap.runtime.mjs",
+      "360-transfer.test.mjs",
+    ],
+    "npm install",
+  );
+  before(
+    normal.receiver,
+    ["host.test.mjs", "360-transfer.test.mjs", "host.py wait"],
+    "host.py assets",
+  );
+  before(normal.receiver, ["host.py receive"], "host.py run");
+  before(observe, ["preflight.ps1", "observe_test.py"], "host.py assets");
+  assert.deepEqual(
+    observe.steps.filter((s) => s.uses?.startsWith("./")).map((s) => s.uses),
+    ["./.github/actions/observe-win11"],
+  );
 });

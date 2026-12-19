@@ -72,6 +72,9 @@ jobs:
         if: steps.event.outputs.validate == 'true'
         shell: bash
         run: node scripts/source-quality.mjs --phase plan | tee source-plan.json
+      - name: Check source diff before planning shards
+        if: steps.plan.outputs.engineering == 'true'
+        run: node scripts/source-quality.mjs --phase diff
       - name: Check changed workflow semantics
         if: steps.plan.outputs.workflows == 'true'
         shell: bash

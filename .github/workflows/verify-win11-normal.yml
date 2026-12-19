@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24.14.1"
+      - name: Check the receiver and transfer protocol
+        run: |
+          node --test scripts/windows-complete-local/360-transfer.test.mjs scripts/windows-complete-local/win11-normal/host.test.mjs scripts/windows-complete-local/win11-normal/pre-sign.test.mjs
       - name: Create receiver for this run only
         run: node scripts/windows-complete-local/win11-normal/transport.mjs generate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -33,6 +36,10 @@ jobs:
           nproc
           sudo setfacl -m "u:$(whoami):rw" /dev/kvm
           python3 -c 'import os,fcntl; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0)==12'
+      - name: Require successful Windows preparation before provisioning
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/windows-complete-local/win11-normal/host.py wait
       - name: Prepare offline VM tools
         run: |
           sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
@@ -71,6 +78,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24.14.1"
+      - name: Parse scripts and verify the bootstrap and identity contracts
+        working-directory: gea/scripts/windows-complete-local/win11-normal
+        shell: pwsh
+        run: |
+          ./preflight.ps1
+          ./normal-first.test.ps1
+          node --test first-command.test.mjs answer-bootstrap.test.mjs ../360-transfer.test.mjs
+          if ($LASTEXITCODE) { throw 'static-contracts' }
       - name: Verify owned PowerShell runtime contracts
         shell: powershell
         run: |
@@ -80,6 +95,9 @@ jobs:
           $env:GEA_TEST_PWSH_REQUIRED='true'
           node --test --test-concurrency=1 ./gea/scripts/windows-complete-local/win11-normal/first-command.runtime.mjs ./gea/scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs
           if ($LASTEXITCODE) { throw 'win11-runtime-contracts-failed' }
+      - name: Check isolated installer paths
+        shell: pwsh
+        run: ./gea/scripts/windows-complete-local/360-path.test.ps1
       - name: Prepare only small fixture MSI tools
         shell: pwsh
         run: |

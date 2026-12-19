@@ -562,6 +562,24 @@ def api(suffix):
     return json.loads(subprocess.check_output(['gh', 'api', 'repos/'+os.environ['GITHUB_REPOSITORY']+'/'+suffix], stderr=subprocess.DEVNULL))
 
 
+def wait_preparation():
+    run = os.environ['GITHUB_RUN_ID']
+    attempt = os.environ['GITHUB_RUN_ATTEMPT']
+    for _ in range(100):
+        jobs = api(f'actions/runs/{run}/attempts/{attempt}/jobs?per_page=100')['jobs']
+        prepares = [row for row in jobs if row['name'] == 'windows-win11-only / prepare']
+        if len(prepares) > 1:
+            raise ValueError('ambiguous-preparation')
+        if prepares and prepares[0]['status'] == 'completed':
+            job = prepares[0]
+            if (job['conclusion'] != 'success' or job['head_sha'] != os.environ['GITHUB_SHA']
+                    or str(job['run_id']) != run or str(job['run_attempt']) != attempt):
+                raise ValueError('input-preparation-failed')
+            return
+        time.sleep(20)
+    raise TimeoutError('input-preparation-timeout')
+
+
 def receive_inputs(tmp):
     run = os.environ['GITHUB_RUN_ID']
     attempt = os.environ['GITHUB_RUN_ATTEMPT']
@@ -860,7 +878,9 @@ def run_guest(tmp):
 def main():
     verify_host(os.environ)
     tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
-    if sys.argv[1] == 'receive':
+    if sys.argv[1] == 'wait':
+        wait_preparation()
+    elif sys.argv[1] == 'receive':
         receive_inputs(tmp)
     elif sys.argv[1] == 'assets':
         assets = json.loads((ROOT/'assets.json').read_text())

@@ -932,3 +932,35 @@ test("workflow source plans retain behavior contracts alongside semantic preflig
     assert.deepEqual(plan.files, [expected]);
   }
 });
+
+test("source workflow keeps the same diff check before fan-out and locally", (t) => {
+  const repo = fixture(
+    t,
+    { "test.js": "export default 1;\n" },
+    { "test.js": "export default 2; \n" },
+  );
+  for (const phase of ["diff", "check"]) {
+    const failed = repo.run(phase);
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stdout + failed.stderr, /test.js:1: trailing whitespace/);
+  }
+  const local = () =>
+    spawnSync(process.execPath, [cli, "--phase", "diff", "--working-tree"], {
+      cwd: repo.root,
+      env: { ...repo.env, SOURCE_BASE_SHA: repo.base },
+      encoding: "utf8",
+    });
+  assert.notEqual(local().status, 0);
+  writeFileSync(join(repo.root, "test.js"), "export default 2;\n");
+  assert.equal(local().status, 0);
+  assert.notEqual(repo.run("diff").status, 0);
+  const docs = fixture(t, { "README.md": "ok\n" }, { "README.md": "hard break  \n" });
+  assert.equal(docs.run("diff").status, 0);
+  const workflow = readFileSync(
+    new URL("../.github/workflows/source-quality.yml", import.meta.url),
+    "utf8",
+  );
+  const step = workflow.indexOf("run: node scripts/source-quality.mjs --phase diff");
+  assert.ok(step > workflow.indexOf("id: plan") && step < workflow.indexOf("id: source-matrix"));
+  assert.match(workflow, /source-checks:[\s\S]*needs\.source-plan\.result == 'success'/);
+});

@@ -26,7 +26,7 @@ corepack pnpm release:desktop --publish --source-sha FULL_GEA_SHA \
 
 普通 PR 在 [Company update](../.github/workflows/company-update.yml) 的 Windows startup 作业逐个运行离线 PowerShell 用例。候选源码检查覆盖迁移、恢复、签名输入传输和工作流分派。两者都不会触发 360 签名专项。普通签名机只构建单版，不运行 360。正式发布前须在隔离环境复验本次实际交付原件，核对摘要和连续两跳更新。候选专项回执仅对该次签名原件有效。
 
-签名前在 [Delivery fixtures](../.github/workflows/delivery-fixtures.yml) 手动选择 `codex/gea-360-signed-1215`，仅开启 `windows_recovery_only`。此入口只跑 Windows 路径预检和四个未签名 MSI 恢复小样，不申请签名环境或密钥。与签名专项同时开启时，两项均不执行。
+签名前在 [Delivery fixtures](../.github/workflows/delivery-fixtures.yml) 手动选择 `codex/gea-360-signed-1215`，仅开启 `windows_recovery_only`。保留 windows_recovery_case=all 时，Windows 预检成功后运行四个未签名 MSI 恢复小样。排查单项失败时可选 small、committed、rollback 或 logon，仅生成该项 msi-diagnostic 回执，不能替代完整四项 msi-evidence 或用于签名放行。两种模式均不申请签名环境或密钥。与签名专项同时开启时，两项均不执行。
 
 环境对照在同一分支仅开启 `windows_guard_only`。三个专项开关互斥。两台托管机串行下载并验签同一份 360 安装器。A 只观察，B 默认安装，两台各观察五分钟，再用预装 WiX 从同一份定义和固定文本各自在本地生成一个用户级 MSI，核对安装、文本、用户登记和卸载。两台分别记录定义、文本和包摘要，均不接触 GEA 安装包或签名环境。各阶段只上传脱敏摘要。缺少后续记录时，结论止于最后一次已上传的观察，不能将失联直接归因于 360。签名分机也会在安装前、防护就绪、安装和重开时保留阶段摘要，最终结果仍看完整验收回执。
 
