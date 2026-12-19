@@ -20,9 +20,18 @@ namespace GeaUpdate {
     }
 
     public static class InstallShortcuts {
+        static string OwnershipRoot() {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "synear-gea-desktop-updater", "shortcut-ownership");
+        }
+
+        static bool PlainAncestors(string path) {
+            for (string parent = path; parent != null; parent = Path.GetDirectoryName(parent))
+                if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return false;
+            return true;
+        }
+
         public static bool Ensure(string source, string desktop, string menu, Action<string> record) {
-            return Ensure(source, desktop, menu, record,
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "synear-gea-desktop-updater", "shortcut-ownership"));
+            return Ensure(source, desktop, menu, record, OwnershipRoot());
         }
 
         public static bool Ensure(string source, string desktop, string menu, Action<string> record, string state) {
@@ -43,28 +52,85 @@ namespace GeaUpdate {
             return desktopReady && menuReady;
         }
 
-        public static bool Relocate(string source, string original, string destination, string desktop, string menu, Action<string> record) {
-            ShortcutDetails baseline = ReadShell(source);
-            if (baseline == null || (!String.Equals(baseline.Target, Path.Combine(original, "GEA Desktop.exe"), StringComparison.OrdinalIgnoreCase) &&
-                !String.Equals(baseline.Target, Path.Combine(destination, "GEA Desktop.exe"), StringComparison.OrdinalIgnoreCase))) return false;
-            baseline = new ShortcutDetails(Path.Combine(original, "GEA Desktop.exe"), baseline.Arguments,
-                baseline.WorkingDirectory == destination ? original : baseline.WorkingDirectory,
-                baseline.Icon.Replace(destination, original), baseline.Description, baseline.Hotkey, baseline.WindowStyle);
-            string state = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "synear-gea-desktop-updater", "shortcut-ownership");
-            for (string parent = state; parent != null; parent = Path.GetDirectoryName(parent))
-                if (Directory.Exists(parent) && (File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0) return false;
-            foreach (string folder in new[] { desktop, menu }) {
+        const string LegacyDescription = "Electron desktop shell for a bundled dsh runtime and external plugins";
+
+        public static bool CaptureLegacy(string original, string description, string desktop, string menu, Action<string> record) {
+            return CaptureLegacy(original, description, desktop, menu, record, OwnershipRoot(), ReadShell);
+        }
+
+        public static bool CaptureLegacy(string original, string description, string desktop, string menu, Action<string> record, string state) {
+            return CaptureLegacy(original, description, desktop, menu, record, state, ReadShell);
+        }
+
+        public static bool CaptureLegacy(string original, string description, string desktop, string menu, Action<string> record, string state, Func<string, ShortcutDetails> read) {
+            if (!String.IsNullOrEmpty(description) && description != LegacyDescription) {
+                record("shortcut source failed legacy-registration");
+                return false;
+            }
+            bool first = CaptureEntry(original, desktop, "desktop", record, state, read);
+            bool second = CaptureEntry(original, menu, "menu", record, state, read);
+            return first && second;
+        }
+
+        static string LegacyConflict(ShortcutDetails current, string original) {
+            string exe = Path.Combine(original, "GEA Desktop.exe");
+            if (current == null || !String.Equals(current.Target, exe, StringComparison.OrdinalIgnoreCase)) return "target";
+            if (!String.IsNullOrEmpty(current.Arguments)) return "arguments";
+            if (!String.Equals((current.WorkingDirectory ?? "").TrimEnd('\\'), original.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return "directory";
+            if (!String.Equals(current.Icon, exe + ",0", StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(current.Icon, exe + ", 0", StringComparison.OrdinalIgnoreCase)) return "icon";
+            if (current.Description != LegacyDescription) return "description";
+            if (!String.IsNullOrEmpty(current.Hotkey)) return "hotkey";
+            if (current.WindowStyle != 1) return "style";
+            return null;
+        }
+
+        static bool CaptureEntry(string original, string folder, string role, Action<string> record, string state, Func<string, ShortcutDetails> read) {
+            string prefix = "shortcut " + role + " ";
+            try {
+                if (String.IsNullOrEmpty(folder)) { record(prefix + "failed folder-unavailable"); return false; }
                 string path = Path.Combine(folder, "Synear GEA.lnk");
-                if (!File.Exists(path)) continue;
-                if (!Plain(path)) return false;
-                var existing = ReadShell(path);
-                if (existing == null || existing.Identity() != baseline.Identity()) continue;
+                try {
+                    if (!Plain(path)) { record(prefix + "failed occupied"); return false; }
+                } catch (FileNotFoundException) { record(prefix + "legacy missing"); return true; }
+                byte[] before = File.ReadAllBytes(path);
+                var current = read(path);
+                string conflict = LegacyConflict(current, original);
+                if (conflict != null) { record(prefix + "legacy-conflict " + conflict); return false; }
+                string digest = Digest(before);
+                if (!Plain(path) || Digest(File.ReadAllBytes(path)) != digest) { record(prefix + "failed changed-during-repair"); return false; }
                 string key = Digest(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
                 string entry = Path.Combine(state, key);
-                if (!Directory.Exists(entry)) {
+                if (!PlainAncestors(entry)) { record(prefix + "failed ownership-conflict"); return false; }
+                string ledger = Path.Combine(entry, "identity");
+                if (Directory.Exists(entry)) {
+                    string saved;
+                    if (!File.Exists(ledger) || !Plain(ledger) || ReadOwnership(ledger, out saved) != current.Identity() || saved != digest) {
+                        record(prefix + "failed ownership-conflict");
+                        return false;
+                    }
+                } else {
                     Directory.CreateDirectory(entry);
-                    WriteOwnership(Path.Combine(entry, "identity"), existing.Identity(), Digest(File.ReadAllBytes(path)));
+                    if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) { record(prefix + "failed ownership-conflict"); return false; }
+                    WriteOwnership(ledger, current.Identity(), digest, true);
                 }
+                record(prefix + "legacy verified");
+                return true;
+            } catch (UnauthorizedAccessException) { record(prefix + "failed access-denied"); return false; }
+            catch (IOException) { record(prefix + "failed write-error"); return false; }
+        }
+
+        public static bool Relocate(string source, string original, string destination, string desktop, string menu, Action<string> record) {
+            return Relocate(source, original, destination, desktop, menu, record, OwnershipRoot());
+        }
+
+        public static bool Relocate(string source, string original, string destination, string desktop, string menu, Action<string> record, string state) {
+            if (!PlainAncestors(state)) { record("shortcut source failed ownership-conflict"); return false; }
+            ShortcutDetails baseline = ReadShell(source);
+            if (baseline == null || (!String.Equals(baseline.Target, Path.Combine(original, "GEA Desktop.exe"), StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(baseline.Target, Path.Combine(destination, "GEA Desktop.exe"), StringComparison.OrdinalIgnoreCase))) {
+                record("shortcut source failed invalid-link");
+                return false;
             }
             object shell = null, link = null;
             try {
@@ -80,7 +146,7 @@ namespace GeaUpdate {
                 if (link != null && Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
                 if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
             }
-            return Ensure(source, desktop, menu, record);
+            return Ensure(source, desktop, menu, record, state);
         }
 
         static object Property(object value, string name) {
@@ -139,12 +205,12 @@ namespace GeaUpdate {
             } catch (FormatException) { return null; }
         }
 
-        static void WriteOwnership(string path, string identity, string linkHash) {
+        static void WriteOwnership(string path, string identity, string linkHash, bool createOnly = false) {
             byte[] bytes = Encoding.UTF8.GetBytes(identity);
             string temp = path + "." + Guid.NewGuid().ToString("N");
             try {
                 File.WriteAllLines(temp, new string[] { "gea-shortcut-v1", Convert.ToBase64String(bytes), Digest(bytes), linkHash }, Encoding.UTF8);
-                if (File.Exists(path)) File.Replace(temp, path, null);
+                if (!createOnly && File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
             } finally { if (File.Exists(temp)) File.Delete(temp); }
         }

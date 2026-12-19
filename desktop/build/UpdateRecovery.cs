@@ -677,6 +677,15 @@ namespace GeaUpdate {
                     return 5;
                 }
                 Scope(dir, legacy, true, launching: true);
+                string shortcutName = Read(Legacy, "ShortcutName");
+                if (!String.Equals((Read(Legacy, "InstallLocation") ?? "").TrimEnd('\\'), dir, StringComparison.OrdinalIgnoreCase) ||
+                    (!String.IsNullOrEmpty(shortcutName) && shortcutName != "Synear GEA") || !String.IsNullOrEmpty(Read(Legacy, "MenuDirectory"))) {
+                    Record("shortcut source failed legacy-registration");
+                    return 1603;
+                }
+                if (!InstallShortcuts.CaptureLegacy(dir, Read(Uninstall, "Comments"),
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs), Record)) return 1603;
                 relocate = true;
                 migration = UserInstall.Destination;
             }

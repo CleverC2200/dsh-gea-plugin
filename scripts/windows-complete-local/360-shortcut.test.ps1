@@ -78,6 +78,53 @@ try {
     if (($events -join ' ') -match '[:\\/]|gea-shortcut-|canonical|Synear GEA') { throw 'Private diagnostic content' }
     Write-Output 'portable-shortcut-behavior passed (Shell OS adapter; real file IO)'
 } finally { [IO.Directory]::Delete($root, $true) }
+$base=if($IsMacOS){'/private/tmp'}else{[IO.Path]::GetTempPath()}
+$root=Join-Path $base ('gea-legacy-links-'+[guid]::NewGuid().ToString('N'))
+try {
+    $old=Join-Path $root 'Old GEA'
+    $destination=Join-Path $root 'User GEA'
+    $desktop=Join-Path $root 'Desktop'
+    $menu=Join-Path $root 'Programs'
+    $state=Join-Path $root 'state'
+    $source=Join-Path $root 'source.lnk'
+    $null=New-Item -ItemType Directory -Path $desktop,$menu
+    $desk=Join-Path $desktop 'Synear GEA.lnk'
+    $start=Join-Path $menu 'Synear GEA.lnk'
+    $description='Electron desktop shell for a bundled dsh runtime and external plugins'
+    $reader=[Func[string,GeaUpdate.ShortcutDetails]]{
+        param($path)
+        $mode=[IO.File]::ReadAllText($path)
+        $folder=if($mode-eq 'current'){$destination}else{$old}
+        $target=Join-Path $folder 'GEA Desktop.exe'
+        $note=if($mode-eq 'current'){''}elseif($mode-eq 'description'){'custom'}else{$description}
+        $argsText=if($mode-eq 'arguments'){'--custom'}else{''}
+        $working=if($mode-eq 'directory'){$root}else{$folder}
+        $icon=if($mode-eq 'icon'){'custom,0'}elseif($mode-eq 'menu'){$target+', 0'}else{$target+',0'}
+        $key=if($mode-eq 'hotkey'){'ALT+H'}else{''}
+        $style=if($mode-eq 'style'){7}else{1}
+        if($mode-eq 'target'){$target=Join-Path $root 'other.exe'}
+        [GeaUpdate.ShortcutDetails]::new($target,$argsText,$working,$icon,$note,$key,$style)
+    }
+    $events=[Collections.Generic.List[string]]::new()
+    $record=[Action[string]]{param($eventText)$events.Add($eventText)}
+    function CaptureLegacy { [GeaUpdate.InstallShortcuts]::CaptureLegacy($old,$description,$desktop,$menu,$record,$state,$reader) }
+    function PublishLegacy { [GeaUpdate.InstallShortcuts]::Ensure($source,$desktop,$menu,$record,$state,$reader) }
+    [IO.File]::WriteAllText($source,'current')
+    [IO.File]::WriteAllText($start,'menu')
+    foreach($custom in 'target','arguments','directory','icon','description','hotkey','style'){
+        [IO.File]::WriteAllText($desk,$custom)
+        if((CaptureLegacy) -or [IO.File]::ReadAllText($desk)-ne $custom -or [IO.File]::ReadAllText($start)-ne 'menu'){throw 'A custom or unrelated shortcut must remain untouched'}
+    }
+    [IO.File]::WriteAllText($desk,'desktop')
+    if(!(CaptureLegacy) -or !(CaptureLegacy)){throw ('Exact registered NSIS desktop and menu were not pinned before cleanup '+($events -join ' '))}
+    [IO.File]::WriteAllText($desk,'changed-binary')
+    if((CaptureLegacy) -or (PublishLegacy) -or [IO.File]::ReadAllText($desk)-ne 'changed-binary'){throw 'A changed old shortcut must not be reclassified or overwritten'}
+    [IO.File]::WriteAllText($desk,'desktop')
+    if(!(PublishLegacy) -or !(PublishLegacy) -or [IO.File]::ReadAllText($desk)-ne 'current' -or [IO.File]::ReadAllText($start)-ne 'current'){throw 'Both original shortcuts must migrate and permit a second recovery pass'}
+    if(@(Get-ChildItem -LiteralPath $state -Recurse -Filter '*.lnk').Count-ne 2){throw 'Repeated publish must retain exactly the two original shortcuts'}
+    if(($events -join ' ')-match '[:\\/]|--custom|Electron desktop'){throw 'Raw link details leaked'}
+    Write-Output 'PASS original NSIS shortcut defaults, seven customized fields, changed bytes, two backups and repeated publication'
+} finally { [IO.Directory]::Delete($root,$true) }
 if ($IsWindows) {
     $root = [IO.Directory]::CreateTempSubdirectory('gea-real-shortcut-').FullName
     $shell = New-Object -ComObject WScript.Shell
@@ -137,6 +184,25 @@ if ($IsWindows) {
         [IO.Directory]::Delete($state, $true)
         [IO.File]::WriteAllText($links[0], 'unknown ordinary file')
         if ((RepairReal) -or [IO.File]::ReadAllText($links[0]) -ne 'unknown ordinary file') { throw 'Unowned file changed' }
+        $oldDir=Split-Path $target
+        $newDir=Split-Path $newTarget
+        foreach($path in $links) {
+            [IO.File]::Delete($path)
+            $legacy=$shell.CreateShortcut($path)
+            $legacy.TargetPath=$target
+            $legacy.WorkingDirectory=$oldDir
+            $legacy.IconLocation=$target+',0'
+            $legacy.Description=$description
+            $legacy.Save()
+        }
+        if(![GeaUpdate.InstallShortcuts]::CaptureLegacy($oldDir,'',$desktop,$menu,$record,$state)){throw 'Original NSIS defaults must be recognized without optional registration comments'}
+        foreach($pass in 1,2) {
+            if(![GeaUpdate.InstallShortcuts]::Relocate($source,$oldDir,$newDir,$desktop,$menu,$record,$state)){throw 'Real migration publication did not complete'}
+            foreach($path in $links) {
+                $updated=$shell.CreateShortcut($path)
+                if($updated.TargetPath-ine $newTarget -or $updated.WorkingDirectory-ine $newDir -or $updated.Arguments) {throw 'Published original entry is not the registered destination'}
+            }
+        }
         Write-Output 'windows-real-lnk passed (COM targets, properties, repair, lock, migration; no GEA launch)'
     } finally {
         [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
