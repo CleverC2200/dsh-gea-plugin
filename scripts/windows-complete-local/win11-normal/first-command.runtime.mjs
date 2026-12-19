@@ -526,7 +526,7 @@ test("ordinary File entry preserves CMD exits and reports early and terminal ser
     "[IO.Ports.SerialPort]::new('COM1',115200,[IO.Ports.Parity]::None,8,[IO.Ports.StopBits]::One)";
   assert.equal(source.split(constructor).length, 2, "SERIAL_STUB_BOUNDARY_REQUIRED");
   const shim =
-    'Add-Type \'public class GeaFilePort:System.IDisposable {public GeaFilePort BaseStream {get{return this;}} public void Open(){if(System.Environment.GetEnvironmentVariable("GEA_TEST_FILE_SERIAL_FAIL")=="true")throw new System.InvalidOperationException("PRIVATE_FILE_MESSAGE");}public void WriteLine(string value){System.Console.WriteLine("TEST_RECEIPT_SAFE");}public void Flush(){}public void Dispose(){}}\';';
+    'Add-Type \'public class GeaFilePort:System.IDisposable {public int WriteTimeout {get;set;} public GeaFilePort BaseStream {get{return this;}} public void Open(){if(System.Environment.GetEnvironmentVariable("GEA_TEST_FILE_SERIAL_FAIL")=="true")throw new System.InvalidOperationException("PRIVATE_FILE_MESSAGE");}public void Write(string value){if(value.Length>256)throw new System.InvalidOperationException();System.Console.WriteLine("TEST_RECEIPT_SAFE");}public void Flush(){}public void Dispose(){}}\';';
   const safe = source
     .replace(constructor, "[GeaFilePort]::new()")
     .replace(/^(param\([^\n]+\))\r?\n/, `$1\n${shim}\n`);
