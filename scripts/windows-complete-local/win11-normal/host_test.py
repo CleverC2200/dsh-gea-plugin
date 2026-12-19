@@ -361,16 +361,37 @@ class Win11HostTest(unittest.TestCase):
         self.assertGreater(len(wire[-2]),4096)
         complete=observe(b''.join(wire))
         self.assertTrue(complete.normal_complete())
+        import socket
         commands=[]
-        self.assertTrue(complete.request_normal_shutdown(commands.append))
-        self.assertFalse(complete.request_normal_shutdown(commands.append))
-        self.assertEqual(commands,['system_powerdown'])
+        def send(data):
+            commands.append(data)
+            return len(data)
+        self.assertTrue(complete.request_normal_shutdown(send))
+        self.assertFalse(complete.request_normal_shutdown(send))
+        self.assertEqual(commands,[b'GEA_OK_'+b'a'*32+b'\n'])
         self.assertTrue(complete.shutdown_confirmed(0))
         self.assertFalse(complete.shutdown_confirmed(1))
         self.assertFalse(complete.shutdown_confirmed(None))
         complete.feed(b'bad\n')
         self.assertFalse(complete.shutdown_confirmed(0))
         self.assertFalse(observe(b''.join(wire)).shutdown_confirmed(0))
+        partial=observe(b''.join(wire))
+        self.assertFalse(partial.request_normal_shutdown(lambda data:len(data)-1))
+        self.assertFalse(partial.request_normal_shutdown(send))
+        self.assertFalse(partial.shutdown_confirmed(0))
+        lost=observe(b''.join(wire))
+        def disconnect(data):
+            raise BrokenPipeError()
+        with self.assertRaises(BrokenPipeError):
+            lost.request_normal_shutdown(disconnect)
+        self.assertFalse(lost.request_normal_shutdown(send))
+        self.assertFalse(lost.shutdown_confirmed(0))
+        paired=observe(b''.join(wire))
+        sender,receiver=socket.socketpair()
+        with sender,receiver:
+            receiver.settimeout(1)
+            self.assertTrue(paired.request_normal_shutdown(sender.send))
+            self.assertEqual(receiver.recv(128),commands[0])
         for index in range(len(wire)):
             self.assertFalse(observe(b''.join(wire[:index]+wire[index+1:])).normal_complete(),index)
         for index,key,wrong in [(-1,'pwshExitCode',1),(-2,'exitCode',1),(-3,'exitCode',1),(-2,'stderrClass','other'),(-2,'fileStages',stages[:-1]),(-2,'fileStages',stages[:8]+[dict(stages[8],status='unknown')]+stages[9:]),(-4,'status','unknown'),(-4,'retained',True),(-4,'evidence',dict(evidence,startup=dict(stderrKind='other',nativeWorkerStderrKind='none'))),(-4,'evidence',dict(evidence,startup=dict(stderrKind='none',nativeWorkerStderrKind='other'))),(-4,'evidence',dict(evidence,caseFacts=dict(facts,candidateMediaMatched=False)))]:
@@ -384,8 +405,8 @@ class Win11HostTest(unittest.TestCase):
         rejected=observe(b''.join(wire[:-2])+wire[-2][:-512]+wire[-1])
         self.assertEqual(rejected.stop_reason(),'serial-protocol-invalid')
         self.assertFalse(rejected.normal_complete())
-        self.assertFalse(rejected.request_normal_shutdown(commands.append))
-        self.assertEqual(commands,['system_powerdown'])
+        self.assertFalse(rejected.request_normal_shutdown(send))
+        self.assertEqual(commands,[b'GEA_OK_'+b'a'*32+b'\n'])
         self.assertFalse(observe(b''.join(wire)+b'GEA_').normal_complete())
         unknown=deepcopy(frames)
         unknown[-4][1].update(status='unknown',retained=True)

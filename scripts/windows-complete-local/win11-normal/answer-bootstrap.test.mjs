@@ -9,8 +9,19 @@ test("answer bootstrap has a bounded native diagnostic contract and leaves scrip
   for (const key of ["HEAD", "RUN", "ATTEMPT", "NONCE", "MEDIA_SHA256"])
     assert.equal(source.split(`@${key}@`).length, 2);
   assert.match(source, /WindowsPowerShell\\v1\.0\\powershell\.exe/);
+  const finish = String.raw`& ([Environment]::SystemDirectory+'\shutdown.exe') /s /t 0;exit $LASTEXITCODE`;
+  assert.equal(source.split(finish).length, 2);
+  const tail = source.slice(source.indexOf("if(!(Emit 'launcher-returned'"));
+  assert.ok(
+    tail.startsWith(
+      "if(!(Emit 'launcher-returned' 0)){exit 1};if($r.pwshExitCode){exit $r.pwshExitCode};if(!$script:ok){exit 1};",
+    ),
+  );
+  assert.ok(tail.indexOf(finish) > tail.indexOf("Get-CimInstance Win32_ComputerSystemProduct"));
+  assert.ok(source.includes("$port.DiscardInBuffer()"));
+  assert.ok(source.includes("$r.phase-ceq 'launcher-returned' -and $r.pwshExitCode-eq 0"));
   assert.doesNotMatch(
-    source,
+    source.replace(finish, ""),
     /Set-ExecutionPolicy|EncodedCommand|Invoke-Expression|\bIEX\b|Set-ItemProperty|reg\.exe|shutdown|Restart-Computer|Stop-Process/i,
   );
   assert.doesNotMatch(source, /(?:^|\s)-ExecutionPolicy\b/i);

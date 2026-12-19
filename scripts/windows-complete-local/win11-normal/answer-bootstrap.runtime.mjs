@@ -196,3 +196,46 @@ test("the observer drains each bounded write before sending the next part of a t
     `GEA_WIN11_STARTUP ${"a".repeat(4133)}\nGEA_WIN11_BOOT ${"b".repeat(230)}\n`,
   );
 });
+
+test("the guest can finish only on the matching host confirmation after the final flushed frame", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const pwsh = requirePowerShell();
+  const source = extractPowerShellCommand(await readFile(file, "utf8"), "function Sig(");
+  const send = source.slice(source.indexOf("function Send("), source.indexOf(";function Emit("));
+  const tail = source.slice(
+    source.indexOf("if(!(Emit 'launcher-returned'"),
+    source.lastIndexOf("}catch{"),
+  );
+  const invoke = String.raw`& ([Environment]::SystemDirectory+'\shutdown.exe') /s /t 0`;
+  assert.equal(tail.split(invoke).length, 2);
+  const safe =
+    send.replace("[IO.Ports.SerialPort]::new('COM1',115200)", "[GeaAckPort]::new()") +
+    ";function Emit($phase,$code){$r.phase=$phase;Send 'GEA_WIN11_BOOT ' 'final';return $true};" +
+    tail.replace(invoke, "[Console]::WriteLine('TEST_APPROVED');$LASTEXITCODE=0");
+  assert.ok(!/shutdown|SerialPort|Stop-Process|Restart-Computer/i.test(safe));
+  const shim = `Add-Type 'public class GeaAckPort:System.IDisposable {public int WriteTimeout {get;set;} public int ReadTimeout {get;set;} public GeaAckPort BaseStream {get{return this;}} bool flushed; public void Open(){} public void DiscardInBuffer(){} public void Write(string value){flushed=false;} public void Flush(){flushed=true;} public string ReadLine(){if(!flushed || ReadTimeout<=0 || ReadTimeout>30000) throw new System.InvalidOperationException(); string ack=System.Environment.GetEnvironmentVariable("TEST_ACK"); if(ack=="timeout")throw new System.TimeoutException();return ack;}public void Dispose(){}}';`;
+  const nonce = "a".repeat(32);
+  const token = "GEA_OK_" + nonce;
+  for (const [ack, native, vm, approved] of [
+    [token, 0, "bound", true],
+    [token, 0, "other", false],
+    [token, 1, "bound", false],
+    [token + "extra", 0, "bound", false],
+    ["GEA_OK_" + "b".repeat(32), 0, "bound", false],
+    ["timeout", 0, "bound", false],
+  ]) {
+    const bindings = `$ErrorActionPreference='Stop';$script:separated=$true;$script:ok=$false;$r=@{nonce='${nonce}';pwshExitCode=${native}};$m=@{vmId='bound'};function Get-CimInstance {[pscustomobject]@{UUID='${vm}';IdentifyingNumber='GEA-WIN11-${nonce}'}};`;
+    const result = spawnSync(
+      pwsh,
+      ["-NoProfile", "-NonInteractive", "-Command", shim + bindings + safe],
+      {
+        encoding: "utf8",
+        timeout: 15000,
+        env: { ...process.env, TEST_ACK: ack },
+      },
+    );
+    assert.equal(result.status, approved ? 0 : 1, processSummary(result));
+    assert.equal(result.stdout.trim(), approved ? "TEST_APPROVED" : "");
+    assert.equal(result.stderr, "");
+  }
+});

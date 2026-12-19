@@ -318,6 +318,7 @@ class SerialEvidence:
         self.lines = 0
         self.recognized = 0
         self.frames = []
+        self.shutdown_attempted = False
         self.shutdown_requested = False
         self.rejected = 0
         self.pre_protocol_lines = 0
@@ -467,12 +468,16 @@ class SerialEvidence:
         except (ValueError, TypeError, KeyError, AttributeError):
             return False
 
-    def request_normal_shutdown(self, monitor_command):
-        if self.shutdown_requested or not self.normal_complete():
+    def request_normal_shutdown(self, send):
+        if self.shutdown_attempted or not self.normal_complete():
             return False
-        monitor_command('system_powerdown')
-        self.shutdown_requested = True
-        return True
+        nonce = self.manifest['nonce']
+        if not re.fullmatch('[a-f0-9]{32}', nonce):
+            return False
+        confirmation = ('GEA_OK_' + nonce + '\n').encode('ascii')
+        self.shutdown_attempted = True
+        self.shutdown_requested = send(confirmation) == len(confirmation)
+        return self.shutdown_requested
 
     def shutdown_confirmed(self, exit_code):
         return self.shutdown_requested and exit_code == 0 and self.normal_complete()
@@ -768,11 +773,17 @@ def run_guest(tmp):
         if channel.unavailable(elapsed):
             stop = 'serial-channel-unavailable'
             break
-        if evidence.file_parent_terminal() and not evidence.shutdown_requested:
+        if first_logon_at is not None and elapsed-first_logon_at > 1200:
+            stop = 'shutdown-timeout' if evidence.shutdown_requested else 'guest-receipt-timeout'
+            break
+        if evidence.file_parent_terminal() and not evidence.shutdown_attempted:
             save('guest-case-running')
+            if not result['host']['diagnosticAttached'] or not evidence.normal_complete():
+                stop = 'guest-case-failure'
+                break
             try:
-                if not result['host']['diagnosticAttached'] or not evidence.request_normal_shutdown(monitor):
-                    stop = 'guest-case-failure'
+                if channel.stream is None or channel.connections != 1 or channel.eof or not evidence.request_normal_shutdown(channel.stream.send):
+                    stop = 'serial-channel-unavailable'
                     break
             except OSError:
                 stop = 'serial-channel-unavailable'
@@ -816,9 +827,6 @@ def run_guest(tmp):
             break
         if login_screen_at is not None and first_logon_at is None and elapsed-login_screen_at > 900:
             stop = 'bootstrap-not-observed'
-            break
-        if first_logon_at is not None and elapsed-first_logon_at > 1200:
-            stop = 'guest-receipt-timeout'
             break
         if first_logon_at is None and elapsed > 5400:
             stop = 'setup-first-logon-timeout'
