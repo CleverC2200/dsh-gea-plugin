@@ -1,4 +1,5 @@
 import json
+import fcntl
 import os
 import pathlib
 import re
@@ -118,7 +119,16 @@ def clone(base,root):
     subprocess.run(['qemu-img','create','-f','qcow2','-F','qcow2','-b',str(base/'system.qcow2'),str(root/'system.qcow2')],check=True)
 
 
+def check_kvm():
+    if not os.access('/dev/kvm',os.R_OK|os.W_OK):
+        subprocess.run(['sudo','setfacl','-m',f'u:{os.getuid()}:rw','/dev/kvm'],check=True)
+    with open('/dev/kvm','r+b',buffering=0) as device:
+        if fcntl.ioctl(device,0xAE00,0)!=12:
+            raise ValueError('kvm-version')
+
+
 def start_vm(vm, fresh, paused):
+    check_kvm()
     tpm=subprocess.Popen(['swtpm','socket','--tpm2','--tpmstate','dir=tpm','--ctrl','type=unixio,path=tpm.sock','--terminate'],stdout=subprocess.DEVNULL)
     for _ in range(120):
         if pathlib.Path('tpm.sock').exists():
