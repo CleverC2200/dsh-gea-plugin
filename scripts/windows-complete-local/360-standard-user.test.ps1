@@ -56,6 +56,25 @@ foreach($text in @('','GEA_T6_WORKER_STDERR private',("GEA_T6_WORKER_STDERR none
     if($boot.stderrKind-ceq 'none' -or $boot.nativeWorkerStderrKind-cne 'not-observed' -or ($boot|ConvertTo-Json)-match 'private') {throw 'Missing, duplicate or unknown native stderr markers must not pass'}
 }
 Write-Output 'PASS native and credential worker stderr require separate clean evidence including whitespace and CLIXML'
+foreach($pair in @(
+    @('WARNING: Unable to write ModuleAnalysisCache to C:\Users\Private\AppData\Local\Microsoft\PowerShell','module-cache'),
+    @('Failed to initialize the PowerShell console for C:\Users\Private','console-startup'),
+    @('The process cannot access the file because it is being used by another process','sharing-conflict'),
+    @('WARNING: Failed to load private module','warning'),
+    @('PowerShell detected that you might be using a screen reader and has disabled PSReadLine','psreadline'),
+    @('System.PrivateException: private','runtime-exception'),
+    @('User profile cannot be loaded','profile-startup'),
+    @('Cannot create temporary directory','temp-startup'),
+    @('Failed to create CoreCLR, HRESULT: 0x80070005','runtime-loader'),
+    @('private','unclassified')
+)) {
+    $boot=Read-GeaStandardBootEvidence -OutputText ('GEA_T6_WORKER_STDERR '+$pair[1]) -ErrorText $pair[0] -WorkerExit 0
+    if($boot.stderrKind-cne $pair[1] -or $boot.nativeWorkerStderrKind-cne $pair[1] -or $boot.stderrShape.lines-ne 1 -or
+        ($boot|ConvertTo-Json -Depth 6)-match 'private|C:\\Users'){throw 'Diagnostic shape must identify both error layers without copying log text'}
+}
+$blank=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText ([string][char]65279) -WorkerExit 0
+if($blank.stderrKind-ne 'bom-only' -or !$blank.stderrShape.bom -or $blank.nativeWorkerStderrKind-ne 'none'){throw 'An outer BOM must never become an empty error stream'}
+Write-Output 'PASS worker and credential startup categories and shape never suppress or expose stderr'
 $missingExit=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText '' -WorkerExit $null
 if($null-ne $missingExit.workerExit -or $missingExit.stderrKind-cne 'none') {throw 'Unavailable worker exit must remain null and an empty error stream must bind correctly'}
 Write-Output 'PASS null process exit is not a successful worker code'
@@ -230,6 +249,39 @@ if($installEvidence.nativeMsiCode-ne 1625 -or $installEvidence.innerWrapperMsiCo
 $wrapperOnly=Convert-GeaStandardInstallLogs -MsiText '' -RecoveryText '2026-12-18T00:00:00Z finished 1625'
 if($null-ne $wrapperOnly.nativeMsiCode -or $wrapperOnly.blockReason-ne 'unconfirmed') { throw 'Wrapper result was incorrectly promoted to native policy evidence' }
 Write-Output 'PASS installer evidence separates native inner coordinator codes and fixed policy reasons without raw logs'
+$msiFailure=Convert-GeaStandardInstallLogs -OldTarget 'C:\private\old' -Destination 'C:\private\new' -MsiText @'
+MSI (c) (18:22) [10:30:00]: Command Line: APPLICATIONFOLDER=C:\private\new GEA_FRESH=1 GEA_READY_BROKER=secret
+MSI (s) (20:14) [10:30:00]: PROPERTY CHANGE: Adding APPLICATIONFOLDER property. Its value is 'C:\private\new'.
+Action start 10:30:02: AppSearch.
+MSI (s) (20:14) [10:30:02]: PROPERTY CHANGE: Modifying APPLICATIONFOLDER property. Its current value is 'C:\private\new'. Its new value: 'C:\private\old'.
+MSI (s) (20:14) [10:30:02]: Dir (target): Key: APPLICATIONFOLDER , Object: C:\private\old\
+Action start 10:30:03: InstallFiles.
+Error 1310. Error writing to file: C:\private\old\GEA Desktop.exe. System error 5.
+Action ended 10:30:03: InstallFiles. Return value 3.
+Action ended 10:30:03: INSTALL. Return value 3.
+Property(S): APPLICATIONFOLDER = C:\private\old\
+Property(S): GEA_OLD_VERSION = 0.2.0-rc.2.20261211.2
+Property(S): GEA_FRESH = 1
+MSI (s) (20:14) [10:30:04]: MainEngineThread is returning 1603
+'@ -RecoveryText ''
+$trace=$msiFailure.nativeTrace
+if(($trace.returnValue3 -join ',')-cne 'InstallFiles,INSTALL' -or !$trace.accessDenied -or $trace.errors[0]-ne 1310 -or
+    $trace.targets[0].target-ne 'destination' -or $trace.targets[-1].target-ne 'previous' -or $trace.targets[-1].origin-ne 'server-property' -or
+    $trace.targets[2].action-ne 'AppSearch' -or !$trace.fresh -or !$trace.legacyMatched -or $trace.fileRoles-notcontains 'desktop' -or
+    ($trace|ConvertTo-Json -Depth 6)-match 'private|secret|[a-z]:\\'){throw 'MSI failure lost the exact action, registry redirection or bounded access diagnosis'}
+$caFailure=Convert-GeaStandardInstallLogs -MsiText @'
+Action start 10:30:02: GeaCheckCandidate.
+MSI (s) (44:0C) [10:30:02]: Executing op: CustomActionSchedule(Action=GeaCheckCandidate,ActionType=1026,Source=private)
+CustomAction GeaCheckCandidate returned actual error code 1603 (note this may not be 100% accurate if translation happened inside sandbox)
+Error 1722. private
+Action ended 10:30:02: InstallExecuteAgain. Return value 3.
+Action ended 10:30:02: PRIVATE_ACTION. Return value 3.
+MSI (s) (20:14) [10:30:04]: MainEngineThread is returning 1603
+'@ -RecoveryText ''
+if(!$caFailure.nativeTrace.checkExecutedBeforeFailure -or !$caFailure.nativeTrace.checkBeforeFailure -or $caFailure.nativeTrace.customActions[0].action-cne 'GeaCheckCandidate' -or $caFailure.nativeTrace.customActions[0].code-ne 1603 -or
+    $caFailure.nativeTrace.errors[0]-ne 1722 -or $caFailure.nativeTrace.accessDenied -or ($caFailure|ConvertTo-Json -Depth 6)-match 'private') {throw 'CA failure must remain distinct from a direct permission denial'}
+if(!$installEvidence.nativeTrace.policyRejected -or $wrapperOnly.nativeTrace.policyRejected) {throw 'Native policy evidence must not be inferred from a wrapper result'}
+Write-Output 'PASS MSI action, evaluated target, policy, file and custom action diagnostics are bounded and private'
 $boundaryRoot=Join-Path $tempRoot ('gea-msi-boundary-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory $boundaryRoot
 try {
@@ -237,11 +289,33 @@ try {
     [IO.File]::WriteAllText($nativeLog,"MainEngineThread is returning 1625`r`n",[Text.Encoding]::Unicode)
     $offset=[IO.FileInfo]::new($nativeLog).Length
     [IO.File]::AppendAllText($nativeLog,"MainEngineThread is returning 0`r`n",[Text.Encoding]::Unicode)
-    $slice=Read-GeaStandardLogBoundary $nativeLog $offset ([Text.Encoding]::Unicode)
-    $fresh=Convert-GeaStandardInstallLogs $slice.text ''
-    if($slice.state-ne 'observed' -or $fresh.nativeMsiCode-ne 0 -or $slice.text-match '1625') { throw 'Prior native attempt was mixed into the current boundary' }
+    $recoveryLog=Join-Path $boundaryRoot 'recovery.log'
+    [IO.File]::WriteAllText($recoveryLog,"2026-12-18T00:00:00Z finished 1625"+[Environment]::NewLine)
+    $offsets=@{msi=$offset;recovery=[IO.FileInfo]::new($recoveryLog).Length}
+    [IO.File]::AppendAllText($recoveryLog,@'
+2026-12-18T00:00:01Z installer-source-retained bytes-342 elapsed-21
+2026-12-18T00:00:01Z armed
+2026-12-18T00:00:01Z phase-verifying-files
+2026-12-18T00:00:01Z readiness-target 0.2.0-rc.2.20261215.913 updated
+2026-12-18T00:00:01Z readiness-process 1234 parent-987
+2026-12-18T00:00:01Z readiness-observation-unconfirmed IOException private
+2026-12-18T00:00:01Z readiness-failed retain-recovery
+2026-12-18T00:00:01Z arbitrary-secret
+native-msi-result 1603 pid-765
+2026-12-18T00:00:01Z install-exit 1603
+2026-12-18T00:00:02Z user-install-incomplete retain-original retain-recovery
+2026-12-18T00:00:02Z finished 1603
+'@)
+    [IO.File]::AppendAllText($nativeLog,("Machine policy value 'DisableMsi' is 0"+[Environment]::NewLine+"Action start 12:01:01: AppSearch."+[Environment]::NewLine+(('private'+[Environment]::NewLine)*320000)+"Action ended 12:01:02: InstallFiles. Return value 3."),[Text.Encoding]::Unicode)
+    $fresh=Read-GeaStandardInstallAttempt $nativeLog $recoveryLog $offsets
+    if($fresh.nativeMsiCode-ne 0 -or $fresh.nativeTrace.returnValue3[0]-ne 'InstallFiles' -or $fresh.nativeTrace.failedAfter-ne 'AppSearch' -or
+        $fresh.nativeTrace.policyRejected -or $null-eq $fresh.effectiveDisableMsi -or $fresh.effectiveDisableMsi-ne 0 -or $fresh.logBoundary.native-ne 'observed'){throw 'A large MSI log must retain head and tail but exclude preceding attempts'}
+    $trace=$fresh.recoveryTrace
+    if($trace.stages[0]-ne 'installer-source-retained' -or $trace.stages[-1]-ne 'finished' -or $trace.stages-notcontains 'user-install-incomplete' -or
+        $trace.processes[0].pid-ne 1234 -or $trace.processes[0].parentPid-ne 987 -or $trace.exceptions[0].kind-ne 'IOException' -or
+        ($fresh|ConvertTo-Json -Depth 8)-match 'private|secret|1625') { throw 'Bound recovery chronology and process evidence must be preserved without raw text' }
     [IO.File]::WriteAllText($nativeLog,'short',[Text.Encoding]::Unicode)
-    if((Read-GeaStandardLogBoundary $nativeLog $offset ([Text.Encoding]::Unicode)).state-ne 'truncated') { throw 'Truncated native evidence should remain unconfirmed' }
+    if((Read-GeaStandardInstallAttempt $nativeLog $recoveryLog $offsets).logBoundary.native-ne 'truncated') { throw 'Truncated native evidence should remain unconfirmed' }
     Write-Output 'PASS actual UTF16 native log boundaries exclude prior attempts and reject truncation'
 } finally { Remove-Item -LiteralPath $boundaryRoot -Recurse -Force }
 try { $null=Get-GeaStandardToken } catch { if(!('GeaStandardToken'-as [type])) { throw } }

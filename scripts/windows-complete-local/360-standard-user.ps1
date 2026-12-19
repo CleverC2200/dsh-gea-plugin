@@ -255,13 +255,26 @@ function New-GeaStandardChildStartInfo {
 function Get-GeaStandardErrorKind {
     param([string]$ErrorText)
     if(!$ErrorText){'none'}
+    elseif($ErrorText-ceq [string][char]65279){'bom-only'}
     elseif($ErrorText-ceq ([string][char]13+[char]10)){'crlf'}
     elseif([string]::IsNullOrWhiteSpace($ErrorText)){'whitespace'}
     elseif($ErrorText-match '^\s*#< CLIXML'){'clixml'}
     elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'not digitally signed'){'script-unsigned-standard'}
     elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'running scripts is disabled'){'script-disabled-standard'}
     elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'PSSecurityException'){'script-security-standard'}
-    elseif($ErrorText-match '(?i)access.{0,12}denied|unauthorized'){ 'access-denied' }elseif($ErrorText-match '(?i)execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }elseif($ErrorText-match '(?i)not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }else{'unclassified'}
+    elseif($ErrorText-match 'execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }
+    elseif($ErrorText-match 'access.{0,12}denied|unauthorized'){ 'access-denied' }
+    elseif($ErrorText-match 'being used by another process|sharing violation'){ 'sharing-conflict' }
+    elseif($ErrorText-match 'hostfxr|hostpolicy|CoreCLR|failed to load.*runtime'){ 'runtime-loader' }
+    elseif($ErrorText-match 'ModuleAnalysisCache|module analysis cache|PSModuleAnalysisCachePath'){ 'module-cache' }
+    elseif($ErrorText-match 'PSReadLine'){ 'psreadline' }
+    elseif($ErrorText-match 'console (?:host|input|output|buffer)|initialize.*console|invalid handle|handle is invalid'){ 'console-startup' }
+    elseif($ErrorText-match 'user profile|loading profiles|load.*profile|profile.*load|home directory'){ 'profile-startup' }
+    elseif($ErrorText-match 'temporary (?:directory|folder|file)|temp (?:directory|folder|path)'){ 'temp-startup' }
+    elseif($ErrorText-match 'not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }
+    elseif($ErrorText-match '\b[a-z][A-Za-z0-9]*Exception\b'){ 'runtime-exception' }
+    elseif($ErrorText-match '(?m)\bWARNING:'){ 'warning' }
+    else{'unclassified'}
 }
 
 function Read-GeaStandardBootEvidence {
@@ -288,7 +301,7 @@ function Read-GeaStandardBootEvidence {
     $errorKind=Get-GeaStandardErrorKind -ErrorText $ErrorText
     $native='not-observed'
     $markers=@($OutputText-split "`n" | Where-Object { $_.StartsWith('GEA_T6_WORKER_STDERR ') })
-    if($markers.Count-eq 1 -and $markers[0]-cmatch '^GEA_T6_WORKER_STDERR (none|crlf|whitespace|clixml|script-unsigned-standard|script-disabled-standard|script-security-standard|access-denied|script-policy|path-or-command-unavailable|unclassified)\r?$') {
+    if($markers.Count-eq 1 -and $markers[0]-cmatch '^GEA_T6_WORKER_STDERR (none|crlf|whitespace|clixml|bom-only|sharing-conflict|runtime-loader|module-cache|psreadline|console-startup|profile-startup|temp-startup|runtime-exception|warning|script-unsigned-standard|script-disabled-standard|script-security-standard|access-denied|script-policy|path-or-command-unavailable|unclassified)\r?$') {
         $native=$Matches[1]
     }
     if($errorKind-eq 'none' -and $native-ne 'none') { $errorKind=$native }
@@ -297,7 +310,18 @@ function Read-GeaStandardBootEvidence {
     if($records.Count-eq 1 -and $records[0]-cmatch '^GEA_T6_NATIVE (True|False) (-?[0-9]{1,10}|-) (True|False) (True|False) ([0-9]{1,9}) ([0-9]{1,9})\r?$') {
         $timing=@{waitCompleted=($Matches[1]-eq 'True');exitCode=if($Matches[2]-ne '-') {[long]$Matches[2]};stdoutComplete=($Matches[3]-eq 'True');stderrComplete=($Matches[4]-eq 'True');waitMs=[int]$Matches[5];drainMs=[int]$Matches[6]}
     }
-    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind;nativeWorkerStderrKind=$native;native=$timing}
+    $shape=@{
+        chars=$ErrorText.Length
+        lines=[regex]::Matches($ErrorText,'(?m)^[^\r\n]+').Count
+        bom=$ErrorText.StartsWith([string][char]65279,[StringComparison]::Ordinal)
+        ansi=$ErrorText.Contains([char]27)
+        nonAscii=($ErrorText-match '[^\x00-\x7F]')
+        profileReference=($ErrorText-match '\\Users\\|USERPROFILE|APPDATA')
+        tempReference=($ErrorText-match '\\Temp\\|temporary directory')
+        moduleReference=($ErrorText-match 'PSModulePath|ModuleAnalysisCache|\\Modules\\')
+        accessCode=($ErrorText-match '0x80070005|-2147024891')
+    }
+    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind;nativeWorkerStderrKind=$native;native=$timing;stderrShape=$shape}
 }
 
 function Write-GeaStandardBoot {
@@ -380,7 +404,7 @@ function Read-GeaStandardObserverResult {
     Set-GeaStandardObserverStage $observation $Clock 'startup'
     try {
         $Initial.startup=Read-GeaStandardBootEvidence -OutputText $streams.stdout -ErrorText $streams.stderr -WorkerExit $Initial.workerExit
-        if(!$streams.ContainsKey('stderr')) { $Initial.startup.stderrKind='not-observed' }
+        if(!$streams.ContainsKey('stderr')) { $Initial.startup.stderrKind='not-observed';$Initial.startup.stderrShape=$null }
     } catch { Add-GeaStandardObserverFailure $observation $_ }
     if($ReceiptPath) {
         Set-GeaStandardObserverStage $observation $Clock 'receipt-read'
@@ -434,20 +458,118 @@ function Get-GeaStandardCleanupDecision {
     return @{remove=$false;reason='installer-outcome-unverified'}
 }
 
-function Convert-GeaStandardInstallLogs {
-    param([string]$MsiText,[string]$RecoveryText)
-    $result=@{nativeMsiCode=$null;innerWrapperMsiCode=$null;coordinatorChildCode=$null;coordinatorCode=$null;effectiveDisableMsi=$null;blockReason='unconfirmed';actualContext='unknown';phase='unknown';progressResult=$null;progressError=$null}
-    foreach($line in ($MsiText-split "`n")) {
+function Get-GeaStandardMsiAction {
+    param([string]$Name)
+    if($Name-cin @('INSTALL','InstallInitialize','InstallValidate','InstallExecute','InstallExecuteAgain','InstallFinalize','ExecuteAction',
+        'AppSearch','FindRelatedProducts','LaunchConditions','CostInitialize','FileCost','CostFinalize','MigrateFeatureStates',
+        'RemoveExistingProducts','RemoveFiles','InstallFiles','RemoveRegistryValues','WriteRegistryValues','CreateFolders','RemoveFolders',
+        'RegisterProduct','RegisterUser','RegisterComponents','ProcessComponents','PublishFeatures','PublishProduct','CreateShortcuts',
+        'RemoveShortcuts','InstallServices','StartServices','Rollback','GeaCheckCandidate','GeaStopCandidate','GeaRollbackTest')) {return $Name}
+    return 'other'
+}
+
+function Get-GeaStandardMsiTrace {
+    param([IO.TextReader]$Reader,[string]$OldTarget,[string]$Destination,$Result)
+    $trace=@{returnValue3=@();errors=@();customActions=@();targets=@();fileRoles=@();failedAfter=$null;checkBeforeFailure=$false;checkExecutedBeforeFailure=$false;fresh=$false;legacyMatched=$false;accessDenied=$false;policyRejected=$false;rollbackDisabled=$false;rollbackObserved=$false;limitedPrivileges=$false;brokerPresent=$false;overflow=$false}
+    $action='unknown'
+    $check=$false
+    $interesting=[regex]::new('Action start|Action ended|CustomAction|Error|Note: 1:|policy|APPLICATIONFOLDER|GEA_(READY_BROKER|FRESH|OLD_VERSION)|Rollback|MSI_LUA|Privileged|MainEngineThread|ALLUSERS|denied|0x80070005|insufficient privileges', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    while($null-ne ($line=$Reader.ReadLine())) {
+        if(!$interesting.IsMatch($line)){continue}
         if($line-match 'MainEngineThread is returning ([0-9]{1,5})') { $result.nativeMsiCode=[int]$Matches[1] }
         if($line-match "Machine policy value 'DisableMsi' is ([012])") { $result.effectiveDisableMsi=[int]$Matches[1] }
         if($line-match 'Property\(S\): ALLUSERS =\s*([12]?)\s*$') { $result.actualContext=if($Matches[1]-eq ''){'per-user'}elseif($Matches[1]-eq '1'){'per-machine'}else{'unresolved'} }
+        if($line-match '^Action start [^ ]+: ([A-Za-z0-9_.-]+)\.\s*$') {
+            $action=Get-GeaStandardMsiAction $Matches[1]
+            if($action-eq 'GeaCheckCandidate'){$check=$true}
+        }
+        if(!$trace.returnValue3.Count -and $line-match 'Executing op: CustomActionSchedule\(Action=GeaCheckCandidate,') { $trace.checkExecutedBeforeFailure=$true }
+        if($line-match '^Action ended [^ ]+: ([A-Za-z0-9_.-]+)\. Return value 3\.\s*$') {
+            if(!$trace.returnValue3.Count){$trace.failedAfter=$action;$trace.checkBeforeFailure=$check}
+            if($trace.returnValue3.Count-lt 12){$trace.returnValue3+=Get-GeaStandardMsiAction $Matches[1]}else{$trace.overflow=$true}
+        }
+        if($line-match '\bCustomAction\s+([A-Za-z0-9_.-]+)\s+returned actual error code (-?[0-9]{1,5})\b') {
+            $code=[int]$Matches[2]
+            $ca=Get-GeaStandardMsiAction $Matches[1]
+            if($ca-eq 'GeaCheckCandidate'){$check=$true;if(!$trace.returnValue3.Count){$trace.checkExecutedBeforeFailure=$true}}
+            if($trace.customActions.Count-lt 8){$trace.customActions+=@{action=$ca;code=$code}}else{$trace.overflow=$true}
+        }
+        if($line-match '(?:\bError +|\bNote: 1: )(1[0-9]{3}|2[0-9]{3})\b') {
+            $code=[int]$Matches[1]
+            if($code-in @(1303,1304,1305,1307,1309,1310,1314,1321,1327,1330,1335,1401,1402,1404,1406,1603,1618,1619,1620,1625,1638,1708,1719,1721,1722,1723,1904,1925,1926,2203,2502,2503,2727,2762,2869,2911,2932) -and $trace.errors-notcontains $code) { $trace.errors+=$code }
+        }
+        if($line-match 'access (?:is )?denied|(?:system error|win32 error)[: ]+5\b|0x80070005\b|insufficient privileges|not have sufficient privileges') { $trace.accessDenied=$true }
+        if($line-match 'forbidden by system policy|installation is prohibited by system policy|MainEngineThread is returning 1625\b') { $trace.policyRejected=$true }
+        if($line-match 'GEA requires Windows Installer rollback|^Property\([SC]\): RollbackDisabled = 1\s*$') { $trace.rollbackDisabled=$true }
+        if($line-match 'Rollback:|Executing op: Rollback\(') { $trace.rollbackObserved=$true }
+        if($line-match 'MSI_LUA:.*(?:non-admin|limited privileges)|^Property\([SC]\): Privileged = 0\s*$') { $trace.limitedPrivileges=$true }
+        if($line-match '\bGEA_FRESH\s*=\s*1\b'){ $trace.fresh=$true }
+        if($line-match '\bGEA_READY_BROKER\s*=\s*SynearGEABroker-'){ $trace.brokerPresent=$true }
+        if($line-match '\bGEA_OLD_VERSION\s*=\s*0\.2\.0-rc\.2\.20261211\.2\b'){ $trace.legacyMatched=$true }
+        if($line-match '\b(?:Error|failed|denied|Note: 1:)\b') {
+            $role=if($line-match 'Uninstall GEA Desktop\.exe'){'uninstaller'}elseif($line-match 'GEA Desktop\.exe'){'desktop'}elseif($line-match 'app\.asar'){'archive'}elseif($line-match 'd3dcompiler_47\.dll'){'compiler'}elseif($line-match '\\Windows\\Installer\\'){'msi-cache'}else{$null}
+            if($role -and $trace.fileRoles-notcontains $role){$trace.fileRoles+=$role}
+        }
+        if($line-notmatch '\bAPPLICATIONFOLDER\b'){continue}
+        $value=$null
+        if($line-match '^Property\(([SC])\): APPLICATIONFOLDER = (.+)$') {
+            $value=$Matches[2];$origin=if($Matches[1]-eq 'S'){'server-property'}else{'client-property'}
+        } elseif($line-match "PROPERTY CHANGE: (?:Modifying|Adding) APPLICATIONFOLDER property\..*?Its (?:new )?value(?: is|:)\s*'([^']*)'") {
+            $value=$Matches[1];$origin='property-change'
+        } elseif($line-match 'Dir \(target\):\s*Key:\s*APPLICATIONFOLDER\s*,\s*Object:\s*(.+)$') {
+            $value=$Matches[1];$origin='target-directory'
+        } elseif($line-match 'Command Line:.*?\bAPPLICATIONFOLDER=(.+?)(?=\s+[A-Za-z_][A-Za-z0-9_]*=|\s*$)') {
+            $value=$Matches[1];$origin='command'
+        }
+        if($null-ne $value) {
+            $path=$value.Trim().Trim('"').TrimEnd('\')
+            $role=if($OldTarget -and $path-ieq $OldTarget.TrimEnd('\')){'previous'}elseif($Destination -and $path-ieq $Destination.TrimEnd('\')){'destination'}else{'other'}
+            if($trace.targets.Count-lt 20){$trace.targets+=@{origin=$origin;target=$role;action=$action}}else{$trace.overflow=$true}
+        }
     }
-    foreach($line in ($RecoveryText-split "`n")) {
+    return $trace
+}
+
+function Convert-GeaStandardInstallLogs {
+    param([string]$MsiText,[string]$RecoveryText,[string]$OldTarget,[string]$Destination,[IO.TextReader]$MsiReader,[IO.TextReader]$RecoveryReader)
+    if(!$MsiReader){$MsiReader=[IO.StringReader]::new($MsiText)}
+    if(!$RecoveryReader){$RecoveryReader=[IO.StringReader]::new($RecoveryText)}
+    $result=@{nativeMsiCode=$null;innerWrapperMsiCode=$null;coordinatorChildCode=$null;coordinatorCode=$null;effectiveDisableMsi=$null;blockReason='unconfirmed';actualContext='unknown';phase='unknown';progressResult=$null;progressError=$null}
+    $result.nativeTrace=Get-GeaStandardMsiTrace $MsiReader $OldTarget $Destination $result
+    $recovery=@{stages=@();processes=@();exceptions=@();unknownLines=0;overflow=$false}
+    $result.recoveryTrace=$recovery
+    $knownStages=@('installer-source-retained','armed','previous-baseline-verified-snapshot','phase-verifying-files','phase-applying','phase-verifying-registration','phase-verifying-readiness','phase-repairing-shortcuts','phase-committing','phase-readiness-unresolved','phase-postcommit-recovery-blocked',
+        'install-start-failed','install-worker-settled','install-wait-timeout','install-worker-unconfirmed','install-engine-unconfirmed','install-budget-exhausted','waiting-for-engine','install-exit','native-msi-result',
+        'user-install-unavailable','user-install-target-conflict','user-install-incomplete','system-compiler-untrusted','system-compiler-load-error','installed-pending-reboot',
+        'managed-scope-stage','managed-scope-rejected','managed-scope-verified','managed-component','readiness-target','readiness-origin','readiness-process-check','readiness-launched','readiness-process','readiness-executable-invalid','readiness-launch-refused','readiness-duration','readiness-observed','readiness-failed','readiness-stopped','readiness-committed','readiness-observation-unconfirmed','readiness-stop-unconfirmed','readiness-commit-unconfirmed','readiness-process-exited',
+        'readiness-dispose','readiness-disposed','readiness-dispose-unconfirmed','readiness-write','readiness-read','readiness-reply','readiness-connect','readiness-request-failed','readiness-response-unconfirmed','readiness-client-timeout','readiness-client-disconnected','readiness-broker-closed','readiness-broker-unresolved','readiness-unresolved',
+        'shortcut','shortcut-failed','shortcut-install-failed','launch-update','update-window','window-or-host-not-ready','progress-error','progress-terminal','error','finished')
+    $knownErrors=@('UnauthorizedAccessException','IOException','ArgumentException','InvalidDataException','InvalidOperationException','FileNotFoundException','DirectoryNotFoundException','Win32Exception','TimeoutException','SecurityException','COMException','ManagementException','BadImageFormatException')
+    $seen=@{}
+    while($null-ne ($line=$RecoveryReader.ReadLine())) {
+        $stage=$null
+        if($line-match '^native-msi-result '){$stage='native-msi-result'}
+        elseif($line-cmatch '^\d{4}-\d{2}-\d{2}T\S+ ([a-z0-9-]+)(?: |$)') {
+            $label=$Matches[1]
+            if($label-in $knownStages -or $label-match '^readiness-(broker-owner|state|prior-owner|process-enumeration|executable|launch|process-time|register|stop-owner|children|owner|connect|read|write)(-complete|-unconfirmed|-timeout)?$') {$stage=$label}
+        }
+        if($stage){
+            if($line-cmatch ' managed-scope-stage (products|package|registration|tables|components|capture)$') { $stage='managed-'+$Matches[1] }
+            if($line-cmatch ' managed-scope-rejected (target|unregistered)$') { $stage='managed-rejected-'+$Matches[1] }
+            if(!$seen.ContainsKey($stage)){ $seen[$stage]=$true;$recovery.stages+=$stage }
+            if($line-match ' readiness-process ([0-9]{1,9}) parent-([0-9]{1,9})$'){
+                if($recovery.processes.Count-lt 8){$recovery.processes+=@{pid=[int]$Matches[1];parentPid=[int]$Matches[2]}}else{$recovery.overflow=$true}
+            }
+            if($line-match ' ([A-Za-z0-9]{1,80}Exception)(?: |$)'){
+                $kind=if($Matches[1]-cin $knownErrors){$Matches[1]}else{'other'}
+                if($recovery.exceptions.Count-lt 8){$recovery.exceptions+=@{stage=$stage;kind=$kind}}else{$recovery.overflow=$true}
+            }
+        } elseif($line){$recovery.unknownLines++}
         if($line-match '^native-msi-result ([0-9]{1,5}) pid-([0-9]+)') { $result.innerWrapperMsiCode=[int]$Matches[1] }
         if($line-match '^\S+ install-exit ([0-9]{1,5})\s*$') { $result.coordinatorChildCode=[int]$Matches[1] }
         if($line-match '^\S+ finished ([0-9]{1,5})\s*$') { $result.coordinatorCode=[int]$Matches[1] }
         if($line-match '^\S+ progress-terminal ([0-9]{1,5})\s*$') { $result.progressResult=[int]$Matches[1] }
-        if($line-match '^\S+ progress-error ([A-Za-z0-9]{1,80}Exception)\s*$') { $result.progressError=$Matches[1] }
+        if($line-match '^\S+ progress-error ([A-Za-z0-9]{1,80}Exception)\s*$') { $result.progressError=if($Matches[1]-cin $knownErrors){$Matches[1]}else{'other'} }
         if($line-match '^\S+ phase-(applying|verifying-files|verifying-registration|verifying-readiness|repairing-shortcuts|committing|postcommit-recovery-blocked|readiness-unresolved)\s*$') { $result.phase=$Matches[1] }
     }
     if($result.nativeMsiCode-eq 1625) {
@@ -456,28 +578,45 @@ function Convert-GeaStandardInstallLogs {
     return $result
 }
 
-function Read-GeaStandardLogBoundary {
+function Open-GeaStandardLogBoundary {
     param([string]$Path,[long]$Offset,[Text.Encoding]$Encoding)
-    if(![IO.File]::Exists($Path)) { return @{state='missing';text=''} }
+    if(![IO.File]::Exists($Path)) { return @{state='missing';reader=[IO.StringReader]::new('')} }
     $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
     try {
-        if($Offset-lt 0 -or $stream.Length-lt $Offset) { return @{state='truncated';text=''} }
-        $start=[Math]::Max($Offset,$stream.Length-4194304)
-        if($Encoding.CodePage-eq 1200 -and $start%2){$start++}
-        $stream.Position=$start
-        $reader=[IO.StreamReader]::new($stream,$Encoding,($start-eq 0))
-        try { return @{state='observed';text=$reader.ReadToEnd()} } finally { $reader.Dispose() }
-    } finally { $stream.Dispose() }
+        $length=$stream.Length
+        if($Offset-lt 0 -or $length-lt $Offset -or ($Encoding.CodePage-eq 1200 -and ($Offset%2 -or $length%2))) {
+            $stream.Dispose()
+            return @{state='truncated';reader=[IO.StringReader]::new('')}
+        }
+        $stream.Position=$Offset
+        return @{state='observed';reader=[IO.StreamReader]::new($stream,$Encoding,($Offset-eq 0));length=$length}
+    } catch { $stream.Dispose();throw }
+}
+
+function Read-GeaStandardInstallAttempt {
+    param([string]$MsiLog,[string]$RecoveryLog,[hashtable]$Offsets,[string]$OldTarget,[string]$Destination)
+    $native=$null;$coordinator=$null
+    try {
+        $native=Open-GeaStandardLogBoundary $MsiLog $Offsets.msi ([Text.Encoding]::Unicode)
+        $coordinator=Open-GeaStandardLogBoundary $RecoveryLog $Offsets.recovery ([Text.Encoding]::UTF8)
+        $result=Convert-GeaStandardInstallLogs -MsiReader $native.reader -RecoveryReader $coordinator.reader -OldTarget $OldTarget -Destination $Destination
+        foreach($log in @($native,$coordinator)) {
+            if($log.state-eq 'observed' -and $log.reader.BaseStream.Length-ne $log.length) { $log.state='changed' }
+        }
+        $result.logBoundary=@{native=$native.state;coordinator=$coordinator.state}
+        return $result
+    } finally {
+        if($native){$native.reader.Dispose()}
+        if($coordinator){$coordinator.reader.Dispose()}
+    }
 }
 
 function Get-GeaStandardInstallEvidence {
-    param([string]$Version,[string]$Manifest,[hashtable]$Offsets)
+    param([string]$Version,[string]$Manifest,[hashtable]$Offsets,[string]$OldTarget)
     $msiLog=Join-Path $env:TEMP "Synear-GEA-$Version.log"
     $recoveryLog=Join-Path $env:TEMP "Synear-GEA-$Version-recovery.log"
-    $native=Read-GeaStandardLogBoundary $msiLog $Offsets.msi ([Text.Encoding]::Unicode)
-    $coordinator=Read-GeaStandardLogBoundary $recoveryLog $Offsets.recovery ([Text.Encoding]::UTF8)
-    $result=Convert-GeaStandardInstallLogs $native.text $coordinator.text
-    $result.logBoundary=@{native=$native.state;coordinator=$coordinator.state}
+    $destination=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop'
+    $result=Read-GeaStandardInstallAttempt $msiLog $recoveryLog $Offsets $OldTarget $destination
     $result.msiLogPresent=[IO.File]::Exists($msiLog)
     $result.recoveryLogPresent=[IO.File]::Exists($recoveryLog)
     $result.policy=@{}
@@ -511,7 +650,6 @@ function Get-GeaStandardInstallEvidence {
         finally { foreach($item in @($summary,$database,$engine)){if($item){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($item)}} }
     }
     $pending=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate' -ErrorAction SilentlyContinue
-    $destination=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'GEA-Desktop'
     $result.migration=@{selected=![string]::IsNullOrEmpty($pending.MigrationTarget);targetMatchesUserDestination=($pending.MigrationTarget-ieq $destination);originPresent=![string]::IsNullOrEmpty($pending.MigrationOrigin);prepared=($pending.MigrationPrepared-eq '1');activeWorkerPresent=![string]::IsNullOrEmpty($pending.ActiveWorker)}
     return $result
 }
@@ -905,9 +1043,12 @@ function Invoke-GeaStandardUserCase {
         $result.wrapper.exited=$worker.HasExited
         if ($worker.HasExited) { $result.wrapper.exitCode=$worker.ExitCode;$result.caseFacts.candidateExitCode=$worker.ExitCode }
         Set-GeaStandardCaseStage $result 'installer-evidence'
-        $installerObjects=@(Get-GeaStandardInstallEvidence $ExpectedVersion $Manifest $logOffsets)
+        $installerObjects=@(Get-GeaStandardInstallEvidence $ExpectedVersion $Manifest $logOffsets $OldTarget)
         if($installerObjects.Count-ne 1 -or $installerObjects[0]-isnot [Collections.IDictionary]) { throw 'installer-evidence-shape-invalid' }
         $result.installerEvidence=$installerObjects[0]
+        foreach($launched in $result.installerEvidence.recoveryTrace.processes) {
+            $launched.observedSameUser=($observed.ContainsKey($launched.pid) -and $observed[$launched.pid].sameUser-eq $true)
+        }
         Set-GeaStandardCaseStage $result 'installed-snapshot'
         $after=Get-GeaStandardSnapshot $OldTarget $DesktopShortcut $ProgramsShortcut
         $result.registration.after=$after.registration
