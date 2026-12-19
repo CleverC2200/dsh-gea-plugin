@@ -238,6 +238,18 @@ function New-GeaStandardChildStartInfo {
     return $plan
 }
 
+function Get-GeaStandardErrorKind {
+    param([string]$ErrorText)
+    if(!$ErrorText){'none'}
+    elseif($ErrorText-ceq ([string][char]13+[char]10)){'crlf'}
+    elseif([string]::IsNullOrWhiteSpace($ErrorText)){'whitespace'}
+    elseif($ErrorText-match '^\s*#< CLIXML'){'clixml'}
+    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'not digitally signed'){'script-unsigned-standard'}
+    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'running scripts is disabled'){'script-disabled-standard'}
+    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'PSSecurityException'){'script-security-standard'}
+    elseif($ErrorText-match '(?i)access.{0,12}denied|unauthorized'){ 'access-denied' }elseif($ErrorText-match '(?i)execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }elseif($ErrorText-match '(?i)not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }else{'unclassified'}
+}
+
 function Read-GeaStandardBootEvidence {
     param([string]$OutputText,[string]$ErrorText,[int]$WorkerExit)
     $stages=@()
@@ -257,12 +269,14 @@ function Read-GeaStandardBootEvidence {
             $stages+=$entry
         } catch { }
     }
-    $errorKind=if(!$ErrorText){'none'}
-    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'not digitally signed'){'script-unsigned-standard'}
-    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'running scripts is disabled'){'script-disabled-standard'}
-    elseif($ErrorText-match '360-standard-user\.ps1' -and $ErrorText-match 'PSSecurityException'){'script-security-standard'}
-    elseif($ErrorText-match '(?i)access.{0,12}denied|unauthorized'){ 'access-denied' }elseif($ErrorText-match '(?i)execution.{0,12}policy|not digitally signed|scripts is disabled'){ 'script-policy' }elseif($ErrorText-match '(?i)not recognized|cannot find|could not.{0,8}file'){ 'path-or-command-unavailable' }else{'unclassified'}
-    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind}
+    $errorKind=Get-GeaStandardErrorKind $ErrorText
+    $native='not-observed'
+    $markers=@($OutputText-split "`n" | Where-Object { $_.StartsWith('GEA_T6_WORKER_STDERR ') })
+    if($markers.Count-eq 1 -and $markers[0]-cmatch '^GEA_T6_WORKER_STDERR (none|crlf|whitespace|clixml|script-unsigned-standard|script-disabled-standard|script-security-standard|access-denied|script-policy|path-or-command-unavailable|unclassified)\r?$') {
+        $native=$Matches[1]
+    }
+    if($errorKind-eq 'none' -and $native-ne 'none') { $errorKind=$native }
+    @{workerExit=$WorkerExit;stages=$stages;stderrKind=$errorKind;nativeWorkerStderrKind=$native}
 }
 
 function Write-GeaStandardBoot {
@@ -445,9 +459,50 @@ function Test-GeaWin11MediaContract {
     return @{head=$Manifest.head;run=[string]$Manifest.run;attempt=[string]$Manifest.attempt;nonce=$Manifest.nonce;version=$Manifest.version;roles=$roles;osBuild=[int]$Machine.build;caseRoot=('C:\GEA-Win11Cases\'+$Manifest.nonce)}
 }
 
+function Copy-GeaWin11UpdateCandidate {
+    param([Collections.IDictionary]$Guest,[string]$MediaRoot,[string]$LocalRoot,[Collections.IDictionary]$Facts)
+    $manifest=Join-Path $MediaRoot 'manifest.json'
+    if((Get-FileHash -LiteralPath $manifest).Hash-ine $Guest.mediaHash) { throw 'win11-candidate-media-mismatch' }
+    $inputFiles=(Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable).files
+    $rows=@($inputFiles | Where-Object { $_.role-eq 'candidate' -or $_.path-eq 'candidate/replay.exe' })
+    if($rows.Count-ne 1 -or $rows[0].role-cne 'candidate' -or $rows[0].path-cne 'candidate/replay.exe' -or
+        $rows[0].bytes-isnot [long] -or $rows[0].bytes-le 0 -or $rows[0].sha256-cnotmatch '^[a-f0-9]{64}$') { throw 'win11-candidate-role-invalid' }
+    $row=$rows[0]
+    $source=Join-Path $MediaRoot $row.path
+    $item=Get-Item -LiteralPath $source -Force
+    if($source-ine $Guest.roles.candidate -or $item.Attributes-band [IO.FileAttributes]::ReparsePoint -or
+        $item.Length-ne $row.bytes -or (Get-FileHash -LiteralPath $source).Hash-ine $row.sha256) { throw 'win11-candidate-source-invalid' }
+    $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($LocalRoot))
+    if($drive.DriveType-ne [IO.DriveType]::Fixed -or ($IsWindows -and $drive.DriveFormat-cne 'NTFS')) { throw 'win11-candidate-fixed-drive-required' }
+    $null=Test-GeaStandardPhysicalTree $LocalRoot
+    $cache=Join-Path $LocalRoot 'synear-gea-desktop-updater'
+    if(!(Test-Path -LiteralPath $cache)) { $null=New-Item -ItemType Directory -Path $cache }
+    $null=Test-GeaStandardPhysicalTree $cache
+    $pending=Join-Path $cache 'pending'
+    if(Test-Path -LiteralPath $pending) { throw 'win11-candidate-cache-occupied' }
+    $null=New-Item -ItemType Directory -Path $pending
+    $null=Test-GeaStandardPhysicalTree $pending
+    $target=Join-Path $pending 'replay.exe'
+    [IO.File]::Copy($source,$target,$false)
+    $copy=Get-Item -LiteralPath $target -Force
+    if($copy.Attributes-band [IO.FileAttributes]::ReparsePoint -or $copy.IsReadOnly-ne $item.IsReadOnly -or
+        @(Get-ChildItem -LiteralPath $pending -Force).Count-ne 1) { throw 'win11-candidate-metadata-invalid' }
+    if($IsWindows) {
+        $streams=@(Get-Item -LiteralPath $target -Stream * -ErrorAction Stop)
+        if($streams.Count-ne 1 -or $streams[0].Stream-cne ':$DATA') { throw 'win11-candidate-stream-invalid' }
+    }
+    if($copy.Length-ne $row.bytes -or (Get-FileHash -LiteralPath $target).Hash-ine $row.sha256 -or
+        (Get-FileHash -LiteralPath $source).Hash-ine $row.sha256 -or (Get-FileHash -LiteralPath $manifest).Hash-ine $Guest.mediaHash) { throw 'win11-candidate-copy-invalid' }
+    $Facts.candidateFixedDrive=$true
+    $Facts.candidateMediaMatched=$true
+    $Facts.candidateMetadataPreserved=$true
+    return $target
+}
+
 function Assert-GeaWin11NormalSuccess {
     param($Evidence)
     if($Evidence.status-ne 'passed' -or $Evidence.scope-ne 'unsigned-small-fixture-standard-user' -or
+        $Evidence.startup.stderrKind-cne 'none' -or $Evidence.startup.nativeWorkerStderrKind-cne 'none' -or
         $Evidence.user.isAdmin-isnot [bool] -or $Evidence.user.isAdmin -or $Evidence.user.isElevated-isnot [bool] -or $Evidence.user.isElevated -or
         $Evidence.user.integrity-ne 8192 -or $Evidence.user.elevationType-ne 1 -or
         @($Evidence.writeProbes).Count-ne 3 -or @($Evidence.writeProbes | Where-Object result -ne 'access-denied').Count -or
@@ -455,7 +510,7 @@ function Assert-GeaWin11NormalSuccess {
         $Evidence.windowHostStatus-ne 'version-and-owner-confirmed-ready' -or
         $Evidence.cleanup.account-ne 'removed' -or $Evidence.cleanup.reason-ne 'verified-installer-terminal' -or
         $Evidence.pending.exists-isnot [bool] -or $Evidence.pending.exists -or !$Evidence.installation.terminalVerified) { throw 'win11-success-evidence-incomplete' }
-    foreach($name in @('oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {
+    foreach($name in @('candidateFixedDrive','candidateMediaMatched','candidateMetadataPreserved','oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {
         if($Evidence.caseFacts[$name]-isnot [bool] -or !$Evidence.caseFacts[$name]) { throw 'win11-success-fact-unconfirmed' }
     }
     foreach($name in @('nativeMsiCode','innerWrapperMsiCode','coordinatorChildCode','coordinatorCode')) {
@@ -675,6 +730,9 @@ function Invoke-GeaStandardUserCase {
             $logOffsets[$entry.key]=if([IO.File]::Exists($logPath)){[IO.FileInfo]::new($logPath).Length}else{0L}
         }
         $result.caseFacts.logBoundaryCaptured=$true
+        if($guest) {
+            $CandidateSource=Copy-GeaWin11UpdateCandidate $guest $GuestMedia ([Environment]::GetFolderPath('LocalApplicationData')) $result.caseFacts
+        }
         $result.installation.candidate='starting'
         $worker=Start-Process -FilePath $CandidateSource -ArgumentList '--updated /S --force-run' -PassThru
         $result.wrapper=@{pid=$worker.Id;createdUtc=$worker.StartTime.ToUniversalTime().ToString('o');sha256=(Get-FileHash -LiteralPath $CandidateSource).Hash;exited=$false}
@@ -833,7 +891,9 @@ if ($ChildRequest) {
             if(!$fresh.WaitForExit((2*[int]$request.arguments.TimeoutSeconds+45)*1000)) { throw 'native-user-environment-worker-unresolved' }
             if(!$output.Wait(5000) -or !$errors.Wait(5000)) { throw 'native-user-environment-output-unresolved' }
             [Console]::Out.Write($output.GetAwaiter().GetResult())
-            [Console]::Error.Write($errors.GetAwaiter().GetResult())
+            $nativeError=$errors.GetAwaiter().GetResult()
+            [Console]::Out.WriteLine('GEA_T6_WORKER_STDERR '+(Get-GeaStandardErrorKind $nativeError))
+            if($nativeError.Length) { [Console]::Error.Write($nativeError) }
             $code=$fresh.ExitCode
             $fresh.Dispose()
             exit $code

@@ -43,6 +43,19 @@ foreach($pair in @(@('not digitally signed','script-unsigned-standard'),@('runni
     if($blocked.stderrKind-cne $pair[1] -or $blocked.workerExit-ne 1 -or ($blocked|ConvertTo-Json)-match 'private') { throw 'Worker policy cause must remain specific and private' }
 }
 Write-Output 'PASS native worker refusal distinguishes unsigned, disabled and security without raw text'
+foreach($pair in @(@("`r`n","crlf"),@("#< CLIXML`r`n<Objs>private</Objs>","clixml"),@(" ","whitespace"),@("access denied private","access-denied"))) {
+    $boot=Read-GeaStandardBootEvidence -OutputText ('GEA_T6_WORKER_STDERR '+$pair[1]) -ErrorText $pair[0] -WorkerExit 0
+    if($boot.stderrKind-cne $pair[1] -or $boot.nativeWorkerStderrKind-cne $pair[1] -or ($boot|ConvertTo-Json)-match 'private') { throw 'Native and observer stderr must both be classified without private text' }
+}
+$boot=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR crlf' -ErrorText '' -WorkerExit 0
+if($boot.stderrKind-ceq 'none' -or $boot.nativeWorkerStderrKind-cne 'crlf') {throw 'Native stderr was lost in line-based forwarding'}
+$boot=Read-GeaStandardBootEvidence -OutputText 'GEA_T6_WORKER_STDERR none' -ErrorText 'private' -WorkerExit 0
+if($boot.stderrKind-ceq 'none' -or $boot.nativeWorkerStderrKind-cne 'none') {throw 'Observer stderr was lost after a clean native worker'}
+foreach($text in @('','GEA_T6_WORKER_STDERR private',("GEA_T6_WORKER_STDERR none"+[Environment]::NewLine+"GEA_T6_WORKER_STDERR none"))){
+    $boot=Read-GeaStandardBootEvidence -OutputText $text -ErrorText '' -WorkerExit 0
+    if($boot.stderrKind-ceq 'none' -or $boot.nativeWorkerStderrKind-cne 'not-observed' -or ($boot|ConvertTo-Json)-match 'private') {throw 'Missing, duplicate or unknown native stderr markers must not pass'}
+}
+Write-Output 'PASS native and credential worker stderr require separate clean evidence including whitespace and CLIXML'
 $missingRequest=Join-Path ([IO.Path]::GetTempPath()) ('gea-absent-request-'+[guid]::NewGuid().ToString('N')+'.json')
 $executable=Join-Path $PSHOME $(if($IsWindows){'pwsh.exe'}else{'pwsh'})
 $startupOutput=(& $executable -NoProfile -File "$PSScriptRoot/360-standard-user.ps1" -ChildRequest $missingRequest 2>&1 | Out-String)
@@ -205,9 +218,51 @@ try {
     if($guestBlocked.status-ne 'blocked' -or $guestBlocked.reason-ne 'dedicated-win11-media-unconfirmed') {throw 'An ordinary filesystem directory cannot authorize guest installation'}
     Write-Output 'PASS dedicated guest metadata binds QEMU Win11 identity, nonce and all input hashes; ordinary local invocation remains blocked'
 } finally {Remove-Item $mediaTest -Recurse -Force}
-$win11Valid=@{status='passed';scope='unsigned-small-fixture-standard-user';user=@{isAdmin=$false;isElevated=$false;integrity=8192;elevationType=1};writeProbes=@(@{result='access-denied'},@{result='access-denied'},@{result='access-denied'});manifest=@{status='matched';expected=3;matched=3};windowHostStatus='version-and-owner-confirmed-ready';cleanup=@{account='removed';reason='verified-installer-terminal'};pending=@{exists=$false};installation=@{terminalVerified=$true};caseFacts=@{};installerEvidence=@{nativeMsiCode=0;innerWrapperMsiCode=0;coordinatorChildCode=0;coordinatorCode=0};coldReopen=@{normalExit=$true;originalShortcut=$true;sameUser=$true;host=$true;window=$true;versionFiles='matched';pid=2;priorPid=1;createdUtc='2026-12-18T00:00:00.0000000Z'}}
-foreach($name in @('oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {$win11Valid.caseFacts[$name]=$true}
+$candidateRoot=Join-Path $tempRoot ('gea-fixed-candidate-'+[guid]::NewGuid().ToString('N'))
+$media=Join-Path $candidateRoot 'media'
+$local=Join-Path $candidateRoot 'Local'
+$null=New-Item -ItemType Directory -Path (Join-Path $media 'candidate'),$local -Force
+try {
+    $exe=Join-Path $media 'candidate/replay.exe'
+    [IO.File]::WriteAllText($exe,'abc')
+    $row=@{role='candidate';path='candidate/replay.exe';bytes=3;sha256='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}
+    $manifest=Join-Path $media 'manifest.json'
+    @{files=@($row)}|ConvertTo-Json -Depth 3|Set-Content -LiteralPath $manifest
+    $admission=@{roles=@{candidate=$exe};mediaHash=(Get-FileHash -LiteralPath $manifest).Hash}
+    $facts=@{}
+    [IO.File]::WriteAllText($exe,'abd')
+    $rejected=$false;try{$null=Copy-GeaWin11UpdateCandidate $admission $media $local $facts}catch{$rejected=$_.Exception.Message-eq 'win11-candidate-source-invalid'}
+    if(!$rejected -or $facts.Count) { throw 'Same-length source substitution must fail before local staging' }
+    [IO.File]::WriteAllText($exe,'abc')
+    $invalid=$admission.Clone();$invalid.mediaHash='0'*64
+    $rejected=$false;try{$null=Copy-GeaWin11UpdateCandidate $invalid $media $local $facts}catch{$rejected=$_.Exception.Message-eq 'win11-candidate-media-mismatch'}
+    if(!$rejected -or $facts.Count) { throw 'Wrong original media binding was accepted' }
+    $link=Join-Path $local 'synear-gea-desktop-updater'
+    $null=New-Item -ItemType SymbolicLink -Path $link -Target $media
+    try {
+        $rejected=$false;try{$null=Copy-GeaWin11UpdateCandidate $admission $media $local $facts}catch{$rejected=$_.Exception.Message-eq 'fixture-directory-not-physical'}
+        if(!$rejected -or (Test-Path -LiteralPath (Join-Path $media 'pending'))) {throw 'Linked cache escaped user directory'}
+    } finally { Remove-Item -LiteralPath $link -Force }
+    $staged=Copy-GeaWin11UpdateCandidate $admission $media $local $facts
+    if($staged-ne (Join-Path $local 'synear-gea-desktop-updater/pending/replay.exe') -or [IO.File]::ReadAllText($staged)-cne 'abc' -or
+        !$facts.candidateFixedDrive -or !$facts.candidateMediaMatched -or !$facts.candidateMetadataPreserved) { throw 'Installer must start from a verified fixed-drive user cache, never the optical drive' }
+    $rejected=$false;try{$null=Copy-GeaWin11UpdateCandidate $admission $media $local @{}}catch{$rejected=$_.Exception.Message-eq 'win11-candidate-cache-occupied'}
+    if(!$rejected -or [IO.File]::ReadAllText($staged)-cne 'abc'){throw 'An occupied pending cache was reused'}
+    Write-Output 'PASS Win11 installs only the verified fixed-drive update while retaining the optical source and rejecting occupied caches'
+} finally { Remove-Item -LiteralPath $candidateRoot -Recurse -Force }
+$win11Valid=@{startup=@{stderrKind='none';nativeWorkerStderrKind='none'};status='passed';scope='unsigned-small-fixture-standard-user';user=@{isAdmin=$false;isElevated=$false;integrity=8192;elevationType=1};writeProbes=@(@{result='access-denied'},@{result='access-denied'},@{result='access-denied'});manifest=@{status='matched';expected=3;matched=3};windowHostStatus='version-and-owner-confirmed-ready';cleanup=@{account='removed';reason='verified-installer-terminal'};pending=@{exists=$false};installation=@{terminalVerified=$true};caseFacts=@{};installerEvidence=@{nativeMsiCode=0;innerWrapperMsiCode=0;coordinatorChildCode=0;coordinatorCode=0};coldReopen=@{normalExit=$true;originalShortcut=$true;sameUser=$true;host=$true;window=$true;versionFiles='matched';pid=2;priorPid=1;createdUtc='2026-12-18T00:00:00.0000000Z'}}
+foreach($name in @('candidateFixedDrive','candidateMediaMatched','candidateMetadataPreserved','oldPreserved','userDataPreserved','registeredVersionMatches','actualTargetMatches','msiMainTargetMatches','originalEntriesMatch','readyConfirmed','normalExitConfirmed')) {$win11Valid.caseFacts[$name]=$true}
 if(!(Assert-GeaWin11NormalSuccess $win11Valid)){throw 'Complete exact public evidence should pass guest final verification'}
+foreach($field in @('stderrKind','nativeWorkerStderrKind')){
+    $win11Valid.startup[$field]='crlf'
+    $rejected=$false;try{$null=Assert-GeaWin11NormalSuccess $win11Valid}catch{$rejected=$true}
+    if(!$rejected){throw 'Unexpected worker stderr was accepted'}
+    $win11Valid.startup[$field]='none'
+}
+$win11Valid.caseFacts.candidateFixedDrive=$false
+$rejected=$false;try{$null=Assert-GeaWin11NormalSuccess $win11Valid}catch{$rejected=$true}
+if(!$rejected){throw 'Optical candidate was accepted'}
+$win11Valid.caseFacts.candidateFixedDrive=$true
 $win11Valid.installerEvidence.nativeMsiCode=1625
 $rejected=$false;try{$null=Assert-GeaWin11NormalSuccess $win11Valid}catch{$rejected=$true}
 if(!$rejected){throw 'Policy-blocked native MSI must never pass the guest final gate'}
