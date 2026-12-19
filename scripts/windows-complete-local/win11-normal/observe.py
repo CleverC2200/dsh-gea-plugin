@@ -103,6 +103,10 @@ class Recorder:
         self.exit = None
         self.bad = False
         self.shutdown = False
+        self.io = None
+        self.io_time = None
+        self.setup_snapshot = None
+        self.setup_since = None
         self.log('identity', {k: vm[k] for k in ('head', 'run', 'attempt')})
 
     def log(self, kind, data):
@@ -176,6 +180,16 @@ class Recorder:
                 self.log('ack-sent', self.sent)
         self.pending = None
 
+    def setup_stalled(self, now, frame, size):
+        if self.guest or not self.io or now-self.io_time > 40 or not frame or size < 256:
+            self.setup_snapshot = None
+            return False
+        snapshot = (frame, self.io, size)
+        if self.setup_snapshot != snapshot:
+            self.setup_snapshot = snapshot
+            self.setup_since = now
+        return now-self.setup_since >= 360
+
     def qmp(self, line):
         message = json.loads(line)
         if message.get('id') == 'io' and isinstance(message.get('return'), list):
@@ -183,6 +197,8 @@ class Recorder:
             for item in message['return']:
                 stats = item['stats']
                 drives.append([int(stats[key]) for key in ('rd_operations', 'wr_operations', 'flush_operations', 'rd_bytes', 'wr_bytes')])
+            self.io = drives
+            self.io_time = time.monotonic()
             self.log('io', drives)
         event = message.get('event')
         if event in ('RESET', 'SHUTDOWN', 'STOP', 'RESUME', 'SUSPEND', 'GUEST_PANICKED', 'WATCHDOG', 'BLOCK_IO_ERROR'):
@@ -246,12 +262,15 @@ def run(tmp, vm, rec):
     args = qemu_arguments(vm)+['-chardev','socket,id=serial1,path=probe.sock,server=on,wait=off','-serial','chardev:serial1','-qmp','unix:qmp,server=on,wait=off']
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rec.log('started', proc.pid)
+    rec.log('clock-ticks', os.sysconf('SC_CLK_TCK'))
     start = time.monotonic()
     ports = [SerialChannel(p, 0) for p in ['serial.sock', 'probe.sock', 'qmp']]
     readers = [Lines(lambda s: rec.line(1,s)), Lines(lambda s: rec.line(2,s)), Lines(rec.qmp, 262144)]
     previous = -60
     frame = None
-    last_sample = -10
+    last_sample = -30
+    category = "unavailable"
+    changed = None
     attached = False
     pressed = 0
     qmp = 0
@@ -272,12 +291,12 @@ def run(tmp, vm, rec):
                 monitor('sendkey spc')
             except OSError:
                 pass
-        if rec.guest and now-last_sample >= 5:
+        if now-last_sample >= (5 if rec.guest else 15):
             last_sample = now
             if ports[2].stream:
                 ports[2].stream.sendall(b'{"execute":"query-blockstats","id":"io"}\n')
             rec.log('cpu', cpu(proc.pid))
-            frame, category, changed = display(frame, now-rec.last > 10 and now-previous >= 14)
+            frame, category, changed = display(frame, bool(rec.guest and now-rec.last > 10 and now-previous >= 14))
             rec.log('display', dict(category=category, changed=changed))
         if now-previous >= (15 if rec.guest else 45):
             previous = now
@@ -294,10 +313,13 @@ def run(tmp, vm, rec):
                 reply = monitor('device_add usb-storage,drive=diag,bus=diag-usb.0,removable=on,id=diag-storage')
                 attached = not re.search(b'error|failed', reply.lower())
                 rec.log('attached', attached)
+            if rec.setup_stalled(now, frame if changed is not None else None, size):
+                rec.log('setup-stalled', int(now-rec.setup_since))
+                break
             if free < 4096:
                 rec.log('low-storage', free)
                 break
-        if (not rec.guest and elapsed > 5400) or (rec.guest and (now-rec.guest > 1800 or now-rec.last > 240)):
+        if (not rec.guest and elapsed > 2400) or (rec.guest and (now-rec.guest > 1800 or now-rec.last > 240)):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)

@@ -54,6 +54,21 @@ class ObservationTest(unittest.TestCase):
         reader.feed(b'y'*4096+b'\r\n')
         self.assertEqual([len(item) for item in items], [69632])
 
+    def test_setup_bound_requires_fresh_counters_and_identical_screen(self):
+        def sample(t, frame, ops):
+            self.r.io = [[ops]]
+            self.r.io_time = t
+            return self.r.setup_stalled(t, frame, 8000)
+        self.assertFalse(sample(1, 'a', 1))
+        self.assertFalse(sample(361, 'b', 1))
+        self.assertFalse(sample(721, 'b', 2))
+        self.assertFalse(sample(1080, 'b', 2))
+        self.assertTrue(sample(1081, 'b', 2))
+        self.assertFalse(self.r.setup_stalled(1200, 'b', 8000))
+        self.assertFalse(sample(2000, 'b', 2))
+        self.r.guest = 2001
+        self.assertFalse(sample(2361, 'b', 2))
+
     def test_wrong_ack(self):
         self.frame('step confirmed')
         self.assertTrue(self.r.bad)
