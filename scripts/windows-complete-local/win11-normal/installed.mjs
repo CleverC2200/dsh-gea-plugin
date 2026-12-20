@@ -422,7 +422,7 @@ async function update() {
       if (!page) return;
       const ui = await evaluate(page, "window.dshUpdateDialog.status()");
       if (
-        s.phase === "ready" &&
+        s.phase === "installing" &&
         s.version === plan.target.version &&
         /restart|重启|重新启动/i.test(ui?.buttons?.[0])
       )
@@ -432,9 +432,12 @@ async function update() {
   );
   assert.ok(requests.includes("/nightly.yml") && requests.includes("/" + name));
   mark("restart-click");
-  assert.ok(await click(prompt, "#actions button"));
+  const { clickRestart } = await import("./restart-first-frame.mjs");
+  await clickRestart(prompt, false);
+  mark("restart-confirmed", plan.target.version);
   kind = plan.rehearsal ? "legacy" : "msi";
   await until("installed", () => probe("settled", plan.target.version) === "1", 720000);
+  mark("settled", plan.target.version);
   await verify(plan.target);
   const next = await ready(plan.target, true);
   assert.notEqual(next, app.pid);
@@ -475,6 +478,10 @@ try {
   mark("finished");
 } catch (error) {
   const line = error.stack?.match(/installed\.mjs:(\d+)/)?.[1] ?? 0;
+  const reason = String(error.stderr ?? "").match(
+    /DESKTOP_UPDATE_[A-Z_]+(?: (?:ENOENT|EPERM|EACCES|EBUSY|EINVAL|MODULE_NOT_FOUND))?/,
+  )?.[0];
+  if (reason) console.log("data-error", reason);
   console.log("error", stage, line, error.name.replace(/[^a-zA-Z]/g, ""), error.status ?? -1);
   process.exitCode = 1;
 } finally {

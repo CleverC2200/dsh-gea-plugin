@@ -18,7 +18,7 @@ PAIR = ['0.2.0-rc.2.20261218.' + n for n in ('905', '906')]
 PREVIOUS = json.loads((ROOT.parent/'windows-predecessors.json').read_text())[-2:]
 CHANNEL = 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/electron/win-x64-certum/'
 NODE = 'https://nodejs.org/dist/v24.14.1/win-x64/node.exe'
-SCRIPTS = ['installed.mjs', 'client.ps1', '../360-standard-user.ps1', '../360-ui.ps1',
+SCRIPTS = ['installed.mjs', 'client.ps1', '../360-standard-user.ps1', '../360-ui.ps1', '../restart-first-frame.mjs',
            '../../desktop-update-data.mjs', '../../../desktop/company-workspace.mjs']
 
 
@@ -94,7 +94,7 @@ def stage_scripts(media):
             dest.parent.mkdir(exist_ok=True)
         require(dest.resolve().is_relative_to(media.resolve()), 'guest-destination')
         shutil.copyfile(src,dest)
-    require((media/'scripts/desktop-update-data.mjs').is_file() and
+    require((media/'restart-first-frame.mjs').is_file() and (media/'scripts/desktop-update-data.mjs').is_file() and
             (media/'desktop/company-workspace.mjs').is_file(),'data-verifier')
 
 
