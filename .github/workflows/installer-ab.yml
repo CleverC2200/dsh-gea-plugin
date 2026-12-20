@@ -43,10 +43,40 @@ jobs:
       - name: Prepare offline text recognition for alert categories
         shell: bash
         run: npm install --prefix "$RUNNER_TEMP/ocr" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund tesseract.js@6.0.1 @tesseract.js-data/chi_sim@1.0.0 @tesseract.js-data/eng@1.0.0
-      - name: Verify installer, initialize 360, install and check initial window
+      - name: Verify pinned media before installing 360
         shell: pwsh
-        timeout-minutes: 12
-        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }}
+        timeout-minutes: 4
+        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} inputs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checkpoint-inputs-${{ matrix.sample }}-${{ github.run_attempt }}
+          path: observation.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Install 360 and verify active defense before any GEA execution
+        shell: pwsh
+        timeout-minutes: 6
+        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} guard
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checkpoint-guard-${{ matrix.sample }}-${{ github.run_attempt }}
+          path: observation.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Run original GEA setup and verify the installed files
+        shell: pwsh
+        timeout-minutes: 7
+        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} install
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checkpoint-install-${{ matrix.sample }}-${{ github.run_attempt }}
+          path: observation.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Check first window with defense active
+        shell: pwsh
+        timeout-minutes: 2
+        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} launch
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
