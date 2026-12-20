@@ -17,10 +17,6 @@ $data = [ordered]@{
 function Save-Stage($stage) {
     $data.stage=$stage
     $data | ConvertTo-Json -Depth 8 | Set-Content "observation.json" -Encoding utf8
-    if ($Phase -eq 'install') {
-        $data | ConvertTo-Json -Depth 8 | Set-Content "$env:RUNNER_TEMP/record-$stage.tmp" -Encoding utf8
-        Move-Item "$env:RUNNER_TEMP/record-$stage.tmp" "$env:RUNNER_TEMP/record-$stage.json" -Force
-    }
     Write-Host "$stage $([DateTime]::UtcNow.ToString('o'))"
 }
 function Read-Identity($file) {

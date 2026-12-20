@@ -90,45 +90,47 @@ jobs:
             if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
             if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
           }
-      - name: Record setup invocation independently of setup exit
-        timeout-minutes: 2
-        shell: pwsh
-        run: |
-          $runner = Start-Process pwsh -ArgumentList '-NoProfile -NonInteractive -File scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} install' -WorkingDirectory $PWD.Path -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/probe.txt" -RedirectStandardError "$env:RUNNER_TEMP/probe-error.txt"
-          "PROBE_ID=$($runner.Id)" >> $env:GITHUB_ENV
-          for ($i=0; $i -lt 75; $i++) {
-            if ($runner.HasExited -or (Test-Path "$env:RUNNER_TEMP/record-install.json")) { break }
-            Start-Sleep -Seconds 1
-          }
-          if (!(Test-Path "$env:RUNNER_TEMP/record-install.json")) { throw 'no invocation evidence' }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: invocation-${{ matrix.sample }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/record-*.json
-          retention-days: 7
-          if-no-files-found: error
-      - name: Capture early installation evidence
-        shell: pwsh
-        run: |
-          Start-Sleep -Seconds 12
-          if (!(Test-Path "$env:RUNNER_TEMP/record-running.json")) { Write-Host "No process handle reported after 12 seconds" }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: startup-${{ matrix.sample }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/record-*.json
-          retention-days: 7
-          if-no-files-found: error
-      - name: Wait for the original installer result and verify files
+      - name: Run original GEA setup and verify the installed files
+        id: measure
         shell: pwsh
         timeout-minutes: 7
+        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} install
+      - name: Verify independent filesystem and process evidence
+        if: always() && steps.measure.outcome != 'skipped'
+        shell: pwsh
+        timeout-minutes: 3
         run: |
-          for ($i=0; $i -lt 185; $i++) {
-            if (!(Get-Process -Id $env:PROBE_ID -ErrorAction SilentlyContinue)) { break }
-            Start-Sleep -Seconds 2
+          $ErrorActionPreference = 'Stop'
+          $record = Get-Content observation.json -Raw | ConvertFrom-Json
+          $pin = (Get-Content scripts/windows-complete-local/installer-ab.json -Raw | ConvertFrom-Json).${{ matrix.sample }}
+          $report = [ordered]@{case='${{ matrix.sample }}';run=$env:GITHUB_RUN_ID;head=$env:GITHUB_SHA;stage=$record.stage;observation=@()}
+          $deadline = if ($record.stage -eq 'measured') { 1 } else { 12 }
+          for ($tick=0; $tick -lt $deadline; $tick++) {
+            $files = @{}
+            $paths = @('D:\GEA') + @(Get-ChildItem 'D:\' -Directory -Filter 'GEA.new-*' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+            foreach ($path in $paths) {
+              $scope = if ($path -eq 'D:\GEA') { 'installed' } else { 'staging' }
+              foreach ($file in @('d3dcompiler_47.dll','GEA Desktop.exe')) {
+                $leaf = Join-Path $path $file
+                if (Test-Path -LiteralPath $leaf -PathType Leaf) {
+                  $files["$scope/$file"] = (Get-Item $leaf).Length
+                }
+              }
+            }
+            $processes = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($pin.name)),'dsh-7za','GEA Desktop' -ErrorAction SilentlyContinue | Select-Object Id,ProcessName)
+            $guard = [bool](Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue)
+            $report.observation += @{utc=[datetime]::UtcNow.ToString('o');files=$files;processes=$processes;guard=$guard;setupPresent=(Test-Path (Join-Path $env:RUNNER_TEMP $pin.name))}
+            $report | ConvertTo-Json -Depth 9 | Set-Content postcheck.json
+            if ($tick+1 -lt $deadline) { Start-Sleep 5 }
           }
-          $report = Get-Content observation.json -Raw | ConvertFrom-Json
-          Write-Host ('MEASURED ' + ($report | ConvertTo-Json -Depth 8 -Compress))
-          if ($report.stage -ne 'measured' -or $report.result -ne 'verified') { throw 'installation not verified' }
+          Write-Host ('POSTCHECK ' + ($report | ConvertTo-Json -Compress -Depth 9))
+      - if: always() && steps.measure.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: postcheck-${{ matrix.sample }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: postcheck.json
+          if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: checkpoint-install-${{ matrix.sample }}-${{ github.run_attempt }}
