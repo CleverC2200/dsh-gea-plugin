@@ -8,6 +8,44 @@ host = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host)
 
 class Win11HostTest(unittest.TestCase):
+    def test_iso_retries_only_the_broken_range_and_publishes_by_digest(self):
+        from unittest.mock import patch
+        body = b'0123456789'
+        asset = dict(url='https://example.invalid/system.iso', sha256=host.hashlib.sha256(body).hexdigest())
+        with tempfile.TemporaryDirectory() as directory, patch.object(host, 'ISO_BYTES', 10), \
+                patch.object(host, 'ISO_CHUNK', 4), patch.object(host.time, 'sleep'):
+            target = pathlib.Path(directory)/'windows.iso'
+            for fault in ('once','short','wrong-range','full','tampered','missing'):
+                calls = []
+                def curl(args, **kwargs):
+                    self.assertEqual(args[-1], asset['url'])
+                    start, end = map(int, args[args.index('--range')+1].split('-'))
+                    calls.append(start)
+                    data = body[start:end+1]
+                    result = host.subprocess.CompletedProcess(args, 0, stdout=f'206 bytes {start}-{end}/10')
+                    if start == 4:
+                        if fault == 'once' and calls.count(start)==1:
+                            data = data[:1]
+                            result.returncode = 18
+                        if fault == 'short': data = data[:-1]
+                        if fault == 'wrong-range': result.stdout = '206 bytes 0-3/10'
+                        if fault == 'full': result.stdout = '200'
+                        if fault == 'tampered': data = b'xxxx'
+                        if fault == 'missing': return result
+                    pathlib.Path(args[args.index('--output')+1]).write_bytes(data)
+                    return result
+                with patch.object(host.subprocess,'run',side_effect=curl):
+                    if fault == 'once':
+                        host.download_iso(asset, target)
+                        self.assertEqual(calls, [0,4,4,8])
+                        self.assertEqual(target.read_bytes(),body)
+                        target.unlink()
+                    else:
+                        with self.assertRaisesRegex(ValueError,'asset-digest' if fault=='tampered' else 'iso-range'):
+                            host.download_iso(asset, target)
+                        self.assertEqual(calls,[0,4,8] if fault=='tampered' else [0,4,4,4,4])
+                self.assertEqual(list(target.parent.iterdir()),[])
+
     def test_vm_waits_for_exact_successful_preparation(self):
         from unittest.mock import patch
         row=dict(name='windows-win11-only / prepare',status='completed',conclusion='success',head_sha='a'*40,run_id=33,run_attempt=1)

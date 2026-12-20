@@ -627,6 +627,45 @@ def download(url, target, sha):
         raise ValueError('asset-digest-mismatch')
 
 
+ISO_BYTES = 5112850432
+ISO_CHUNK = 8 * 1024 * 1024
+
+
+def iso_part(url, path, start, stop):
+    length = stop - start
+    for attempt in range(4):
+        result = subprocess.run([
+            'curl', '-q', '--proto', '=https', '--fail', '--silent', '--show-error',
+            '--connect-timeout', '15', '--max-time', '480', '--speed-time', '45', '--speed-limit', '1',
+            '--max-filesize', str(length),
+            '--range', f'{start}-{stop-1}', '--output', str(path),
+            '--write-out', '%{http_code} %header{content-range}', url
+        ], stdout=subprocess.PIPE, text=True)
+        if (result.returncode == 0 and result.stdout.strip() == f'206 bytes {start}-{stop-1}/{ISO_BYTES}'
+                and path.is_file() and path.stat().st_size == length):
+            return
+        path.unlink(missing_ok=True)
+        if attempt < 3:
+            time.sleep(2**attempt)
+    raise ValueError(f'iso-range-incomplete-{start}-{stop-1}')
+
+
+def download_iso(asset, target):
+    with tempfile.TemporaryDirectory(dir=target.parent) as name:
+        staged = pathlib.Path(name)/'image'
+        part = pathlib.Path(name)/'part'
+        with staged.open('xb') as output:
+            for start in range(0, ISO_BYTES, ISO_CHUNK):
+                stop = min(ISO_BYTES, start + ISO_CHUNK)
+                iso_part(asset['url'], part, start, stop)
+                with part.open('rb') as source:
+                    shutil.copyfileobj(source, output, 1024*1024)
+                part.unlink()
+        if staged.stat().st_size != ISO_BYTES or digest(staged) != asset['sha256']:
+            raise ValueError('asset-digest-mismatch')
+        os.link(staged, target)
+
+
 def create_diagnostic(work, manifest):
     image = work/'diagnostic.img'
     with image.open('xb') as stream:
@@ -885,7 +924,7 @@ def main():
         receive_inputs(tmp)
     elif sys.argv[1] == 'assets':
         assets = json.loads((ROOT/'assets.json').read_text())
-        download(assets['iso']['url'], tmp/'windows.iso', assets['iso']['sha256'])
+        download_iso(assets['iso'], tmp/'windows.iso')
     elif sys.argv[1] == 'run':
         run_guest(tmp)
     else:
