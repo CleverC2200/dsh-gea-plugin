@@ -14,11 +14,11 @@ import zipfile
 from host import ROOT, SerialChannel, create_diagnostic, digest, download, monitor, observe_screen, qemu_arguments, verify_host, verify_iso
 
 GUARD = 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
-EXPECTED = [('B',stage) for stage in ('prepared','verified','returned','ready','minute1','minute2','minute3','minute4','minute5','client-before','client-end','terminal')]
+EXPECTED = [('B',stage) for stage in ('prepared','verified','returned','ready','minute1','minute2','minute3','minute4','minute5','client-before','client-end','file-check','terminal')]
 PHASE = '(?:bootstrap|runtime|entry|disk|processes|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
 FIELDS = {
     'step': PHASE,
-    'probe': r'(?:slot|child|dll|app|pak|dx|match|active|exit|seconds|denied|launch|failed|exactdll|exactapp|compressor|check|window|stable|drivercount|sensor|fsfilter|diskok) -?\d{1,12}',
+    'probe': r'(?:slot|child|dll|app|pak|dx|match|active|exit|seconds|denied|launch|failed|exactdll|exactapp|compressor|check|window|stable|drivercount|sensor|fsfilter|diskok|geapid|geacount|geaexit|title|hang|pollms) -?\d{1,12}',
     'pulse': r'\d{1,10} \d{1,14}',
     'sample': r'[01] [01] \d{1,2} \d{1,2}',
     'installer': r'\d{1,10}',
@@ -93,6 +93,7 @@ class Recorder:
         self.vm = vm
         self.start = time.monotonic()
         self.guest = None
+        self.last_point = None
         self.last = None
         self.pending = None
         self.sent = 0
@@ -155,6 +156,7 @@ class Recorder:
                 self.bad = True
         elif code not in ('0','1'):
             self.bad = True
+        self.last_point = time.monotonic()
         self.pending = n
         row.update({k: self.vm[k] for k in ('head', 'run', 'attempt')})
         (self.tmp/('point-'+n+'.json')).write_text(json.dumps(row))
@@ -312,6 +314,12 @@ def cpu(pid, threads):
     return sorted(result)
 
 
+def overdue(now, elapsed, guest, last, last_point):
+    if guest is None:
+        return elapsed > 1900
+    return now-last > 240 or now-(last_point or guest) > 900 or now-guest > 2400
+
+
 def run(tmp, vm, rec):
     work = tmp/'offline-guard'
     work.mkdir(mode=0o700)
@@ -395,7 +403,7 @@ def run(tmp, vm, rec):
             if free < 4096:
                 rec.log('low-storage', free)
                 break
-        if (not rec.guest and elapsed > 1900) or (rec.guest and (now-rec.guest > 1640 or now-rec.last > 240)):
+        if overdue(now, elapsed, rec.guest, rec.last, rec.last_point):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)

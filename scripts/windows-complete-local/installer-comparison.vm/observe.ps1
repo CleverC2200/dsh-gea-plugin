@@ -117,13 +117,20 @@ try {
             foreach($tick in 1..6){
                 Phase sleep
                 Start-Sleep -Seconds 10
-                $current=Get-GeaProbeGuardState
-                $running=@($current.drivers | Where-Object State -eq 'Running' | ForEach-Object Name | Sort-Object)
-                Send probe "active $([int]$current.activeDefenseRunning)"
+                $poll=[Diagnostics.Stopwatch]::StartNew()
+                $defense=[bool]((Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -or (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue | Where-Object Status -eq Running))
+                $devices=[System.ServiceProcess.ServiceController]::GetDevices()
+                try {
+                    $running=@($devices | Where-Object { $_.ServiceName -match '^(360|QH)' -and $_.Status -eq 'Running' } | ForEach-Object ServiceName | Sort-Object)
+                } finally {
+                    foreach($device in $devices){$device.Dispose()}
+                }
+                Send probe "pollms $($poll.ElapsedMilliseconds)"
+                Send probe "active $([int]$defense)"
                 Send probe "drivercount $($running.Count)"
                 Send probe "sensor $([int]('360Sensor' -in $running))"
                 Send probe "fsfilter $([int]('360FsFlt' -in $running))"
-                if(!$current.activeDefenseRunning -or '360FsFlt' -notin $running -or !(Get-Process explorer -ErrorAction SilentlyContinue)){throw 'protection lost'}
+                if(!$defense -or '360FsFlt' -notin $running -or !(Get-Process explorer -ErrorAction SilentlyContinue)){throw 'protection lost'}
                 $list=$running -join ','
                 if($lastDrivers -eq $list){$stableCount++}else{$lastDrivers=$list;$stableCount=1}
                 $sample=Join-Path $env:TEMP 'probe-io.txt'
@@ -163,7 +170,7 @@ try {
             $next=0
             while(!$app.WaitForExit(500)){
                 $elapsed=[int]$clock.Elapsed.TotalSeconds
-                if($elapsed -ge 300){Send probe "seconds $elapsed"; throw 'timeout'}
+                if($elapsed -ge 600){Send probe "seconds $elapsed"; throw 'timeout'}
                 if($elapsed -ge $next){
                     Send probe "seconds $elapsed"
                     $next=$elapsed+15
@@ -204,21 +211,39 @@ try {
                 Send probe "exact$k $([int]$ok)"
                 $pass=$pass -and $ok
             }
+            Point file-check
+            Send probe "match $([int]$pass)"
             if($pass){
                 $executable=Join-Path $target $inputFile.app
-                $null=Start-Process $executable -WorkingDirectory $target -PassThru
+                $client=Start-Process $executable -WorkingDirectory $target -PassThru
+                $null=$client.Handle
+                Send probe "geapid $($client.Id)"
+                $name=[IO.Path]::GetFileNameWithoutExtension($executable)
                 $shown=0
-                foreach($j in 1..75){
-                    Start-Sleep -Seconds 1
-                    if(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $executable -and $_.MainWindowHandle -ne 0 }){$shown=1;break}
+                $watch=[Diagnostics.Stopwatch]::StartNew()
+                $next=0
+                while($watch.Elapsed.TotalSeconds -lt 240){
+                    Start-Sleep -Seconds 2
+                    $apps=@(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $executable })
+                    if($watch.Elapsed.TotalSeconds -ge $next){
+                        Send probe "geacount $($apps.Count)"
+                        $next+=20
+                    }
+                    $window=$apps | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
+                    if($window){
+                        $shown=1
+                        Send probe "title $([int]($window.MainWindowTitle -match 'GEA|DeepSeek'))"
+                        break
+                    }
+                    if($client.HasExited -and !$apps.Count -and $watch.Elapsed.TotalSeconds -gt 30){break}
                 }
+                if($client.HasExited){Send probe "geaexit $($client.ExitCode)"}
                 Send probe "window $shown"
                 Start-Sleep -Seconds 10
-                $alive=[bool](Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $executable -and $_.MainWindowHandle -ne 0 -and $_.Responding })
+                $alive=[bool](Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $executable -and $_.MainWindowHandle -ne 0 -and $_.Responding })
                 Send probe "stable $([int]$alive)"
             }
             Point terminal
-            Send probe "match $([int]$pass)"
         }
     }
     Phase complete

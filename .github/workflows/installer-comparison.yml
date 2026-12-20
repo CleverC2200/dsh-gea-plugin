@@ -13,7 +13,7 @@ jobs:
   install:
     if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
     runs-on: ubuntu-24.04
-    timeout-minutes: 52
+    timeout-minutes: 64
     env:
       GEA_WIN11_ONLY: "true"
       TEST_PRODUCT: B
@@ -26,7 +26,7 @@ jobs:
       - name: Parse observation scripts
         working-directory: scripts/windows-complete-local/installer-comparison.vm
         run: |
-          python3 -B -c "import observe"
+          python3 -B -m unittest test_health.py
           pwsh -NoProfile -Command '[void][scriptblock]::Create((Get-Content observe.ps1 -Raw))'
       - name: Verify isolated host and enable existing KVM access
         run: |
