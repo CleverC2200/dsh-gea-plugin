@@ -14,13 +14,14 @@ import zipfile
 from host import ROOT, SerialChannel, create_diagnostic, digest, download, monitor, observe_screen, qemu_arguments, verify_host, verify_iso
 
 GUARD = 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
-EXPECTED = [(group, stage) for group in 'B' for stage in (
+EXPECTED = [(group, stage) for group in 'AB' for stage in (
     'prepared', 'verified', 'returned', 'ready', 'minute1', 'minute2', 'minute3', 'minute4', 'minute5',
     'msi-before', 'msi-returned', 'msi-verified', 'msi-removed', 'terminal'
 ) if group == 'B' or stage != 'returned']
-PHASE = '(?:bootstrap|runtime|entry|disk|processes|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
+PHASE = '(?:bootstrap|reboot|runtime|entry|disk|processes|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
 FIELDS = {
     'step': PHASE,
+    'standard': r'[AB] [0-9]{14}',
     'pulse': r'\d{1,10} \d{1,14}',
     'sample': r'[01] [01] \d{1,2} \d{1,2}',
     'installer': r'\d{1,10}',
@@ -64,7 +65,7 @@ def media(tmp, work, vm):
     (root/'GEA-BOOT.CMD').write_bytes(cmd.replace('\n', '\r\n').encode('ascii'))
     answer = work/'answer'
     answer.mkdir(mode=0o700)
-    (answer/'Autounattend.xml').write_text((ROOT/'answer.xml').read_text().replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
+    (answer/'Autounattend.xml').write_text((ROOT/'answer.xml').read_text().replace('<LogonCount>1</LogonCount>', '<LogonCount>2</LogonCount>').replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
     create_diagnostic(work, vm)
     for folder, label in [(answer, 'GEA_SETUP'), (root, 'GEA_WIN11')]:
         iso = work/(folder.name+'.iso')
@@ -103,6 +104,9 @@ class Recorder:
         self.exit = None
         self.bad = False
         self.shutdown = False
+        self.boots = []
+        self.reboot = False
+        self.reset = False
         self.threads = []
         self.io = None
         self.io_time = None
@@ -131,6 +135,17 @@ class Recorder:
         self.last = time.monotonic()
         self.guest = self.guest or self.last
         row = self.log(kind, dict(port=port, guestMs=int(stamp), value=data))
+        if kind == 'standard':
+            group, boot = data.split()
+            if (group == 'A' and not self.boots and self.sent == 0 and not self.reset
+                    or group == 'B' and len(self.boots) == 1 and self.reset and boot > self.boots[0]):
+                self.boots.append(boot)
+            else:
+                self.bad = True
+        if kind == 'step' and data == 'reboot':
+            if port != 1 or self.reboot or self.confirmed != 16 or len(self.boots) != 1:
+                self.bad = True
+            self.reboot = True
         if kind == 'failed':
             self.bad = True
         if kind == 'exit':
@@ -149,6 +164,8 @@ class Recorder:
                 or (group, stage) != EXPECTED[index]):
             self.bad = True
             return
+        if len(self.boots) != (1 if index < 16 else 2):
+            self.bad = True
         if stage != 'returned':
             expected = '1' if group == 'B' and stage not in ('prepared', 'verified') else '0'
             if active != expected or present != expected or code != '0':
@@ -207,6 +224,10 @@ class Recorder:
         if event in ('RESET', 'SHUTDOWN', 'STOP', 'RESUME', 'SUSPEND', 'GUEST_PANICKED', 'WATCHDOG', 'BLOCK_IO_ERROR'):
             self.log('vm', event)
             if self.guest and event == 'RESET':
+                if not self.reboot or self.reset:
+                    self.bad = True
+                self.reset = True
+            if event in ('GUEST_PANICKED', 'WATCHDOG', 'BLOCK_IO_ERROR'):
                 self.bad = True
             if event == 'SHUTDOWN':
                 self.shutdown = True
@@ -402,7 +423,7 @@ def run(tmp, vm, rec):
             if free < 4096:
                 rec.log('low-storage', free)
                 break
-        if (not rec.guest and elapsed > 2400) or (rec.guest and (now-rec.guest > 1800 or now-rec.last > 240)):
+        if (not rec.guest and elapsed > 2400) or (rec.guest and (now-rec.guest > 2400 or now-rec.last > 240)):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)
@@ -419,7 +440,7 @@ def run(tmp, vm, rec):
                 else:
                     rec.bad = True
     return (proc.returncode == 0 and rec.shutdown and rec.exit == 0 and rec.done and rec.sent == rec.confirmed == len(EXPECTED)
-            and not rec.bad and all(p.connections == 1 for p in ports))
+            and len(rec.boots) == 2 and rec.reset and not rec.bad and all(p.connections == 1 for p in ports))
 
 
 if __name__ == '__main__':
