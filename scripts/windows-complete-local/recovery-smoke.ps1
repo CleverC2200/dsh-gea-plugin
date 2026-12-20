@@ -5,13 +5,17 @@ if (!$compiler) { throw 'NSIS compiler not found' }
 function Test-Archive([string]$File, [string]$Expected) {
     $lines = & 7z l -ba $File
     if ($LASTEXITCODE -or !($lines -match $Expected)) { throw "Missing expected installer payload $Expected" }
-    if ($lines -match '[/\\]nsExec\.dll\s*$') { throw 'Unexpected NSIS nsExec dependency' }
+    if ($lines -match 'nsExec\.dll\s*$') { throw 'Unexpected NSIS nsExec dependency' }
     Write-Output "PASS nsExec absent from $(Split-Path $File -Leaf)"
 }
 if ($Package) {
     $files = @(Get-ChildItem $Package -File -Filter '*.exe')
     if ($files.Count -ne 1) { throw 'Expected one setup executable' }
     Test-Archive $files[0].FullName 'window-frame\.dll'
+    $outer = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+    & 7z e -bso0 "-o$outer" $files[0].FullName -r 'app-64.7z'
+    if ($LASTEXITCODE) { throw 'Cannot inspect packaged application' }
+    Test-Archive (Join-Path $outer 'app-64.7z') 'GEA Desktop\.exe'
 }
 $id = [guid]::NewGuid().ToString('N')
 $root = Join-Path $env:RUNNER_TEMP "gea-$id"
