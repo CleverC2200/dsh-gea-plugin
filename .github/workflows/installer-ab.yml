@@ -18,9 +18,14 @@ jobs:
       matrix:
         include:
           - sample: B
+            slot: 1
             build: 50574307218
             artifact: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
-    name: Server 2025 / ${{ matrix.sample }}
+          - sample: B
+            slot: 2
+            build: 50574307218
+            artifact: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
+    name: Server 2025 / ${{ matrix.sample }}${{ matrix.slot }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +51,7 @@ jobs:
         run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} inputs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: checkpoint-inputs-${{ matrix.sample }}-${{ github.run_attempt }}
+          name: checkpoint-inputs-${{ matrix.sample }}${{ matrix.slot }}-${{ github.run_attempt }}
           path: observation.json
           retention-days: 7
           if-no-files-found: error
@@ -56,7 +61,7 @@ jobs:
         run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} guard
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: checkpoint-guard-${{ matrix.sample }}-${{ github.run_attempt }}
+          name: checkpoint-guard-${{ matrix.sample }}${{ matrix.slot }}-${{ github.run_attempt }}
           path: observation.json
           retention-days: 7
           if-no-files-found: error
@@ -124,13 +129,13 @@ jobs:
       - if: always() && steps.measure.outcome != 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: postcheck-${{ matrix.sample }}-${{ github.run_attempt }}
+          name: postcheck-${{ matrix.sample }}${{ matrix.slot }}-${{ github.run_attempt }}
           retention-days: 7
           path: postcheck.json
           if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: checkpoint-install-${{ matrix.sample }}-${{ github.run_attempt }}
+          name: checkpoint-install-${{ matrix.sample }}${{ matrix.slot }}-${{ github.run_attempt }}
           path: observation.json
           retention-days: 7
           if-no-files-found: error
@@ -141,7 +146,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: observation-${{ matrix.sample }}-${{ github.run_attempt }}
+          name: observation-${{ matrix.sample }}${{ matrix.slot }}-${{ github.run_attempt }}
           path: observation.json
           retention-days: 7
           if-no-files-found: warn
