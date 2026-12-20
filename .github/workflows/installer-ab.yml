@@ -12,7 +12,7 @@ permissions:
 jobs:
   install:
     if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 23
     strategy:
       fail-fast: false
@@ -22,7 +22,7 @@ jobs:
             slot: 1
             build: 50574307218
             artifact: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
-    name: Server 2025 / ${{ matrix.sample }}${{ matrix.slot }}
+    name: Server 2022 / ${{ matrix.sample }}${{ matrix.slot }}
     steps:
       - uses: actions/checkout@v4
         with:
