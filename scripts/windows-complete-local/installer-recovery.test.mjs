@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   recoverableDirectoryInstaller,
@@ -172,62 +172,63 @@ test("the Windows distribution declares its own author without changing updater 
   );
 });
 
-test(
-  "the installed Core resource editor populates the native helper and the desktop before signing",
-  { skip: !process.env.GEA_TEST_DESKTOP },
-  async () => {
-    const desktop = process.env.GEA_TEST_DESKTOP;
-    const load = createRequire(join(desktop, "package.json"));
-    const pe = createRequire(load.resolve("app-builder-lib/package.json"))("resedit");
-    const dir = await mkdtemp(join(tmpdir(), "gea-file-info-"));
-    const fields = windowsFileProperties(desktopVersion, installerFile);
-    const read = async (file) =>
-      pe.Resource.VersionInfo.fromEntries(
-        pe.NtExecutableResource.from(pe.NtExecutable.from(await readFile(file))).entries,
-      )[0];
-    try {
-      const packager = {
-        signIf: async (file) => {
-          if (file.endsWith("7za.exe")) return "unchanged";
-          const info = await read(file);
-          for (const lang of info.getAllLanguagesForStringValues())
-            assert.deepEqual(info.getStringValues(lang), fields.app);
-          return "signed";
-        },
-      };
-      const config = { artifactName: installerFile };
-      configureWindowsProperties(config, desktop, desktopVersion);
-      await config.afterPack({ packager, appOutDir: dir });
-      for (const role of ["app", "helper"]) {
-        const file = join(dir, fields[role].OriginalFilename);
-        const exe = pe.NtExecutable.createEmpty(false, role === "helper");
-        if (role === "app") {
-          const resources = pe.NtExecutableResource.from(exe);
-          const original = pe.Resource.VersionInfo.createEmpty();
-          original.lang = 1033;
-          original.setFileVersion("0.2.0.2");
-          original.setProductVersion("0.2.0.0");
-          original.setStringValues({ lang: 2052, codepage: 1200 }, { CompanyName: "old name" });
-          original.outputToResourceEntries(resources.entries);
-          resources.outputResource(exe);
-        }
-        await writeFile(file, new Uint8Array(exe.generate()));
-        if (role === "app") assert.equal(await packager.signIf(file), "signed");
-        else await stampWindowsFile(desktop, file, fields[role]);
+test("the installed Core resource editor writes the native helper and desktop file properties before signing", async () => {
+  const desktop =
+    process.env.GEA_TEST_DESKTOP ??
+    resolve(process.env.GEA_PLUGIN_UPDATE_SDK ?? "../../official-latest-standard", "apps/desktop");
+  const manifest = JSON.parse(await readFile(join(desktop, "package.json"), "utf8"));
+  const load = createRequire(join(desktop, "package.json"));
+  const builder = load("app-builder-lib/package.json");
+  assert.equal(builder.version, manifest.devDependencies["app-builder-lib"]);
+  const pe = createRequire(load.resolve("app-builder-lib/package.json"))("resedit");
+  const dir = await mkdtemp(join(tmpdir(), "gea-file-info-"));
+  const fields = windowsFileProperties(desktopVersion, installerFile);
+  const read = async (file) =>
+    pe.Resource.VersionInfo.fromEntries(
+      pe.NtExecutableResource.from(pe.NtExecutable.from(await readFile(file))).entries,
+    )[0];
+  try {
+    const packager = {
+      signIf: async (file) => {
+        if (file.endsWith("7za.exe")) return "unchanged";
         const info = await read(file);
-        if (role === "app") assert.equal(info.fixedInfo.fileVersionLS, 2);
-        assert.equal(info.fixedInfo.fileType, role === "app" ? 1 : 2);
-        assert.ok(info.getAllLanguagesForStringValues().length);
         for (const lang of info.getAllLanguagesForStringValues())
-          assert.deepEqual(info.getStringValues(lang), fields[role]);
+          assert.deepEqual(info.getStringValues(lang), fields.app);
+        return "signed";
+      },
+    };
+    const config = { artifactName: installerFile };
+    configureWindowsProperties(config, desktop, desktopVersion);
+    await config.afterPack({ packager, appOutDir: dir });
+    for (const role of ["app", "helper"]) {
+      const file = join(dir, fields[role].OriginalFilename);
+      const exe = pe.NtExecutable.createEmpty(false, role === "helper");
+      if (role === "app") {
+        const resources = pe.NtExecutableResource.from(exe);
+        const original = pe.Resource.VersionInfo.createEmpty();
+        original.lang = 1033;
+        original.setFileVersion("0.2.0.2");
+        original.setProductVersion("0.2.0.0");
+        original.setStringValues({ lang: 2052, codepage: 1200 }, { CompanyName: "old name" });
+        original.outputToResourceEntries(resources.entries);
+        resources.outputResource(exe);
       }
-      assert.equal(await packager.signIf(join(dir, "dsh-7za.exe")), "unchanged");
-      await assert.rejects(
-        stampWindowsFile(desktop, join(dir, "dsh-7za.exe"), fields.app),
-        /UNEXPECTED_RESOURCE_TARGET/,
-      );
-    } finally {
-      await rm(dir, { force: true, recursive: true });
+      await writeFile(file, new Uint8Array(exe.generate()));
+      if (role === "app") assert.equal(await packager.signIf(file), "signed");
+      else await stampWindowsFile(desktop, file, fields[role]);
+      const info = await read(file);
+      if (role === "app") assert.equal(info.fixedInfo.fileVersionLS, 2);
+      assert.equal(info.fixedInfo.fileType, role === "app" ? 1 : 2);
+      assert.ok(info.getAllLanguagesForStringValues().length);
+      for (const lang of info.getAllLanguagesForStringValues())
+        assert.deepEqual(info.getStringValues(lang), fields[role]);
     }
-  },
-);
+    assert.equal(await packager.signIf(join(dir, "dsh-7za.exe")), "unchanged");
+    await assert.rejects(
+      stampWindowsFile(desktop, join(dir, "dsh-7za.exe"), fields.app),
+      /UNEXPECTED_RESOURCE_TARGET/,
+    );
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});

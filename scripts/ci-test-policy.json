@@ -193,9 +193,6 @@
     "scripts/windows-complete-local/windows-update.test.mjs": {
       "dependencies": false
     },
-    "scripts/windows-complete-local/installer-recovery.test.mjs": {
-      "dependencies": false
-    },
     "scripts/windows-complete-local/resume-fixture.test.mjs": {
       "dependencies": false
     },

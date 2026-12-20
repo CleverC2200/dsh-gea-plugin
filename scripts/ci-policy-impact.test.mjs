@@ -65,6 +65,19 @@ test("Windows installer and manual acceptance changes select the corresponding o
   }
 });
 
+test("the native resource editor test prepares the Core desktop dependencies", (t) => {
+  const file = "scripts/windows-complete-local/installer-recovery.test.mjs";
+  const fixture = resourceImpactFixture(t, [file]);
+  fixture.change(
+    fixture.own,
+    file,
+    readFileSync(new URL("../" + file, import.meta.url), "utf8") + "\n",
+  );
+  const plan = fixture.plan({ sourceOnly: true });
+  assert.ok(plan.files.includes(file));
+  assert.equal(plan.sdk, true);
+});
+
 test("Win11 normal harness changes select only the corresponding offline guards", (t) => {
   const fixture = resourceImpactFixture(t);
   const regression = "scripts/windows-complete-local/win11-normal/workflow.test.mjs";
