@@ -208,7 +208,7 @@ import { execFileSync } from 'node:child_process';
 const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { companySeed: ${JSON.stringify(join(target, "company-seed"))}, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
 if (config.extraMetadata.dshMandatoryUpdatePolicy !== undefined || ${signedUpdate ? "config.publish?.[0]?.url !== " + JSON.stringify(signedUpdate.publicUrl) : "config.publish !== null"}) throw Error('COMPANY_DESKTOP_ADAPTER_DRIFT');
 config.artifactName = ${JSON.stringify(installerName)};
-configureWindowsProperties(config, ${JSON.stringify(desktop)}, ${JSON.stringify(input.desktopVersion)});
+configureWindowsProperties(config, ${JSON.stringify(desktop)}, ${JSON.stringify(input.desktopVersion)}, ${JSON.stringify(output)});
 config.extraMetadata = { ...config.extraMetadata, dshLocalTestBuild: ${!signed}, geaBrandingCommit: process.env.GEA_COMPLETE_SOURCE_SHA, dshLocalPackaging: '${signed ? "official-layout-gea-windows-signed-no-publish" : "official-layout-gea-windows-unsigned-no-publish"}' };
 config.win = { ...config.win, icon: ${JSON.stringify(iconPath)}, target: [{ target: 'nsis', arch: ['x64'] }] };
 config.extraResources = config.extraResources.map(item => item.to === 'tray.ico' ? { ...item, from: ${JSON.stringify(trayIconPath)} } : item);
@@ -420,6 +420,10 @@ const windowsProperties = verifyWindowsProperties(
   input.desktopVersion,
   installerName,
 );
+windowsProperties.uninstall = JSON.parse(
+  await readFile(join(output, "uninstall-properties.json"), "utf8"),
+);
+console.log("Verified Windows file properties", JSON.stringify(windowsProperties));
 if (signed) {
   const { resolveWindowsUpdatePublisher } = await import(
     pathToFileURL(join(desktop, "scripts/windows-sign.mjs")).href

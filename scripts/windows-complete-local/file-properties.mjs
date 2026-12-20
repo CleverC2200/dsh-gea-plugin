@@ -75,7 +75,7 @@ export async function stampWindowsFile(desktop, path, fields) {
   await writeFile(path, Buffer.from(exe.generate()));
 }
 
-export function configureWindowsProperties(config, desktop, version) {
+export function configureWindowsProperties(config, desktop, version, output) {
   config.extraMetadata = {
     ...config.extraMetadata,
     author: { name: company },
@@ -92,8 +92,17 @@ export function configureWindowsProperties(config, desktop, version) {
     const sign = packager.signIf.bind(packager);
     packager.signIf = async (file) => {
       if (file === main) await stampWindowsFile(desktop, file, app);
-      if (file.endsWith(".__uninstaller.exe"))
-        verifyWindowsProperties({ uninstall: file }, version, config.artifactName);
+      if (file.endsWith(".__uninstaller.exe")) {
+        const { uninstall } = verifyWindowsProperties(
+          { uninstall: file },
+          version,
+          config.artifactName,
+        );
+        await writeFile(
+          join(output, "uninstall-properties.json"),
+          JSON.stringify(uninstall, null, 2),
+        );
+      }
       return sign(file);
     };
   };
