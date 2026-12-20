@@ -1,10 +1,11 @@
-name: GEA Server 2025 installation comparison
+name: Qualify Windows Server and test GEA B only
 on:
   push:
     branches: [codex/dsh-gea-compare-1219-56dd]
     paths:
       - .github/workflows/installer-ab.yml
       - scripts/windows-complete-local/installer-ab.*
+      - .github/actions/installer-health/**
 permissions:
   contents: read
   actions: read
@@ -12,7 +13,7 @@ jobs:
   install:
     if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 23
     strategy:
       fail-fast: false
       matrix:
@@ -21,16 +22,13 @@ jobs:
             slot: 1
             build: 50574307218
             artifact: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
-          - sample: B
-            slot: 2
-            build: 50574307218
-            artifact: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
     name: Server 2025 / ${{ matrix.sample }}${{ matrix.slot }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: |
+            .github/actions/installer-health
             scripts/windows-complete-local
       - name: Check script before installing
         run: |
@@ -55,6 +53,12 @@ jobs:
           path: observation.json
           retention-days: 7
           if-no-files-found: error
+      - run: node --test scripts/windows-complete-local/installer-ab.health.test.mjs
+      - name: Observe Windows health sample 0
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 3
+        with:
+          index: '0'
       - name: Install 360 and verify active defense before any GEA execution
         shell: pwsh
         timeout-minutes: 6
@@ -65,33 +69,63 @@ jobs:
           path: observation.json
           retention-days: 7
           if-no-files-found: error
-      - name: Verify 360 alone for minute 1 before launching GEA
+      - name: Observe Windows health sample 1
+        uses: ./.github/actions/installer-health
         timeout-minutes: 2
-        shell: pwsh
-        run: |
-          foreach ($interval in 1..6) {
-            Start-Sleep -Seconds 10
-            if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
-            if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
-          }
-      - name: Verify 360 alone for minute 2 before launching GEA
+        with:
+          index: '1'
+      - name: Observe Windows health sample 2
+        uses: ./.github/actions/installer-health
         timeout-minutes: 2
-        shell: pwsh
-        run: |
-          foreach ($interval in 1..6) {
-            Start-Sleep -Seconds 10
-            if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
-            if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
-          }
-      - name: Verify 360 alone for minute 3 before launching GEA
+        with:
+          index: '2'
+      - name: Observe Windows health sample 3
+        uses: ./.github/actions/installer-health
         timeout-minutes: 2
-        shell: pwsh
-        run: |
-          foreach ($interval in 1..6) {
-            Start-Sleep -Seconds 10
-            if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
-            if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
-          }
+        with:
+          index: '3'
+      - name: Observe Windows health sample 4
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '4'
+      - name: Observe Windows health sample 5
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '5'
+      - name: Observe Windows health sample 6
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '6'
+      - name: Observe Windows health sample 7
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '7'
+      - name: Observe Windows health sample 8
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '8'
+      - name: Observe Windows health sample 9
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '9'
+      - name: Observe Windows health sample 10
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '10'
+      - name: Observe Windows health sample 11
+        uses: ./.github/actions/installer-health
+        timeout-minutes: 2
+        with:
+          index: '11'
+      - name: Require a stable protected machine before B
+        run: node scripts/windows-complete-local/installer-ab.health.mjs
       - name: Run original GEA setup and verify the installed files
         id: measure
         shell: pwsh

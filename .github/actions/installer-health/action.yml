@@ -1,0 +1,20 @@
+name: Verify Windows test environment
+description: Preserve an independent local and network health sample
+inputs:
+  index:
+    description: Ordered sample number
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        SAMPLE_INDEX: ${{ inputs.index }}
+      run: ./scripts/windows-complete-local/installer-ab.health.ps1 -Index $env:SAMPLE_INDEX
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: health-${{ inputs.index }}-${{ github.run_attempt }}
+        path: health-${{ inputs.index }}.json
+        retention-days: 7
+        if-no-files-found: error
