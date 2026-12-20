@@ -90,7 +90,7 @@ def setup(tmp, base, vm, entry=HERE/'compare.ps1'):
     answer=tmp/'answer'
     answer.mkdir(mode=0o700)
     template=(ROOT/'answer.xml').read_text()
-    if entry.name=='compare.ps1':
+    if entry.name in ('compare.ps1','restore.ps1'):
         template=template.replace('<LogonCount>1</LogonCount>','<LogonCount>4</LogonCount>')
     (answer/'Autounattend.xml').write_text(template.replace('@PASSWORD@','Qa2!'+secrets.token_hex(20)))
     create_diagnostic(base,vm)

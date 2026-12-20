@@ -100,7 +100,7 @@ function Get-GeaMsiRouting {
 if($MyInvocation.InvocationName-eq '.') { return }
 $ErrorActionPreference='Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT-ne 'github-hosted' -or $env:GITHUB_REPOSITORY-ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_REF_NAME-ne 'codex/gea-360-signed-1215' -or $env:GITHUB_EVENT_NAME-ne 'workflow_dispatch' -or $env:GITHUB_ACTOR-ne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR-ne 'CleverC2200' -or $env:GEA_WINDOWS_SIGNED-ne '0') { throw 'Dedicated unsigned preparation required' }
-$product='8f9a3d668516df277e09d0cab9d97638befe0710'
+$product='2aeb2d9814f971083c6317e489f0d28abcd34725'
 & git -C gea merge-base --is-ancestor $product $env:GITHUB_SHA
 if($LASTEXITCODE) { throw 'Verified product ancestor required' }
 & git -C gea diff --exit-code $product -- src package.json pnpm-lock.yaml desktop/build scripts/windows-complete-local/360-candidate.json scripts/windows-complete-local/resume-check.mjs scripts/windows-complete-local/resume-check.ps1 scripts/windows-complete-local/resume-fixture.mjs scripts/windows-complete-local/windows-update.mjs scripts/windows-complete-local/360-msi.mjs scripts/windows-complete-local/360-migration.mjs scripts/windows-complete-local/installer-recovery.mjs scripts/windows-complete-local/windows-predecessors.json
@@ -177,12 +177,21 @@ try {
     if(Test-Path -LiteralPath $copy){Remove-Item -LiteralPath $copy}
     [IO.Directory]::Delete($cache)
 }
+$fixture=Get-Content -Raw fixture.cs
+$anchor='var current=System.Diagnostics.Process.GetCurrentProcess();'
+if($fixture.Split([string[]]@($anchor),[StringSplitOptions]::None).Length -ne 2){throw 'postcommit-anchor'}
+$fixture.Replace($anchor,$anchor+' if(System.IO.File.Exists(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"postcommit-fault"))){System.Threading.Thread.Sleep(2000);return;}') | Set-Content fixture.cs
+node "$PSScriptRoot/../resume-check.mjs" $packages['0.2.0-rc.2.20261211.2'] $packages['0.2.0-rc.2.20261214.1'] next
+if($LASTEXITCODE){throw 'successor-build'}
+node "$PSScriptRoot/postcommit-fixture.mjs"
+if($LASTEXITCODE){throw 'postcommit-wrapper'}
 $msiRouting=Get-GeaMsiRouting (Join-Path $PWD "candidate/Synear-GEA-$version.msi")
 $media=Join-Path $env:RUNNER_TEMP 'win11-input'
 $null=New-Item -ItemType Directory -Path (Join-Path $media 'candidate')
 Copy-Item -LiteralPath 'candidate/replay.exe','candidate/manifest.txt',"candidate/Synear-GEA-$version.msi" -Destination (Join-Path $media 'candidate')
 Copy-Item -LiteralPath $packages['0.2.0-rc.2.20261211.2'] -Destination (Join-Path $media 'previous.exe')
-$hashes=@{}
+Copy-Item -LiteralPath 'successor/replay.exe' -Destination (Join-Path $media 'postcommit.exe')
+$hashes=@{'postcommit.exe'=(Get-FileHash -LiteralPath 'successor/replay.exe').Hash.ToLowerInvariant()}
 foreach($file in Get-ChildItem -LiteralPath candidate -File | Where-Object Extension -in '.exe','.msi','.txt') { $hashes[$file.Name]=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() }
 @{schema='gea-win11-prepared/v1';msiRouting=$msiRouting;sourceTreeSha256=$tree;head=$env:GITHUB_SHA;productSource=$product;run=$env:GITHUB_RUN_ID;attempt=$env:GITHUB_RUN_ATTEMPT;version=$version;unsigned=$true;limited=$true;scope='per-user-non-managed';files=$hashes;baseline=@{version='0.2.0-rc.2.20261211.2';sha256=(Get-FileHash -LiteralPath $packages['0.2.0-rc.2.20261211.2']).Hash.ToLowerInvariant();signature='Valid';timestamped=$true}} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $media 'prepared.json')
 & "$env:WINDIR/System32/tar.exe" -cf "$env:RUNNER_TEMP/gea-updates.tar" -C $media .

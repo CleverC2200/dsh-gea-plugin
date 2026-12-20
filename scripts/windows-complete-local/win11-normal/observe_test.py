@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
+from restore import verify as verify_restoration
 from guarded import Guarded, accepted, CASES
 from observe import EXPECTED, Lines, Recorder, screen_signal, stop_text
 
@@ -20,6 +21,21 @@ class ObservationTest(unittest.TestCase):
     def frame(self, text):
         with contextlib.redirect_stdout(io.StringIO()):
             self.r.line(2, 'n '+text.replace(' ', ' 1800000000000 ', 1))
+
+    def test_rollback_requires_real_boot_boundary_and_both_entries(self):
+        events = ['boot 1','standard 8192','legacy-seeded','install 3010','committed','reboot',
+                  'boot 2','standard 8192','resuming','resume 1603','trace readiness-failed retain-recovery',
+                  'trace previous-transaction-begin 0','trace previous-transaction-remove 0',
+                  'trace previous-transaction-commit 0','trace previous-registration-verified',
+                  'trace previous-original-shortcut-reopened','legacy-registration-files-entries-data',
+                  'automatic 10 20','cold 11 21','restored','complete']
+        verify_restoration(events)
+        for i in range(len(events)):
+            with self.assertRaises(ValueError):
+                verify_restoration(events[:i]+events[i+1:])
+        for i, wrong in [(6,'boot 1'),(9,'resume 0'),(18,'cold 10 21'),(7,'standard 12288')]:
+            with self.assertRaises(ValueError):
+                verify_restoration(events[:i]+[wrong]+events[i+1:])
 
     def test_roundtrip(self):
         self.assertEqual(len(EXPECTED), 27)

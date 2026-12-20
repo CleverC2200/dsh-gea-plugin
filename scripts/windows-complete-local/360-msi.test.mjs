@@ -278,10 +278,13 @@ test("MSI and recovery agree on immutable runtime bytes and reject template drif
   const layout = await readFile(project, "utf8");
   assert.match(
     layout,
-    /<Component NeverOverwrite="yes"><Condition>NOT \(GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"\)<\/Condition>/,
+    /<Component NeverOverwrite="yes"><Condition>NOT \(\(GEA_FRESH = "1" AND NOT GEA_RESTORE_LOCAL = "0\.2\.0-rc\.2\.20261218\.901"\) OR GEA_COMPILER_SOURCE = "system"\)<\/Condition>/,
   );
   assert.match(layout, /RegistrySearch Id="FindCompilerSource".*Name="CompilerSource"/);
-  assert.match(layout, /<Condition>GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"<\/Condition>/);
+  assert.match(
+    layout,
+    /<Condition>\(GEA_FRESH = "1" AND NOT GEA_RESTORE_LOCAL = "0\.2\.0-rc\.2\.20261218\.901"\) OR GEA_COMPILER_SOURCE = "system"<\/Condition>/,
+  );
   assert.match(layout, /Name="CompilerSource" Type="string" Value="system"/);
   assert.equal(
     rollbackInventory(incoming, []),

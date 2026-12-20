@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-foreach($relative in 'prepare.ps1','protected.ps1','installed.ps1','client.ps1','normal-first.ps1','normal-first.test.ps1','observe.ps1','../360-standard-user.ps1','../360-path.test.ps1','../resume-check.ps1'){
+foreach($relative in 'prepare.ps1','protected.ps1','restore.ps1','installed.ps1','client.ps1','normal-first.ps1','normal-first.test.ps1','observe.ps1','../360-standard-user.ps1','../360-path.test.ps1','../resume-check.ps1'){
     $path=(Resolve-Path (Join-Path $PSScriptRoot $relative)).Path
     $errors=$null
     [void][Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)

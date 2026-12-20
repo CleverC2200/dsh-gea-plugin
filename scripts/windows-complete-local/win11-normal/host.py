@@ -15,7 +15,7 @@ import uuid
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
-PRODUCT = '8f9a3d668516df277e09d0cab9d97638befe0710'
+PRODUCT = '2aeb2d9814f971083c6317e489f0d28abcd34725'
 BASELINE = '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283'
 
 
@@ -604,11 +604,12 @@ def receive_inputs(tmp):
             with tarfile.open(tmp/'gea-updates.tar') as archive:
                 members = [member for member in archive.getmembers() if member.isfile()]
                 names = {member.name.removeprefix('./') for member in members}
-                expected = {'candidate/replay.exe', 'candidate/manifest.txt', 'candidate/Synear-GEA-0.2.0-rc.2.20261215.913.msi', 'previous.exe', 'prepared.json'}
+                expected = {'candidate/replay.exe', 'candidate/manifest.txt', 'candidate/Synear-GEA-0.2.0-rc.2.20261215.913.msi', 'previous.exe', 'prepared.json', 'postcommit.exe'}
                 if names != expected or len(members) != len(expected) or any(not (member.isfile() or member.isdir()) for member in archive.getmembers()):
                     raise ValueError('unexpected-plaintext-input')
                 for member in members:
-                    target = media/member.name.removeprefix('./')
+                    name = member.name.removeprefix('./')
+                    target = (tmp if name=='postcommit.exe' else media)/name
                     target.parent.mkdir(exist_ok=True, parents=True)
                     with archive.extractfile(member) as source, target.open('xb') as dest:
                         shutil.copyfileobj(source, dest)

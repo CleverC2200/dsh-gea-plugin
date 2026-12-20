@@ -762,7 +762,7 @@ function Test-GeaWin11MediaContract {
     if($Manifest.schema-ne 'gea-win11-normal/v1' -or $Manifest.intent-ne 'normal-no-cut-no-reboot' -or
         $Manifest.repository-ne 'CleverC2200/dsh-gea-plugin' -or $Manifest.ref-ne 'codex/gea-360-signed-1215' -or
         $Manifest.bootstrapUser-ne 'GeaSetup' -or $Manifest.head-cnotmatch '^[a-f0-9]{40}$' -or
-        $Manifest.productSource-ne '8f9a3d668516df277e09d0cab9d97638befe0710' -or
+        $Manifest.productSource-ne '2aeb2d9814f971083c6317e489f0d28abcd34725' -or
         [string]$Manifest.run-notmatch '^[0-9]+$' -or [string]$Manifest.attempt-notmatch '^[0-9]+$' -or
         $Manifest.nonce-cnotmatch '^[a-f0-9]{32}$' -or $Manifest.version-notmatch '^0\.2\.0-rc\.2\.[0-9]{8}\.[0-9]+$') { throw 'win11-media-contract-invalid' }
     $uuid=[guid]::ParseExact($Manifest.vmId,'D')
