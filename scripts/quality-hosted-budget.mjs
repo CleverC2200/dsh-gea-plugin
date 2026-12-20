@@ -92,6 +92,11 @@ export function assessSourceRetry(history) {
   };
 }
 
+export async function readSourceReportSnapshot(input, { coverage, retry }) {
+  const share = coverage && !retry && Number(input.runAttempt) === 1;
+  return readHostedRun({ ...input, jobFilter: share ? "latest" : "attempt" });
+}
+
 export function assessSourceBudget(snapshot, options = {}) {
   const jobs = snapshot?.jobs ?? [];
   const sourceJobs = jobs.some((job) => /^source-checks \([12]\)$/.test(job.name))
@@ -255,7 +260,7 @@ export function assessHostedBudget({
     new Set(notApplicableJobs).size !== notApplicableJobs.length ||
     notApplicableJobs.some(
       (name) =>
-        (!/^(?:test-shards|plan-test-shards|gates|macos-isolation|Dependency review|dependency-review|dependency-policy|source-checks(?: \((?:[1-9]|1[0-9]|20)\))?|(?:prepare|macos)-(?:[a-f0-9]{40})?)$/.test(
+        (!/^(?:test-shards|plan-test-shards|gates|macos-isolation|Dependency review|dependency-review|dependency-policy|source-build|source-checks(?: \((?:[1-9]|1[0-9]|20)\))?|(?:prepare|macos)-(?:[a-f0-9]{40})?)$/.test(
           name,
         ) &&
           !unexpandedSkippedJobNames.includes(name)) ||
@@ -467,17 +472,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   }
   const { summarizeSourceChecks, sourceReportMarkdown } =
     await import("./source-check-summary.mjs");
-  let result;
+  let result, firstAttemptProducers;
   try {
     const snapshot = values.snapshot
       ? JSON.parse(readFileSync(values.snapshot, "utf8"))
-      : await readHostedRun({
-          repository: process.env.GITHUB_REPOSITORY,
-          runId: process.env.GITHUB_RUN_ID,
-          runAttempt: process.env.GITHUB_RUN_ATTEMPT,
-          headSha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-          token: process.env.GITHUB_TOKEN,
-        });
+      : await readSourceReportSnapshot(
+          {
+            repository: process.env.GITHUB_REPOSITORY,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            headSha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+            token: process.env.GITHUB_TOKEN,
+          },
+          { coverage: !!values["source-checks"], retry: !!values["retry-plan"] },
+        );
+    if (!values.snapshot && snapshot.jobFilter === "latest") firstAttemptProducers = snapshot;
     if (values["retry-plan"]) {
       const history = values["retry-history"]
         ? JSON.parse(readFileSync(values["retry-history"], "utf8"))
@@ -534,14 +543,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         runAttempt: result.identity?.runAttempt ?? process.env.GITHUB_RUN_ATTEMPT,
         producers: values.snapshot
           ? undefined
-          : await readHostedRun({
+          : (firstAttemptProducers ??
+            (await readHostedRun({
               repository: process.env.GITHUB_REPOSITORY,
               runId: process.env.GITHUB_RUN_ID,
               runAttempt: process.env.GITHUB_RUN_ATTEMPT,
               headSha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
               token: process.env.GITHUB_TOKEN,
               jobFilter: "latest",
-            }),
+            }))),
       });
     } catch (error) {
       result.coverage = { status: "unknown", error: error.message };

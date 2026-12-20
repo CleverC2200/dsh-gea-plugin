@@ -12,18 +12,29 @@
 
 原身份、Session、页面动作、保存/重提回读、装载/更新/恢复测试保留。页面测试采用真实 React 页面、生产样式和现有 WorkbenchHostProvider；每例新 Context 与本地 HTTP 服务，同文件只共享不可变 bundle 和 Browser。外部响应是固定样本，不作为权限验证结果。
 
+## 提示词问答回归
+
+原 16 个子场景分为两组。原入口保留目录、工具约束、Skill 版本、计算和失败后重启共 10 项，`prompt-qa-recovery.test.mjs` 验证计算恢复、渲染、撤销和身份边界共 6 项。两组分别创建私有 Profile、用户目录、Skill、会话、模型响应队列和结果文件。每组内操作按原顺序进行，保留三次重启和原有超时。修改公共夹具或迁移表时，选测必须覆盖两个入口。
+
+## 分仓库存与认证分片
+
+分仓库存原 6 项分为迁移主流程（`branch-stock-web`）、拒绝和错误（`branch-stock-failure-web`）、空数据切换和缺失值（`branch-stock-empty-web`）。认证原 4 项的头像与恢复验证移到 `auth-avatar`，其余 2 项和后续新增的取消登录验证保留在 `auth`。各场景仍单独启动所需的 Profile 和浏览器。插件更新、重启与恢复保留单条连续会话。
+
 ## 第二批拆分与迁移
 
-`returned-resubmit-web.test.mjs` 的 17 项测试保留原测试体、断言和独立 Profile，分为四个文件；共享的取行与诊断输出函数移到原 `returned-review.mjs` 夹具。
+`returned-resubmit-web.test.mjs` 的 17 项测试保留原测试体、断言和独立 Profile，分为七个文件；共享的取行与诊断输出函数移到原 `returned-review.mjs` 夹具。
 
 | 文件                                            | 原场景数 | 范围                                   |
 | ----------------------------------------------- | -------: | -------------------------------------- |
-| `tests/returned-resubmit-web.test.mjs`          |        5 | 四种角色重提与普通待审批记录           |
-| `tests/returned-resubmit-batch-web.test.mjs`    |        5 | 混合批量、部分失败、回读与未知项重试   |
+| `tests/returned-resubmit-web.test.mjs`          |        2 | 区域与省区重提 |
+| `tests/returned-resubmit-area-customer-web.test.mjs` | 2 | 大区与客户重提 |
+| `tests/returned-resubmit-pending-web.test.mjs` | 1 | 普通待审批记录 |
+| `tests/returned-resubmit-batch-web.test.mjs`    |        2 | 批量与混合提交 |
+| `tests/returned-resubmit-batch-receipt-web.test.mjs` | 3 | 部分失败、回读与未知项重试 |
 | `tests/returned-resubmit-recovery-web.test.mjs` |        3 | 关闭恢复、成功回读与重新选择保全       |
 | `tests/returned-resubmit-access-web.test.mjs`   |        4 | 服务配置、拒绝原因、责任身份与退出撤销 |
 
-`returned-review-reject-web.test.mjs` 的表头滚动测试迁到 `approval-queue-layout-web.test.mjs`，运行真实审批页面组件与生产 CSS，滚动操作和位置断言保留。其余三项拒绝流程继续使用完整端到端。新文件耗时由实际运行记录，不按原文件耗时均摊。
+`returned-review-reject-web.test.mjs` 的表头滚动测试迁到 `approval-queue-layout-web.test.mjs`，运行真实审批页面组件与生产 CSS，滚动操作和位置断言保留。三项拒绝流程分别由 `returned-review-reject-web.test.mjs`、`returned-review-reject-customer-web.test.mjs` 和 `returned-review-reject-ended-web.test.mjs` 运行。每项都独立创建环境并执行完整端到端断言。比较整组耗时时，取最早开始到最晚结束的时间。
 
 ## 第四批长文件拆分
 
@@ -47,7 +58,7 @@
 
 ## 并行执行
 
-source-quality 的联合检查按 Profile 与其他文件数量动态分片，最多 40 个 job，单 job 资源和文件并发不变。适用集合少于两文件保持单 job；分片编号、总数、冻结输入、完整执行回执及汇总必须一致。40 个并发额度为账号共享额度，不保证本次同时获得全部位置。
+source-quality 的联合检查按[测试执行合同](ci-test-execution.md)动态分片，常规 Profile 目标为 23 片，最多 40 个 job，单 job 资源和文件并发不变。适用集合少于两文件保持单 job；分片编号、总数、冻结输入、完整执行回执及汇总必须一致。40 个并发额度为账号共享额度，不保证本次同时获得全部位置。
 
 同一轮的 Core 与 GEA 原生依赖策略校验先执行一次，只传递 pnpm 校验缓存和绑定回执。消费者使用不同 checkout 路径与私有缓存，由 pnpm 按锁内容和当前策略判断复用；每个 job 继续独立安装。准备失败阻止分片执行，回执必须匹配 run、attempt、源码、锁文件及运行平台。
 
@@ -55,7 +66,7 @@ source-quality 的联合检查按 Profile 与其他文件数量动态分片，�
 
 | 原文件                                              | 原 CI 测试项 | 当前去向                                                                                                      |
 | --------------------------------------------------- | -----------: | ------------------------------------------------------------------------------------------------------------- |
-| `tests/returned-resubmit-web.test.mjs`              |           17 | 原 17 项完整端到端保留，按上表拆成 5 / 5 / 3 / 4 项四个文件                                                   |
+| `tests/returned-resubmit-web.test.mjs`              |           17 | 原 17 项完整端到端保留，按上表拆成 2 / 2 / 1 / 2 / 3 / 3 / 4 项四个文件                                                   |
 | `tests/source-update-web.test.mjs`                  |            1 | 保留四阶段及原断言；同文件只准备一个封存候选，每个包仍独立提案                                                |
 | `tests/native-page-identity-web.test.mjs`           |            6 | 原 6 项完整端到端保留，拆成身份切换 3 / 退出 2 / 初始恢复 1 项                                                |
 | `tests/branch-stock-web.test.mjs`                   |            6 | 保留原场景及断言；尚未迁移                                                                                    |

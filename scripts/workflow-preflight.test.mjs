@@ -46,9 +46,9 @@ if (args[0] === '-version') { console.log('1.7.12'); process.exit(0); }
 const stdin = args.includes('-');
 const file = stdin ? args[args.indexOf('-stdin-filename') + 1] : args.find(x => x.endsWith('.yml'));
 const source = stdin ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
-const row = source.split('\\n').findIndex(line => line === '  queue: max');
+const row = source.split('\\n').findIndex(line => line.trim() === 'queue: max');
 if (row >= 0) {
-  console.log(JSON.stringify([{filepath: file, line: row + 1, column: 3, kind: 'syntax-check', message: 'unexpected key "queue" for "concurrency" section. expected one of "cancel-in-progress", "group"'}]));
+  console.log(JSON.stringify([{filepath: file, line: row + 1, column: source.includes('      queue: max') ? 7 : 3, kind: 'syntax-check', message: 'unexpected key "queue" for "concurrency" section. expected one of "cancel-in-progress", "group"'}]));
   process.exit(1);
 }
 if (source.includes('SECOND_NATIVE_FAILURE') || source.includes('OTHER_NATIVE_FAILURE')) {
@@ -192,4 +192,27 @@ test("workflow preflight rejects a different actionlint version before accepting
   });
   assert.equal(checked.status, 1);
   assert.match(checked.stderr, /WORKFLOW_PREFLIGHT_TOOL_VERSION.*1\.7\.12.*1\.7\.11/);
+});
+
+test("only the exact non-cancelling source worker queue passes compatibility and native revalidation", (t) => {
+  const f = queueFixture(t);
+  const file = ".github/workflows/source-quality.yml";
+  const original = readFileSync(new URL("../" + file, import.meta.url), "utf8");
+  f.put(original, file);
+  assert.equal(
+    checkWorkflows([file], f).compatibility.feature,
+    "source-worker-concurrency-queue-max",
+  );
+  assert.equal(readFileSync(join(f.root, file), "utf8"), original);
+  for (const changed of [
+    original.replace("      cancel-in-progress: false", "      cancel-in-progress: true"),
+    original.replace("      queue: max", "      queue: max\n      queue: max"),
+    original.replace("gea-source-worker-", "unrelated-"),
+    original.replace("  source-checks:", "  wrong:"),
+    original + "\nSECOND_NATIVE_FAILURE",
+  ]) {
+    assert.notEqual(changed, original);
+    f.put(changed, file);
+    assert.throws(() => checkWorkflows([file], f), /WORKFLOW_PREFLIGHT_FAILED/);
+  }
 });

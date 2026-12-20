@@ -1,6 +1,8 @@
+import { unlinkSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -14,7 +16,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  withParallelDependencyReads,
   dependencyDigests,
+  readMergeRecords,
+  withSourcePhaseObserver,
   readSourceCombination,
   resourceDigests,
 } from "../scripts/source-combination-integrity.mjs";
@@ -383,7 +388,6 @@ test("preparation observers retain failed phases and cannot mask public entry fa
     assert.equal(row.status, "failed");
     assert.ok(Number.isFinite(row.durationMs) && row.durationMs >= 0);
   }
-  const { withSourcePhaseObserver } = await import("../scripts/source-combination-integrity.mjs");
   const observer = () => {
     throw Error("observer unavailable");
   };
@@ -396,7 +400,6 @@ test("preparation observers retain failed phases and cannot mask public entry fa
 
 test("an asynchronously failing observer leaves complete public verification successful", async (t) => {
   const f = await fixture(t);
-  const { withSourcePhaseObserver } = await import("../scripts/source-combination-integrity.mjs");
   assert.deepEqual(
     await withSourcePhaseObserver(
       async () => {
@@ -407,4 +410,107 @@ test("an asynchronously failing observer leaves complete public verification suc
     f.composition,
   );
   await new Promise((done) => setImmediate(done));
+});
+
+test("merge scans identical dependency inputs once, verifies each manifest and rechecks the next operation", async (t) => {
+  const f = await fixture(t);
+  const id = randomUUID(),
+    copy = join(f.root, "source-combinations", id);
+  await cp(f.directory, copy, { recursive: true, verbatimSymlinks: true });
+  const file = join(copy, "combination.json");
+  const record = JSON.parse(await readFile(file));
+  record.composition.id = id;
+  record.externalRoots.reverse();
+  const save = () => writeFile(file, JSON.stringify(record));
+  await save();
+  const ids = [f.id, id];
+  const pins = {
+    [f.id]: hash(await readFile(join(f.directory, "combination.json"))),
+    [id]: hash(await readFile(file)),
+  };
+  const events = [];
+  const read = (expected) =>
+    withSourcePhaseObserver(
+      (row) => events.push(row),
+      () => readMergeRecords(f.root, ids, undefined, expected),
+    );
+  const records = await read(pins);
+  assert.deepEqual([...records.keys()], ids);
+  assert.equal(events.filter((row) => row.step === "dependency-read-hash").length, 1);
+  assert.equal(events.filter((row) => row.step === "resource-read-hash").length, 2);
+  const original = await readFile(f.dependencies[0]);
+  await writeFile(f.dependencies[0], Buffer.alloc(original.length, 1));
+  await assert.rejects(read(pins), /SOURCE_DEPENDENCY_DIGEST_MISMATCH/);
+  await writeFile(f.dependencies[0], original);
+  record.externalFiles[f.lock] = hash("wrong");
+  await save();
+  await assert.rejects(read(pins), /SOURCE_ARTIFACT_MANIFEST_MISMATCH/);
+  await assert.rejects(read(), /SOURCE_DEPENDENCY_DIGEST_MISMATCH/);
+  record.externalFiles[f.lock] = f.externalFiles[f.lock];
+  const other = join(f.root, "other.lock");
+  await writeFile(other, "own lock");
+  record.externalLockFiles.push(other);
+  record.externalFiles[other] = hash("own lock");
+  await save();
+  events.length = 0;
+  await read();
+  assert.equal(events.filter((row) => row.step === "dependency-read-hash").length, 2);
+  await writeFile(other, "new lock");
+  await assert.rejects(read(), /SOURCE_DEPENDENCY_DIGEST_MISMATCH/);
+});
+
+test("a dependency graph reads new bytes and follows retargeted links across independent passes", async (t) => {
+  const f = await fixture(t);
+  const link = join(f.a, "alias");
+  const target = f.dependencies[0];
+  await symlink(target, link);
+  const before = await dependencyDigests([f.a, f.b]);
+  assert.equal(before[link], "link:" + target);
+  const data = Buffer.alloc(128 * 1024 + 7, 42);
+  await writeFile(target, data);
+  const after = await dependencyDigests([f.a, f.b]);
+  assert.equal(after[target], hash(data));
+  assert.notEqual(before[target], after[target]);
+  await unlink(link);
+  await symlink(f.dependencies[1], link);
+  assert.equal((await dependencyDigests([f.a, f.b]))[link], "link:" + f.dependencies[1]);
+});
+
+test("dependency scans cover empty, short, exact and multi-buffer bytes again after same-size edits", async (t) => {
+  const root = await ownedDirectory(t, "dependency-bytes");
+  const sizes = [0, 1, 65535, 65536, 65537, 131072, 131075];
+  const expected = {};
+  for (const size of sizes) {
+    const file = join(root, String(size));
+    const data = Buffer.alloc(size, size % 251);
+    await writeFile(file, data);
+    expected[file] = hash(data);
+  }
+  assert.deepEqual(await dependencyDigests([root]), expected);
+  const file = join(root, "131075");
+  const data = await readFile(file);
+  data[65536] ^= 1;
+  await writeFile(file, data);
+  expected[file] = hash(data);
+  assert.deepEqual(await dependencyDigests([root]), expected);
+});
+
+test("partitioned scans preserve every digest, re-read changed bytes and propagate lost files", async (t) => {
+  const root = await ownedDirectory(t, "partitioned-dependencies");
+  for (let index = 0; index < 1027; index++)
+    await writeFile(join(root, String(index)), String(index));
+  await symlink(join(root, "1026"), join(root, "linked"));
+  const before = await dependencyDigests([root]);
+  const scan = withParallelDependencyReads(() => dependencyDigests([root, root]));
+  assert.deepEqual(await scan(), before);
+  const tail = join(root, "1026");
+  await writeFile(tail, "6021");
+  assert.deepEqual(await scan(), { ...before, [tail]: hash("6021") });
+  const lost = join(root, "201");
+  await assert.rejects(
+    withSourcePhaseObserver((row) => {
+      if (row.step === "dependency-traversal") unlinkSync(lost);
+    }, scan),
+    { code: "ENOENT" },
+  );
 });

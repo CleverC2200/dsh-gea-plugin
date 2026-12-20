@@ -51,6 +51,7 @@ const sourceRoot = resolve(import.meta.dirname, "..");
 const fixtureSourceFiles = [
   "build-admission.mjs",
   "run-quality-ci.mjs",
+  "quality-source-checks.mjs",
   "quality-ci-stages.mjs",
   "quality-docs.mjs",
   "quality-hosted-budget.mjs",
@@ -1247,30 +1248,7 @@ test("automatic metadata routing freezes one shard before preparation and later 
 
 test("source workers prepare the full public input and execute only their own frozen shard", (t) => {
   for (const id of ["1", "2"]) {
-    const f = fixture(t, { additionalTests: ["tests/source-worker-fixture.test.mjs"] });
-    for (const file of ["scripts/stage-fixture.test.mjs", "tests/source-worker-fixture.test.mjs"])
-      appendFileSync(join(f.gea, file), "\n");
-    const git = (...args) => {
-      const child = spawnSync("git", args, { cwd: f.gea, encoding: "utf8" });
-      assert.equal(child.status, 0, child.stderr);
-      return child.stdout.trim();
-    };
-    git("add", ".");
-    git(
-      "-c",
-      "user.name=fixture",
-      "-c",
-      "user.email=fixture@invalid",
-      "commit",
-      "-qm",
-      "changed public test inputs",
-    );
-    const candidate = JSON.parse(readFileSync(f.input));
-    candidate.repositories.find((entry) => entry.repo === "dsh-gea-plugin").head = git(
-      "rev-parse",
-      "HEAD",
-    );
-    writeFileSync(f.input, JSON.stringify(candidate));
+    const f = sourceWorkerFixture(t);
     const result = f.run(
       "full",
       { GEA_SOURCE_CHECK_SHARD: id, GEA_SOURCE_CHECK_SHARD_COUNT: "2" },
@@ -1291,5 +1269,211 @@ test("source workers prepare the full public input and execute only their own fr
       receipt.results[0].report.files.map((entry) => entry.file).sort(),
       plan.shards.find((shard) => shard.id === id).files.sort(),
     );
+  }
+});
+
+function sourceWorkerFixture(t, browser = false) {
+  const f = fixture(t, { browser, additionalTests: ["tests/source-worker-fixture.test.mjs"] });
+  for (const file of ["scripts/stage-fixture.test.mjs", "tests/source-worker-fixture.test.mjs"])
+    appendFileSync(join(f.gea, file), "\n");
+  const git = (...args) => {
+    const child = spawnSync("git", args, { cwd: f.gea, encoding: "utf8" });
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.trim();
+  };
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@invalid",
+    "commit",
+    "-qm",
+    "changed public test inputs",
+  );
+  const candidate = JSON.parse(readFileSync(f.input));
+  candidate.repositories.find((entry) => entry.repo === "dsh-gea-plugin").head = git(
+    "rev-parse",
+    "HEAD",
+  );
+  writeFileSync(f.input, JSON.stringify(candidate));
+  return f;
+}
+
+test("a source shard installs once before download and resumes only its verified inputs", async (t) => {
+  const f = sourceWorkerFixture(t, true);
+  const env = {
+    GEA_SOURCE_CHECK_SHARD: "1",
+    GEA_SOURCE_CHECK_SHARD_COUNT: "2",
+    GITHUB_JOB: "source-checks",
+    GITHUB_RUN_ID: process.env.GITHUB_RUN_ID || "123",
+    GITHUB_RUN_ATTEMPT: process.env.GITHUB_RUN_ATTEMPT || "1",
+  };
+  const run = (more) => f.run("full", { ...env, ...more }, ["--source-only"]);
+  const prepared = run({ GEA_SOURCE_WORKER_INSTALL: "true" });
+  assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+  const original = f.read();
+  assert.equal(original.stages.prepare.status, "passed");
+  assert.equal(
+    original.stages.prepare.steps.find((x) => x.name === "browser-install").status,
+    "passed",
+  );
+  if (process.platform === "linux") {
+    const steps = original.stages.prepare.steps;
+    const npm = steps.find((s) => s.name === "install-workbench");
+    const pnpm = steps.filter((s) => s.name === "install-plugin");
+    assert.equal(pnpm.length, 2);
+    assert.ok(pnpm[0].startedAt < npm.finishedAt && npm.startedAt < pnpm[0].finishedAt);
+    assert.ok(pnpm[0].finishedAt <= pnpm[1].startedAt);
+    assert.ok(steps.every((s) => s.status === "passed"));
+  }
+  assert.equal(original.stages.build, undefined);
+  assert.ok(!existsSync(join(f.job, "quality-test-execution.json")));
+  writeFileSync(join(f.job, "candidate-group.json"), "{}");
+  for (const file of ["candidate-input.json", "candidate-group.json"])
+    copyFileSync(join(f.job, file), join(f.job, "prepared-" + file));
+  const output = join(f.job, "bundle");
+  mkdirSync(output);
+  const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
+  const plan = original.binding.executionPlan;
+  const { sourceChecks, sourceCheckBinding } = await import("./quality-source-checks.mjs");
+  const checks = {
+    finalGroup: "passed",
+    source: {
+      schemaVersion: 1,
+      status: "passed",
+      checks: sourceChecks.map((name) => ({ name, status: "passed" })),
+      binding: {
+        ...sourceCheckBinding({ root: f.gea, inputSha256: plan.binding.inputSha256 }),
+        baseSha: f.head,
+      },
+    },
+  };
+  const roots = [];
+  for (const file of [
+    "dsh-agent-workbench/lib/sales-plan.js",
+    "dsh-agent-manage/lib/host.js",
+    "dsh-agent-manage/client/client.js",
+    "dsh-agent-manage/client/client.js.map",
+    "dsh-gea-plugin/lib/host.js",
+  ]) {
+    const path = join(f.job, "candidate", file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "generated");
+    roots.push(path);
+  }
+  const build = transferSourceBuild({
+    checks,
+    root: f.job,
+    directory: output,
+    action: "export",
+    binding: { ...plan.binding, selectionSha256: plan.selectionSha256 },
+    producerAttempt: env.GITHUB_RUN_ATTEMPT,
+  });
+  for (const path of roots) rmSync(path);
+  const resume = {
+    GEA_SOURCE_BUILD_DIR: output,
+    GEA_SOURCE_BUILD_ATTEMPT: build.producerAttempt,
+    GEA_SOURCE_BUILD_SHA256: build.manifestSha256,
+  };
+  const wrong = run({ ...resume, GEA_SOURCE_CHECK_SHARD: "2" });
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /QUALITY_STAGE_INPUT_CHANGED/);
+  writeFileSync(join(f.job, "candidate-group.json"), "changed");
+  const changed = run(resume);
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.stderr, /SOURCE_PREPARED_INPUT_CHANGED/);
+  assert.ok(!existsSync(join(f.job, "quality-test-execution.json")));
+  writeFileSync(join(f.job, "candidate-group.json"), "{}");
+  const checked = run(resume);
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.deepEqual(f.read().stages.prepare, original.stages.prepare);
+  assert.deepEqual(f.read().sharedBuild, build);
+  assert.equal(f.read().stages.tests.status, "passed");
+  assert.equal(f.read().checks[0].evidence, "verified-shared-build");
+  const commands = readFileSync(join(f.job, "commands.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.ok(!commands.some((c) => c.args.includes("test:final-group")));
+  assert.ok(
+    commands.some((c) => c.args.includes("quality:fast") && c.args.includes("--source-receipt-in")),
+  );
+
+  assert.equal(
+    readFileSync(join(f.job, "playwright-cli.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => !line.includes("--dry-run")).length,
+    1,
+  );
+});
+
+test("source worker preparation blocks browser and tests if either install fails or upstream proof changes", (t) => {
+  for (const failure of ["npm-install", "corepack-install", "upstream"]) {
+    const f = sourceWorkerFixture(t, true);
+    const receipt = join(f.job, "wrong-upstream.json");
+    writeFileSync(receipt, "{}");
+    const result = f.run(
+      "full",
+      {
+        FIXTURE_PLATFORM: "linux",
+        FIXTURE_FAIL: failure,
+        GEA_SOURCE_CHECK_SHARD: "1",
+        GEA_SOURCE_CHECK_SHARD_COUNT: "2",
+        GITHUB_JOB: "source-checks",
+        GITHUB_RUN_ID: process.env.GITHUB_RUN_ID || "123",
+        GITHUB_RUN_ATTEMPT: process.env.GITHUB_RUN_ATTEMPT || "1",
+        GEA_SOURCE_WORKER_INSTALL: "true",
+        ...(failure === "upstream" ? { GEA_SOURCE_UPSTREAM_RECEIPT: receipt } : {}),
+      },
+      ["--source-only"],
+    );
+    assert.notEqual(result.status, 0);
+    assert.match(
+      result.stderr,
+      failure === "upstream"
+        ? /SOURCE_UPSTREAM_INPUT_CHANGED|QUALITY_UPSTREAM_SOURCE_REMOTE_REQUIRED/
+        : /SOURCE_INSTALL_FAILED/,
+    );
+    assert.equal(f.read().stages.prepare.status, "failed");
+    assert.equal(existsSync(join(f.job, "tests-executed")), false);
+    assert.equal(existsSync(join(f.job, "playwright-cli.jsonl")), false);
+  }
+});
+
+test("source build publishes bound checks only after final-group and the complete source suite pass", (t) => {
+  for (const failure of ["group", "checks", "partial", ""]) {
+    const f = sourceWorkerFixture(t);
+    const directory = join(f.job, "published");
+    const result = f.run(
+      "full",
+      {
+        GITHUB_JOB: "source-build",
+        GITHUB_OUTPUT: join(f.job, "output"),
+        GITHUB_RUN_ID: process.env.GITHUB_RUN_ID || "123",
+        GITHUB_RUN_ATTEMPT: process.env.GITHUB_RUN_ATTEMPT || "1",
+        GEA_SOURCE_BUILD_EXPORT: "true",
+        GEA_SOURCE_BUILD_DIR: directory,
+        FIXTURE_FAIL: failure,
+      },
+      ["--source-only"],
+    );
+    const receipt = join(directory, "manifest.json");
+    if (failure) {
+      assert.notEqual(result.status, 0);
+      assert.match(
+        result.stderr,
+        failure === "partial" ? /QUALITY_SOURCE_RECEIPT_REJECTED/ : /QUALITY_COMMAND_FAILED/,
+      );
+      assert.equal(existsSync(receipt), false);
+    } else {
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const { checks } = JSON.parse(readFileSync(receipt));
+      assert.equal(checks.finalGroup, "passed");
+      assert.equal(checks.source.binding.inputSha256, hash(readFileSync(f.input)));
+      assert.equal(checks.source.checks.length, 5);
+      assert.equal(existsSync(join(f.job, "tests-executed")), false);
+    }
   }
 });

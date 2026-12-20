@@ -339,6 +339,7 @@ export async function verifyFormalSource({ context, selection, receipt, read }) 
       "dependency-policy",
       receipt.plan.engineering && receipt.matrix.parallel ? "success" : "skipped",
     ],
+    ["source-build", receipt.plan.engineering && receipt.matrix.parallel ? "success" : "skipped"],
     ...(receipt.plan.mode === "docs"
       ? [[skippedWorker, "skipped"]]
       : receipt.matrix.shards.map((id) => [

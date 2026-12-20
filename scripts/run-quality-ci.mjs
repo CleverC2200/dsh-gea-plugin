@@ -155,7 +155,40 @@ try {
     refuse("QUALITY_TEST_CONCURRENCY_REQUIRED");
   const testFileConcurrency = Number(values["test-file-concurrency"]);
   const sourceShard = sourceCheckShard();
-  delete process.env.GEA_SOURCE_CHECK_SHARD;
+  const buildDirectory = process.env.GEA_SOURCE_BUILD_DIR;
+  const exportBuild = process.env.GEA_SOURCE_BUILD_EXPORT === "true";
+  const installWorker = process.env.GEA_SOURCE_WORKER_INSTALL === "true";
+  const resumeWorker = Boolean(sourceShard && buildDirectory);
+  const upstreamReceipt = process.env.GEA_SOURCE_UPSTREAM_RECEIPT;
+  delete process.env.GEA_SOURCE_UPSTREAM_RECEIPT;
+  if (upstreamReceipt && !(installWorker || exportBuild)) refuse("SOURCE_UPSTREAM_ROLE_REQUIRED");
+  const producerAttempt = process.env.GEA_SOURCE_BUILD_ATTEMPT;
+  const expectedSha256 = process.env.GEA_SOURCE_BUILD_SHA256;
+  for (const key of [
+    "GEA_SOURCE_CHECK_SHARD",
+    "GEA_SOURCE_BUILD_DIR",
+    "GEA_SOURCE_BUILD_EXPORT",
+    "GEA_SOURCE_WORKER_INSTALL",
+    "GEA_SOURCE_BUILD_ATTEMPT",
+    "GEA_SOURCE_BUILD_SHA256",
+  ])
+    delete process.env[key];
+  if (
+    (installWorker &&
+      (process.env.GITHUB_JOB !== "source-checks" ||
+        !sourceShard ||
+        buildDirectory ||
+        !values["prepare-inputs"])) ||
+    (exportBuild &&
+      (!buildDirectory || sourceShard || process.env.GITHUB_JOB !== "source-build")) ||
+    (buildDirectory &&
+      (!values["source-only"] ||
+        !values["prepare-inputs"] ||
+        values.stage !== "full" ||
+        values.phase !== "quality" ||
+        (!exportBuild && !sourceShard)))
+  )
+    refuse("SOURCE_BUILD_ROLE_REJECTED");
   if (sourceShard) {
     if (
       !values["source-only"] ||
@@ -635,9 +668,10 @@ try {
     if (stagedPhase) {
       stages = qualityStageRun({
         file: resolve(jobRoot, "quality-stages.json"),
-        requested: values.stage,
+        requested: resumeWorker ? "build" : installWorker ? "prepare" : values.stage,
         binding: {
           input: resolve(input),
+          ...(installWorker || resumeWorker ? { sourceShard } : {}),
           inputSha256: finalGroup.receipt.inputSha256,
           phase: values.phase,
           manifest: candidate,
@@ -646,7 +680,17 @@ try {
           coreSource: values["core-source"] ? resolve(values["core-source"]) : null,
         },
       });
-      if (values.stage === "summary") {
+      if (resumeWorker) {
+        for (const file of ["candidate-input.json", "candidate-group.json"]) {
+          if (
+            !readFileSync(resolve(jobRoot, file)).equals(
+              readFileSync(resolve(jobRoot, "prepared-" + file)),
+            )
+          )
+            refuse("SOURCE_PREPARED_INPUT_CHANGED", file);
+        }
+        stages.start("build");
+      } else if (values.stage === "summary") {
         if (
           ["prepare", "build", "checks", "tests"].some(
             (name) => stages.record.stages[name]?.status !== "passed",
@@ -655,7 +699,7 @@ try {
           stages.summarize({ workflowResults: process.env.CI === "true" });
       } else stages.start(values.stage === "full" ? "prepare" : values.stage);
     }
-    const preparing = values.stage === "full" || values.stage === "prepare";
+    const preparing = !resumeWorker && (values.stage === "full" || values.stage === "prepare");
     const building = values.stage === "full" || values.stage === "build";
     const prepareInputs = preparing && values["prepare-inputs"];
     if (!values["execution-plan"])
@@ -807,11 +851,20 @@ try {
       resolve(dirname(dirname(process.cwd())), "quality-test-plan.json"),
       JSON.stringify(plan, null, 2) + "\n",
     );
-    if (prepareInputs)
+    if (prepareInputs && !upstreamReceipt)
       await prepareQualityUpstreams(existsSync(upstream) ? realpathSync(upstream) : upstream);
-    await bindQualityUpstreamInputs(upstream, resolve("../../upstream-inputs"), {
-      prepare: prepareInputs === true,
-    });
+    const verifiedUpstreams = await bindQualityUpstreamInputs(
+      upstream,
+      resolve("../../upstream-inputs"),
+      {
+        prepare: prepareInputs === true,
+      },
+    );
+    if (
+      upstreamReceipt &&
+      !isDeepStrictEqual(verifiedUpstreams, JSON.parse(readFileSync(upstreamReceipt)))
+    )
+      refuse("SOURCE_UPSTREAM_INPUT_CHANGED");
     run(process.execPath, [
       resolve(workbench.path, "scripts/verify-candidate-input.mjs"),
       "--input",
@@ -867,72 +920,182 @@ try {
         preparedWorkbench,
         workbench.head,
       ]);
-      run(
+      const workbenchInstalls = [
+        preparedWorkbench,
+        ...(fullWorkbench ? [resolve(preparedWorkbench, "business/inventory-apsplan/source")] : []),
+      ].map((cwd) => [
         "npm",
         ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"],
-        preparedWorkbench,
-      );
-      if (fullWorkbench)
-        run(
-          "npm",
-          ["ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"],
-          resolve(preparedWorkbench, "business/inventory-apsplan/source"),
-        );
-      run(
+        cwd,
+      ]);
+      const pluginInstalls = [manage.path, process.cwd()].map((cwd) => [
         "corepack",
         ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"],
-        manage.path,
-      );
-      run("corepack", [
-        "pnpm",
-        "install",
-        "--frozen-lockfile",
-        "--ignore-scripts",
-        "--prefer-offline",
+        cwd,
       ]);
+      if ((installWorker || exportBuild) && process.platform === "linux") {
+        const roots = [preparedWorkbench, manage.path, process.cwd()].map((path) =>
+          realpathSync(path),
+        );
+        if (
+          roots.some((root, i) =>
+            roots.some((other, j) => i !== j && (root === other || root.startsWith(other + sep))),
+          )
+        )
+          refuse("SOURCE_INSTALL_ROOT_CONFLICT");
+        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
+          operation: "parallel-prepare",
+          scopes: roots,
+        });
+        const commands = installCommands({ errorCode: "SOURCE_INSTALL_FAILED" });
+        try {
+          const lane = async (name, sequence) => {
+            for (const [binary, args, cwd] of sequence) {
+              commands.signal.throwIfAborted();
+              finalGroup.verifyUnchanged();
+              await stages.step("install-" + name, { directory: relative(jobRoot, cwd) }, () =>
+                commands.run(binary, args, cwd, { forwardOutput: true }),
+              );
+              finalGroup.verifyUnchanged();
+            }
+          };
+          const pending = [lane("workbench", workbenchInstalls), lane("plugin", pluginInstalls)];
+          try {
+            await Promise.all(pending);
+          } catch (error) {
+            const cause = commands.stop(error);
+            await Promise.allSettled(pending);
+            throw cause;
+          }
+        } finally {
+          try {
+            await commands.close();
+          } finally {
+            release();
+          }
+        }
+      } else for (const args of [...workbenchInstalls, ...pluginInstalls]) run(...args);
+    }
+    if (installWorker) {
+      await prepareBrowser(true);
+      finalGroup.verifyUnchanged();
+      stages.finish();
+      process.exit(0);
     }
     if (stagedPhase) {
       if (preparing) stages.finish();
       if (values.stage === "prepare") process.exit(0);
-      if (values.stage === "full") stages.start("build");
+      if (values.stage === "full" && !resumeWorker) stages.start("build");
     }
+    const checkFinalGroup = () =>
+      run("corepack", ["pnpm", "test:final-group"], process.cwd(), {
+        GEA_FINAL_GROUP_WORKBENCH_SOURCE: workbench.path,
+        GEA_FINAL_GROUP_MANAGE_SOURCE: manage.path,
+        GEA_FINAL_GROUP_CORE_SOURCE: core,
+      });
+    let verifiedGroup = false;
+    const sourceReceipt = resolve(".runtime/shared-source-checks.json");
+    const verifySharedChecks = async (checks) => {
+      const { sourceCheckBinding, verifySourceChecks } =
+        await import("./quality-source-checks.mjs");
+      if (checks?.finalGroup !== "passed") refuse("SOURCE_FINAL_GROUP_REQUIRED");
+      verifySourceChecks({
+        receipt: checks.source,
+        binding: sourceCheckBinding({
+          root: process.cwd(),
+          inputSha256: finalGroup.receipt.inputSha256,
+        }),
+      });
+      finalGroup.verifyUnchanged();
+    };
     if (building && values["prepare-inputs"]) {
-      if (fullWorkbench)
-        run("npm", ["run", "build:plugin"], preparedWorkbench, {
-          DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
-          APS_BUILD_MODE: "mock",
+      const transfer = async (action, checks) => {
+        const { transferSourceBuild } = await import("./quality-prepared-inputs.mjs");
+        finalGroup.verifyUnchanged();
+        return transferSourceBuild({
+          root: jobRoot,
+          directory: buildDirectory,
+          action,
+          checks,
+          binding: { ...executionPlan.binding, selectionSha256: executionPlan.selectionSha256 },
+          producerAttempt: exportBuild ? process.env.GITHUB_RUN_ATTEMPT : producerAttempt,
+          expectedSha256,
         });
-      else {
-        run(
-          process.execPath,
-          [
-            "node_modules/typescript/bin/tsc",
-            "-p",
-            "tsconfig.official.json",
-            "--noEmit",
-            "false",
-            "--emitDeclarationOnly",
-            "true",
-          ],
-          preparedWorkbench,
-        );
+      };
+      if (buildDirectory && !exportBuild) {
+        stages.record.sharedBuild = await transfer("receive");
+        if (stages.record.sharedBuild.checks !== undefined) {
+          await verifySharedChecks(stages.record.sharedBuild.checks);
+          verifiedGroup = true;
+          mkdirSync(dirname(sourceReceipt), { recursive: true });
+          writeFileSync(sourceReceipt, JSON.stringify(stages.record.sharedBuild.checks.source), {
+            flag: "wx",
+          });
+          values["source-check-receipt"] = sourceReceipt;
+        }
+        console.log("Restored shared plugin build", stages.record.sharedBuild);
+      } else {
+        if (fullWorkbench)
+          run("npm", ["run", "build:plugin"], preparedWorkbench, {
+            DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
+            APS_BUILD_MODE: "mock",
+          });
+        else {
+          run(
+            process.execPath,
+            [
+              "node_modules/typescript/bin/tsc",
+              "-p",
+              "tsconfig.official.json",
+              "--noEmit",
+              "false",
+              "--emitDeclarationOnly",
+              "true",
+            ],
+            preparedWorkbench,
+          );
 
-        run(
-          process.execPath,
-          [
-            "node_modules/esbuild/bin/esbuild",
-            "src/sales-plan.ts",
-            "--bundle",
-            "--format=esm",
-            "--platform=node",
-            "--packages=external",
-            "--outfile=lib/sales-plan.js",
-          ],
-          preparedWorkbench,
-        );
+          run(
+            process.execPath,
+            [
+              "node_modules/esbuild/bin/esbuild",
+              "src/sales-plan.ts",
+              "--bundle",
+              "--format=esm",
+              "--platform=node",
+              "--packages=external",
+              "--outfile=lib/sales-plan.js",
+            ],
+            preparedWorkbench,
+          );
+        }
+        run("corepack", ["pnpm", "build"], manage.path);
+        run("corepack", ["pnpm", "build:plugin"]);
+        if (exportBuild) {
+          mkdirSync(buildDirectory);
+          checkFinalGroup();
+          run("corepack", [
+            "pnpm",
+            "quality:fast",
+            "--checks-only",
+            "--source-only",
+            "--source-receipt-out",
+            sourceReceipt,
+            "--input-sha256",
+            finalGroup.receipt.inputSha256,
+          ]);
+          const checks = { finalGroup: "passed", source: JSON.parse(readFileSync(sourceReceipt)) };
+          await verifySharedChecks(checks);
+          const receipt = await transfer("export", checks);
+          appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            "manifest-sha256=" + receipt.manifestSha256 + "\n",
+          );
+          console.log("Published shared plugin build", receipt);
+          stages.finish();
+          process.exit(0);
+        }
       }
-      run("corepack", ["pnpm", "build"], manage.path);
-      run("corepack", ["pnpm", "build:plugin"]);
       if (
         profileTestsSelected ||
         plan.files.includes("scripts/page-interaction-package.test.mjs")
@@ -1008,101 +1171,108 @@ try {
       core,
       resolve(dirname(dirname(process.cwd())), "source-window-inputs.json"),
     );
-    process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
-      dirname(dirname(process.cwd())),
-      ".quality-browser",
-    );
-    const browserCli =
-      plan.browser && process.platform !== "win32"
-        ? createRequire(import.meta.url).resolve("@playwright/test/cli")
-        : undefined;
-    if (building && plan.browser && values["prepare-inputs"]) {
-      const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
-      const args = [
-        "pnpm",
-        "exec",
-        "playwright",
-        "install",
-        ...(process.platform === "linux" ? ["--with-deps"] : []),
-        "chromium",
-      ];
-      if (process.platform === "win32") {
-        const execute = () => run("corepack", args);
-        if (stages)
-          await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
-        else execute();
-      } else {
-        const browserInstall = installCommands({ errorCode: "QUALITY_BROWSER_PREPARATION_FAILED" });
-        const command = [process.execPath, browserCli, ...args.slice(3)];
-        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
-          operation: "prepare",
-          cwd: process.cwd(),
-        });
-        try {
-          finalGroup?.verifyUnchanged();
-          const execute = () =>
-            browserInstall.run(command[0], command.slice(1), process.cwd(), {
-              timeoutMs: budgetMs,
-              forwardOutput: true,
-              rootGroupCleanup: process.platform === "linux",
-            });
-          if (stages) await stages.step("browser-install", { command, budgetMs }, execute);
-          else await execute();
-          finalGroup?.verifyUnchanged();
-        } finally {
-          await browserInstall.close();
-          release();
+    await prepareBrowser(building && !resumeWorker);
+    async function prepareBrowser(install) {
+      process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
+        dirname(dirname(process.cwd())),
+        ".quality-browser",
+      );
+      const browserCli =
+        plan.browser && process.platform !== "win32"
+          ? createRequire(import.meta.url).resolve("@playwright/test/cli")
+          : undefined;
+      if (install && plan.browser && values["prepare-inputs"]) {
+        const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
+        const args = [
+          "pnpm",
+          "exec",
+          "playwright",
+          "install",
+          ...(process.platform === "linux" ? ["--with-deps"] : []),
+          "chromium",
+        ];
+        if (process.platform === "win32") {
+          const execute = () => run("corepack", args);
+          if (stages)
+            await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
+          else execute();
+        } else {
+          const browserInstall = installCommands({
+            errorCode: "QUALITY_BROWSER_PREPARATION_FAILED",
+          });
+          const command = [process.execPath, browserCli, ...args.slice(3)];
+          const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
+            operation: "prepare",
+            cwd: process.cwd(),
+          });
+          try {
+            finalGroup?.verifyUnchanged();
+            const execute = () =>
+              browserInstall.run(command[0], command.slice(1), process.cwd(), {
+                timeoutMs: budgetMs,
+                forwardOutput: true,
+                rootGroupCleanup: process.platform === "linux",
+              });
+            if (stages) await stages.step("browser-install", { command, budgetMs }, execute);
+            else await execute();
+            finalGroup?.verifyUnchanged();
+          } finally {
+            await browserInstall.close();
+            release();
+          }
         }
       }
-    }
-    if (plan.browser) {
-      const { chromium } = await import("@playwright/test");
-      const browserRoot = process.env.PLAYWRIGHT_BROWSERS_PATH;
-      const executable = chromium.executablePath();
-      if (!existsSync(executable)) refuse("QUALITY_BROWSER_REQUIRED", executable);
-      const dryRun = execFileSync(
-        browserCli ? process.execPath : "corepack",
-        browserCli
-          ? [browserCli, "install", "--dry-run", "chromium"]
-          : ["pnpm", "exec", "playwright", "install", "--dry-run", "chromium"],
-        {
-          encoding: "utf8",
-        },
-      );
-      const browserDirectories = [
-        ...new Set(
-          [...dryRun.matchAll(/Install location:\s+(.+)/g)].map((match) => match[1].trim()),
-        ),
-      ];
-      if (browserDirectories.length !== 3)
-        refuse("QUALITY_BROWSER_REQUIRED", "Chromium, headless shell and FFmpeg");
-      const browserFiles = {};
-      for (const directory of browserDirectories) {
-        if (!existsSync(directory)) refuse("QUALITY_BROWSER_REQUIRED", directory);
-        const location = relative(realpathSync(browserRoot), realpathSync(directory));
-        if (location.startsWith(".." + sep) || isAbsolute(location))
-          refuse("QUALITY_BROWSER_REQUIRED", directory);
-        const files = await resourceDigests(directory);
-        if (Object.keys(files).length === 0) refuse("QUALITY_BROWSER_REQUIRED", directory);
-        for (const [file, digest] of Object.entries(files))
-          browserFiles[resolve(directory, file)] = digest;
+      if (plan.browser) {
+        const { chromium } = await import("@playwright/test");
+        const browserRoot = process.env.PLAYWRIGHT_BROWSERS_PATH;
+        const executable = chromium.executablePath();
+        if (!existsSync(executable)) refuse("QUALITY_BROWSER_REQUIRED", executable);
+        const dryRun = execFileSync(
+          browserCli ? process.execPath : "corepack",
+          browserCli
+            ? [browserCli, "install", "--dry-run", "chromium"]
+            : ["pnpm", "exec", "playwright", "install", "--dry-run", "chromium"],
+          {
+            encoding: "utf8",
+          },
+        );
+        const browserDirectories = [
+          ...new Set(
+            [...dryRun.matchAll(/Install location:\s+(.+)/g)].map((match) => match[1].trim()),
+          ),
+        ];
+        if (browserDirectories.length !== 3)
+          refuse("QUALITY_BROWSER_REQUIRED", "Chromium, headless shell and FFmpeg");
+        const browserFiles = {};
+        for (const directory of browserDirectories) {
+          if (!existsSync(directory)) refuse("QUALITY_BROWSER_REQUIRED", directory);
+          const location = relative(realpathSync(browserRoot), realpathSync(directory));
+          if (location.startsWith(".." + sep) || isAbsolute(location))
+            refuse("QUALITY_BROWSER_REQUIRED", directory);
+          const files = await resourceDigests(directory);
+          if (Object.keys(files).length === 0) refuse("QUALITY_BROWSER_REQUIRED", directory);
+          for (const [file, digest] of Object.entries(files))
+            browserFiles[resolve(directory, file)] = digest;
+        }
+        finalGroup?.verifyUnchanged();
+        const browserReceipt = resolve(jobRoot, "browser-preparation.json");
+        const preparedBrowser = {
+          root: browserRoot,
+          executable,
+          directories: browserDirectories,
+          playwright: JSON.parse(
+            readFileSync(resolve("node_modules/@playwright/test/package.json")),
+          ).version,
+          lockSha256: createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex"),
+          files: browserFiles,
+        };
+        if (install) writeFileSync(browserReceipt, JSON.stringify(preparedBrowser, null, 2) + "\n");
+        else if (
+          JSON.stringify(JSON.parse(readFileSync(browserReceipt))) !==
+          JSON.stringify(preparedBrowser)
+        )
+          refuse("QUALITY_BROWSER_PREPARATION_CHANGED");
       }
-      finalGroup?.verifyUnchanged();
-      const browserReceipt = resolve(jobRoot, "browser-preparation.json");
-      const preparedBrowser = {
-        root: browserRoot,
-        executable,
-        directories: browserDirectories,
-        playwright: JSON.parse(readFileSync(resolve("node_modules/@playwright/test/package.json")))
-          .version,
-        lockSha256: createHash("sha256").update(readFileSync("pnpm-lock.yaml")).digest("hex"),
-        files: browserFiles,
-      };
-      if (building) writeFileSync(browserReceipt, JSON.stringify(preparedBrowser, null, 2) + "\n");
-      else if (
-        JSON.stringify(JSON.parse(readFileSync(browserReceipt))) !== JSON.stringify(preparedBrowser)
-      )
-        refuse("QUALITY_BROWSER_PREPARATION_CHANGED");
     }
     if (building && plan.files.includes("scripts/package-desktop.test.mjs"))
       run(process.execPath, ["scripts/build-desktop-tools.mjs"]);
@@ -1134,12 +1304,10 @@ try {
         const checks = runQualityChecks([
           {
             name: "final-group",
-            execute: () =>
-              run("corepack", ["pnpm", "test:final-group"], process.cwd(), {
-                GEA_FINAL_GROUP_WORKBENCH_SOURCE: workbench.path,
-                GEA_FINAL_GROUP_MANAGE_SOURCE: manage.path,
-                GEA_FINAL_GROUP_CORE_SOURCE: core,
-              }),
+            execute: () => {
+              if (!verifiedGroup) return checkFinalGroup();
+              finalGroup.verifyUnchanged();
+            },
           },
           {
             name: "fast",
@@ -1159,6 +1327,7 @@ try {
               ]),
           },
         ]);
+        if (verifiedGroup) checks[0].evidence = "verified-shared-build";
         stages.record.checks.push(...checks);
         const failed = checks.some((check) => check.status !== "passed");
         stages.finish(failed ? Error("QUALITY_CHECKS_FAILED") : undefined);
