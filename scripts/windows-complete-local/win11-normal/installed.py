@@ -6,6 +6,7 @@ import secrets
 import shutil
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 
@@ -81,13 +82,20 @@ def inputs(tmp, media, report):
     report['cases'] = ['Retry'] if report['rehearsal'] else ['Fresh','Recent','Old','Retry']
     (media/'identity.json').write_text(json.dumps(report))
     download(NODE,media/'node.exe','58e74bf02fc5bbacc41dcb8bef089961cd5bddd37830b87784e4fc624d145d1f')
+    stage_scripts(media)
+
+
+def stage_scripts(media):
     for path in SCRIPTS:
-        src = ROOT/path
+        src = (ROOT/path).resolve(strict=True)
         dest = media/src.name
         if path.startswith('../../'):
             dest = media/src.parent.name/src.name
             dest.parent.mkdir(exist_ok=True)
+        require(dest.resolve().is_relative_to(media.resolve()), 'guest-destination')
         shutil.copyfile(src,dest)
+    require((media/'scripts/desktop-update-data.mjs').is_file() and
+            (media/'desktop/company-workspace.mjs').is_file(),'data-verifier')
 
 
 def run(tmp):
@@ -152,3 +160,5 @@ if __name__ == '__main__':
         run(pathlib.Path(os.environ['RUNNER_TEMP']))
     else:
         require(sys.argv[1]=='check','mode')
+        with tempfile.TemporaryDirectory() as tmp:
+            stage_scripts(pathlib.Path(tmp))
