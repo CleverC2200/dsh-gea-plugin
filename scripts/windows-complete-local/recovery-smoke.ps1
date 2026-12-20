@@ -30,7 +30,7 @@ if ($LASTEXITCODE) { throw 'NSIS recovery fixture build failed' }
 Test-Archive $fixture 'gea-install-certificate\.ps1'
 New-Item $registry | Out-Null
 try {
-    foreach ($scenario in 'missing','empty','occupied','existing','invalid','junction','wrong-location','interrupted') {
+    foreach ($scenario in 'missing','empty','absent-backup','occupied','existing','invalid','junction','wrong-location','interrupted') {
         $folder = Join-Path $root $scenario
         $target = Join-Path $folder 'GEA'
         $backup = "$target.old-$([guid]::NewGuid().ToString('B'))"
@@ -40,8 +40,8 @@ try {
         if ($scenario -eq 'junction') {
             $other = New-Item -ItemType Directory (Join-Path $folder 'separate')
             New-Item -ItemType Junction -Path $backup -Target $other.FullName | Out-Null
-        } else { New-Item -ItemType Directory $backup | Out-Null }
-        Set-Content (Join-Path $backup $app) 'previous'
+        } elseif ($scenario -ne 'absent-backup') { New-Item -ItemType Directory $backup | Out-Null }
+        if ($scenario -ne 'absent-backup') { Set-Content (Join-Path $backup $app) 'previous' }
         if ($scenario -in 'empty','occupied','existing','interrupted') { New-Item -ItemType Directory $target | Out-Null }
         if ($scenario -eq 'occupied') { Set-Content (Join-Path $target 'keep.txt') 'retain' }
         if ($scenario -in 'existing','interrupted') { Set-Content (Join-Path $target $app) 'current' }
@@ -60,6 +60,8 @@ try {
         $pending = (Get-ItemProperty $registry).$marker
         if ($scenario -in 'missing','empty') {
             if ((Get-Content $file) -ne 'previous' -or (Test-Path $backup) -or $pending) { throw "$scenario restore failed" }
+        } elseif ($scenario -eq 'absent-backup') {
+            if ((Test-Path $file) -or (Test-Path $backup)) { throw 'Unexpected files created' }
         } elseif ($scenario -eq 'interrupted') {
             for ($i=0; $i -lt 80 -and !(Test-Path $file); $i++) { Start-Sleep -Milliseconds 125 }
             if ((Get-Content $file) -ne 'current' -or !$pending -or (Test-Path $pending)) { throw 'Watcher failed to restore interrupted switch' }

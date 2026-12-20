@@ -172,7 +172,7 @@ test("registered recovery and the optional company certificate hook do not pull 
     readFile(new URL("../../desktop/build/" + name, import.meta.url), "utf8");
   const restore = await load("installer-recovery.nsh");
   const cert = await load("installer-certificate.nsh");
-  const pending = restore.split("!macro GEA_INSTALLER_RECOVERY_FUNCTIONS")[0];
+  const pending = restore.split("Function GeaStartDirectoryRecovery")[0];
   assert.doesNotMatch(restore + cert, /nsExec::/iu);
   assert.doesNotMatch(pending, /powershell|ExecWait/iu);
   assert.match(

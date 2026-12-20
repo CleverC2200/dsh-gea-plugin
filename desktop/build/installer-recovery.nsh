@@ -16,50 +16,7 @@
     ${AndIf} $InstallerPath == $INSTDIR
       ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}"
       ${If} $1 != ""
-        StrCpy $2 $1 "" -38
-        System::Call 'ole32::IIDFromString(w r2, g .r3) i.r0'
-        !ifdef GEA_RECOVERY_FIXTURE
-          FileOpen $4 "$EXEDIR\guid.log" w
-          FileWrite $4 "result=$0|suffix=$2|guid=$3|path=$1|target=$INSTDIR$\r$\n"
-          FileClose $4
-        !endif
-        ${If} $0 != 0
-        ${OrIf} $1 != "$INSTDIR.old-$3"
-          !insertmacro GEA_FAILURE recover "旧安装目录标记无效，未改动备份。" "-"
-          Call GeaAbortInstall
-        ${EndIf}
-        System::Call 'kernel32::GetFileAttributesW(w r1) i.r0'
-        IntOp $0 $0 & 0x410
-        System::Call 'kernel32::GetFileAttributesW(w "$1\${APP_EXECUTABLE_FILENAME}") i.r2'
-        IntOp $2 $2 & 0x410
-        !ifdef GEA_RECOVERY_FIXTURE
-          FileOpen $4 "$EXEDIR\attributes.log" w
-          FileWrite $4 "dir=$0|app=$2$\r$\n"
-          FileClose $4
-        !endif
-        ${If} $0 != 0x10
-        ${OrIf} $2 != 0
-          !insertmacro GEA_FAILURE recover "旧安装目录或主程序无效，未改动备份。" "-"
-          Call GeaAbortInstall
-        ${EndIf}
-        System::Call 'kernel32::RemoveDirectoryW(w "$INSTDIR") i.r0 ?e'
-        Pop $2
-        ${If} $0 == 0
-        ${AndIf} $2 != 2
-        ${AndIf} $2 != 3
-          !insertmacro GEA_FAILURE recover "安装目录无法腾空，已保留原有文件和备份。" $2
-          Call GeaAbortInstall
-        ${EndIf}
-        !insertmacro GEA_MOVE_DIRECTORY recover "无法恢复上次安装目录，备份已保留。" $1 $INSTDIR
-        ${If} ${Errors}
-          Call GeaAbortInstall
-        ${EndIf}
-        ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-          DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}"
-        ${Else}
-          !insertmacro GEA_FAILURE recover "恢复后未找到主程序，请联系公司 IT。" "-"
-          Call GeaAbortInstall
-        ${EndIf}
+        Call GeaRestorePendingBackup
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -72,6 +29,53 @@
 
 !macro GEA_INSTALLER_RECOVERY_FUNCTIONS
 !insertmacro GEA_INSTALL_FAILURE_FUNCTIONS
+
+Function GeaRestorePendingBackup
+  StrCpy $2 $1 "" -38
+  System::Call 'ole32::IIDFromString(w r2, g .r3) i.r0'
+  ${If} $0 != 0
+  ${OrIf} $1 != "$INSTDIR.old-$3"
+    !insertmacro GEA_FAILURE recover "旧安装目录标记无效，未改动备份。" "-"
+    Call GeaAbortInstall
+  ${EndIf}
+  System::Call 'kernel32::GetFileAttributesW(w r1) i.r0 ?e'
+  Pop $2
+  ${If} $0 == -1
+    ${If} $2 == 2
+    ${OrIf} $2 == 3
+      Return
+    ${EndIf}
+  ${EndIf}
+  IntOp $0 $0 & 0x410
+  ${If} $0 != 16
+    !insertmacro GEA_FAILURE recover "旧安装目录无效，未改动备份。" "-"
+    Call GeaAbortInstall
+  ${EndIf}
+  System::Call 'kernel32::GetFileAttributesW(w "$1\${APP_EXECUTABLE_FILENAME}") i.r2'
+  IntOp $2 $2 & 0x410
+  ${If} $2 != 0
+    !insertmacro GEA_FAILURE recover "旧安装目录或主程序无效，未改动备份。" "-"
+    Call GeaAbortInstall
+  ${EndIf}
+  System::Call 'kernel32::RemoveDirectoryW(w "$INSTDIR") i.r0 ?e'
+  Pop $2
+  ${If} $0 == 0
+  ${AndIf} $2 != 2
+  ${AndIf} $2 != 3
+    !insertmacro GEA_FAILURE recover "安装目录无法腾空，已保留原有文件和备份。" $2
+    Call GeaAbortInstall
+  ${EndIf}
+  !insertmacro GEA_MOVE_DIRECTORY recover "无法恢复上次安装目录，备份已保留。" $1 $INSTDIR
+  ${If} ${Errors}
+    Call GeaAbortInstall
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    DeleteRegValue HKCU "${INSTALL_REGISTRY_KEY}" "${GEA_DIRECTORY_ROLLBACK_VALUE}"
+  ${Else}
+    !insertmacro GEA_FAILURE recover "恢复后未找到主程序，请联系公司 IT。" "-"
+    Call GeaAbortInstall
+  ${EndIf}
+FunctionEnd
 
 Function GeaStartDirectoryRecovery
   Push $0
