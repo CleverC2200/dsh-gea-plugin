@@ -121,6 +121,12 @@ namespace GeaUpdate {
             return parts[parts.Length - 1];
         }
 
+        public static bool LocalCompilerCondition(string condition, string version) {
+            if (String.IsNullOrEmpty(version) || version.IndexOf('"') >= 0) return false;
+            return condition == "NOT ((GEA_FRESH = \"1\" AND NOT GEA_RESTORE_LOCAL = \"" + version + "\") OR GEA_COMPILER_SOURCE = \"system\")" ||
+                condition == "NOT (GEA_FRESH = \"1\" OR GEA_COMPILER_SOURCE = \"system\")";
+        }
+
         public static Dictionary<string, string> Files(string root, string version, bool systemCompiler, Action<string> record) {
             record("managed-scope-stage products");
             Dictionary<string, string> result = null;
@@ -180,7 +186,7 @@ namespace GeaUpdate {
                         bool compiler = String.Equals(LongName(key[2]), "d3dcompiler_47.dll", StringComparison.OrdinalIgnoreCase);
                         bool excludedCompiler = systemCompiler && declaredSystem && compiler && component[4] == "APPLICATIONFOLDER" &&
                             componentFileCounts[component[0]] == 1 &&
-                            component[3] == "NOT (GEA_FRESH = \"1\" OR GEA_COMPILER_SOURCE = \"system\")" &&
+                            LocalCompilerCondition(component[3], version) &&
                             RollbackFiles.Original(root, "d3dcompiler_47.dll") == null;
                         if (state == 2 || (excludedCompiler && (state == -7 || state == -1))) {
                             if (compiler) record("managed-component compiler excluded " + state.ToString(System.Globalization.CultureInfo.InvariantCulture));
