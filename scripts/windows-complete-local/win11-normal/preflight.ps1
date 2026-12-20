@@ -10,3 +10,8 @@ if($commands.Count -ne 3){throw 'bootstrap-command-count'}
 foreach($command in $commands){
     [void][scriptblock]::Create($command.Split(' -Command ')[1].Trim([char]34))
 }
+
+$pin=[regex]::Match([IO.File]::ReadAllText("$PSScriptRoot/prepare.ps1"),"(?m)^\`$product='([0-9a-f]{40})'").Groups[1].Value
+if(!$pin -or ![IO.File]::ReadAllText("$PSScriptRoot/host.py").Contains("PRODUCT = '$pin'") -or
+   ![IO.File]::ReadAllText("$PSScriptRoot/../360-standard-user.ps1").Contains("productSource-ne '$pin'") -or
+   ![IO.File]::ReadAllText("$PSScriptRoot/../360-standard-user.test.ps1").Contains("productSource='$pin'")){throw 'win11-product-source-mismatch'}
