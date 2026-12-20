@@ -8,14 +8,29 @@ import {
   verifyDesktopPluginArchive,
 } from "./input.mjs";
 import { inspectPluginArchive } from "../../src/host/plugin-release-source.ts";
-import { cp, readFile, writeFile, mkdir, readdir, stat, symlink } from "node:fs/promises";
+import {
+  cp,
+  readFile,
+  writeFile,
+  mkdir,
+  readdir,
+  stat,
+  symlink,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 
+import {
+  installerProperties,
+  verifyWindowsProperties,
+} from "./file-properties.mjs";
 import { prepareWindows, stageRunner } from "./prepare.mjs";
-import { recoverableDirectoryInstaller, recoverableInstaller } from "./installer-recovery.mjs";
+import {
+  recoverableDirectoryInstaller,
+  recoverableInstaller,
+} from "./installer-recovery.mjs";
 import {
   adaptSignedWindowsFactory,
   companyCertificateInstaller,
@@ -31,9 +46,16 @@ const output = join(target, "gea-local");
 const signed = process.env.GEA_WINDOWS_SIGNED === "1";
 const signing = signed ? resolveCompanyWindowsSigning() : undefined;
 if (signing) process.env.DSH_DESKTOP_WINDOWS_CER_FILE = signing.certificateFile;
-const signedUpdate = signed ? resolveCompanyWindowsUpdate(process.env) : undefined;
-const artifactDirectory = join(target, signed ? "artifacts" : "unsigned-artifacts");
-const packagedDsh = signed ? join(target, "gea-signed-dsh") : join(target, "dsh");
+const signedUpdate = signed
+  ? resolveCompanyWindowsUpdate(process.env)
+  : undefined;
+const artifactDirectory = join(
+  target,
+  signed ? "artifacts" : "unsigned-artifacts",
+);
+const packagedDsh = signed
+  ? join(target, "gea-signed-dsh")
+  : join(target, "dsh");
 const packagedSupport = join(target, signed ? "gea-signed-runtime" : "runtime");
 const coreSha = desktopCoreHead;
 const geaSha = process.env.GITHUB_SHA;
@@ -71,7 +93,10 @@ const { prepareOfficialGeaMain, companyWindowsExecutableName } = await import(
   pathToFileURL(join(gea, "desktop/official-branding.mjs"))
 );
 await mkdir(output, { recursive: true });
-await writeFile(join(output, "fixed-input.json"), JSON.stringify(input, null, 2));
+await writeFile(
+  join(output, "fixed-input.json"),
+  JSON.stringify(input, null, 2),
+);
 if (signing)
   await writeFile(
     join(output, "codesign.cer"),
@@ -92,14 +117,67 @@ function relocate(source, original) {
         `${prefix}${quote}${pathToFileURL(resolve(dirname(original), specifier)).href}${quote}`,
     )
     .replaceAll("import.meta.dirname", JSON.stringify(dirname(original)))
-    .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(original).href));
+    .replaceAll(
+      "import.meta.url",
+      JSON.stringify(pathToFileURL(original).href),
+    );
 }
+const filePropertiesUrl = new URL("./file-properties.mjs", import.meta.url)
+  .href;
+const installerName = `Synear-GEA-${input.desktopVersion}-win-x64-${signed ? "signed" : "complete-local-unsigned"}.exe`;
 const factoryPath = join(desktop, "scripts/electron-builder-config.mjs");
-let factory = relocate(await readFile(factoryPath, "utf8"), factoryPath);
+const nativeSource = join(output, "native");
+await mkdir(join(nativeSource, "scripts"), { recursive: true });
+await cp(join(desktop, "installer"), join(nativeSource, "installer"), {
+  recursive: true,
+});
+const nativeScript = join(
+  nativeSource,
+  "scripts/prepare-windows-installer.ps1",
+);
+await cp(join(desktop, "scripts/prepare-windows-installer.ps1"), nativeScript);
+const frameSource = join(nativeSource, "installer/window-frame.cpp");
+await writeFile(
+  frameSource,
+  Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    await readFile(frameSource),
+    Buffer.from(`\n#define GEA_SIGNED_BUILD ${signed}\n`),
+    await readFile(new URL("./retry-dialog.h", import.meta.url)),
+  ]),
+);
+const prepareAnchor =
+  "fileURLToPath(new URL('./prepare-windows-installer.ps1', import.meta.url))";
+const signAnchor =
+  "await windowsSigner({ path: join(buildPaths.root, 'installer-ui', 'window-frame.dll')";
+const originalFactory = await readFile(factoryPath, "utf8");
+if (
+  originalFactory.split(prepareAnchor).length !== 2 ||
+  originalFactory.split(signAnchor).length !== 2
+)
+  throw Error("GEA_WINDOWS_PREPARE_DRIFT");
+const beforeSign = originalFactory.lastIndexOf(
+  "if (windowsSigner !== undefined)",
+  originalFactory.indexOf(signAnchor),
+);
+if (beforeSign < originalFactory.indexOf(prepareAnchor))
+  throw Error("GEA_WINDOWS_HELPER_SIGN_ORDER");
+const withHelper =
+  originalFactory.slice(0, beforeSign) +
+  `await stampWindowsFile(${JSON.stringify(desktop)},join(buildPaths.root,'installer-ui','window-frame.dll'),windowsFileProperties(buildVersion).helper);\n      ` +
+  originalFactory.slice(beforeSign);
+let factory =
+  `import {stampWindowsFile,windowsFileProperties} from ${JSON.stringify(filePropertiesUrl)};\n` +
+  relocate(
+    withHelper.replace(prepareAnchor, JSON.stringify(nativeScript)),
+    factoryPath,
+  );
 const policy = "const policy = resolveDesktopPolicyEnvironment(env)";
-if (factory.split(policy).length !== 2) throw Error("LOCAL_CONFIG_ADAPTER_DRIFT");
+if (factory.split(policy).length !== 2)
+  throw Error("LOCAL_CONFIG_ADAPTER_DRIFT");
 factory = factory.replace(policy, "const policy = undefined");
-if (signed) factory = adaptSignedWindowsFactory(factory, desktop, packagedSupport);
+if (signed)
+  factory = adaptSignedWindowsFactory(factory, desktop, packagedSupport);
 await writeFile(join(output, "builder-factory.mjs"), factory);
 const iconPath = join(gea, "desktop/build/icon.png");
 const trayIconPath = join(output, "gea-tray.ico");
@@ -114,11 +192,21 @@ const trayIcon = packIco(
 await writeFile(trayIconPath, trayIcon);
 const installerUi = join(target, "installer-ui");
 await mkdir(installerUi, { recursive: true });
-for (const asset of ["brand", "brand-2x", "brand-dark", "brand-dark-2x", "uninstaller-sidebar"]) {
-  const original = await sharp(join(desktop, "installer/assets", `${asset}.png`)).metadata();
+for (const asset of [
+  "brand",
+  "brand-2x",
+  "brand-dark",
+  "brand-dark-2x",
+  "uninstaller-sidebar",
+]) {
+  const original = await sharp(
+    join(desktop, "installer/assets", `${asset}.png`),
+  ).metadata();
   const background = asset.includes("dark") ? "#151517" : "#ffffff";
   const foreground = asset.includes("dark") ? "#ffffff" : "#151517";
-  const height = Math.floor(Math.min(original.height * 0.42, original.width * 0.2));
+  const height = Math.floor(
+    Math.min(original.height * 0.42, original.width * 0.2),
+  );
   const logo = await sharp(iconPath).resize(height, height).png().toBuffer();
   const svg = `<svg width="${original.width}" height="${original.height}"><rect width="100%" height="100%" fill="${background}"/><text x="50%" y="70%" text-anchor="middle" font-family="Segoe UI,Arial" font-size="${Math.floor(height * 0.3)}" fill="${foreground}">Synear GEA</text></svg>`;
   await sharp(Buffer.from(svg))
@@ -132,10 +220,9 @@ for (const asset of ["brand", "brand-2x", "brand-dark", "brand-dark-2x", "uninst
     .png()
     .toFile(join(output, `${asset}.png`));
 }
-const strings = (await readFile(join(desktop, "installer/strings.nsh"), "utf8")).replaceAll(
-  "DeepSeek Harness",
-  "Synear GEA",
-);
+const strings = (
+  await readFile(join(desktop, "installer/strings.nsh"), "utf8")
+).replaceAll("DeepSeek Harness", "Synear GEA");
 await writeFile(join(output, "gea-strings.nsh"), strings);
 const installerDirectories = join(output, "gea-installer-directories.nsh");
 await writeFile(
@@ -157,14 +244,17 @@ await writeFile(
 );
 await writeFile(
   join(output, "gea-installer.nsh"),
-  `!define INSTALLER_STRINGS_FILE "${join(output, "gea-strings.nsh")}"\n!include "${installerPath}"\n`,
+  installerProperties(input.desktopVersion, installerName) +
+    `!define INSTALLER_STRINGS_FILE "${join(output, "gea-strings.nsh")}"\n!include "${installerPath}"\n`,
 );
-const config = `import { createElectronBuilderConfig } from './builder-factory.mjs';
+const config = `import { configureWindowsProperties } from ${JSON.stringify(filePropertiesUrl)};
+import { createElectronBuilderConfig } from './builder-factory.mjs';
 import { officialGeaBranding } from ${JSON.stringify(pathToFileURL(join(gea, "desktop/official-branding.mjs")).href)};
 import { execFileSync } from 'node:child_process';
 const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { companySeed: ${JSON.stringify(join(target, "company-seed"))}, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
 if (config.extraMetadata.dshMandatoryUpdatePolicy !== undefined || ${signedUpdate ? "config.publish?.[0]?.url !== " + JSON.stringify(signedUpdate.publicUrl) : "config.publish !== null"}) throw Error('COMPANY_DESKTOP_ADAPTER_DRIFT');
-config.artifactName = 'Synear-GEA-\${version}-win-\${arch}-${signed ? "signed" : "complete-local-unsigned"}.\${ext}';
+config.artifactName = ${JSON.stringify(installerName)};
+configureWindowsProperties(config, ${JSON.stringify(desktop)}, ${JSON.stringify(input.desktopVersion)});
 config.extraMetadata = { ...config.extraMetadata, dshLocalTestBuild: ${!signed}, geaBrandingCommit: process.env.GEA_COMPLETE_SOURCE_SHA, dshLocalPackaging: '${signed ? "official-layout-gea-windows-signed-no-publish" : "official-layout-gea-windows-unsigned-no-publish"}' };
 config.win = { ...config.win, icon: ${JSON.stringify(iconPath)}, target: [{ target: 'nsis', arch: ['x64'] }] };
 config.extraResources = config.extraResources.map(item => item.to === 'tray.ico' ? { ...item, from: ${JSON.stringify(trayIconPath)} } : item);
@@ -198,7 +288,10 @@ foreach ($asset in @('brand', 'brand-2x', 'brand-dark', 'brand-dark-2x', 'uninst
 const smokePath = join(desktop, "scripts/smoke-packaged-runtime.ts");
 const smoke = relocate(
   (await readFile(smokePath, "utf8"))
-    .replaceAll("'DeepSeek Harness.exe'", JSON.stringify(companyWindowsExecutableName + ".exe"))
+    .replaceAll(
+      "'DeepSeek Harness.exe'",
+      JSON.stringify(companyWindowsExecutableName + ".exe"),
+    )
     .replaceAll("paths.dsh", JSON.stringify(packagedDsh)),
   smokePath,
 );
@@ -231,7 +324,11 @@ for (const row of seedInput.packages) {
   const bytes = Buffer.concat(chunks);
   if (createHash("sha256").update(bytes).digest("hex") !== row.sha256)
     throw Error("PACKAGE_DOWNLOAD_HASH_MISMATCH");
-  row.path = join(output, "packages", new URL(row.url).pathname.split("/").at(-1));
+  row.path = join(
+    output,
+    "packages",
+    new URL(row.url).pathname.split("/").at(-1),
+  );
   await writeFile(row.path, bytes, { flag: "wx" });
   verifyDesktopPluginArchive(row.path, row, input);
   if (row.name === personalMemoryPackage) continue;
@@ -240,9 +337,16 @@ for (const row of seedInput.packages) {
     throw Error("PACKAGE_DOWNLOAD_IDENTITY_MISMATCH");
 }
 await writeFile(join(output, "input-three.json"), JSON.stringify(seedInput));
-const { coreReuse, runtimeReuse, skipped } = await prepareWindows(root, output, run);
+const { coreReuse, runtimeReuse, skipped } = await prepareWindows(
+  root,
+  output,
+  run,
+);
 if (signed) {
-  process.env.DSH_DESKTOP_PACKAGING_RUN_DIR = join(output, "windows-signature-audit");
+  process.env.DSH_DESKTOP_PACKAGING_RUN_DIR = join(
+    output,
+    "windows-signature-audit",
+  );
   await mkdir(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, { recursive: true });
   await cp(join(target, "dsh"), packagedDsh, {
     recursive: true,
@@ -291,7 +395,11 @@ execFileSync(
   ],
   { env: process.env, stdio: "inherit" },
 );
-stages.push({ name: "prepare-company-seed", code: 0, seconds: (Date.now() - seedStarted) / 1000 });
+stages.push({
+  name: "prepare-company-seed",
+  code: 0,
+  seconds: (Date.now() - seedStarted) / 1000,
+});
 if (signed) process.env.DSH_DESKTOP_UNSIGNED = "0";
 await prepareOfficialGeaMain(desktop, output);
 await run(
@@ -313,30 +421,50 @@ if (!(await readFile(join(resources, "tray.ico"))).equals(trayIcon))
   throw Error("DESKTOP_PACKAGED_TRAY_ICON_MISMATCH");
 await run(
   "smoke-windows",
-  ["exec", "tsx", join(output, "smoke-gea.mts"), ...(signed ? [] : ["--unsigned"])],
+  [
+    "exec",
+    "tsx",
+    join(output, "smoke-gea.mts"),
+    ...(signed ? [] : ["--unsigned"]),
+  ],
   desktop,
 );
 const appRoot = join(resources, "app.asar");
 const supportRoot = join(resources, "runtime");
 const seed = join(resources, "company-seed");
-const executable = join(artifactDirectory, "win-unpacked", companyWindowsExecutableName + ".exe");
+const executable = join(
+  artifactDirectory,
+  "win-unpacked",
+  companyWindowsExecutableName + ".exe",
+);
 const cleanHome = join(target, "offline-new-install");
 const firstInstallStarted = Date.now();
 execFileSync(
   executable,
-  ["--expose-internals", join(appRoot, "company-bootstrap.mjs"), appRoot, supportRoot, seed],
+  [
+    "--expose-internals",
+    join(appRoot, "company-bootstrap.mjs"),
+    appRoot,
+    supportRoot,
+    seed,
+  ],
   {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", DSH_HOME: cleanHome },
     stdio: "inherit",
   },
 );
 const receipt = JSON.parse(
-  await readFile(join(cleanHome, "profiles/desktop/gea/bootstrap/receipt.json"), "utf8"),
+  await readFile(
+    join(cleanHome, "profiles/desktop/gea/bootstrap/receipt.json"),
+    "utf8",
+  ),
 );
 if (
   receipt.status !== "installed" ||
   JSON.stringify(receipt.packages) !==
-    JSON.stringify(input.seed.packages.map(({ name, version }) => ({ name, version })))
+    JSON.stringify(
+      input.seed.packages.map(({ name, version }) => ({ name, version })),
+    )
 )
   throw Error("DESKTOP_BUNDLED_NEW_INSTALL_FAILED");
 stages.push({
@@ -344,7 +472,10 @@ stages.push({
   code: 0,
   seconds: (Date.now() - firstInstallStarted) / 1000,
 });
-await writeFile(join(output, "first-install-receipt.json"), JSON.stringify(receipt, null, 2));
+await writeFile(
+  join(output, "first-install-receipt.json"),
+  JSON.stringify(receipt, null, 2),
+);
 execFileSync(
   executable,
   [
@@ -360,15 +491,30 @@ execFileSync(
     stdio: "inherit",
   },
 );
-const files = (await readdir(artifactDirectory)).filter((name) => name.endsWith(".exe"));
+const files = (await readdir(artifactDirectory)).filter((name) =>
+  name.endsWith(".exe"),
+);
 if (files.length !== 1) throw Error("EXPECTED_ONE_INSTALLER");
 const artifact = join(artifactDirectory, files[0]);
+const windowsProperties = verifyWindowsProperties(
+  {
+    setup: artifact,
+    app: executable,
+    helper: join(installerUi, "window-frame.dll"),
+  },
+  input.desktopVersion,
+  installerName,
+);
 if (signed) {
   const { resolveWindowsUpdatePublisher } = await import(
     pathToFileURL(join(desktop, "scripts/windows-sign.mjs")).href
   );
-  const yaml = createRequire(require.resolve("electron-updater/package.json"))("js-yaml");
-  const update = yaml.load(await readFile(join(resources, "app-update.yml"), "utf8"));
+  const yaml = createRequire(require.resolve("electron-updater/package.json"))(
+    "js-yaml",
+  );
+  const update = yaml.load(
+    await readFile(join(resources, "app-update.yml"), "utf8"),
+  );
   const publishers = Array.isArray(update.publisherName)
     ? update.publisherName
     : [update.publisherName];
@@ -378,13 +524,18 @@ if (signed) {
     update.channel !== "nightly" ||
     update.useMultipleRangeRequest !== false ||
     publishers.length !== 1 ||
-    publishers[0] !== resolveWindowsUpdatePublisher(signedUpdate.publisherCertificate)
+    publishers[0] !==
+      resolveWindowsUpdatePublisher(signedUpdate.publisherCertificate)
   )
     throw Error("DESKTOP_SIGNED_UPDATE_CONFIG_MISMATCH");
-  const metadata = yaml.load(await readFile(join(artifactDirectory, "nightly.yml"), "utf8"));
+  const metadata = yaml.load(
+    await readFile(join(artifactDirectory, "nightly.yml"), "utf8"),
+  );
   if (
     metadata.version !== input.desktopVersion ||
-    !metadata.files?.some((file) => file.url === files[0] && typeof file.sha512 === "string")
+    !metadata.files?.some(
+      (file) => file.url === files[0] && typeof file.sha512 === "string",
+    )
   )
     throw Error("DESKTOP_SIGNED_UPDATE_METADATA_MISMATCH");
   const { inspectWindowsRuntimeSignature } = await import(
@@ -409,8 +560,12 @@ for (const cwd of [root, gea])
     }).trim()
   )
     throw Error("BUILD_SOURCE_CHANGED");
-const asar = createRequire(require.resolve("app-builder-lib/package.json"))("@electron/asar");
-const packaged = JSON.parse(asar.extractFile(appRoot, "package.json").toString("utf8"));
+const asar = createRequire(require.resolve("app-builder-lib/package.json"))(
+  "@electron/asar",
+);
+const packaged = JSON.parse(
+  asar.extractFile(appRoot, "package.json").toString("utf8"),
+);
 if (
   packaged.dshBuildCommit !== coreSha ||
   packaged.dshBuildDirty !== false ||
@@ -419,7 +574,9 @@ if (
   packaged.main !== "official-main.cjs"
 )
   throw Error("DESKTOP_PACKAGED_SOURCE_MISMATCH");
-const actualSeed = JSON.parse(await readFile(join(seed, "manifest.json"), "utf8"));
+const actualSeed = JSON.parse(
+  await readFile(join(seed, "manifest.json"), "utf8"),
+);
 if (
   JSON.stringify(
     actualSeed.packages.map(({ name, version, sha256 }) => ({
@@ -449,6 +606,7 @@ await writeFile(
   JSON.stringify(
     {
       status: "packaged-and-runtime-smoke-passed",
+      windowsProperties,
       coreSha,
       coreReuse,
       runtimeReuse,
@@ -481,7 +639,9 @@ await writeFile(
       pluginUpdateSubmit: "no real business or user update submitted",
       nativeDeviceAcceptance: "not performed",
       actualNativeUpdateAcceptance: false,
-      inputSha256: createHash("sha256").update(JSON.stringify(input)).digest("hex"),
+      inputSha256: createHash("sha256")
+        .update(JSON.stringify(input))
+        .digest("hex"),
       executable: await fileIdentity(executable),
       appAsar: await fileIdentity(appRoot),
       entry: {
@@ -513,7 +673,11 @@ if (signed)
   await writeFile(
     join(output, "release-plan.json"),
     JSON.stringify(
-      await prepareDesktopRelease(artifactDirectory, geaSha, join(output, "result.json")),
+      await prepareDesktopRelease(
+        artifactDirectory,
+        geaSha,
+        join(output, "result.json"),
+      ),
       null,
       2,
     ),
