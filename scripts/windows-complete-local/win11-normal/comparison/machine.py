@@ -70,7 +70,7 @@ def receive(tmp):
         raise ValueError('identity')
 
 
-def setup(tmp, base, vm):
+def setup(tmp, base, vm, entry=HERE/'compare.ps1'):
     assets=json.loads((ROOT/'assets.json').read_text())
     media=tmp/'media'
     if digest(tmp/'windows.iso')!=assets['iso']['sha256']:
@@ -80,16 +80,18 @@ def setup(tmp, base, vm):
         if any(n.startswith('/') or '..' in n.split('/') or '\\' in n for n in z.namelist()):
             raise ValueError('archive')
         z.extractall(media/'pwsh')
-    shutil.copyfile(HERE/'compare.ps1',media/'compare.ps1')
+    shutil.copyfile(entry,media/entry.name)
     files=[dict(path=str(p.relative_to(media)),sha256=digest(p)) for p in sorted(media.rglob('*')) if p.is_file()]
     (media/'manifest.json').write_text(json.dumps(dict(**vm,files=files)))
     vm['mediaSha256']=digest(media/'manifest.json')
-    cmd=(ROOT/'observe.cmd').read_text().replace('OfflineObservation','GEA Study').replace('observe.ps1','compare.ps1').replace('-Vm @VM@','-Vm @VM@ -Setup')
+    cmd=(ROOT/'observe.cmd').read_text().replace('OfflineObservation','GEA Study').replace('observe.ps1',entry.name).replace('-Vm @VM@','-Vm @VM@ -Setup')
     cmd=cmd.replace('@HASH@',vm['mediaSha256']).replace('@VM@',vm['vmId']).replace('@NONCE@',vm['nonce'])
     (media/'GEA-BOOT.CMD').write_bytes(cmd.replace('\n','\r\n').encode('ascii'))
     answer=tmp/'answer'
     answer.mkdir(mode=0o700)
-    template=(ROOT/'answer.xml').read_text().replace('<LogonCount>1</LogonCount>','<LogonCount>4</LogonCount>')
+    template=(ROOT/'answer.xml').read_text()
+    if entry.name=='compare.ps1':
+        template=template.replace('<LogonCount>1</LogonCount>','<LogonCount>4</LogonCount>')
     (answer/'Autounattend.xml').write_text(template.replace('@PASSWORD@','Qa2!'+secrets.token_hex(20)))
     create_diagnostic(base,vm)
     for folder,label in [(answer,'GEA_SETUP'),(media,'GEA_WIN11')]:
