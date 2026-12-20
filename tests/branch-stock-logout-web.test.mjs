@@ -63,7 +63,10 @@ test(
       before,
       "a new login must have a new page authority even for the same user",
     );
-    const reused = await pageRequest(page, openRequest);
+    const released = await pageRequest(page, openRequest);
+    assert.equal(released.status, 400);
+    assert.equal(released.value.error, "PAGE_VIEW_RELEASED");
+    const reused = await pageRequest(page, { ...openRequest, viewOwner: undefined });
     assert.equal(reused.status, 400);
     assert.equal(reused.value.error, "PAGE_SESSION_IDENTITY_MISMATCH");
     await mkdir(evidence, { recursive: true });
