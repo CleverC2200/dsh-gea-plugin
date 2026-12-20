@@ -135,13 +135,22 @@ test(
       await config.afterPack({ packager, appOutDir: dir });
       for (const role of ["app", "helper"]) {
         const file = join(dir, fields[role].OriginalFilename);
-        await writeFile(
-          file,
-          new Uint8Array(pe.NtExecutable.createEmpty(false, role === "helper").generate()),
-        );
+        const exe = pe.NtExecutable.createEmpty(false, role === "helper");
+        if (role === "app") {
+          const resources = pe.NtExecutableResource.from(exe);
+          const original = pe.Resource.VersionInfo.createEmpty();
+          original.lang = 1033;
+          original.setFileVersion("0.2.0.2");
+          original.setProductVersion("0.2.0.0");
+          original.setStringValues({ lang: 2052, codepage: 1200 }, { CompanyName: "old name" });
+          original.outputToResourceEntries(resources.entries);
+          resources.outputResource(exe);
+        }
+        await writeFile(file, new Uint8Array(exe.generate()));
         if (role === "app") assert.equal(await packager.signIf(file), "signed");
         else await stampWindowsFile(desktop, file, fields[role]);
         const info = await read(file);
+        if (role === "app") assert.equal(info.fixedInfo.fileVersionLS, 2);
         assert.equal(info.fixedInfo.fileType, role === "app" ? 1 : 2);
         assert.ok(info.getAllLanguagesForStringValues().length);
         for (const lang of info.getAllLanguagesForStringValues())

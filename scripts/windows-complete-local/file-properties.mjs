@@ -64,9 +64,11 @@ export async function stampWindowsFile(desktop, path, fields) {
     if (!translations.length) info.lang = 1033;
     info.fixedInfo.fileType = path.endsWith(".dll") ? 2 : 1;
     info.fixedInfo.fileOS = 0x40004;
-    const numeric = fields.FileVersion.split("-")[0] + ".0";
-    info.setFileVersion(numeric);
-    info.setProductVersion(numeric);
+    if (!translations.length || path.endsWith(".dll")) {
+      const numeric = fields.FileVersion.split("-")[0] + ".0";
+      info.setFileVersion(numeric);
+      info.setProductVersion(numeric);
+    }
     for (const translation of info.getAllLanguagesForStringValues())
       info.setStringValues(translation, fields);
     info.outputToResourceEntries(resources.entries);
