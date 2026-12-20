@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile, rename, copyFile, link, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import catalog from "./windows-predecessors.json" with { type: "json" };
 import {
@@ -122,7 +122,11 @@ export async function recoveryCompilation({ folder, unpacked, version, incoming,
   const msiVersion = installerVersion(version);
   await writeFile(
     config,
-    `namespace GeaUpdate { static class Payload { public const string Version="${version}", Exe="${executable.sha256}", Archive="${archive.sha256}"; } }`,
+    `[assembly: System.Reflection.AssemblyCompany("思念食品有限公司")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright © 思念食品有限公司")]
+[assembly: System.Reflection.AssemblyFileVersion("${msiVersion}.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("${version}")]
+namespace GeaUpdate { static class Payload { public const string Version="${version}", Exe="${executable.sha256}", Archive="${archive.sha256}"; } }`,
   );
   return {
     helper,
@@ -201,6 +205,7 @@ export async function buildUpdateWrapper({
   const nsi = join(folder, "update.nsi");
   const script = template
     .replaceAll("@EXE@", exe)
+    .replaceAll("@FILENAME@", basename(exe))
     .replaceAll("@MSI@", file)
     .replaceAll("@RECOVERY@", helper)
     .replaceAll("@DISPLAY@", version)

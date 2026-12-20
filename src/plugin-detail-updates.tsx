@@ -362,7 +362,7 @@ function UpdateButton({
         if (!disabled) onClick();
       }}
     >
-      {t(view.busy ? "updatingAll" : retryInstall ? "desktopRetry" : "updateAll")}
+      {t(view.busy ? "updatingAll" : retryInstall ? "retryInstallation" : "updateAll")}
     </Button>
   );
 }

@@ -23,6 +23,7 @@ import {
 } from "./windows-update.mjs";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
 
+import { installerProperties, verifyWindowsProperties } from "./file-properties.mjs";
 import { prepareWindows, stageRunner } from "./prepare.mjs";
 import { recoverableDirectoryInstaller, recoverableInstaller } from "./installer-recovery.mjs";
 import {
@@ -119,8 +120,49 @@ function relocate(source, original) {
     .replaceAll("import.meta.dirname", JSON.stringify(dirname(original)))
     .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(original).href));
 }
+const filePropertiesUrl = new URL("./file-properties.mjs", import.meta.url).href;
+const installerNameFor = (version) =>
+  `Synear-GEA-${version}-win-x64-${signed ? "signed" : "complete-local-unsigned"}.exe`;
 const factoryPath = join(desktop, "scripts/electron-builder-config.mjs");
-let factory = relocate(await readFile(factoryPath, "utf8"), factoryPath);
+const nativeSource = join(output, "native");
+await mkdir(join(nativeSource, "scripts"), { recursive: true });
+await cp(join(desktop, "installer"), join(nativeSource, "installer"), {
+  recursive: true,
+});
+const nativeScript = join(nativeSource, "scripts/prepare-windows-installer.ps1");
+await cp(join(desktop, "scripts/prepare-windows-installer.ps1"), nativeScript);
+const frameSource = join(nativeSource, "installer/window-frame.cpp");
+await writeFile(
+  frameSource,
+  Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    await readFile(frameSource),
+    Buffer.from(`\n#define GEA_SIGNED_BUILD ${signed}\n`),
+    await readFile(new URL("./retry-dialog.h", import.meta.url)),
+  ]),
+);
+const prepareAnchor = "fileURLToPath(new URL('./prepare-windows-installer.ps1', import.meta.url))";
+const signAnchor =
+  "await windowsSigner({ path: join(buildPaths.root, 'installer-ui', 'window-frame.dll')";
+const originalFactory = await readFile(factoryPath, "utf8");
+if (
+  originalFactory.split(prepareAnchor).length !== 2 ||
+  originalFactory.split(signAnchor).length !== 2
+)
+  throw Error("GEA_WINDOWS_PREPARE_DRIFT");
+const beforeSign = originalFactory.lastIndexOf(
+  "if (windowsSigner !== undefined)",
+  originalFactory.indexOf(signAnchor),
+);
+if (beforeSign < originalFactory.indexOf(prepareAnchor))
+  throw Error("GEA_WINDOWS_HELPER_SIGN_ORDER");
+const withHelper =
+  originalFactory.slice(0, beforeSign) +
+  `await stampWindowsFile(${JSON.stringify(desktop)},join(buildPaths.root,'installer-ui','window-frame.dll'),windowsFileProperties(buildVersion).helper);\n      ` +
+  originalFactory.slice(beforeSign);
+let factory =
+  `import {stampWindowsFile,windowsFileProperties} from ${JSON.stringify(filePropertiesUrl)};\n` +
+  relocate(withHelper.replace(prepareAnchor, JSON.stringify(nativeScript)), factoryPath);
 const policy = "const policy = resolveDesktopPolicyEnvironment(env)";
 if (factory.split(policy).length !== 2) throw Error("LOCAL_CONFIG_ADAPTER_DRIFT");
 factory = factory.replace(policy, "const policy = undefined");
@@ -181,18 +223,23 @@ await writeFile(
     ? companyCertificateInstaller(installer, desktop)
     : installer.replaceAll("${__FILEDIR__}", join(desktop, "scripts")),
 );
-await writeFile(
-  join(output, "gea-installer.nsh"),
-  `!define INSTALLER_STRINGS_FILE "${join(output, "gea-strings.nsh")}"\n!define GEA_APPLICATION_MANIFEST "${installerManifest}"\n!include "${installerPath}"\n`,
-);
-const config = `import { createElectronBuilderConfig } from './builder-factory.mjs';
+async function configureInstaller(version, phaseOutput) {
+  const installerName = installerNameFor(version);
+  await writeFile(
+    join(output, "gea-installer.nsh"),
+    installerProperties(version, installerName) +
+      `!define INSTALLER_STRINGS_FILE "${join(output, "gea-strings.nsh")}"\n!define GEA_APPLICATION_MANIFEST "${installerManifest}"\n!include "${installerPath}"\n`,
+  );
+  const config = `import { configureWindowsProperties } from ${JSON.stringify(filePropertiesUrl)};
+import { createElectronBuilderConfig } from './builder-factory.mjs';
 import { installNativeInstallerExtraction } from ${JSON.stringify(new URL("./installer-recovery.mjs", import.meta.url).href)};
 import { officialGeaBranding } from ${JSON.stringify(pathToFileURL(join(gea, "desktop/official-branding.mjs")).href)};
 import { execFileSync } from 'node:child_process';
 installNativeInstallerExtraction(${JSON.stringify(desktop)}, ${JSON.stringify(installerManifest)});
 const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { companySeed: ${JSON.stringify(join(target, "company-seed"))}, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
 if (config.extraMetadata.dshMandatoryUpdatePolicy !== undefined || ${signedUpdate ? "config.publish?.[0]?.url !== " + JSON.stringify(signedUpdate.publicUrl) : "config.publish !== null"}) throw Error('COMPANY_DESKTOP_ADAPTER_DRIFT');
-config.artifactName = 'Synear-GEA-\${version}-win-\${arch}-${signed ? "signed" : "complete-local-unsigned"}.\${ext}';
+config.artifactName = ${JSON.stringify(installerName)};
+configureWindowsProperties(config, ${JSON.stringify(desktop)}, ${JSON.stringify(version)}, ${JSON.stringify(phaseOutput)});
 config.extraMetadata = { ...config.extraMetadata, dshLocalTestBuild: ${!signed}, geaBrandingCommit: process.env.GEA_COMPLETE_SOURCE_SHA, dshLocalPackaging: '${signed ? "official-layout-gea-windows-signed-no-publish" : "official-layout-gea-windows-unsigned-no-publish"}' };
 config.win = { ...config.win, icon: ${JSON.stringify(iconPath)}, target: [{ target: 'nsis', arch: ['x64'] }] };
 config.extraResources = config.extraResources.map(item => item.to === 'tray.ico' ? { ...item, from: ${JSON.stringify(trayIconPath)} } : item);
@@ -205,7 +252,8 @@ config.beforeBuild = async (...args) => {
 };
 export default config;
 `;
-await writeFile(join(output, "gea-builder.mjs"), config);
+  await writeFile(join(output, "gea-builder.mjs"), config);
+}
 await writeFile(
   join(output, "brand-bitmaps.ps1"),
   `$ErrorActionPreference = 'Stop'
@@ -356,6 +404,7 @@ for (const version of versions) {
   }
   const phaseStages = first ? stages : [];
   process.env.DSH_DESKTOP_BUILD_VERSION = version;
+  await configureInstaller(version, phaseOutput);
   await buildVersion(
     { ...input, desktopVersion: version },
     phaseOutput,
@@ -449,6 +498,19 @@ async function buildVersion(input, output, stages, run) {
       stdio: "inherit",
     },
   );
+  const installerName = installerNameFor(input.desktopVersion);
+  const windowsProperties = verifyWindowsProperties(
+    {
+      setup: join(artifactDirectory, installerName),
+      app: executable,
+      helper: join(installerUi, "window-frame.dll"),
+    },
+    input.desktopVersion,
+    installerName,
+  );
+  windowsProperties.uninstall = JSON.parse(
+    await readFile(join(output, "uninstall-properties.json"), "utf8"),
+  );
   let windowsInstaller;
   const folder = join(target, "msi-" + input.desktopVersion);
   if (legacy) {
@@ -469,6 +531,14 @@ async function buildVersion(input, output, stages, run) {
   const files = (await readdir(artifactDirectory)).filter((name) => name.endsWith(".exe"));
   if (files.length !== 1) throw Error("EXPECTED_ONE_INSTALLER");
   const artifact = join(artifactDirectory, files[0]);
+  if (windowsInstaller) {
+    windowsProperties.wrapper = verifyWindowsProperties(
+      { setup: artifact },
+      input.desktopVersion,
+      files[0],
+    ).setup;
+  }
+  console.log("Verified Windows file properties", JSON.stringify(windowsProperties));
   if (signed) {
     const { resolveWindowsUpdatePublisher } = await import(
       pathToFileURL(join(desktop, "scripts/windows-sign.mjs")).href
@@ -569,6 +639,7 @@ async function buildVersion(input, output, stages, run) {
     JSON.stringify(
       {
         status: "packaged-and-runtime-smoke-passed",
+        windowsProperties,
         windowsInstaller,
         coreSha,
         coreReuse,

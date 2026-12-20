@@ -135,6 +135,10 @@ test("the recovery helper is a single .NET Framework compiler target", async (t)
   const firstSource = args.findIndex((arg) => arg.endsWith(".cs"));
   assert.ok(firstSource > 0);
   assert.equal(helper, join(folder, "GEA-Recovery.exe"));
+  const payload = await readFile(join(folder, "Payload.cs"), "utf8");
+  assert.ok(payload.includes('AssemblyCompany("思念食品有限公司")'));
+  assert.ok(payload.includes('AssemblyFileVersion("26.12.15901.0")'));
+  assert.ok(payload.includes(`AssemblyInformationalVersion("${initial}")`));
   assert.deepEqual(
     args.filter((arg) => arg.startsWith("/out:")),
     ["/out:" + helper],

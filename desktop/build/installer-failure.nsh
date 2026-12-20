@@ -53,7 +53,7 @@ Function GeaRecordFailure
   Push $2
   StrCpy $0 ""
   ${If} $geaFailureCode == 5
-    StrCpy $0 "访问被拒绝。请先关闭占用目录的程序，再检查写入权限和安全软件的拦截记录。"
+    StrCpy $0 "无法写入安装目录。请先退出 GEA 后重试，仍无法安装请联系公司 IT。"
   ${ElseIf} $geaFailureCode == 32
   ${OrIf} $geaFailureCode == 33
     StrCpy $0 "文件或目录被占用。请退出使用该目录的程序后重试。"
@@ -63,7 +63,7 @@ Function GeaRecordFailure
     StrCpy $0 "目标位置已有文件或目录。请检查安装位置，勿删除备份。"
   ${ElseIf} $geaFailureCode == 2
   ${OrIf} $geaFailureCode == 3
-    StrCpy $0 "找不到文件或路径。请检查安装位置及安全软件的隔离记录。"
+    StrCpy $0 "找不到安装文件。请确认安装位置后重试，仍无法安装请联系公司 IT。"
   ${ElseIf} $geaFailureCode == 112
   ${OrIf} $geaFailureCode == 39
     StrCpy $0 "磁盘空间不足。请释放空间后重试。"

@@ -9,9 +9,12 @@ CRCCheck force
 VIProductVersion "@VERSION@.0"
 VIAddVersionKey "ProductName" "Synear GEA"
 VIAddVersionKey "CompanyName" "思念食品有限公司"
-VIAddVersionKey "FileDescription" "Synear GEA Windows Installer Recovery 1"
+VIAddVersionKey "InternalName" "Synear GEA Setup"
+VIAddVersionKey "OriginalFilename" "@FILENAME@"
+VIAddVersionKey "ProductVersion" "@DISPLAY@"
+VIAddVersionKey "FileDescription" "Synear GEA 桌面客户端安装与卸载程序"
 VIAddVersionKey "FileVersion" "@DISPLAY@"
-VIAddVersionKey "LegalCopyright" "思念食品有限公司"
+VIAddVersionKey "LegalCopyright" "Copyright © 思念食品有限公司"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 
@@ -24,6 +27,7 @@ Var msiUi
 Var busyRetries
 Var origin
 Var migration
+Var initialDirectory
 
 Function Refuse
   SetErrorLevel 1605
@@ -194,6 +198,10 @@ Function PrepareShortcut
 FunctionEnd
 
 Section
+  StrCpy $initialDirectory "$INSTDIR"
+retryInstall:
+  StrCpy $INSTDIR "$initialDirectory"
+  StrCpy $options ""
   SetRegView 64
   SetShellVarContext current
   ReadRegStr $0 HKCU "Software\Synear GEA\Installer" "InstallLocation"
@@ -297,6 +305,15 @@ Section
     ${If} ${Errors}
       SetErrorLevel 1603
     ${Else}
+      ${If} $6 == "install-ui"
+        ${If} $1 == 1618
+        ${OrIf} $1 == 32
+        ${OrIf} $1 == 33
+          MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "请先关闭 GEA，等待其他安装结束后点击“重试”。无需重新下载安装包。" IDRETRY retryInstall
+        ${ElseIf} $1 == 1625
+          MessageBox MB_OK|MB_ICONEXCLAMATION "Windows 策略不允许安装 GEA。请联系 IT 处理（错误 1625）。"
+        ${EndIf}
+      ${EndIf}
       SetErrorLevel $1
     ${EndIf}
     Quit
@@ -427,9 +444,10 @@ Section
       ${If} $1 == 3010
       ${OrIf} $1 == 1641
         MessageBox MB_OK|MB_ICONINFORMATION "GEA 需要重启 Windows 才能完成安装。请先保存工作。"
-      ${ElseIf} $1 == 1618
-        MessageBox MB_OK|MB_ICONEXCLAMATION "Windows 正在安装其他程序。请等待安装结束后重新运行 GEA 安装包。"
-      ${Else}
+      ${ElseIf} $1 != 1618
+      ${AndIf} $1 != 32
+      ${AndIf} $1 != 33
+      ${AndIf} $1 != 1625
         MessageBox MB_OK|MB_ICONEXCLAMATION "GEA 安装未完成（错误 $1）。请保留原安装目录和安装日志 Synear-GEA-@DISPLAY@.log，联系 IT。"
       ${EndIf}
     ${EndIf}

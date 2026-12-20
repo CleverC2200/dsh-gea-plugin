@@ -129,6 +129,12 @@ export function recoverableInstaller(source, directories) {
     include,
     '!include "' + directories + '"',
   );
+  const retry = fileURLToPath(new URL("../../desktop/build/installer-retry.nsh", import.meta.url));
+  installer = replaceOnce(
+    installer,
+    "  ${If} ${Silent}\n    StrCpy $1 0",
+    "  ${If} ${Silent}\n  ${OrIf} $geaRetryChoice != 0\n    StrCpy $1 0",
+  );
   const oldExtraction = installer.match(
     /!macro customInstallerExtract Archive\n[\s\S]*?\n!macroend/gu,
   );
@@ -137,7 +143,11 @@ export function recoverableInstaller(source, directories) {
     installer,
     oldExtraction[0],
     [
+      '!include "' + retry + '"',
       "!macro customInstallerExtract Archive",
+      '  !insertmacro GeaExtractWithRetry "${Archive}"',
+      "!macroend",
+      "!macro GeaExtractOnce Archive",
       "  !insertmacro InstallerPublishStage 1",
       '  !insertmacro GEA_EXTRACT_APPLICATION "${Archive}"',
       "!macroend",

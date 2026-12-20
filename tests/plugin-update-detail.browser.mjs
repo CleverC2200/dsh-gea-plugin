@@ -537,7 +537,7 @@ test("official plugin detail keeps diagnostics without a separate update window"
   await page.goto(base + "/?retry-install");
   await footer.getByText(/Could not install the client update/).waitFor();
   assert.ok((await footer.innerText()).includes(desktopVersion));
-  const retryLabel = { name: "Retry client update", exact: true };
+  const retryLabel = { name: "Retry installation", exact: true };
   await settings.getByRole("button", retryLabel).waitFor();
   await page.evaluate(() => {
     window.rejectOpen = true;
@@ -551,7 +551,7 @@ test("official plugin detail keeps diagnostics without a separate update window"
     window.fixture.locale("zh");
   });
   await footer.getByText(/安装客户端更新失败，请重试安装/).waitFor();
-  await footer.getByRole("button", { name: "重试客户端更新", exact: true }).click();
+  await footer.getByRole("button", { name: "重试安装", exact: true }).click();
   assert.deepEqual(await page.evaluate(() => window.nativeOpenCalls), [
     desktopVersion,
     desktopVersion,
