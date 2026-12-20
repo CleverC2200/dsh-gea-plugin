@@ -1,4 +1,5 @@
 import json
+import hashlib
 import os
 import pathlib
 import re
@@ -13,6 +14,7 @@ import uuid
 from comparison.machine import setup, start_vm
 from host import ROOT, SerialChannel, digest, download, monitor, verify_host
 from observe import Lines
+from guarded import verify_protected
 
 PAIR = ['0.2.0-rc.2.20261218.' + n for n in ('905', '906')]
 PREVIOUS = json.loads((ROOT.parent/'windows-predecessors.json').read_text())[-2:]
@@ -52,6 +54,14 @@ def candidate(tmp, media, source, run, plugin):
             loaded, = [p for p in proof['freshCompanyProfileProvisioning']['packages'] if p['name']==gea['name']]
             require(loaded['version']==gea['version'] and row['timestampedSigner'].upper()=='E99B9C940D9687EE20540E0B9A5D06D7089A06AD', 'signed package')
             require(gea['sha256']==plugin and gea['version']=='0.0.469', 'embedded-plugin')
+        inventory = files[version+'/inventory.txt']
+        require(0 < inventory.size < 16000000,'inventory')
+        payload=archive.extractfile(inventory).read()
+        require(hashlib.sha256(payload).hexdigest()==row['inventorySha256'],'inventory identity')
+        lines=payload.decode('utf-16le').split('\r\n')
+        compiler,=[lines[i-1] for i in range(2,len(lines),2) if lines[i].lower()=='d3dcompiler_47.dll']
+        require(re.fullmatch('F[a-f0-9]{64}',compiler),'compiler')
+        row['compilerHash']=compiler[1:]
         name = row['artifact']
         require(re.fullmatch(r'Synear-GEA-[A-Za-z0-9.-]+\.exe', name) and version in name,'artifact')
         for key, filename, local in [('sha256',name,'next.exe'),('blockmap',name+'.blockmap','next.blockmap'),('feed','nightly.yml','nightly.yml')]:
@@ -109,6 +119,7 @@ def run(tmp):
     inputs(tmp,media,report)
     vm = dict(nonce=secrets.token_hex(16),vmId=str(uuid.uuid4()))
     report['files'] = setup(tmp,work,vm,ROOT/'installed.ps1')
+    (tmp/'pwsh.zip').unlink()
     report['events'] = []
     output = tmp/'installed.json'
     start = time.monotonic()
@@ -150,6 +161,11 @@ def run(tmp):
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=15)
+
+    if not report['rehearsal']:
+        os.chdir(tmp)
+        shutil.rmtree(work)
+        verify_protected(tmp,report)
 
 
 if __name__ == '__main__':

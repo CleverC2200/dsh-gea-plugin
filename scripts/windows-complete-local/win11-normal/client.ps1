@@ -26,6 +26,20 @@ if($Action -eq 'registration'){
     return $target
 }
 $exe=$PathHint
+if($Action -eq 'responsive'){
+    $app=Get-Process -Id ([int]$Version)
+    return [int]($app.Path -ieq $exe -and $app.MainWindowHandle -ne 0 -and $app.Responding)
+}
+if($Action -eq 'compiler'){
+    $file=Join-Path (Split-Path $exe) 'd3dcompiler_47.dll'
+    $source=(Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\Installer').CompilerSource
+    if($source -eq 'system'){
+        $system=Join-Path $env:SystemRoot 'System32\d3dcompiler_47.dll'
+        if((Test-Path $file) -or (Get-AuthenticodeSignature $system).Status -ne 'Valid'){throw 'system-compiler'}
+        return 'system'
+    }
+    return (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
+}
 if($Action -eq 'launch'){
     if((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -ine $exe){throw 'shortcut'}
     Start-Process -FilePath $link

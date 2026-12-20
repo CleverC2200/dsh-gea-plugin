@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
+from guarded import Guarded, accepted, CASES
 from observe import EXPECTED, Lines, Recorder, screen_signal, stop_text
 
 
@@ -122,6 +123,39 @@ class ObservationTest(unittest.TestCase):
         self.frame('step forbidden')
         self.assertTrue(self.r.bad)
         self.assertNotIn('forbidden', (self.tmp/'timeline.jsonl').read_text())
+
+
+    def test_signed_guard_order(self):
+        events=[]
+        for case in CASES:
+            stages=['start','standard 8192','installer-exit 0']
+            if case=='Retry':
+                stages+=['download-failed-503 1','retry-entry','retry-click','restart-confirmed target']
+            stages+=['verified target','successor 11 12 401','desktop-shortcut','window-host 13 14 401']
+            stages+=['desktop-shortcut'] if case=='Fresh' else ['config-history-session-draft 1 3']
+            events.extend(case+' '+step for step in stages+['finished','passed','exit 0'])
+        events.append('complete')
+        self.assertTrue(accepted(events,'target'))
+        for missing in ['Recent passed','Retry retry-click','Old standard 8192','Fresh verified target','Retry download-failed-503 1','Old config-history-session-draft 1 3']:
+            self.assertFalse(accepted([e for e in events if e!=missing],'target'))
+        self.assertFalse(accepted(events,'another'))
+
+    def test_guard_checks_and_liveness(self):
+        self.r=Guarded(self.tmp,self.r.vm,dict(protected=dict(events=[],timeline=[])))
+        self.assertEqual(len(self.r.expected),28)
+        self.r.guest=1000
+        self.r.pulse=1850
+        self.r.point=1470
+        self.assertFalse(self.r.overdue(2050))
+        self.assertTrue(self.r.overdue(2100))
+        self.r.pulse=2380
+        self.assertTrue(self.r.overdue(2381))
+        self.frame('point 1 B prepared 0 0 0')
+        self.r.ack(self.channel)
+        self.assertEqual(self.r.sent,1)
+        self.frame('step confirmed')
+        self.frame('point 2 B client-before 1 1 0')
+        self.assertTrue(self.r.bad)
 
 
 if __name__ == '__main__':

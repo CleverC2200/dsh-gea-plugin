@@ -34,7 +34,7 @@ FIELDS = {
 }
 
 
-def media(tmp, work, vm):
+def media(tmp, work, vm, client=None):
     root = work/'media'
     root.mkdir()
     assets = json.loads((ROOT/'assets.json').read_text())
@@ -51,13 +51,18 @@ def media(tmp, work, vm):
     download(url, root/'360.exe', GUARD)
     functions = [re.search('(?ms)^function '+name+r'\b.*?^\}', source)[0] for source, name in [
         (probe, 'Get-GeaProbeGuardState'), (matrix, 'Test-GeaGuardService')]]
-    functions.append(re.search(r"(?ms)^    Add-Type -Namespace Gea -Name TextSample .*?^'@", matrix)[0])
-    (root/'state.ps1').write_text('\n'.join(functions)+'\n')
-    shutil.copyfile(ROOT/'observe.ps1', root/'observe.ps1')
-    source = re.search(r'(?s)<Wix xmlns=.*?</Wix>', matrix)[0]
-    (work/'control.wxs').write_text(source)
-    (work/'sample.txt').write_text('Windows Installer per-user text control')
-    subprocess.run(['wixl', '-o', str(root/'sample.msi'), 'control.wxs'], cwd=work, check=True)
+    if client:
+        client(root)
+        (root/'state.ps1').write_text('\n'.join(functions)+'\n')
+        shutil.copyfile(ROOT/'protected.ps1', root/'observe.ps1')
+    else:
+        functions.append(re.search(r"(?ms)^    Add-Type -Namespace Gea -Name TextSample .*?^'@", matrix)[0])
+        (root/'state.ps1').write_text('\n'.join(functions)+'\n')
+        shutil.copyfile(ROOT/'observe.ps1', root/'observe.ps1')
+        source = re.search(r'(?s)<Wix xmlns=.*?</Wix>', matrix)[0]
+        (work/'control.wxs').write_text(source)
+        (work/'sample.txt').write_text('Windows Installer per-user text control')
+        subprocess.run(['wixl', '-o', str(root/'sample.msi'), 'control.wxs'], cwd=work, check=True)
     files = [dict(path=str(f.relative_to(root)), sha256=digest(f)) for f in sorted(root.rglob('*')) if f.is_file()]
     (root/'manifest.json').write_text(json.dumps(dict(**vm, files=files)))
     vm['mediaSha256'] = digest(root/'manifest.json')
@@ -65,12 +70,14 @@ def media(tmp, work, vm):
     (root/'GEA-BOOT.CMD').write_bytes(cmd.replace('\n', '\r\n').encode('ascii'))
     answer = work/'answer'
     answer.mkdir(mode=0o700)
-    (answer/'Autounattend.xml').write_text((ROOT/'answer.xml').read_text().replace('<LogonCount>1</LogonCount>', '<LogonCount>2</LogonCount>').replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
+    (answer/'Autounattend.xml').write_text((ROOT/'answer.xml').read_text().replace('<LogonCount>1</LogonCount>', '<LogonCount>1</LogonCount>' if client else '<LogonCount>2</LogonCount>').replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
     create_diagnostic(work, vm)
     for folder, label in [(answer, 'GEA_SETUP'), (root, 'GEA_WIN11')]:
         iso = work/(folder.name+'.iso')
         subprocess.run(['genisoimage', '-quiet', '-J', '-r', '-V', label, '-o', str(iso), str(folder)], check=True)
         verify_iso(iso, folder)
+    if client:
+        return dict(iso=assets['iso']['sha256'], guard=GUARD, installer=digest(root/'next.exe'), manifest=vm['mediaSha256'])
     return dict(iso=assets['iso']['sha256'], guard=GUARD, msi=digest(root/'sample.msi'), source=digest(work/'control.wxs'), payload=digest(work/'sample.txt'), manifest=vm['mediaSha256'])
 
 
@@ -91,6 +98,15 @@ class Lines:
 
 
 class Recorder:
+    expected = EXPECTED
+    fields = FIELDS
+
+    def boot_ok(self, index):
+        return len(self.boots) == (1 if index < 16 else 2)
+
+    def finished(self):
+        return len(self.boots)==2 and self.reset
+
     def __init__(self, tmp, vm):
         self.tmp = tmp
         self.vm = vm
@@ -128,7 +144,7 @@ class Recorder:
             self.bad = True
             return
         _, kind, stamp, data = fields
-        if (not re.fullmatch('[0-9]{13}', stamp) or not re.fullmatch(FIELDS.get(kind, '(?!)'), data)
+        if (not re.fullmatch('[0-9]{13}', stamp) or not re.fullmatch(self.fields.get(kind, '(?!)'), data)
                 or (kind not in ('step','failed') and (port == 1) != (kind in ('pulse','exit')))):
             self.bad = True
             return
@@ -160,11 +176,11 @@ class Recorder:
             return
         n, group, stage, active, present, code = data.split()
         index = self.sent
-        if (index >= len(EXPECTED) or self.pending or index != self.confirmed or n != str(index+1)
-                or (group, stage) != EXPECTED[index]):
+        if (index >= len(self.expected) or self.pending or index != self.confirmed or n != str(index+1)
+                or (group, stage) != self.expected[index]):
             self.bad = True
             return
-        if len(self.boots) != (1 if index < 16 else 2):
+        if not self.boot_ok(index):
             self.bad = True
         if stage != 'returned':
             expected = '1' if group == 'B' and stage not in ('prepared', 'verified') else '0'
@@ -346,10 +362,10 @@ def cpu(pid, threads):
     return sorted(result)
 
 
-def run(tmp, vm, rec):
+def run(tmp, vm, rec, client=None):
     work = tmp/'offline-guard'
     work.mkdir(mode=0o700)
-    rec.log('media', media(tmp, work, vm))
+    rec.log('media', media(tmp, work, vm, client))
     os.chdir(work)
     if shutil.disk_usage(work).free < 24000*1048576:
         raise ValueError('storage')
@@ -362,6 +378,9 @@ def run(tmp, vm, rec):
             break
         time.sleep(.05)
     args = qemu_arguments(vm)+['-chardev','socket,id=serial1,path=probe.sock,server=on,wait=off','-serial','chardev:serial1','-qmp','unix:qmp,server=on,wait=off']
+    if client:
+        args[args.index('-smp')+1]='2'
+        rec.log('guest-profile',dict(cpus=2,network=False,prewarmSeconds=120,protectedSeconds=300))
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rec.log('started', proc.pid)
     rec.log('clock-ticks', os.sysconf('SC_CLK_TCK'))
@@ -431,9 +450,17 @@ def run(tmp, vm, rec):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)
+    if client and proc.poll() is None:
+        rec.bad=True
+        try:
+            monitor('system_powerdown')
+            proc.wait(timeout=60)
+        except (OSError,subprocess.TimeoutExpired):
+            proc.terminate()
+            proc.wait(timeout=20)
     rec.log('end', dict(exitCode=proc.poll(), shutdown=rec.shutdown, guestExit=rec.exit, complete=rec.done, sent=rec.sent, confirmed=rec.confirmed, invalid=rec.bad, tpmExit=emulator.poll()))
     if proc.poll() is not None:
-        for n in range(1,len(EXPECTED)+1):
+        for n in range(1,len(rec.expected)+1):
             for ext in ('DAT','ACK'):
                 result = subprocess.run(['mtype','-i','diagnostic.img',f'::P{n}.{ext}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
                 if result.returncode == 0:
@@ -443,8 +470,8 @@ def run(tmp, vm, rec):
                     rec.bad |= not matches
                 else:
                     rec.bad = True
-    return (proc.returncode == 0 and rec.shutdown and rec.exit == 0 and rec.done and rec.sent == rec.confirmed == len(EXPECTED)
-            and len(rec.boots) == 2 and rec.reset and not rec.bad and all(p.connections == 1 for p in ports))
+    return (proc.returncode == 0 and rec.shutdown and rec.exit == 0 and rec.done and rec.sent == rec.confirmed == len(rec.expected)
+            and rec.finished() and not rec.bad and all(p.connections == 1 for p in ports))
 
 
 if __name__ == '__main__':

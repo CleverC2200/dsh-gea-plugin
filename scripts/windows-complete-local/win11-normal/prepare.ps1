@@ -147,6 +147,36 @@ if($env:GEA_DIRECTORY_STUDY -ceq 'true'){
 }
 node "$PSScriptRoot/../resume-check.mjs" $packages['0.2.0-rc.2.20261211.2'] $packages['0.2.0-rc.2.20261214.1']
 if($LASTEXITCODE) { throw 'Comparable candidate build failed' }
+$recovery=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path 'candidate/GEA-Recovery.exe').Path))
+$postCommit=$recovery.GetType('GeaUpdate.Recovery',$true).GetMethod('PostCommitBlocked',[Reflection.BindingFlags]'NonPublic, Static')
+$old=$packages['0.2.0-rc.2.20261214.1']
+$oldHash=(Get-FileHash -LiteralPath $old).Hash.ToLowerInvariant()
+$cache=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Synear-GEA-install-sources\$oldHash"
+$testKey='Software\GEA-PostCommit-Test-'+[guid]::NewGuid().ToString('N')
+if(Test-Path -LiteralPath $cache){throw 'unexpected-existing-source'}
+$null=New-Item -ItemType Directory -Path $cache
+$copy=Join-Path $cache 'previous.exe'
+$pending=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($testKey)
+try {
+    Copy-Item -LiteralPath $old -Destination $copy
+    foreach($present in $false,$true){
+        if($present){
+            $pending.SetValue('PreviousSource',$copy)
+            $pending.SetValue('PreviousSourceDigest',$oldHash)
+        }
+        $result=$postCommit.Invoke($null,[object[]]@($pending,[int]1603))
+        $phase=$pending.GetValue('Phase')
+        $reason=$pending.GetValue('RollbackBlockReason')
+        if($result -ne 1603 -or $phase -ne 'postcommit-recovery-blocked' -or $reason -notin 'trusted-previous-source-unavailable','postcommit-reinstallation-protocol-unavailable'){throw 'postcommit-observation'}
+        if($present -ne ($pending.GetValue('PreviousSourceAvailability') -eq 'digest-pinned')){throw 'postcommit-source'}
+        Write-Host "T5-4 isolated helper only: previous=$present code=$result phase=$phase reason=$reason release=blocked"
+    }
+} finally {
+    $pending.Dispose()
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($testKey)
+    if(Test-Path -LiteralPath $copy){Remove-Item -LiteralPath $copy}
+    [IO.Directory]::Delete($cache)
+}
 $msiRouting=Get-GeaMsiRouting (Join-Path $PWD "candidate/Synear-GEA-$version.msi")
 $media=Join-Path $env:RUNNER_TEMP 'win11-input'
 $null=New-Item -ItemType Directory -Path (Join-Path $media 'candidate')

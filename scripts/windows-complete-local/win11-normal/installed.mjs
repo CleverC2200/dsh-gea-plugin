@@ -301,6 +301,11 @@ async function verify(row) {
       settings.includes("CN=思念食品有限公司") &&
       settings.includes("nightly"),
   );
+  if (kind === "msi") {
+    const compiler = probe("compiler", row.version);
+    assert.ok(compiler === "system" || compiler === row.compilerHash);
+    mark("compiler", compiler);
+  }
   mark("verified", row.version);
 }
 async function ready(row, updated = false) {
@@ -314,12 +319,17 @@ async function ready(row, updated = false) {
           signal: AbortSignal.timeout(3000),
         }).catch(() => null);
         if (res && [200, 401, 403].includes(res.status)) {
+          if (plan.protected) {
+            await sleep(10000);
+            assert.equal(probe("responsive", pair.client), "1");
+            mark("responsive", pair.client);
+          }
           mark(updated ? "successor" : "window-host", pair.client, pair.backend, res.status);
           return pair.client;
         }
       }
     },
-    200000,
+    240000,
   );
 }
 async function close(pid) {
@@ -463,7 +473,7 @@ async function update() {
 try {
   mark("install", initial.version);
   const result = spawnSync(join(dir, source + ".exe"), ["/S"], {
-    timeout: 360000,
+    timeout: 600000,
     windowsHide: true,
     stdio: "ignore",
   });
