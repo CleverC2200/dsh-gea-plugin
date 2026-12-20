@@ -5,6 +5,7 @@ import {
   assessSourceBudget,
   assessSourceRetry,
   readHostedRun,
+  readSourceReportSnapshot,
   waitForHostedRun,
 } from "./quality-hosted-budget.mjs";
 import { createServer } from "node:http";
@@ -649,9 +650,11 @@ test("latest producer inventory fetches every page and preserves each job's actu
     result.jobs.map((job) => job.run_attempt),
     [1, 1, 1],
   );
+  assert.equal(api.requests.length, 7);
+  assert.equal(api.requests.filter((request) => request.path.endsWith("/attempts/2")).length, 1);
   assert.ok(
     api.requests
-      .slice(1)
+      .filter((request) => request.path.endsWith("/jobs"))
       .every(
         (request) =>
           (request.path.endsWith("/runs/123/jobs") && request.query.includes("filter=latest")) ||
@@ -710,4 +713,40 @@ test("actual GitHub cloned job metadata resolves the original execution instead 
   current.jobs[0].completed_at = "2026-11-02T03:46:40Z";
   current.jobs[0].runner_id++;
   assert.equal(hostedProducerAttempt(current, "source-plan"), 2);
+});
+
+test("only a first attempt with coverage can use one verified latest inventory for both reports", async (t) => {
+  for (const [attempt, coverage, retry, share] of [
+    [1, true, false, true],
+    [1, false, false, false],
+    [1, true, true, false],
+    [2, true, false, false],
+  ]) {
+    const api = await restFixture(t, (response) => {
+      if (response.body.jobs) for (const job of response.body.jobs) job.run_attempt = attempt;
+      else response.body.run_attempt = attempt;
+      return response;
+    });
+    const result = await readSourceReportSnapshot(
+      { ...expected, runAttempt: String(attempt), apiBase: api.apiBase },
+      { coverage, retry },
+    );
+    assert.equal(result.jobFilter === "latest", share);
+    assert.equal(api.requests.length, 2);
+    const request = api.requests.find((row) => row.path.endsWith("/jobs"));
+    assert.equal(request.query.includes("filter=latest"), share);
+    assert.equal(request.path.endsWith("/attempts/" + attempt + "/jobs"), !share);
+    assert.equal(result.jobs.length, 3);
+  }
+  const stale = await restFixture(t, (response) => {
+    if (response.body.jobs) response.body.jobs[0].run_attempt = 2;
+    return response;
+  });
+  await assert.rejects(
+    readSourceReportSnapshot(
+      { ...expected, apiBase: stale.apiBase },
+      { coverage: true, retry: false },
+    ),
+    /HOSTED_INPUT_MISMATCH/,
+  );
 });

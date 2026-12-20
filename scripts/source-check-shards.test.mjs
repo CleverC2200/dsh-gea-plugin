@@ -13,10 +13,15 @@ import {
 } from "./quality-test-execution.mjs";
 import {
   aggregateSourceCheckShards,
+  publishedSourceBuild,
+  publishedDependencyPolicy,
+  awaitSourceBuild,
+  verifySourceBuildOutput,
   sourceCheckShard,
   sourceCheckMatrix,
   sourceCheckCost,
   sourceCheckWorkerTarget,
+  sourceWorkerSlots,
 } from "./source-check-shards.mjs";
 
 const head = "a".repeat(40);
@@ -122,6 +127,7 @@ function fixture(t, count = 2, attempts = {}) {
         inputSha256: workerPlan.binding.inputSha256,
       },
       artifacts,
+      sharedBuild: { producerAttempt: "1", manifestSha256: "b".repeat(64) },
       stages: Object.fromEntries(
         ["prepare", "build", "checks", "tests"].map((name) => [name, { status: "passed" }]),
       ),
@@ -144,6 +150,14 @@ function fixture(t, count = 2, attempts = {}) {
   };
   return { root, plan, change };
 }
+
+test("a worker cannot substitute or omit the shared build even with identical stage outputs", (t) => {
+  const f = fixture(t);
+  f.change("quality-stages.json", (record) => (record.sharedBuild.manifestSha256 = "c".repeat(64)));
+  assert.throws(() => aggregateSourceCheckShards(f.root, expected), /worker preparation or build/);
+  f.change("quality-stages.json", (record) => delete record.sharedBuild);
+  assert.throws(() => aggregateSourceCheckShards(f.root, expected), /worker preparation or build/);
+});
 
 function firstAttemptProducers() {
   return {
@@ -183,6 +197,34 @@ test("source workers bind a bounded shard count and reject malformed assignment"
     { GEA_SOURCE_CHECK_SHARD: "1", GEA_SOURCE_CHECK_SHARD_COUNT: "41" },
   ])
     assert.throws(() => sourceCheckShard(env), /shard/);
+});
+
+test("source matrices retain small runs, reserve room for long tests and expand at six profiles per worker", () => {
+  const files = Array.from({ length: 260 }, (_, i) => "tests/fixture-" + i + ".test.mjs");
+  for (const [runtime, count] of [
+    [4, 2],
+    [30, 10],
+    [66, 22],
+    [69, 23],
+    [70, 23],
+    [124, 23],
+    [131, 23],
+    [138, 23],
+    [139, 24],
+    [200, 34],
+    [216, 36],
+    [234, 39],
+    [235, 40],
+    [245, 40],
+  ]) {
+    const selected = files.slice(0, runtime);
+    const matrix = sourceCheckMatrix({ joint: true, files: selected, runtimeFiles: selected });
+    assert.equal(matrix.shards.length, count);
+  }
+  assert.equal(
+    sourceCheckMatrix({ joint: true, files, runtimeFiles: files.slice(0, 124) }).shards.length,
+    23,
+  );
 });
 
 test("large runtime selections expand within the shared account concurrency allowance", () => {
@@ -501,7 +543,14 @@ test("the source workflow admits workers only after successful or inapplicable p
       ),
       expected,
     );
-  assert.match(producer.if, /outputs.parallel == 'true'/);
+  assert.equal(
+    workflow.jobs["source-plan"].outputs["dependency-policy-required"],
+    "${{ steps.source-matrix.outputs.parallel }}",
+  );
+  assert.equal(
+    producer.if,
+    "needs.source-plan.outputs.validate == 'true' && needs.source-plan.outputs.engineering == 'true' && needs.source-plan.outputs.dependency-policy-required == 'true'",
+  );
   const upload = producer.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.equal(producer.outputs["artifact-id"], "${{ steps.upload.outputs.artifact-id }}");
@@ -608,4 +657,377 @@ test("a small mixed source selection uses one preparation and still assigns ever
     environment: { platform: "linux", fileConcurrency: 3 },
   });
   assert.deepEqual(cost.shards.flatMap((shard) => shard.files).sort(), files.sort());
+});
+
+test("a collapsed main matrix rechecks the original scope in its worker before skipping execution", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const planner = jobs["source-plan"];
+  const worker = jobs["source-checks"];
+  const lookup = worker.steps.find((step) => step.id === "reuse");
+  const prior = planner.steps.find((step) => step.id === "prior");
+  const execute = worker.steps.find((step) => step.run?.endsWith("--phase affected-check"));
+  assert.equal(
+    prior.if,
+    "github.event_name == 'push' && steps.source-matrix.outputs.parallel == 'true'",
+  );
+  assert.equal(prior.env.SOURCE_ORIGINAL_SHARDS, "${{ steps.source-matrix.outputs.shards }}");
+  assert.equal(
+    worker.env.SOURCE_ORIGINAL_SHARDS,
+    "${{ needs.source-plan.outputs.original-shards }}",
+  );
+  assert.equal(
+    planner.outputs["original-shards"],
+    "${{ steps.source-matrix.outputs.shards || '[\"single\"]' }}",
+  );
+  assert.equal(lookup.run, prior.run);
+  assert.match(lookup.run, /source-result\.mjs --phase lookup$/);
+  assert.equal(lookup.if, "needs.source-plan.outputs.engineering == 'true'");
+  assert.equal(
+    execute.if,
+    "needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'",
+  );
+  assert.ok(worker.steps.indexOf(lookup) < worker.steps.indexOf(execute));
+  for (const job of [planner, worker]) {
+    assert.equal(job.permissions.actions, "read");
+    assert.equal(job.permissions["pull-requests"], "read");
+    assert.equal(job.permissions.contents, "read");
+  }
+});
+
+test("shared build overlaps checkout only and requires policy success before installation", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const producer = jobs["source-build"],
+    worker = jobs["source-checks"],
+    gate = jobs["candidate-quality"];
+  assert.equal(producer.needs, "source-plan");
+  assert.equal(producer.if, "needs.source-plan.outputs.parallel == 'true'");
+  assert.deepEqual(producer.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(worker.needs, ["source-plan", "dependency-policy"]);
+  const barrier = producer.steps.findIndex((step) => step.id === "policy");
+  assert.ok(barrier > producer.steps.findIndex((step) => step.id === "affected"));
+  assert.equal(producer.steps[barrier].run, "node scripts/source-check-shards.mjs --await-policy");
+  assert.equal(producer.steps[barrier].if, undefined);
+  assert.equal(producer.steps[barrier]["continue-on-error"], undefined);
+  assert.equal(
+    producer.steps[barrier + 1].with["artifact-ids"],
+    "${{ steps.policy.outputs.artifact-id }}",
+  );
+  assert.equal(
+    producer.steps[barrier + 2].env.DEPENDENCY_POLICY_PRODUCER_ATTEMPT,
+    "${{ steps.policy.outputs.run-attempt }}",
+  );
+  assert.equal(
+    producer.steps[barrier + 2].env.DEPENDENCY_POLICY_RECEIPT_SHA256,
+    "${{ steps.policy.outputs.receipt-sha256 }}",
+  );
+  assert.match(producer.steps[barrier + 2].run, /dependency-policy.mjs --restore/);
+  assert.ok(
+    producer.steps.findIndex((step) => step.name === "Enable build toolchain") > barrier + 2,
+  );
+  assert.ok(producer.steps.findIndex((step) => step.id === "build") > barrier + 2);
+  assert.equal(
+    jobs["dependency-policy"].steps.at(-1).name,
+    "Source policy receipt ${{ steps.prepare.outputs.run-attempt }} ${{ steps.upload.outputs.artifact-id }} ${{ steps.prepare.outputs.receipt-sha256 }}",
+  );
+  assert.equal(
+    producer.steps.filter((step) => step.run?.endsWith("--phase affected-build")).length,
+    1,
+  );
+  const upload = producer.steps.find((step) => step.id === "build-upload");
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(producer.outputs["build-id"], "${{ steps.build-upload.outputs.artifact-id }}");
+  assert.equal(producer.outputs["build-sha256"], "${{ steps.build.outputs.manifest-sha256 }}");
+  assert.equal(
+    producer.steps.at(-1).name,
+    "Source build receipt ${{ github.run_attempt }} ${{ steps.build-upload.outputs.artifact-id }} ${{ steps.build.outputs.manifest-sha256 }}",
+  );
+  const download = worker.steps.find(
+    (step) => step.with?.["artifact-ids"] === "${{ steps.shared.outputs.build-id }}",
+  );
+  const wait = worker.steps.find((step) => step.id === "shared");
+  const check = worker.steps.find((step) => step.run?.endsWith("--phase affected-check"));
+  const prepare = worker.steps.find((step) => step.run?.endsWith("--phase affected-prepare"));
+  assert.equal(
+    download.if,
+    "needs.source-plan.outputs.parallel == 'true' && steps.reuse.outputs.hit != 'true'",
+  );
+  assert.equal(wait.if, download.if);
+  assert.ok(
+    worker.steps.indexOf(prepare) < worker.steps.indexOf(wait) &&
+      worker.steps.indexOf(wait) < worker.steps.indexOf(download) &&
+      worker.steps.indexOf(download) < worker.steps.indexOf(check),
+  );
+  assert.equal(check.env.GEA_SOURCE_BUILD_SHA256, "${{ steps.shared.outputs.build-sha256 }}");
+  assert.equal(check.env.GEA_SOURCE_BUILD_ATTEMPT, "${{ steps.shared.outputs.build-attempt }}");
+  assert.ok(gate.needs.includes("source-build"));
+  assert.equal(
+    gate.steps.find((step) => step.run?.includes("--aggregate")).env.SOURCE_BUILD_SHA256,
+    "${{ needs.source-build.outputs.build-sha256 }}",
+  );
+});
+
+function sourceBuildSnapshot() {
+  const s = firstAttemptProducers();
+  const job = s.jobs[0];
+  job.name = "source-build";
+  job.steps = [
+    {
+      name: "Source build receipt 1 123 " + "a".repeat(64),
+      status: "completed",
+      conclusion: "success",
+    },
+  ];
+  return s;
+}
+
+test("worker waits for a successful producer and the gate independently binds the outputs", async () => {
+  const snapshot = sourceBuildSnapshot(),
+    running = sourceBuildSnapshot();
+  Object.assign(running.jobs[0], { status: "in_progress", conclusion: null });
+  const responses = [running, snapshot];
+  const receipt = await awaitSourceBuild(
+    async () => responses.shift(),
+    async () => {},
+  );
+  const shared = { producerAttempt: "1", manifestSha256: "a".repeat(64) };
+  assert.deepEqual(receipt, { ...shared, artifactId: "123" });
+  const env = {
+    SOURCE_BUILD_RESULT: "success",
+    SOURCE_BUILD_ID: "123",
+    SOURCE_BUILD_ATTEMPT: "1",
+    SOURCE_BUILD_SHA256: shared.manifestSha256,
+  };
+  verifySourceBuildOutput(snapshot, shared, env);
+  for (const key of Object.keys(env))
+    assert.throws(() => verifySourceBuildOutput(snapshot, shared, { ...env, [key]: "other" }));
+  assert.throws(() =>
+    verifySourceBuildOutput(snapshot, { ...shared, manifestSha256: "c".repeat(64) }, env),
+  );
+  await assert.rejects(
+    awaitSourceBuild(
+      async () => running,
+      async () => {},
+    ),
+    /SOURCE_BUILD_TIMEOUT/,
+  );
+});
+
+test("failed, duplicate, stale and foreign build identities cannot reach download", () => {
+  for (const mutate of [
+    (s) => (s.jobs[0].conclusion = "failure"),
+    (s) => (s.jobs[0].head_sha = "f".repeat(40)),
+    (s) => (s.jobs[0].run_id = 55),
+    (s) => (s.jobs[1].name = "source-build"),
+    (s) => (s.jobs[0].steps[0].conclusion = "skipped"),
+    (s) => (s.jobs[0].steps[0].name = "Source build receipt 2 123 " + "a".repeat(64)),
+    (s) => (s.jobs[0].steps[0].name = "Source build receipt 1 12 bad"),
+    (s) => s.jobs[0].steps.push(s.jobs[0].steps[0]),
+  ]) {
+    const snapshot = sourceBuildSnapshot();
+    mutate(snapshot);
+    assert.throws(() => publishedSourceBuild(snapshot));
+  }
+});
+
+test("failed-only workers restore the actual original build from the same run", () => {
+  const s = sourceBuildSnapshot();
+  Object.assign(s.jobs[0], {
+    runner_id: 5,
+    started_at: "2026-10-26T01:00:01Z",
+    completed_at: "2026-10-26T01:00:20Z",
+  });
+  s.producerJobs = [{ attempt: 1, pagination: s.pagination, jobs: structuredClone(s.jobs) }];
+  s.run.run_attempt = s.expected.runAttempt = 2;
+  for (const job of s.jobs) job.run_attempt = 2;
+  assert.equal(publishedSourceBuild(s).producerAttempt, "1");
+  s.producerJobs[0].jobs[0].steps = [];
+  assert.throws(() => publishedSourceBuild(s));
+});
+
+test("concurrent source batches share bounded worker slots, rotate long checks and retain single-run cancellation", () => {
+  const w = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const job = w.jobs["source-checks"];
+  assert.deepEqual(job.concurrency, {
+    group:
+      "gea-source-worker-${{ matrix.shard == 'single' && github.run_id || fromJSON(needs.source-plan.outputs.slots)[strategy.job-index] }}",
+    queue: "max",
+    "cancel-in-progress": false,
+  });
+  assert.equal(w.concurrency["cancel-in-progress"], true);
+  assert.equal(
+    w.jobs["source-plan"].outputs.slots,
+    "${{ steps.source-matrix.outputs.slots || '[1]' }}",
+  );
+  const first = sourceWorkerSlots(27, 101);
+  const second = sourceWorkerSlots(27, 102);
+  assert.deepEqual(first, sourceWorkerSlots(27, 101));
+  assert.notEqual(first[0], second[0]);
+  assert.equal(new Set(first).size, 27);
+  assert.equal(new Set([...first, ...second]).size, 32);
+  assert.equal(sourceWorkerSlots(40, 1).length, 40);
+  assert.equal(new Set(sourceWorkerSlots(40, 1)).size, 32);
+  for (const [count, run] of [
+    [0, 1],
+    [41, 1],
+    [2, NaN],
+    [2, 0],
+  ])
+    assert.throws(() => sourceWorkerSlots(count, run), /SOURCE_CHECK_SHARDS_REJECTED/);
+});
+
+test("source matrices publish syntax evidence and require SDK, upstream and signed index preparation", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const policy = jobs["dependency-policy"];
+  const prepare = policy.steps.find((step) => step.id === "prepare");
+  assert.match(prepare.run, /--phase publish-check &/);
+  assert.match(prepare.run, /wait "\$checks" \|\| policy_status=\$\?/);
+  assert.equal(policy.outputs["checked-source"], "${{ steps.prepare.outputs.checked-source }}");
+  const worker = jobs["source-checks"];
+  assert.equal(
+    worker.steps.find((s) => s.name === "Check applicable repository source").env
+      .GEA_CHECKED_SOURCE,
+    "${{ needs.dependency-policy.outputs.checked-source }}",
+  );
+  for (const name of ["source-build", "source-checks"]) {
+    const step = jobs[name].steps.find(
+      (s) => s.name === "Prepare or verify SDK through existing cache contract",
+    );
+    assert.match(step.run, /quality-upstreams\.mjs --prepare/);
+    assert.match(step.run, /--with-web/);
+    assert.match(step.run, /--with-flock/);
+    assert.match(step.run, /wait "\$upstream_pid" \|\| status=\$\?/);
+    assert.match(step.run, /exit "\$status"/);
+    const restore = jobs[name].steps.find((s) => s.id === "sdk-cache");
+    assert.match(restore.with.key, /-web-v1/);
+    assert.ok(restore.with.key.startsWith(restore.with["restore-keys"]));
+    if (name === "source-checks") {
+      assert.match(step.run, /timeout 300 bash -eo pipefail/);
+      assert.match(step.run, /update --error-on=any/);
+      assert.match(step.run, /wait "\$apt_pid" \|\| status=\$\?/);
+    }
+  }
+});
+
+function policySnapshot() {
+  const snapshot = sourceBuildSnapshot();
+  const job = snapshot.jobs[0];
+  job.name = "dependency-policy";
+  job.steps[0].name = job.steps[0].name.replace("Source build", "Source policy");
+  return snapshot;
+}
+
+test("policy admission rejects unverified, stale and foreign outputs before the build", () => {
+  const valid = policySnapshot();
+  assert.deepEqual(publishedDependencyPolicy(valid), {
+    artifactId: "123",
+    producerAttempt: "1",
+    receiptSha256: "a".repeat(64),
+  });
+  for (const mutate of [
+    (j) => (j.conclusion = "failure"),
+    (j) => (j.conclusion = "skipped"),
+    (j) => (j.conclusion = "cancelled"),
+    (j) => (j.head_sha = "f".repeat(40)),
+    (j) => j.run_id++,
+    (j) => (j.steps[0].conclusion = "skipped"),
+    (j) => (j.steps[0].name = j.steps[0].name.replace("1 123", "2 123")),
+    (j) => (j.steps[0].name += "a"),
+    (j) => j.steps.push(j.steps[0]),
+    (j) => (j.steps = []),
+  ]) {
+    const snapshot = policySnapshot();
+    mutate(snapshot.jobs[0]);
+    assert.throws(() => publishedDependencyPolicy(snapshot));
+  }
+  const pending = policySnapshot();
+  Object.assign(pending.jobs[0], { status: "in_progress", conclusion: null });
+  assert.equal(publishedDependencyPolicy(pending), null);
+  const older = policySnapshot();
+  Object.assign(older.jobs[0], {
+    runner_id: 5,
+    started_at: "2026-10-26T01:00:01Z",
+    completed_at: "2026-10-26T01:00:20Z",
+  });
+  older.producerJobs = [
+    { attempt: 1, pagination: older.pagination, jobs: structuredClone(older.jobs) },
+  ];
+  older.run.run_attempt = older.expected.runAttempt = 2;
+  for (const job of older.jobs) job.run_attempt = 2;
+  assert.equal(publishedDependencyPolicy(older).producerAttempt, "1");
+  older.producerJobs[0].jobs[0].steps = [];
+  assert.throws(() => publishedDependencyPolicy(older));
+});
+
+test("short build waits stay responsive and transient failures cannot manufacture a receipt", async () => {
+  const pending = sourceBuildSnapshot();
+  Object.assign(pending.jobs[0], { status: "in_progress", conclusion: null });
+  const waits = [];
+  let polls = 0;
+  const receipt = await awaitSourceBuild(
+    async () => {
+      polls++;
+      if (polls === 1) throw Error("HOSTED_API_READ_FAILED: 503");
+      return polls <= 10 ? pending : sourceBuildSnapshot();
+    },
+    async (ms) => waits.push(ms),
+  );
+  assert.equal(receipt.artifactId, "123");
+  assert.equal(waits.length, 10);
+  assert.ok(waits.every((ms) => ms >= 2500 && ms < 3500));
+  await assert.rejects(
+    awaitSourceBuild(async () => {
+      throw Error("HOSTED_API_READ_FAILED: 403");
+    }),
+    /403/,
+  );
+});
+
+test("only the build job can resolve a verified policy receipt through the hosted CLI", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "policy-admission-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, "output");
+  const snapshot = policySnapshot();
+  const api = join(dir, "run.json");
+  const mock = join(dir, "mock.mjs");
+  const checkout = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  snapshot.run.head_sha = checkout;
+  for (const job of snapshot.jobs) job.head_sha = checkout;
+  writeFileSync(
+    mock,
+    `import { readFileSync } from "node:fs";
+const s=JSON.parse(readFileSync(${JSON.stringify(api)}));
+globalThis.fetch=async url=>Response.json(String(url).includes("/jobs?")?{total_count:s.jobs.length,jobs:s.jobs}:s.run);
+`,
+  );
+  const invoke = (job) => {
+    write(api, snapshot);
+    writeFileSync(output, "");
+    return spawnSync(
+      process.execPath,
+      ["--import", mock, "scripts/source-check-shards.mjs", "--await-policy"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_REPOSITORY: snapshot.expected.repository,
+          GITHUB_TOKEN: "",
+          GITHUB_RUN_ID: "42",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_OUTPUT: output,
+          GITHUB_JOB: job,
+        },
+      },
+    );
+  };
+  const ok = invoke("source-build");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(
+    readFileSync(output, "utf8"),
+    "artifact-id=123\nrun-attempt=1\nreceipt-sha256=" + "a".repeat(64) + "\n",
+  );
+  assert.notEqual(invoke("source-checks").status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
+  snapshot.jobs[0].conclusion = "failure";
+  assert.notEqual(invoke("source-build").status, 0);
+  assert.equal(readFileSync(output, "utf8"), "");
 });

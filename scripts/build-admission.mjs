@@ -8,6 +8,7 @@ export const buildPolicy = Object.freeze({
   desktopSafetyBytes: 20 * 1024 ** 3,
   reserveBytes: Object.freeze({
     prepare: 3 * 1024 ** 3,
+    "parallel-prepare": 6 * 1024 ** 3,
     build: 1024 ** 3,
     package: 1024 ** 3,
     desktop: 8 * 1024 ** 3,

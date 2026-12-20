@@ -150,7 +150,48 @@ test("environment transport changes select credential and DMS isolation behavior
   const plan = fixture.plan({ sourceOnly: true });
   assert.ok(plan.files.includes("tests/deployment-transport.test.mjs"));
   assert.ok(plan.files.includes("tests/fc-dms-default.test.mjs"));
+  assert.ok(!plan.files.includes("tests/password-login.test.mjs"));
+  assert.ok(!plan.files.includes("tests/sales-plan-monthly-report.test.mjs"));
   assert.ok(!plan.files.includes("tests/unrelated.test.mjs"));
+});
+
+test("a Business-only change keeps deployment, login and monthly reports alongside real Host consumers", (t) => {
+  const source = "src/host/business.ts";
+  const runtime = "tests/branch-stock-web.test.mjs";
+  const regressions = [
+    "tests/deployment-transport.test.mjs",
+    "tests/fc-dms-default.test.mjs",
+    "tests/deployment-boundary.test.mjs",
+    "tests/password-login.test.mjs",
+    "tests/sales-plan-monthly-report.test.mjs",
+    "tests/sales-plan-shipment.test.mjs",
+    "tests/plan-query-normalize.test.mjs",
+    runtime,
+  ];
+  const fixture = resourceImpactFixture(t, [
+    ...regressions,
+    "tests/profile.mjs",
+    "scripts/deployment.mjs",
+    "src/host.ts",
+  ]);
+  fixture.change(fixture.own, source, "export class Business {}\n");
+  const base = fixture.own.head;
+  fixture.change(fixture.own, source, "export class Business { passwordLogin() {} }\n");
+  for (const sourceOnly of [true, false]) {
+    const plan = fixture.plan({ sourceOnly, base });
+    assert.deepEqual(
+      plan.changes.map((change) => change.file),
+      [source],
+    );
+    const selected = plan.reasons[fixture.own.repo + "/" + source];
+    for (const file of regressions) {
+      assert.ok(selected.includes(file), file);
+      assert.equal(plan.files.filter((entry) => entry === file).length, 1, file);
+    }
+    assert.ok(plan.runtimeFiles.includes(runtime));
+    assert.ok(plan.browserFiles.includes(runtime));
+    assert.ok(!plan.files.includes("tests/unrelated.test.mjs"));
+  }
 });
 
 test("a docs-only change declares no source, browser or runtime obligation", (t) => {
@@ -238,7 +279,9 @@ test("engineering source, dynamic commands and configuration reselect the origin
       "scripts/quality-runner-environment.mjs",
       [
         "scripts/quality-runner-environment.test.mjs",
+        "scripts/quality-worker-early.test.mjs",
         "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
         "scripts/quality-prepared-inputs.test.mjs",
       ],
     ],
@@ -281,7 +324,12 @@ test("engineering source, dynamic commands and configuration reselect the origin
     [
       2,
       "scripts/fixtures/quality-browser-install.cjs",
-      ["scripts/quality-worker-inputs.test.mjs", "scripts/run-quality-ci-stages.test.mjs"],
+      [
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
+        "scripts/run-quality-ci-stages.test.mjs",
+      ],
     ],
     [
       2,
@@ -960,6 +1008,9 @@ test("browser-only changes and their dedicated fixtures select their browser con
 test("the shared returned-review fixture selects every isolated browser scenario", (t) => {
   const consumers = [
     "tests/returned-resubmit-web.test.mjs",
+    "tests/returned-resubmit-area-customer-web.test.mjs",
+    "tests/returned-resubmit-pending-web.test.mjs",
+    "tests/returned-resubmit-batch-receipt-web.test.mjs",
     "tests/returned-resubmit-batch-web.test.mjs",
     "tests/returned-resubmit-recovery-web.test.mjs",
     "tests/returned-resubmit-access-web.test.mjs",
@@ -968,12 +1019,15 @@ test("the shared returned-review fixture selects every isolated browser scenario
     "tests/returned-review-area-web.test.mjs",
     "tests/returned-review-category-web.test.mjs",
     "tests/returned-review-reject-web.test.mjs",
+    "tests/returned-review-reject-customer-web.test.mjs",
+    "tests/returned-review-reject-ended-web.test.mjs",
   ];
   const shared = "tests/fixtures/returned-review.mjs";
   const fixture = resourceImpactFixture(t, [
     ...consumers,
     shared,
     "tests/fixtures/returned-review-role.mjs",
+    "tests/fixtures/returned-resubmit-role.mjs",
     "tests/profile.mjs",
   ]);
   fixture.change(
@@ -1323,5 +1377,31 @@ test("forced update policy configuration selects rule and browser checks", (t) =
     assert.ok(plan.files.includes("tests/update-policy.test.mjs"), file);
     assert.ok(plan.files.includes("tests/update-policy.browser.mjs"), file);
     assert.equal(plan.browser, true);
+  }
+});
+
+test("both prompt suites follow the catalog fixture and the migration inventory", (t) => {
+  const suites = ["tests/prompt-qa-regression.test.mjs", "tests/prompt-qa-recovery.test.mjs"];
+  const fixture = "tests/fixtures/prompt-qa.mjs";
+  const catalog = "tests/fixtures/catalog-scene.mjs";
+  const inventory = "tests/fixtures/retired-query/specifications/migration.json";
+  for (const changed of [fixture, catalog, inventory]) {
+    const group = resourceImpactFixture(t, [
+      ...suites,
+      fixture,
+      catalog,
+      inventory,
+      "tests/profile.mjs",
+    ]);
+    group.change(
+      group.own,
+      changed,
+      readFileSync(new URL("../" + changed, import.meta.url), "utf8") + "\n",
+    );
+    const plan = group.plan({ sourceOnly: true });
+    for (const file of suites) {
+      assert.ok(plan.files.includes(file), changed + " -> " + file);
+      assert.ok(plan.runtimeFiles.includes(file), changed + " requires a real Profile for " + file);
+    }
   }
 });

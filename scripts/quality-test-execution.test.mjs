@@ -947,3 +947,110 @@ test("actual failing, skipped, todo, cancelled and signalled Node children retai
       if (name === "skipped") assert.equal(receipt.results[0].report.files[0].counts.skipped, 1);
     });
 });
+
+test("three-slot Profile routing balances total load without changing wall estimates or coverage", () => {
+  const durations = [20, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+  const files = durations.map((_, i) => String.fromCharCode(97 + i) + ".test.mjs");
+  const selection = { files, required: files, runtimeFiles: files.slice(0, 2) };
+  const args = {
+    selection,
+    platformPlan: selection,
+    binding: {},
+    concurrency: 3,
+    shardCount: 2,
+    timings: {
+      source: { kind: "worked-example" },
+      files: files.map((file, i) => ({ file, durationMs: durations[i] })),
+    },
+  };
+  const plan = createExecutionPlan(args);
+  assert.deepEqual(
+    plan.shards.map((s) => s.files.map((f) => durations[files.indexOf(f)])),
+    [
+      [20, 7, 6, 5, 4, 1],
+      [11, 10, 9, 8, 3, 2],
+    ],
+  );
+  assert.deepEqual(
+    plan.shards.map((s) => s.estimatedMs),
+    [20, 17],
+  );
+  assert.deepEqual(
+    plan.shards.map((s) => s.runtimeFiles),
+    [[files[0]], [files[1]]],
+  );
+  assert.deepEqual(plan.shards.flatMap((s) => s.files).sort(), files);
+  assert.deepEqual(plan.required, files);
+  const advisory = createExecutionPlan({
+    ...args,
+    timings: { source: args.timings.source, files: [], orderingFiles: args.timings.files },
+  });
+  assert.deepEqual(
+    advisory.shards.map((s) => s.files),
+    plan.shards.map((s) => s.files),
+  );
+  assert.ok(advisory.shards.every((s) => s.estimatedMs === null));
+  assert.equal(advisory.estimates.estimatedMs, null);
+  assert.equal(advisory.estimates.advisoryFiles, files.length);
+  assert.deepEqual(createExecutionPlan(args), plan);
+});
+
+test("restart recovery runs alone only when every other profile still fits the original limit", () => {
+  const recovery = "tests/source-update-web.test.mjs";
+  for (const [count, shardCount, isolated] of [
+    [130, 27, true],
+    [130, 26, false],
+    [135, 27, false],
+    [4, 1, false],
+  ]) {
+    const runtimeFiles = [
+      recovery,
+      ...Array.from({ length: count - 1 }, (_, i) => `tests/profile-${i}.test.mjs`),
+    ];
+    const files = [...runtimeFiles, "scripts/check.test.mjs"];
+    const plan = createExecutionPlan({
+      selection: { files, runtimeFiles },
+      platformPlan: { files },
+      binding: {},
+      concurrency: 3,
+      shardCount,
+    });
+    assert.equal(plan.shards.length, shardCount);
+    assert.deepEqual(plan.shards.flatMap((shard) => shard.files).sort(), files.toSorted());
+    assert.ok(
+      plan.shards.every((shard) => shard.runtimeFiles.length <= Math.ceil(count / shardCount)),
+    );
+    const worker = plan.shards.find((shard) => shard.files.includes(recovery));
+    assert.equal(worker.files.length === 1, isolated);
+    if (isolated) assert.equal(worker.id, "1");
+  }
+});
+
+test("large three-slot batches separate long files even when one worker still has a free slot", () => {
+  const durations = [
+    155, 145, 144, 140, 135, 130, 128, 123, 120, 97, 88, 72, 60, 48, 45, 35, 28, 21, 20, 17, 15, 13,
+    11, 7,
+  ];
+  const files = durations.map((_, i) => "tests/case-" + i + ".test.mjs");
+  const selection = { files, required: files, runtimeFiles: files };
+  const plan = createExecutionPlan({
+    selection,
+    platformPlan: selection,
+    binding: {},
+    concurrency: 3,
+    shardCount: 4,
+    timings: {
+      source: { kind: "fixture" },
+      files: [],
+      orderingFiles: files.map((file, i) => ({ file, durationMs: durations[i] * 1000 })),
+    },
+  });
+  assert.equal(plan.estimates.estimatedMs, null);
+  assert.deepEqual(plan.required, files);
+  assert.deepEqual(plan.shards.flatMap((s) => s.files).sort(), files.toSorted());
+  for (const shard of plan.shards) {
+    assert.equal(shard.runtimeFiles.length, 6);
+    assert.equal(shard.files.filter((f) => files.slice(0, 4).includes(f)).length, 1);
+    assert.equal(shard.files.filter((f) => files.slice(0, 8).includes(f)).length, 2);
+  }
+});

@@ -25,6 +25,7 @@ import {
   clientEntry,
   componentArtifactEntries,
   dependencyDigests,
+  readMergeRecords,
   resourceDigests as snapshotResourceDigests,
   publishedResourceDigests,
   readSourceCombination,
@@ -480,27 +481,37 @@ export function sourceComponent(record, plugins, name) {
 
 export const mergeSourceComponents = sourcePhase("merge", mergeComponents);
 
-async function mergeComponents(runtime, latest, updates, core, { expectedManifests } = {}) {
-  const records = new Map(),
-    metadata = new Map();
-  for (const id of new Set([latest, ...Object.values(updates)])) {
+async function mergeComponents(
+  runtime,
+  latest,
+  updates,
+  core,
+  { expectedManifests, validateCurrent } = {},
+) {
+  const records = await readMergeRecords(
+    runtime,
+    new Set([latest, ...Object.values(updates)]),
+    core,
+    expectedManifests,
+  );
+  const metadata = new Map();
+  for (const [id, record] of records) {
     const directory = join(runtime, "source-combinations", id);
-    const bytes = await readFile(join(directory, "combination.json"));
-    if (
-      expectedManifests &&
-      createHash("sha256").update(bytes).digest("hex") !== expectedManifests[id]
-    )
-      throw Error("SOURCE_ARTIFACT_MANIFEST_MISMATCH");
-    const record = JSON.parse(bytes);
-    await readSourceCombination(runtime, id, core);
     const pluginBytes = await readFile(join(directory, "company-plugins.json"));
     if (
       createHash("sha256").update(pluginBytes).digest("hex") !==
       record.files["company-plugins.json"]
     )
       throw Error("SOURCE_COMBINATION_DIGEST_MISMATCH");
-    records.set(id, record);
     metadata.set(id, JSON.parse(pluginBytes));
+  }
+  const original = records.get(latest);
+  if (validateCurrent) {
+    const { composition, files, core: commit, compatibility } = original;
+    await validateCurrent(
+      structuredClone({ composition, files, core: commit, compatibility }),
+      structuredClone(metadata.get(latest)),
+    );
   }
   const expectedExternal = {};
   for (const record of records.values()) {
@@ -510,7 +521,6 @@ async function mergeComponents(runtime, latest, updates, core, { expectedManifes
       expectedExternal[file] = expected;
     }
   }
-  const original = records.get(latest);
   const id = randomUUID(),
     directory = join(runtime, "source-combinations", id),
     modules = join(directory, "node_modules");

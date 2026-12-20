@@ -47,6 +47,34 @@ function serialQueueInput(file, root, diagnostics) {
   return lines.join("\n");
 }
 
+function workerQueueInput(file, root, diagnostics) {
+  if (file !== ".github/workflows/source-quality.yml") return null;
+  const lines = readFileSync(resolve(root, file), "utf8").split("\n");
+  const start = lines.indexOf("  source-checks:");
+  if (start < 0 || lines.lastIndexOf("  source-checks:") !== start) return null;
+  const expected = [
+    "    concurrency:",
+    "      group: gea-source-worker-${{ matrix.shard == 'single' && github.run_id || fromJSON(needs.source-plan.outputs.slots)[strategy.job-index] }}",
+    "      queue: max",
+    "      cancel-in-progress: false",
+  ];
+  if (!expected.every((line, index) => lines[start + 1 + index] === line)) return null;
+  const next = lines[start + expected.length + 1];
+  if (!next?.startsWith("    name: ")) return null;
+  const index = start + 3;
+  const errors = diagnostics.filter((error) => error.filepath === file);
+  if (
+    errors.length !== 1 ||
+    errors[0].line !== index + 1 ||
+    errors[0].column !== 7 ||
+    errors[0].kind !== "syntax-check" ||
+    errors[0].message !== queueDiagnostic
+  )
+    return null;
+  lines[index] = "";
+  return lines.join("\n");
+}
+
 export function workflowFiles(files, root = process.cwd()) {
   return [...new Set(files)]
     .filter(
@@ -96,28 +124,34 @@ export function checkWorkflows(
     } catch {
       requirePassed(checked);
     }
-    const file = ".github/workflows/serial-merge.yml";
-    const input =
-      selected.includes(file) && Array.isArray(diagnostics)
-        ? serialQueueInput(file, root, diagnostics)
-        : null;
-    if (input !== null) {
-      const derived = spawnSync(executable, [...flags, "-stdin-filename", file, "-"], {
-        ...options,
-        input,
-      });
-      requirePassed(derived);
-      const other = selected.filter((entry) => entry !== file);
+    const compatible = [];
+    if (Array.isArray(diagnostics)) {
+      for (const file of selected) {
+        const input =
+          serialQueueInput(file, root, diagnostics) ?? workerQueueInput(file, root, diagnostics);
+        if (input === null) continue;
+        const derived = spawnSync(executable, [...flags, "-stdin-filename", file, "-"], {
+          ...options,
+          input,
+        });
+        requirePassed(derived);
+        compatible.push(file);
+      }
+    }
+    if (compatible.length) {
+      const other = selected.filter((file) => !compatible.includes(file));
       if (other.length) requirePassed(spawnSync(executable, [...flags, ...other], options));
       return {
         ...result,
         version: actualVersion,
         status: "passed",
         compatibility: {
-          feature: "serial-workflow-concurrency-queue-max",
-          files: [file],
+          feature: compatible.includes(".github/workflows/source-quality.yml")
+            ? "source-worker-concurrency-queue-max"
+            : "serial-workflow-concurrency-queue-max",
+          files: compatible,
           nativeOriginalExitCode: checked.status,
-          derivedNativeExitCode: derived.status,
+          derivedNativeExitCode: 0,
         },
       };
     }

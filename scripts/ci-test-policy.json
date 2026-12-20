@@ -76,7 +76,9 @@
     "scripts/quality-prepared-inputs.test.mjs",
     "scripts/quality-shards.test.mjs",
     "scripts/quality-worker-control.test.mjs",
+    "scripts/quality-worker-early.test.mjs",
     "scripts/quality-worker-inputs.test.mjs",
+    "scripts/quality-worker-install.test.mjs",
     "scripts/run-quality-ci-stages.test.mjs",
     "scripts/run-quality-ci.test.mjs"
   ],
@@ -156,7 +158,13 @@
     "scripts/package-desktop.test.mjs": {
       "dependencies": true
     },
+    "scripts/quality-worker-early.test.mjs": {
+      "dependencies": true
+    },
     "scripts/quality-worker-inputs.test.mjs": {
+      "dependencies": true
+    },
+    "scripts/quality-worker-install.test.mjs": {
       "dependencies": true
     },
     "tests/aps-default-policy.test.mjs": {
@@ -181,7 +189,18 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^src/(?:host/(?:deployment-transport|fc-dms-default|business)\\.ts|shared/environments\\.(?:js|d\\.ts))$",
+      "pattern": "^src/host/business\\.ts$",
+      "tests": [
+        "tests/deployment-transport.test.mjs",
+        "tests/fc-dms-default.test.mjs",
+        "tests/deployment-boundary.test.mjs",
+        "tests/password-login.test.mjs",
+        "tests/sales-plan-monthly-report.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^src/(?:host/(?:deployment-transport|fc-dms-default)\\.ts|shared/environments\\.(?:js|d\\.ts))$",
       "tests": [
         "tests/deployment-transport.test.mjs",
         "tests/fc-dms-default.test.mjs",
@@ -408,7 +427,9 @@
       "pattern": "^scripts/quality-worker-control\\.mjs$",
       "tests": [
         "scripts/quality-worker-control.test.mjs",
+        "scripts/quality-worker-early.test.mjs",
         "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
         "scripts/run-quality-ci.test.mjs"
       ]
     },
@@ -437,20 +458,29 @@
       "tests": [
         "scripts/quality-system-chrome.test.mjs",
         "scripts/quality-prepared-inputs.test.mjs",
-        "scripts/quality-worker-inputs.test.mjs"
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs"
       ]
     },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/fixtures/quality-system-chrome-commands\\.mjs$",
-      "tests": ["scripts/quality-system-chrome.test.mjs", "scripts/quality-worker-inputs.test.mjs"]
+      "tests": [
+        "scripts/quality-system-chrome.test.mjs",
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs"
+      ]
     },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/quality-runner-environment\\.mjs$",
       "tests": [
         "scripts/quality-prepared-inputs.test.mjs",
-        "scripts/quality-worker-inputs.test.mjs"
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs"
       ]
     },
     {
@@ -462,7 +492,9 @@
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/quality-worker-inputs\\.mjs$",
       "tests": [
+        "scripts/quality-worker-early.test.mjs",
         "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
         "scripts/run-quality-ci.test.mjs",
         "scripts/run-quality-ci-stages.test.mjs"
       ]
@@ -556,7 +588,12 @@
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/fixtures/quality-browser-install\\.cjs$",
-      "tests": ["scripts/quality-worker-inputs.test.mjs", "scripts/run-quality-ci-stages.test.mjs"]
+      "tests": [
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
+        "scripts/run-quality-ci-stages.test.mjs"
+      ]
     },
     {
       "repo": "dsh-gea-plugin",
@@ -899,6 +936,11 @@
       "repo": "dsh-gea-plugin",
       "pattern": "^tests/fixtures/(?:current-source-loader|native-web-prompt|stock-pages|theme-client)\\.mjs$",
       "tests": []
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^tests/fixtures/retired-query/specifications/migration\\.json$",
+      "tests": ["tests/prompt-qa-regression.test.mjs", "tests/prompt-qa-recovery.test.mjs"]
     },
     {
       "repo": "dsh-gea-plugin",
