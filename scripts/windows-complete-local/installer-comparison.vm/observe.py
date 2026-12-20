@@ -14,11 +14,11 @@ import zipfile
 from host import ROOT, SerialChannel, create_diagnostic, digest, download, monitor, observe_screen, qemu_arguments, verify_host, verify_iso
 
 GUARD = 'db9420ab547a8e8eaad1c11524325ab2e5d12b442c74b3e99f69a46a59c61373'
-EXPECTED = [('B',stage) for stage in ('prepared','verified','returned','ready','client-before','client-end','terminal','client-before','client-end','terminal')]
+EXPECTED = [('B',stage) for stage in ('prepared','verified','returned','ready','minute1','minute2','minute3','minute4','minute5','client-before','client-end','terminal')]
 PHASE = '(?:bootstrap|runtime|entry|disk|processes|supervisor|signature|inspect|written|waiting|confirmed|installing|defense|sleep|preflight|install|content|remove|complete)'
 FIELDS = {
     'step': PHASE,
-    'probe': r'(?:slot|child|dll|app|pak|dx|match|active|exit|seconds|denied|launch|failed|exactdll|exactapp|compressor|check) -?\d{1,12}',
+    'probe': r'(?:slot|child|dll|app|pak|dx|match|active|exit|seconds|denied|launch|failed|exactdll|exactapp|compressor|check|window|stable|drivercount|sensor|fsfilter|diskok) -?\d{1,12}',
     'pulse': r'\d{1,10} \d{1,14}',
     'sample': r'[01] [01] \d{1,2} \d{1,2}',
     'installer': r'\d{1,10}',
@@ -46,12 +46,14 @@ def media(tmp, work, vm):
     for name in ('state.ps1', 'observe.ps1'):
         shutil.copyfile(ROOT/name, root/name)
     key = os.environ['TEST_PRODUCT']
-    sources = json.loads((ROOT.parent/'installer-comparison.json').read_text())
-    products = [sources[name] for name in key.split('_')]
-    if key not in ('gea_dsh','dsh_gea','gea_dshrc2','dshrc2_gea'):
-        raise ValueError('unexpected product order')
-    for i,product in enumerate(products):
-        download(product['url'], root/f'installer{i}.exe', product['sha'])
+    if key != 'B':
+        raise ValueError('B only')
+    product = json.loads((ROOT.parent/'installer-ab.json').read_text())['B']
+    files = list((tmp/'candidate').rglob(product['name']))
+    if len(files) != 1 or digest(files[0]) != product['sha']:
+        raise ValueError('B package mismatch')
+    products = [product]
+    shutil.copyfile(files[0], root/'installer0.exe')
     (root/'input.json').write_text(json.dumps(products))
     files = [dict(path=str(f.relative_to(root)), sha256=digest(f)) for f in sorted(root.rglob('*')) if f.is_file()]
     (root/'manifest.json').write_text(json.dumps(dict(**vm, files=files)))
@@ -129,7 +131,7 @@ class Recorder:
         self.last = time.monotonic()
         self.guest = self.guest or self.last
         row = self.log(kind, dict(port=port, guestMs=int(stamp), value=data))
-        if kind == 'failed':
+        if kind == 'failed' or (kind == 'probe' and data in ('window 0', 'stable 0', 'match 0')):
             self.bad = True
         if kind == 'exit':
             self.exit = int(data)
@@ -326,6 +328,8 @@ def run(tmp, vm, rec):
             break
         time.sleep(.05)
     args = qemu_arguments(vm)+['-chardev','socket,id=serial1,path=probe.sock,server=on,wait=off','-serial','chardev:serial1','-qmp','unix:qmp,server=on,wait=off']
+    args[args.index('-smp')+1] = '2'
+    rec.log('guest-profile',dict(cpus=2,network=False,prewarmSeconds=120,protectedSeconds=300))
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rec.log('started', proc.pid)
     rec.log('clock-ticks', os.sysconf('SC_CLK_TCK'))
@@ -391,10 +395,18 @@ def run(tmp, vm, rec):
             if free < 4096:
                 rec.log('low-storage', free)
                 break
-        if (not rec.guest and elapsed > 1500) or (rec.guest and (now-rec.guest > 1300 or now-rec.last > 240)):
+        if (not rec.guest and elapsed > 1900) or (rec.guest and (now-rec.guest > 1640 or now-rec.last > 240)):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)
+    if proc.poll() is None:
+        try:
+            monitor('system_powerdown')
+            proc.wait(timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            rec.bad = True
+            proc.terminate()
+            proc.wait(timeout=20)
     rec.log('end', dict(exitCode=proc.poll(), shutdown=rec.shutdown, guestExit=rec.exit, complete=rec.done, sent=rec.sent, confirmed=rec.confirmed, invalid=rec.bad, tpmExit=emulator.poll()))
     if proc.poll() is not None:
         for n in range(1,len(EXPECTED)+1):

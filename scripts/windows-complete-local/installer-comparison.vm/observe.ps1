@@ -24,6 +24,7 @@ try {
     if(!$Probe){
         Send step supervisor
         $child=Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList "-NoProfile -NonInteractive -File `"$PSCommandPath`" -Nonce $Nonce -Vm $Vm -Probe" -PassThru
+        $null=$child.Handle
         do {
             Send pulse "$($child.Id) $([Environment]::TickCount64)"
         } until ($child.WaitForExit(2000))
@@ -58,6 +59,14 @@ try {
             if(!$active){throw 'inactive'}
         }elseif($present){throw 'unexpected'}
     }
+    $crash='HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
+    Set-ItemProperty $crash -Name CrashDumpEnabled -Type DWord -Value 3
+    Phase sleep
+    for($j=0;$j -lt 12;$j++){
+        Start-Sleep -Seconds 10
+        if(!(Get-Process explorer -ErrorAction SilentlyContinue)){throw 'shell'}
+        Send probe "check $j"
+    }
     $setup=Join-Path $env:TEMP '360.exe'
     Copy-Item "$PSScriptRoot\360.exe" $setup
     foreach($group in 'B'){
@@ -71,6 +80,7 @@ try {
         if($group -eq 'B'){
             Phase installing
             $proc=Start-Process $setup -ArgumentList '/S' -PassThru
+            $null=$proc.Handle
             Send installer "$($proc.Id)"
             $timer=[Diagnostics.Stopwatch]::StartNew()
             while(!$proc.WaitForExit(5000)){
@@ -100,16 +110,40 @@ try {
             if($status -ne 'Valid' -or $main.VersionInfo.FileVersion -ne '14.0.1.1410'){throw 'version'}
         }
         Point ready
+        $qualification=[Diagnostics.Stopwatch]::StartNew()
+        $lastDrivers=''
+        $stableCount=0
+        foreach($minute in 1..5){
+            foreach($tick in 1..6){
+                Phase sleep
+                Start-Sleep -Seconds 10
+                $current=Get-GeaProbeGuardState
+                $running=@($current.drivers | Where-Object State -eq 'Running' | ForEach-Object Name | Sort-Object)
+                Send probe "active $([int]$current.activeDefenseRunning)"
+                Send probe "drivercount $($running.Count)"
+                Send probe "sensor $([int]('360Sensor' -in $running))"
+                Send probe "fsfilter $([int]('360FsFlt' -in $running))"
+                if(!$current.activeDefenseRunning -or '360FsFlt' -notin $running -or !(Get-Process explorer -ErrorAction SilentlyContinue)){throw 'protection lost'}
+                $list=$running -join ','
+                if($lastDrivers -eq $list){$stableCount++}else{$lastDrivers=$list;$stableCount=1}
+                $sample=Join-Path $env:TEMP 'probe-io.txt'
+                [IO.File]::WriteAllText($sample,"$minute-$tick")
+                if([IO.File]::ReadAllText($sample) -ne "$minute-$tick"){throw 'IO'}
+                Send probe 'diskok 1'
+            }
+            Point "minute$minute"
+        }
+        if($stableCount -lt 6 -or $qualification.Elapsed.TotalSeconds -lt 300){throw 'unstable'}
         $products=Get-Content "$PSScriptRoot\input.json" -Raw | ConvertFrom-Json
-        foreach($slot in 0,1){
+        foreach($slot in 0){
             Phase preflight
             Send probe "slot $slot"
-            $leaf=if($slot -eq 0){'Study'}else{'StudyB'}
+            $leaf='GEA'
             $target="C:\$leaf"
             $inputFile=$products[$slot]
             $source=Join-Path $env:TEMP "Source$slot"
             [void][IO.Directory]::CreateDirectory($source)
-            $file=Join-Path $source 'installer.exe'
+            $file=Join-Path $source $inputFile.name
             Copy-Item "$PSScriptRoot\installer$slot.exe" $file
             if((Get-FileHash $file).Hash -ne $inputFile.sha -or (Test-Path $target)){throw 'input'}
             Send signature "$((Get-AuthenticodeSignature $file).Status)"
@@ -123,6 +157,7 @@ try {
                 Send probe "launch $($_.Exception.HResult)"
                 throw
             }
+            $null=$app.Handle
             Send probe "child $($app.Id)"
             $seen=@{}
             $next=0
@@ -168,6 +203,19 @@ try {
                 $ok=(Test-Path "$target\$name") -and (Get-FileHash "$target\$name").Hash -eq $expected
                 Send probe "exact$k $([int]$ok)"
                 $pass=$pass -and $ok
+            }
+            if($pass){
+                $executable=Join-Path $target $inputFile.app
+                $null=Start-Process $executable -WorkingDirectory $target -PassThru
+                $shown=0
+                foreach($j in 1..75){
+                    Start-Sleep -Seconds 1
+                    if(Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $executable -and $_.MainWindowHandle -ne 0 }){$shown=1;break}
+                }
+                Send probe "window $shown"
+                Start-Sleep -Seconds 10
+                $alive=[bool](Get-Process 'GEA Desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $executable -and $_.MainWindowHandle -ne 0 -and $_.Responding })
+                Send probe "stable $([int]$alive)"
             }
             Point terminal
             Send probe "match $([int]$pass)"

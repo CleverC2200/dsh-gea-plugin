@@ -1,4 +1,4 @@
-name: Compare signed installers
+name: Observe isolated Windows health and test B after qualification
 on:
   push:
     branches: [codex/dsh-gea-compare-1219-56dd]
@@ -8,19 +8,15 @@ on:
       - scripts/windows-complete-local/installer-comparison.vm/**
 permissions:
   contents: read
+  actions: read
 jobs:
   install:
     if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        package: [gea_dsh, dsh_gea, gea_dshrc2, dshrc2_gea]
     runs-on: ubuntu-24.04
-    timeout-minutes: 46
+    timeout-minutes: 52
     env:
       GEA_WIN11_ONLY: "true"
-      TEST_PRODUCT: ${{ matrix.package }}
+      TEST_PRODUCT: B
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,18 +38,29 @@ jobs:
       - name: Prepare offline VM tools
         run: |
           sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools wixl python3-pil
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools wixl python3-pil sleuthkit
+      - uses: actions/download-artifact@v4
+        with:
+          name: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
+          run-id: 50574307218
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
       - name: Prepare verified evaluation media
         working-directory: scripts/windows-complete-local/installer-comparison.vm
         run: python3 -B host.py assets
       - name: Measure isolated installation over the serial console
         working-directory: scripts/windows-complete-local/installer-comparison.vm
         run: /usr/bin/python3 -B observe.py
+      - name: Read only the crash classification from the disposable disk
+        if: failure()
+        timeout-minutes: 6
+        working-directory: scripts/windows-complete-local/installer-comparison.vm
+        run: /usr/bin/python3 -B crash.py
       - name: Retain bounded host timeline even on guest failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: offline-${{ matrix.package }}-${{ github.run_attempt }}
+          name: offline-B-${{ github.run_attempt }}
           path: ${{ runner.temp }}/timeline.jsonl
           retention-days: 7
           if-no-files-found: error
