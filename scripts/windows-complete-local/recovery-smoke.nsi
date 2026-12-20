@@ -7,6 +7,7 @@ SilentInstall silent
 !include "FileFunc.nsh"
 !define INSTALL_REGISTRY_KEY "Software\GEA-Recovery-Test-${TEST_ID}"
 !define APP_EXECUTABLE_FILENAME "GEA Desktop.exe"
+!define GEA_RECOVERY_FIXTURE
 !define VERSION "fixture"
 !define DSH_INSTALLER_LOG_DIR "$EXEDIR\logs"
 LangString INSTALLER_PATH_INVALID 1033 "Invalid path"

@@ -52,7 +52,10 @@ try {
         $process = Start-Process (Join-Path $folder 'restore.exe') -ArgumentList '/S' -PassThru
         if (!$process.WaitForExit(50000)) { throw "Timed out in $scenario" }
         $expected = if ($scenario -eq 'interrupted') { 21 } elseif ($scenario -in 'occupied','invalid','junction') { 2 } else { 0 }
-        if ($process.ExitCode -ne $expected) { throw "$scenario unexpected exit $($process.ExitCode), expected $expected" }
+        if ($process.ExitCode -ne $expected) {
+            Get-ChildItem $folder -Filter '*.log' -Recurse | Get-Content
+            throw "$scenario unexpected exit $($process.ExitCode), expected $expected"
+        }
         $file = Join-Path $target $app
         $pending = (Get-ItemProperty $registry).$marker
         if ($scenario -in 'missing','empty') {

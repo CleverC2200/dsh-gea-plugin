@@ -18,6 +18,11 @@
       ${If} $1 != ""
         StrCpy $2 $1 "" -38
         System::Call 'ole32::IIDFromString(w r2, g .r3) i.r0'
+        !ifdef GEA_RECOVERY_FIXTURE
+          FileOpen $4 "$EXEDIR\guid.log" w
+          FileWrite $4 "result=$0|suffix=$2|guid=$3|path=$1|target=$INSTDIR$\r$\n"
+          FileClose $4
+        !endif
         ${If} $0 != 0
         ${OrIf} $1 != "$INSTDIR.old-$3"
           !insertmacro GEA_FAILURE recover "旧安装目录标记无效，未改动备份。" "-"
@@ -27,6 +32,11 @@
         IntOp $0 $0 & 0x410
         System::Call 'kernel32::GetFileAttributesW(w "$1\${APP_EXECUTABLE_FILENAME}") i.r2'
         IntOp $2 $2 & 0x410
+        !ifdef GEA_RECOVERY_FIXTURE
+          FileOpen $4 "$EXEDIR\attributes.log" w
+          FileWrite $4 "dir=$0|app=$2$\r$\n"
+          FileClose $4
+        !endif
         ${If} $0 != 0x10
         ${OrIf} $2 != 0
           !insertmacro GEA_FAILURE recover "旧安装目录或主程序无效，未改动备份。" "-"
