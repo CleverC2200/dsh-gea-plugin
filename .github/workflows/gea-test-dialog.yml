@@ -1,0 +1,36 @@
+name: GEA temporary Windows dialog check
+on:
+  push:
+    branches: [codex/gea-win-properties-1220]
+    paths: ['.github/workflows/gea-test-dialog.yml', 'scripts/windows-complete-local/retry-*', 'desktop/build/installer-retry.nsh']
+permissions:
+  contents: read
+jobs:
+  dialog:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: CleverC2200/deepseek-harness
+          ref: 17746ac35c8fa08e2da98f2127b05f421132cb16
+          path: core
+          persist-credentials: false
+          sparse-checkout: |
+            apps/desktop/installer
+            apps/desktop/scripts
+      - name: Compile and exercise the Windows retry dialog
+        run: |
+          $source = 'core/apps/desktop/installer/window-frame.cpp'
+          $header = 'scripts/windows-complete-local/retry-dialog.h'
+          $content = [IO.File]::ReadAllText($source) + "`n#define GEA_SIGNED_BUILD false`n" + [IO.File]::ReadAllText($header)
+          [IO.File]::WriteAllText($source,$content,[Text.UTF8Encoding]::new($true))
+          ./core/apps/desktop/scripts/prepare-windows-installer.ps1 -OutputDirectory "$env:RUNNER_TEMP/frame"
+          $env:ELECTRON_BUILDER_CACHE = "$env:RUNNER_TEMP/nsis"
+          Invoke-WebRequest 'https://github.com/electron-userland/electron-builder-binaries/releases/download/nsis-3.0.4.1/nsis-3.0.4.1.7z' -OutFile nsis.7z
+          if ((Get-FileHash nsis.7z).Hash -ne '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa') { throw 'NSIS checksum mismatch' }
+          7z x nsis.7z "-o$env:ELECTRON_BUILDER_CACHE" -bso0
+          ./scripts/windows-complete-local/retry-smoke.ps1 -Helper "$env:RUNNER_TEMP/frame/window-frame.dll"

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { recoverableDirectoryInstaller } from "./installer-recovery.mjs";
+import { recoverableDirectoryInstaller, recoverableInstaller } from "./installer-recovery.mjs";
+
+import {
+  configureWindowsProperties,
+  installerProperties,
+  windowsFileProperties,
+  stampWindowsFile,
+} from "./file-properties.mjs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 const source = [
   "  CreateDirectory $dshNewDirectory",
@@ -45,3 +55,105 @@ test("the recovery guard runs before backup and a failed switch exits before the
   assert.doesNotMatch(start, /\b(?:Sleep|WriteRegStr)\b/u);
   assert.match(wait, /gea-directory-recovery-ready[\s\S]+WriteRegStr HKCU/u);
 });
+
+const desktopVersion = "0.2.0-rc.2.20261220.921";
+const installerFile = "Synear-GEA-" + desktopVersion + "-win-x64-signed.exe";
+
+test("the Windows distribution declares its own author without changing updater identity", async () => {
+  const signing = { publisherName: "pinned" };
+  const metadata = { name: "@deepseek-ai/dsh-desktop", version: desktopVersion };
+  const config = {
+    win: { signtoolOptions: signing },
+    extraMetadata: metadata,
+    artifactName: installerFile,
+  };
+  configureWindowsProperties(config, "unused", desktopVersion);
+  assert.deepEqual(config.extraMetadata.author, { name: "思念食品有限公司" });
+  assert.equal(config.extraMetadata.name, metadata.name);
+  assert.equal(config.win.signtoolOptions, signing);
+  assert.equal(config.buildVersion, desktopVersion);
+  assert.equal(metadata.author, undefined);
+  const keys = installerProperties(desktopVersion, installerFile);
+  assert.match(
+    keys,
+    /!ifdef BUILD_UNINSTALLER[\s\S]*Uninstall GEA Desktop.exe[\s\S]*!else[\s\S]*Synear GEA Setup/u,
+  );
+  assert.ok(keys.includes(installerFile));
+  assert.throws(
+    () => installerProperties(desktopVersion, 'bad"file.exe'),
+    /INVALID_INSTALLER_FILENAME/,
+  );
+});
+
+test("NSIS preserves silent and unrelated failures while reusing the upstream extraction macro", () => {
+  const original = [
+    '!include "${__FILEDIR__}\\installer-directories.nsh"',
+    "    Function InstallerCheckAppRunning",
+    '      MessageBox MB_OK|MB_ICONINFORMATION "$(INSTALLER_RUNNING)" /SD IDOK',
+    "  StrCpy $InstallerPath $INSTDIR",
+    "!macro customInstallerExtract Archive",
+    "  OriginalExtraction",
+    "!macroend",
+    "  ${If} ${Silent}",
+    "    StrCpy $1 0",
+  ].join("\r\n");
+  const generated = recoverableInstaller(original, "test.nsh");
+  assert.match(generated, /!macro GeaExtractOnce Archive\n  OriginalExtraction/u);
+  assert.ok(generated.includes('!insertmacro GeaExtractWithRetry "${Archive}"'));
+  assert.ok(generated.includes("${OrIf} $geaRetryChoice != 0"));
+  assert.throws(
+    () => recoverableInstaller(original.replace("customInstallerExtract", "changed"), "test.nsh"),
+    /ADAPTER_DRIFT/,
+  );
+});
+
+test(
+  "the installed Core resource editor populates the native helper and the desktop before signing",
+  { skip: !process.env.GEA_TEST_DESKTOP },
+  async () => {
+    const desktop = process.env.GEA_TEST_DESKTOP;
+    const load = createRequire(join(desktop, "package.json"));
+    const pe = createRequire(load.resolve("app-builder-lib/package.json"))("resedit");
+    const dir = await mkdtemp(join(tmpdir(), "gea-file-info-"));
+    const fields = windowsFileProperties(desktopVersion, installerFile);
+    const read = async (file) =>
+      pe.Resource.VersionInfo.fromEntries(
+        pe.NtExecutableResource.from(pe.NtExecutable.from(await readFile(file))).entries,
+      )[0];
+    try {
+      const packager = {
+        signIf: async (file) => {
+          if (file.endsWith("7za.exe")) return "unchanged";
+          const info = await read(file);
+          for (const lang of info.getAllLanguagesForStringValues())
+            assert.deepEqual(info.getStringValues(lang), fields.app);
+          return "signed";
+        },
+      };
+      const config = { artifactName: installerFile };
+      configureWindowsProperties(config, desktop, desktopVersion);
+      await config.afterPack({ packager, appOutDir: dir });
+      for (const role of ["app", "helper"]) {
+        const file = join(dir, fields[role].OriginalFilename);
+        await writeFile(
+          file,
+          new Uint8Array(pe.NtExecutable.createEmpty(false, role === "helper").generate()),
+        );
+        if (role === "app") assert.equal(await packager.signIf(file), "signed");
+        else await stampWindowsFile(desktop, file, fields[role]);
+        const info = await read(file);
+        assert.equal(info.fixedInfo.fileType, role === "app" ? 1 : 2);
+        assert.ok(info.getAllLanguagesForStringValues().length);
+        for (const lang of info.getAllLanguagesForStringValues())
+          assert.deepEqual(info.getStringValues(lang), fields[role]);
+      }
+      assert.equal(await packager.signIf(join(dir, "dsh-7za.exe")), "unchanged");
+      await assert.rejects(
+        stampWindowsFile(desktop, join(dir, "dsh-7za.exe"), fields.app),
+        /UNEXPECTED_RESOURCE_TARGET/,
+      );
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  },
+);

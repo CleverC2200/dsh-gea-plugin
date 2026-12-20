@@ -21,16 +21,8 @@ export function windowsFileProperties(version, installerName) {
     LegalCopyright: copyright,
   });
   return {
-    app: identity(
-      companyWindowsExecutableName,
-      companyWindowsExecutableName + ".exe",
-      product,
-    ),
-    helper: identity(
-      "window-frame",
-      "window-frame.dll",
-      "Synear GEA 安装界面与解压组件",
-    ),
+    app: identity(companyWindowsExecutableName, companyWindowsExecutableName + ".exe", product),
+    helper: identity("window-frame", "window-frame.dll", "Synear GEA 安装界面与解压组件"),
     setup: identity("Synear GEA Setup", installerName, setupDescription),
     uninstall: identity(
       "Synear GEA Uninstall",
@@ -41,13 +33,11 @@ export function windowsFileProperties(version, installerName) {
 }
 
 export function installerProperties(version, filename) {
-  if (!/^[a-zA-Z0-9._-]+\.exe$/.test(filename))
-    throw Error("GEA_INVALID_INSTALLER_FILENAME");
+  if (!/^[a-zA-Z0-9._-]+\.exe$/.test(filename)) throw Error("GEA_INVALID_INSTALLER_FILENAME");
   const { setup, uninstall } = windowsFileProperties(version, filename);
   const keys = (identity) =>
     ["InternalName", "OriginalFilename"].map(
-      (key) =>
-        'VIAddVersionKey /LANG=1033 "' + key + '" "' + identity[key] + '"',
+      (key) => 'VIAddVersionKey /LANG=1033 "' + key + '" "' + identity[key] + '"',
     );
   return [
     "!ifdef BUILD_UNINSTALLER",
@@ -60,8 +50,7 @@ export function installerProperties(version, filename) {
 }
 
 export async function stampWindowsFile(desktop, path, fields) {
-  if (basename(path) !== fields.OriginalFilename)
-    throw Error("GEA_UNEXPECTED_RESOURCE_TARGET");
+  if (basename(path) !== fields.OriginalFilename) throw Error("GEA_UNEXPECTED_RESOURCE_TARGET");
   const require = createRequire(join(desktop, "package.json"));
   const { NtExecutable, NtExecutableResource, Resource } = createRequire(
     require.resolve("app-builder-lib/package.json"),
@@ -72,13 +61,13 @@ export async function stampWindowsFile(desktop, path, fields) {
   if (!entries.length) entries.push(Resource.VersionInfo.createEmpty());
   for (const info of entries) {
     const translations = info.getAllLanguagesForStringValues();
-    if (!translations.length) translations.push({ lang: 1033, codepage: 1200 });
+    if (!translations.length) info.lang = 1033;
     info.fixedInfo.fileType = path.endsWith(".dll") ? 2 : 1;
     info.fixedInfo.fileOS = 0x40004;
     const numeric = fields.FileVersion.split("-")[0] + ".0";
     info.setFileVersion(numeric);
     info.setProductVersion(numeric);
-    for (const translation of translations)
+    for (const translation of info.getAllLanguagesForStringValues())
       info.setStringValues(translation, fields);
     info.outputToResourceEntries(resources.entries);
   }
@@ -103,6 +92,8 @@ export function configureWindowsProperties(config, desktop, version) {
     const sign = packager.signIf.bind(packager);
     packager.signIf = async (file) => {
       if (file === main) await stampWindowsFile(desktop, file, app);
+      if (file.endsWith(".__uninstaller.exe"))
+        verifyWindowsProperties({ uninstall: file }, version, config.artifactName);
       return sign(file);
     };
   };
@@ -118,25 +109,16 @@ export function verifyWindowsProperties(files, version, installerName) {
     "ConvertTo-Json $result -Compress",
   ].join("\n");
   const actual = JSON.parse(
-    execFileSync(
-      "pwsh",
-      ["-NoProfile", "-NonInteractive", "-Command", command],
-      {
-        encoding: "utf8",
-        env: { ...process.env, GEA_FILE_PATHS: JSON.stringify(files) },
-      },
-    ),
+    execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      env: { ...process.env, GEA_FILE_PATHS: JSON.stringify(files) },
+    }),
   );
   for (const name of Object.keys(files)) {
     for (const [key, value] of Object.entries(expected[name])) {
       if (actual[name]?.[key] !== value)
         throw Error(
-          "GEA_FILE_PROPERTY_MISMATCH " +
-            name +
-            "." +
-            key +
-            " " +
-            JSON.stringify(actual[name]),
+          "GEA_FILE_PROPERTY_MISMATCH " + name + "." + key + " " + JSON.stringify(actual[name]),
         );
     }
   }

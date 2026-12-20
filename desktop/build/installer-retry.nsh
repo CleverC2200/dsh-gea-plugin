@@ -17,6 +17,10 @@ Var geaRetryCount
     System::Store "L"
     Pop $geaRetryChoice
     ${If} $geaRetryChoice != 4
+    ${AndIf} $geaRetryChoice != 2
+      StrCpy $geaRetryChoice 0
+    ${EndIf}
+    ${If} $geaRetryChoice != 4
       ${ExitDo}
     ${EndIf}
     !insertmacro customInstallerExtractFailed "${Archive}"

@@ -36,14 +36,14 @@ inline bool GuardRunning() {
 
 inline LPCWSTR Instructions(bool chinese, bool guard, int attempt, bool signedBuild) {
     if (!guard) return chinese ?
-        L"请点“重试安装”。如果仍无法安装，请联系公司 IT。" :
+        L"请点“重试安装”。如果仍然失败，请联系公司 IT。" :
         L"Select Retry installation. If it fails again, contact your IT team.";
     if (attempt > 0 && signedBuild) return chinese ?
-        L"如果刚才是 360 阻止了安装，请先选“允许本次操作”。仍被阻止且公司 IT 允许时，可临时退出 360，再点“重试安装”。无论成功或失败，请立即重新开启 360。若提示病毒，请取消并联系 IT。" :
-        L"If 360 blocked setup, allow this operation once. If still blocked and permitted by IT, temporarily exit 360 and retry. Reopen 360 immediately even if setup fails. Cancel and contact IT for virus alerts.";
+        L"如有病毒警告，请取消并联系公司 IT。\n\n如果 IT 已确认是 360 误拦并允许临时退出，请按以下步骤操作。\n1. 临时退出 360。\n2. 点“重试安装”。\n3. 无论安装是否成功，都请立即重新开启 360。" :
+        L"Cancel and contact IT for virus alerts.\n\nOnly if IT confirms a false positive and approves, temporarily exit 360, retry installation, and reopen 360 immediately even if setup fails.";
     return chinese ?
-        L"请点“重试安装”。如果 360 弹出文件防护提示，请确认是本次 GEA 安装，再选“允许本次操作”。若提示病毒，请取消并联系 IT。" :
-        L"Select Retry installation. If 360 asks about this GEA installation, allow the file operation once. Cancel and contact IT for virus alerts.";
+        L"请点“重试安装”。如果 360 提示有风险，请取消安装，联系公司 IT。" :
+        L"Select Retry installation. If 360 reports a threat, cancel and contact IT.";
 }
 
 inline int Ask(HWND parent, bool chinese, LPCWSTR message) {
