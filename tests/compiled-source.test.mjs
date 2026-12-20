@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { compiledSource } from "./fixtures/compiled-source.mjs";
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "gea-compiled-owner-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gea-compiled-owner-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = join(root, "admitted-manage"),
     dependencies = join(root, "fixed-dependencies"),
@@ -15,9 +15,14 @@ async function fixture(t) {
   await mkdir(source);
   await mkdir(parent);
   await mkdir(join(dependencies, "fixed-peer"), { recursive: true });
+  await mkdir(join(source, "runtime"));
+  await writeFile(
+    join(source, "runtime", "report.ts"),
+    "export const reportUrl: string = import.meta.url;",
+  );
   await writeFile(
     join(source, "entry.mjs"),
-    "export { value } from 'fixed-peer';\nexport const origin = import.meta.url;\n",
+    "export { value } from 'fixed-peer';\nexport { reportUrl } from './runtime/report.ts';\nexport const origin = import.meta.url;\n",
   );
   await writeFile(
     join(dependencies, "fixed-peer/package.json"),
@@ -51,6 +56,7 @@ test("cold compiled fixture output resolves the declared dependencies without wr
       contents: "export * from './entry.mjs';",
     });
     assert.equal(result.value, "fixed dependency");
+    assert.equal(result.reportUrl, new URL("./runtime/report.ts", result.origin).href);
     assert.equal(result.origin, new URL("file://" + input.url).href);
     assert.equal(input.git("status", "--porcelain", "--untracked-files=all"), "");
     assert.equal((await readdir(input.parent)).length, 1);

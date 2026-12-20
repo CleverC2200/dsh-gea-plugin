@@ -505,3 +505,23 @@ test("unfiltered period discovery and an empty filtered summary keep their exist
   });
   assert.equal(sqlRequests.length, 0);
 });
+
+test("report list omits shipment enrichment, while report reads stay out of model queries", async (t) => {
+  const { business, sqlRequests } = fixture(t, () => assert.fail("unused shipment query"));
+  const input = { kind: "reportList", query: { periodId: "17", orderType: "M" } };
+  const signal = new AbortController().signal;
+  const list = await business.workbenchQuery(input, signal);
+  assert.equal(list.records.length, 3);
+  assert.equal(sqlRequests.length, 0);
+  await assert.rejects(business.agentQuery(input, signal), /INVALID_QUERY/);
+  await assert.rejects(
+    business.agentQuery(
+      {
+        kind: "reportBatch",
+        query: { month: "2026-10", plans: [{ planId: "p-jxs-2026-10-00001", versionId: "v1" }] },
+      },
+      signal,
+    ),
+    /INVALID_QUERY/,
+  );
+});
