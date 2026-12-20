@@ -1,0 +1,56 @@
+name: GEA Server 2025 installation comparison
+on:
+  push:
+    branches: [codex/dsh-gea-compare-1219-56dd]
+    paths:
+      - .github/workflows/installer-ab.yml
+      - scripts/windows-complete-local/installer-ab.*
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sample: A
+            build: 50567470203
+            artifact: Synear-GEA-0.2.0-rc.2.20261220.921-win-x64-complete
+          - sample: B
+            build: 50574307218
+            artifact: Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete
+    name: Server 2025 / ${{ matrix.sample }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/windows-complete-local
+      - name: Check script before installing
+        run: |
+          [void][scriptblock]::Create((Get-Content scripts/windows-complete-local/installer-ab.ps1 -Raw))
+      - name: Retrieve the original complete build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.build }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate
+      - name: Prepare offline text recognition for alert categories
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/ocr" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund tesseract.js@6.0.1 @tesseract.js-data/chi_sim@1.0.0 @tesseract.js-data/eng@1.0.0
+      - name: Verify installer, initialize 360, install and check initial window
+        shell: pwsh
+        timeout-minutes: 12
+        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: observation-${{ matrix.sample }}-${{ github.run_attempt }}
+          path: observation.json
+          retention-days: 7
+          if-no-files-found: warn

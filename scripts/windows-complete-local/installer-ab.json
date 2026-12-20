@@ -1,0 +1,18 @@
+{
+  "A": {
+    "name": "Synear-GEA-0.2.0-rc.2.20261220.921-win-x64-complete-local-unsigned.exe",
+    "sha": "e8a3a911b4d64ba459d1dbbaf531d1fa3bb05a952f5f712fcb492a3ac1a201f6",
+    "source": "8dd9386daef64107eed0a7cd3f4d9e5cc0ce0f49",
+    "app": "GEA Desktop.exe",
+    "exe": "7b19d7985e9af8e49ad4bd99b8cd9d284d71a3ee41997dd40f0015aa31a5b901",
+    "compiler": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb"
+  },
+  "B": {
+    "name": "Synear-GEA-0.2.0-rc.2.20261220.1111-win-x64-complete-local-unsigned.exe",
+    "sha": "dfe59d302ddc3e9526254460ccb1dc6e365cbb8a7971f7017fb0808fec2a7416",
+    "source": "dbf5abb76d947c1d5d1eced26b129892de799942",
+    "app": "GEA Desktop.exe",
+    "exe": "5bb6a791dfd77310f18a410a202aa88b671773c950dddffe9353f2586da2ffed",
+    "compiler": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb"
+  }
+}
