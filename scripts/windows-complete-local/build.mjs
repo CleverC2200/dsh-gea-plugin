@@ -3,6 +3,7 @@ import { withWindowsRestartFeedback } from "../../desktop/windows-restart-feedba
 import { createHash, X509Certificate } from "node:crypto";
 import {
   readDesktopInput,
+  bindCandidatePlugin,
   readDesktopPluginSource,
   desktopCoreHead,
   personalMemoryPackage,
@@ -45,7 +46,7 @@ const packagedDsh = signed ? join(target, "gea-signed-dsh") : join(target, "dsh"
 const packagedSupport = join(target, signed ? "gea-signed-runtime" : "runtime");
 const coreSha = desktopCoreHead;
 const geaSha = process.env.GITHUB_SHA;
-const input = await readDesktopInput(process.argv[4], geaSha);
+let input = await readDesktopInput(process.argv[4], geaSha);
 if (
   process.env.DSH_DESKTOP_BUILD_VERSION !== input.desktopVersion ||
   process.env.DSH_DESKTOP_BUILD_COMMIT !== coreSha ||
@@ -73,6 +74,22 @@ for (const [cwd, sha] of [
     }).trim()
   )
     throw Error("SOURCE_DIRTY");
+}
+let candidatePlugin;
+if (process.env.GITHUB_JOB === "windows-candidate" || process.env.GEA_CANDIDATE_PLUGIN_SHA256) {
+  if (
+    process.env.GITHUB_JOB !== "windows-candidate" ||
+    !signed ||
+    process.env.GEA_MSI_UPDATE !== "true"
+  )
+    throw Error("CANDIDATE_SCOPE_INVALID");
+  candidatePlugin = await bindCandidatePlugin(
+    input,
+    gea,
+    join(process.env.RUNNER_TEMP, "candidate-plugin"),
+    process.env.GEA_CANDIDATE_PLUGIN_SHA256,
+  );
+  input = candidatePlugin.input;
 }
 const pluginSource = readDesktopPluginSource(input, gea);
 const { prepareOfficialGeaMain, companyWindowsExecutableName } = await import(
@@ -217,7 +234,7 @@ await writeFile(join(output, "smoke-gea.mts"), smoke);
 
 const seedInput = structuredClone(input.seed);
 await mkdir(join(output, "packages"));
-for (const row of seedInput.packages) {
+async function downloadPackage(row) {
   const response = await fetch(row.url, {
     redirect: "error",
     signal: AbortSignal.timeout(120000),
@@ -239,10 +256,18 @@ for (const row of seedInput.packages) {
     await reader.cancel();
     reader.releaseLock();
   }
-  const bytes = Buffer.concat(chunks);
+  return Buffer.concat(chunks);
+}
+for (const row of seedInput.packages) {
+  const local = row.name === candidatePlugin?.name;
+  const bytes = local ? candidatePlugin.bytes : await downloadPackage(row);
   if (createHash("sha256").update(bytes).digest("hex") !== row.sha256)
     throw Error("PACKAGE_DOWNLOAD_HASH_MISMATCH");
-  row.path = join(output, "packages", new URL(row.url).pathname.split("/").at(-1));
+  row.path = join(
+    output,
+    "packages",
+    local ? candidatePlugin.filename : new URL(row.url).pathname.split("/").at(-1),
+  );
   await writeFile(row.path, bytes, { flag: "wx" });
   verifyDesktopPluginArchive(row.path, row, input);
   if (row.name === personalMemoryPackage) continue;
