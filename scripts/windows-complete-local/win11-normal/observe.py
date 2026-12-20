@@ -198,6 +198,10 @@ class Recorder:
                 self.log('ack-sent', self.sent)
         self.pending = None
 
+    def overdue(self, now):
+        silence = 600 if self.reboot and self.reset and len(self.boots) == 1 else 240
+        return now-self.guest > 2400 or now-self.last > silence
+
     def setup_stalled(self, now, frame, size):
         if self.guest or not self.io or now-self.io_time > 40 or not frame or size < 256:
             self.setup_snapshot = None
@@ -316,7 +320,7 @@ def display(previous, classify, record):
                 if evidence['code'] or len(evidence['indicators']) >= 2:
                     state = 'stop-screen'
                 elif state != 'stop-screen':
-                    for word, label in [('not responding','unresponsive'),('allow this app','consent'),('windows security','security'),('360','guard-text'),('search','desktop')]:
+                    for word, label in [('welcome','welcome'),('sign in','sign-in'),('getting windows ready','preparing'),('not responding','unresponsive'),('allow this app','consent'),('windows security','security'),('360','guard-text'),('search','desktop')]:
                         if word in text:
                             state = label
                             break
@@ -423,7 +427,7 @@ def run(tmp, vm, rec):
             if free < 4096:
                 rec.log('low-storage', free)
                 break
-        if (not rec.guest and elapsed > 2400) or (rec.guest and (now-rec.guest > 2400 or now-rec.last > 240)):
+        if (not rec.guest and elapsed > 2400) or (rec.guest and rec.overdue(now)):
             rec.log('deadline', int(elapsed))
             break
         time.sleep(.15)

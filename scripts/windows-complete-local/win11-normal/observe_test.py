@@ -49,6 +49,17 @@ class ObservationTest(unittest.TestCase):
         self.frame('standard B 20261220000000')
         self.assertTrue(self.r.bad)
 
+    def test_only_planned_reboot_has_a_boot_window(self):
+        self.r.guest = self.r.last = 1
+        self.r.boots = ['20261220000000']
+        self.r.reboot = True
+        self.assertTrue(self.r.overdue(242))
+        self.r.reset = True
+        self.assertFalse(self.r.overdue(242))
+        self.assertTrue(self.r.overdue(602))
+        self.r.boots.append('20261220001000')
+        self.assertTrue(self.r.overdue(242))
+
     def test_missing(self):
         self.frame('point 2 A verified 0 0 0')
         self.assertTrue(self.r.bad)
