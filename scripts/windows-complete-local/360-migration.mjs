@@ -145,7 +145,14 @@ export async function prepareMigration(
     insert("</Product>", `<Binary Id="GeaManagedInventory" SourceFile="${escape(manifestPath)}"/>`);
     for (const entry of incoming.filter(immutableRuntime)) {
       const name = entry.slice(66);
-      const system = 'GEA_FRESH = "1" OR GEA_COMPILER_SOURCE = "system"';
+      const system = `(GEA_FRESH = "1" AND NOT GEA_RESTORE_LOCAL = "${version}") OR GEA_COMPILER_SOURCE = "system"`;
+      insert(
+        "</Product>",
+        `<Property Id="GEA_RESTORE_LOCAL" Secure="yes">
+      <RegistrySearch Id="GeaRestoreCompilerSource" Root="HKCU" Key="Software\\Synear GEA\\PendingUpdate" Name="RestoreLocalCompiler" Type="raw" Win64="yes"/>
+    </Property>
+    <SetProperty Id="GEA_RESTORE_LOCAL" Value="[GeaUnset]" Before="AppSearch" Sequence="first">GEA_RESTORE_LOCAL</SetProperty>`,
+      );
       const declaration =
         /<Component>(\s*<File Name="([^"]+)" Source="\$\(var\.appDir\)\\([^"\\]+)" ReadOnly="yes" KeyPath="yes"[^>]*\/>\s*<\/Component>)/g;
       let count = 0;

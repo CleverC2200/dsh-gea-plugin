@@ -329,6 +329,20 @@ retryInstall:
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=Synear-GEA.msi "@MSI@"
+  ${GetParameters} $4
+  ClearErrors
+  ${GetOptions} $4 "--gea-restore-previous" $5
+  ${IfNot} ${Errors}
+    Call ExtractHelper
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\GEA-Recovery.exe" "$EXEPATH" "$INSTDIR\." restore-previous' $1
+    ${If} ${Errors}
+      SetErrorLevel 1603
+    ${Else}
+      SetErrorLevel $1
+    ${EndIf}
+    Quit
+  ${EndIf}
   ${If} $options == "GEA_FRESH=1"
     Call ExtractHelper
     ClearErrors

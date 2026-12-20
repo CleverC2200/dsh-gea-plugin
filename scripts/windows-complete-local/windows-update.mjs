@@ -148,6 +148,7 @@ namespace GeaUpdate { static class Payload { public const string Version="${vers
       "/reference:System.IO.Compression.dll",
       "/resource:" + inventory + ",Rollback.txt",
       "/out:" + helper,
+      fileURLToPath(new URL("../../desktop/build/PostCommitRecovery.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/RollbackFiles.cs", import.meta.url)),
       fileURLToPath(new URL("../../desktop/build/ManagedInstallation.cs", import.meta.url)),
       config,

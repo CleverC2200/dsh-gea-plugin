@@ -153,7 +153,7 @@ namespace GeaUpdate {
             return value.GetType().InvokeMember(name, BindingFlags.GetProperty, null, value, null);
         }
 
-        static ShortcutDetails ReadShell(string path) {
+        internal static ShortcutDetails ReadShell(string path) {
             object shell = null, link = null;
             try {
                 if (!File.Exists(path) || new FileInfo(path).Length == 0) return null;

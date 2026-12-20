@@ -59,6 +59,39 @@ namespace GeaUpdate {
             } finally { MsiCloseHandle(view); }
         }
 
+        [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+        static extern uint MsiGetProductInfoEx(string product, string sid, uint context, string property, StringBuilder value, ref uint length);
+
+        static string PerUser(string product, string property) {
+            uint length = 32767;
+            var value = new StringBuilder((int)length + 1);
+            Check(MsiGetProductInfoEx(product, null, 2, property, value, ref length));
+            return value.ToString();
+        }
+
+        public static string Identity(bool required) {
+            var product = new StringBuilder(39);
+            uint result = MsiEnumRelatedProducts(UpgradeCode, 0, 0, product);
+            if (!required && result == 259) return "";
+            Check(result);
+            if (!required || MsiEnumRelatedProducts(UpgradeCode, 0, 1, new StringBuilder(39)) != 259)
+                throw new InvalidDataException();
+            string id = product.ToString();
+            string cached = PerUser(id, "LocalPackage");
+            if (PerUser(id, "Transforms") != "" ||
+                !String.Equals(Path.GetDirectoryName(cached), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Installer"), StringComparison.OrdinalIgnoreCase) ||
+                (File.GetAttributes(cached) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
+            uint database;
+            Check(MsiOpenDatabase(cached, IntPtr.Zero, out database));
+            try {
+                foreach (var entry in Rows(database, "SELECT `Action` FROM `InstallExecuteSequence`", 1))
+                    if (entry[0] == "ScheduleReboot" || entry[0] == "ForceReboot") throw new InvalidDataException();
+                foreach (var entry in Rows(database, "SELECT `Cabinet` FROM `Media`", 1))
+                    if (!entry[0].StartsWith("#", StringComparison.Ordinal)) throw new InvalidDataException();
+            } finally { MsiCloseHandle(database); }
+            return Guid.Parse(id).ToString("B") + "|" + Guid.Parse(PerUser(id, "PackageCode")).ToString("B") + "|" + PerUser(id, "VersionString");
+        }
+
         static byte[] Inventory(uint database) {
             uint view;
             Check(MsiDatabaseOpenView(database, "SELECT `Data` FROM `Binary` WHERE `Name` = 'GeaManagedInventory'", out view));

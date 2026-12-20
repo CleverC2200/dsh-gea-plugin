@@ -70,7 +70,7 @@ namespace GeaUpdate {
         [DllImport("wintrust.dll")]
         static extern bool CryptCATAdminReleaseContext(IntPtr admin, uint flags);
 
-        static bool Trusted<T>(T subject, uint choice) where T : struct {
+        static bool Trusted<T>(T subject, uint choice, string expectedSigner = null) where T : struct {
             Guid policy = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
             var window = new IntPtr(-1);
             var data = new TrustData {
@@ -89,6 +89,7 @@ namespace GeaUpdate {
                 IntPtr context = Marshal.ReadIntPtr(cert, IntPtr.Size);
                 if (context == IntPtr.Zero) return false;
                 using (var leaf = new X509Certificate2(context)) {
+                    if (expectedSigner != null) return String.Equals(leaf.Thumbprint, expectedSigner, StringComparison.OrdinalIgnoreCase);
                     string publisher = leaf.GetNameInfo(X509NameType.SimpleName, false);
                     return publisher == "Microsoft Windows" || publisher == "Microsoft Corporation";
                 }
@@ -121,6 +122,12 @@ namespace GeaUpdate {
                     return Trusted(subject, 2);
                 } finally { CryptCATAdminReleaseCatalogContext(admin, catalog, 0); }
             } finally { CryptCATAdminReleaseContext(admin, 0); }
+        }
+
+        public static bool SameSigner(FileStream file, string thumbprint) {
+            return !String.IsNullOrEmpty(thumbprint) && Trusted(new FileSubject {
+                Size = (uint)Marshal.SizeOf(typeof(FileSubject)), Path = file.Name, File = file.SafeFileHandle.DangerousGetHandle()
+            }, 1, thumbprint);
         }
 
         public static bool MicrosoftSigned(FileStream stream) {

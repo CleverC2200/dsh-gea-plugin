@@ -12,7 +12,7 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyProduct("Synear GEA")]
 [assembly: System.Reflection.AssemblyTitle("GEA Update Recovery")]
 namespace GeaUpdate {
-    static class Recovery {
+    static partial class Recovery {
         const string Install = @"Software\Synear GEA\Installer";
         const string Pending = @"Software\Synear GEA\PendingUpdate";
         const string Login = @"Software\Microsoft\Windows\CurrentVersion\RunOnce";
@@ -720,6 +720,8 @@ namespace GeaUpdate {
                     return 1618;
                 }
                 if (!transaction.Settle(active as string, persist)) return 1618;
+                if (resume && pending.GetValue("Restoration") != null)
+                    return ReturnToPrevious(pending, transaction, persist);
                 if (resume && !explicitResume) {
                     pending.SetValue("Automatic", manualInvocation ? 0 : 1);
                     pending.SetValue("Interactive", interactive ? 1 : 0);
@@ -763,6 +765,7 @@ namespace GeaUpdate {
                     pending.SetValue("PreviousLegacyVersion", Read(Uninstall, "DisplayVersion") ?? "");
                     pending.SetValue("PreviousSource", Read(Install, "RecoverySource") ?? "");
                     pending.SetValue("PreviousSourceDigest", Read(Install, "RecoverySourceDigest") ?? "");
+                    SavePrevious(pending, original);
                     previousSource = pending.GetValue("PreviousSource") as string;
                     previousSourceDigest = pending.GetValue("PreviousSourceDigest") as string;
                     previousSourceVersion = pending.GetValue("PreviousVersion") as string;
@@ -824,7 +827,13 @@ namespace GeaUpdate {
                 if (updated && !InstallationReadiness.Confirmed(dir)) {
                     Progress(pending, "verifying-readiness");
                     int ready = InstallationReadiness.Probe(dir, Payload.Version, true, Record, () => transaction.Remaining);
-                    if (ready != 0) return PostCommitBlocked(pending, ready);
+                    if (ready != 0) {
+                        if (ready != 1603 || pending.GetValue("PriorLocation") == null || !transaction.Continue())
+                            return PostCommitBlocked(pending, ready);
+                        pending.SetValue("ReadinessFailure", ready);
+                        Progress(pending, "restoring-previous");
+                        return ReturnToPrevious(pending, transaction, persist);
+                    }
                     int committed = InstallationReadiness.Finish(dir, true, Record, () => transaction.Remaining);
                     if (committed != 0) return committed;
                 }
@@ -920,6 +929,9 @@ namespace GeaUpdate {
                 if (updated) using (var installed = Registry.CurrentUser.OpenSubKey(Install, true)) {
                     installed.SetValue("RecoverySource", retained);
                     installed.SetValue("RecoverySourceDigest", Hash(retained));
+                    string package = pending.GetValue("PackageDigest") as string;
+                    if (!String.IsNullOrEmpty(package)) installed.SetValue("RecoveryPackageDigest", package);
+                    else installed.DeleteValue("RecoveryPackageDigest", false);
                     installed.Flush();
                 }
                 Record(updated ? "update-window" : "previous-window");
@@ -965,11 +977,14 @@ namespace GeaUpdate {
                     int ready = InstallationReadiness.Request(args[0], false);
                     return ready == 0 && !Complete(directory) ? 1603 : ready;
                 }
+                if (args[2] == "restore-previous") return RestorePackage(args[0], Path.GetFullPath(args[1]).TrimEnd('\\'));
                 if (args[2] == "installed" || args[2] == "reboot-3010" || args[2] == "reboot-1641") return GuardWrite(() => {
                     using (var pending = Registry.CurrentUser.OpenSubKey(Pending, true)) {
                         if (pending == null || pending.GetValue("Version") as string != Payload.Version ||
                             pending.GetValue("Target") as string != Path.GetFullPath(args[1]).TrimEnd('\\')) return 1603;
                         int result = args[2] == "installed" ? 0 : args[2] == "reboot-3010" ? 3010 : 1641;
+                        string package = Hash(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Synear-GEA.msi"));
+                        if (!String.IsNullOrEmpty(package)) pending.SetValue("PackageDigest", package);
                         Restart(pending).Installed(result);
                         pending.SetValue("LastInstallerResult", result);
                         pending.Flush();
