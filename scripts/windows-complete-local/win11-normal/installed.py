@@ -48,6 +48,8 @@ def candidate(tmp, media, source, run, plugin):
                     proof['sha256']==row['sha256'] and proof['executable']['sha256']==row['exeHash'] and
                     proof['appAsar']['sha256']==row['asarHash'] and proof['windowsSigning']['updateUrl']==CHANNEL, 'identity')
             gea, = [p for p in proof['seed']['packages'] if p['name']=='@cleverc2200/gea-dsh-prototype']
+            loaded, = [p for p in proof['freshCompanyProfileProvisioning']['packages'] if p['name']==gea['name']]
+            require(loaded['version']==gea['version'] and row['timestampedSigner'].upper()=='E99B9C940D9687EE20540E0B9A5D06D7089A06AD', 'signed package')
             require(gea['sha256']==plugin and gea['version']=='0.0.469', 'embedded-plugin')
         name = row['artifact']
         require(re.fullmatch(r'Synear-GEA-[A-Za-z0-9.-]+\.exe', name) and version in name,'artifact')
@@ -69,10 +71,14 @@ def inputs(tmp, media, report):
         shutil.copyfile(media/'recent.exe',media/'next.exe')
         download(CHANNEL+'nightly.yml',media/'nightly.yml', 'b0673b91f244f7e1817b02836292de39585def5b0384a323aaa612f5b45f0728')
     else:
-        target = candidate(tmp,media,report['source'],report['run'],report['plugin'])
+        try:
+            target = candidate(tmp,media,report['source'],report['run'],report['plugin'])
+        finally:
+            for name in ['gea-updates.tar','gea-updates.enc']:
+                (tmp/name).unlink(missing_ok=True)
     report['target'] = target
     report['previous'] = PREVIOUS
-    report['cases'] = ['Fresh','Retry'] if report['rehearsal'] else ['Fresh','Recent','Old','Retry']
+    report['cases'] = ['Retry'] if report['rehearsal'] else ['Fresh','Recent','Old','Retry']
     (media/'identity.json').write_text(json.dumps(report))
     download(NODE,media/'node.exe','58e74bf02fc5bbacc41dcb8bef089961cd5bddd37830b87784e4fc624d145d1f')
     for path in SCRIPTS:

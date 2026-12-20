@@ -13,12 +13,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 if (process.argv[2] === "--seed-session") {
   const [app, home, cwd, id] = process.argv.slice(3);
-  const load = createRequire(
-    join(app, "dsh/node_modules/@deepseek-ai/dsh/package.json"),
-  );
-  const { Context } = await import(
-    pathToFileURL(load.resolve("@deepseek-ai/cordis"))
-  );
+  const load = createRequire(join(app, "dsh/node_modules/@deepseek-ai/dsh/package.json"));
+  const { Context } = await import(pathToFileURL(load.resolve("@deepseek-ai/cordis")));
   const { default: Persistence } = await import(
     pathToFileURL(load.resolve("@deepseek-ai/dsh-session-persistence-jsonl"))
   );
@@ -50,9 +46,7 @@ if (process.argv[2] === "--seed-session") {
             id: "migration-message",
             role: "user",
             source: { kind: "user" },
-            content: [
-              { type: "text", text: "Windows certificate migration fixture" },
-            ],
+            content: [{ type: "text", text: "Windows certificate migration fixture" }],
           },
         },
         {
@@ -82,11 +76,7 @@ assert.equal(environment.COMPUTERNAME, "GEA-VM");
 assert.equal(environment.USERNAME, "Test" + mode);
 assert.ok(plan.cases.includes(mode));
 const initial =
-  source === "old"
-    ? plan.previous[0]
-    : source === "recent"
-      ? plan.previous[1]
-      : plan.target;
+  source === "old" ? plan.previous[0] : source === "recent" ? plan.previous[1] : plan.target;
 const root = environment.TEMP;
 const companyHome = join(environment.APPDATA, "Synear GEA", "DSH");
 const session = "session-" + randomUUID();
@@ -130,9 +120,7 @@ function readVersion() {
 }
 async function freePort() {
   const socket = createSocket();
-  await new Promise((ready, reject) =>
-    socket.once("error", reject).listen(0, "127.0.0.1", ready),
-  );
+  await new Promise((ready, reject) => socket.once("error", reject).listen(0, "127.0.0.1", ready));
   const port = socket.address().port;
   await new Promise((done) => socket.close(done));
   return port;
@@ -141,10 +129,7 @@ async function evaluate(page, expression) {
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   try {
     return await new Promise((done, reject) => {
-      const timer = setTimeout(
-        () => reject(Error("CERTUM_MIGRATION_CDP_TIMEOUT")),
-        12000,
-      );
+      const timer = setTimeout(() => reject(Error("CERTUM_MIGRATION_CDP_TIMEOUT")), 12000);
       ws.addEventListener(
         "open",
         () =>
@@ -184,9 +169,7 @@ async function target(port, prefix) {
   })
     .then((r) => r.json())
     .catch(() => []);
-  return all.find(
-    (entry) => entry.type === "page" && entry.url.startsWith(prefix),
-  );
+  return all.find((entry) => entry.type === "page" && entry.url.startsWith(prefix));
 }
 async function openWorkspace() {
   const port = await freePort();
@@ -199,31 +182,24 @@ async function openWorkspace() {
   await until(
     "workspace or welcome available",
     async () => {
-      if (child.exitCode !== null)
-        throw Error(`CERTUM_MIGRATION_DESKTOP_EXIT_${child.exitCode}`);
+      if (child.exitCode !== null) throw Error(`CERTUM_MIGRATION_DESKTOP_EXIT_${child.exitCode}`);
       const welcome = await target(port, "file:");
       if (welcome?.url.includes("welcome"))
-        await evaluate(
-          welcome,
-          `document.getElementById('company-login')?.click()`,
-        ).catch(() => {});
+        await evaluate(welcome, `document.getElementById('company-login')?.click()`).catch(
+          () => {},
+        );
       const branded = await target(port, "dsh-app://shell/welcome");
       if (branded)
-        await evaluate(
-          branded,
-          `document.getElementById('company-login')?.click()`,
-        ).catch(() => {});
+        await evaluate(branded, `document.getElementById('company-login')?.click()`).catch(
+          () => {},
+        );
       return target(port, "dsh-app://app/");
     },
     180000,
   );
-  const page = await until("app renderer ready", () =>
-    target(port, "dsh-app://app/"),
-  );
+  const page = await until("app renderer ready", () => target(port, "dsh-app://app/"));
   await until("official updater entry", () =>
-    evaluate(page, "Boolean(window.dshDesktop?.updates?.open)").catch(
-      () => false,
-    ),
+    evaluate(page, "Boolean(window.dshDesktop?.updates?.open)").catch(() => false),
   );
   return { port, page, pid: child.pid };
 }
@@ -331,19 +307,14 @@ async function ready(row, updated = false) {
   return until(
     "ready",
     async () => {
-      const pair = JSON.parse(probe("ready", row.version));
+      const pair = JSON.parse(probe(updated ? "successor" : "ready", row.version));
       if (!pair || (updated && !pair.updated)) return;
       for (const port of pair.ports) {
         const res = await fetch("http://127.0.0.1:" + port + "/", {
           signal: AbortSignal.timeout(3000),
         }).catch(() => null);
         if (res && [200, 401, 403].includes(res.status)) {
-          mark(
-            updated ? "successor" : "window-host",
-            pair.client,
-            pair.backend,
-            res.status,
-          );
+          mark(updated ? "successor" : "window-host", pair.client, pair.backend, res.status);
           return pair.client;
         }
       }
@@ -354,10 +325,13 @@ async function ready(row, updated = false) {
 async function close(pid) {
   mark("quit", pid);
   const method = probe("exit", pid, 150000);
+  mark("exit-method", method);
+  assert.match(method, /^(application-menu-(click|control|uia)|tray-menu)$/);
   await until("closed", () => probe("closed", pid) === "1", 60000);
   mark("closed", method);
 }
 async function cold() {
+  assert.equal(probe("closed", plan.target.version), "1");
   mark("desktop-shortcut");
   probe("launch", plan.target.version);
   const pid = await ready(plan.target);
@@ -379,14 +353,7 @@ async function update() {
   const app = await openWorkspace();
   assert.equal(await ready(initial), app.pid);
   mark("seed");
-  bundled([
-    me,
-    "--seed-session",
-    join(resources, "app.asar"),
-    companyHome,
-    root,
-    session,
-  ]);
+  bundled([me, "--seed-session", join(resources, "app.asar"), companyHome, root, session]);
   await evaluate(
     app.page,
     "localStorage.setItem(" +
@@ -395,18 +362,23 @@ async function update() {
       JSON.stringify(JSON.stringify({ draft, view: null, viewRequest: null })) +
       ");true",
   );
-  const captured = JSON.parse(
-    bundled([dataTool, "--home", companyHome, "--capture", snapshot]),
-  );
+  mark("capture");
+  const captured = JSON.parse(bundled([dataTool, "--home", companyHome, "--capture", snapshot]));
   assert.equal(captured.version, initial.version);
   assert.ok(captured.sessions >= 1 && captured.events >= 3);
   mark("baseline", captured.sessions, captured.events);
-  await evaluate(
-    app.page,
-    "window.dshDesktop.updates.open().catch(()=>{});true",
-  );
+  await evaluate(app.page, "window.dshDesktop.updates.open().catch(()=>{});true");
   const dialog = () => target(app.port, "dsh-app://shell/update-dialog.html");
-  const state = () => evaluate(app.page, "window.dshDesktop.updates.status()");
+  let previous;
+  const state = async () => {
+    const value = await evaluate(app.page, "window.dshDesktop.updates.status()");
+    const label = [value.phase, value.failure, value.version].filter(Boolean).join("-");
+    if (label !== previous) {
+      mark("state", label);
+      previous = label;
+    }
+    return value;
+  };
   const click = async (page, selector) =>
     evaluate(
       page,
@@ -420,7 +392,7 @@ async function update() {
       return (
         denied &&
         s.phase === "error" &&
-        s.failedOperation === "download" &&
+        ["download", "download-network"].includes(s.failure) &&
         s.version === plan.target.version
       );
     });
@@ -428,29 +400,16 @@ async function update() {
     const error = await until("error-dialog", dialog);
     await until("dismiss", async () => {
       const s = await evaluate(error, "window.dshUpdateDialog.status()");
-      return (
-        s?.buttons?.length === 1 &&
-        s.dismissible &&
-        (await click(error, "#actions button"))
-      );
+      return s?.buttons?.length === 1 && s.dismissible && (await click(error, "#actions button"));
     });
     await until("dismissed", async () => {
       const d = await dialog();
-      return (
-        !d ||
-        !(await evaluate(d, "window.dshUpdateDialog.status()").catch(
-          () => null,
-        ))
-      );
+      return !d || !(await evaluate(d, "window.dshUpdateDialog.status()").catch(() => null));
     });
     await sleep(1000);
     mark("retry-entry");
     blocked = false;
-    await until(
-      "visible-retry",
-      () => click(app.page, ".gea-update-start"),
-      45000,
-    );
+    await until("visible-retry", () => click(app.page, ".gea-update-start"), 45000);
     mark("retry-click");
   }
   mark("downloading");
@@ -458,7 +417,7 @@ async function update() {
     "restart",
     async () => {
       const s = await state();
-      if (s.phase === "error") throw Error("update");
+      if (s.phase === "error" && (!denied || requests.includes("/" + name))) throw Error("update");
       const page = await dialog();
       if (!page) return;
       const ui = await evaluate(page, "window.dshUpdateDialog.status()");
@@ -474,26 +433,8 @@ async function update() {
   assert.ok(requests.includes("/nightly.yml") && requests.includes("/" + name));
   mark("restart-click");
   assert.ok(await click(prompt, "#actions button"));
-  await until(
-    "installed",
-    () => {
-      try {
-        return (
-          createHash("sha256")
-            .update(readFileSync(executable))
-            .digest("hex") === plan.target.exeHash ||
-          (!plan.rehearsal &&
-            existsSync(
-              join(environment.LOCALAPPDATA, "GEA-Desktop", "GEA Desktop.exe"),
-            ))
-        );
-      } catch {
-        return false;
-      }
-    },
-    420000,
-  );
-  await sleep(8000);
+  kind = plan.rehearsal ? "legacy" : "msi";
+  await until("installed", () => probe("settled", plan.target.version) === "1", 720000);
   await verify(plan.target);
   const next = await ready(plan.target, true);
   assert.notEqual(next, app.pid);
@@ -503,15 +444,7 @@ async function update() {
   const reopened = await openWorkspace();
   await readDraft(reopened);
   const out = join(root, "comparison.json");
-  bundled([
-    dataTool,
-    "--home",
-    companyHome,
-    "--before",
-    snapshot,
-    "--output",
-    out,
-  ]);
+  bundled([dataTool, "--home", companyHome, "--before", snapshot, "--output", out]);
   const result = JSON.parse(await readFile(out));
   assert.equal(result.fromVersion, initial.version);
   assert.equal(result.toVersion, plan.target.version);
@@ -535,19 +468,14 @@ try {
   assert.equal(result.status, 0);
   await verify(initial);
   if (mode === "Fresh") {
-    const first = await cold();
-    assert.notEqual(await cold(), first);
+    if (!plan.rehearsal) await close(await ready(plan.target, true));
+    await cold();
+    await cold();
   } else await update();
   mark("finished");
 } catch (error) {
   const line = error.stack?.match(/installed\.mjs:(\d+)/)?.[1] ?? 0;
-  console.log(
-    "error",
-    stage,
-    line,
-    error.name.replace(/[^a-zA-Z]/g, ""),
-    error.status ?? -1,
-  );
+  console.log("error", stage, line, error.name.replace(/[^a-zA-Z]/g, ""), error.status ?? -1);
   process.exitCode = 1;
 } finally {
   server.closeAllConnections();

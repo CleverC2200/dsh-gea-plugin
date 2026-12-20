@@ -5,13 +5,21 @@ $ErrorActionPreference='Stop'
 $token=Get-GeaStandardToken
 if($token.isElevated -or $token.integrity -ne 8192 -or $token.elevationType -ne 1 -or $env:COMPUTERNAME -ne 'GEA-VM' -or $env:USERNAME -notmatch '^Test(Fresh|Old|Recent|Retry)$'){throw 'standard'}
 $link=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Synear GEA.lnk'
+if($Action -eq 'settled'){
+    if($Kind -eq 'msi'){
+        $state=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\Installer' -ErrorAction SilentlyContinue
+        return [int]($state.Version -eq $Version -and !(Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate'))
+    }
+    $state=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\6a6743eb-e8a2-51c1-bd58-37428caebe5c' -ErrorAction SilentlyContinue
+    return [int]($state.DisplayVersion -eq $Version)
+}
 if($Action -eq 'registration'){
     $reg=Get-GeaStandardRegistration
     $target=(New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
     if(!(Test-Path -LiteralPath $link) -or (Split-Path $target -Leaf) -ine 'GEA Desktop.exe'){throw 'shortcut'}
     $dir=Split-Path $target
     if($Kind -eq 'msi'){
-        if($reg.hkcu.version -ne $Version -or $reg.hkcu.location.TrimEnd('\') -ine $dir -or $reg.msi.Count -ne 1 -or $reg.msi[0].mainPath -ine $target){throw 'msi'}
+        if((Test-Path -LiteralPath 'HKCU:\Software\Synear GEA\PendingUpdate') -or $reg.hkcu.version -ne $Version -or $reg.hkcu.location.TrimEnd('\') -ine $dir -or $reg.msi.Count -ne 1 -or $reg.msi[0].mainPath -ine $target){throw 'msi'}
     }elseif($reg.hkcu.legacyVersion -ne $Version -or $reg.hkcu.legacyLocation.TrimEnd('\') -ine $dir){throw 'legacy'}
     $sign=Get-AuthenticodeSignature -LiteralPath $target
     if($sign.SignerCertificate.Thumbprint -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD' -or !$sign.TimeStamperCertificate -or $sign.Status -ne 'Valid'){throw 'signature'}
@@ -25,11 +33,11 @@ if($Action -eq 'launch'){
 }
 if($Action -eq 'exit'){
     $driver=Get-Command Invoke-Gea360UiAction
-    $action=$driver.ScriptBlock
-    $window=Wait-Gea360Ui $action @('workspace','failed','recovery') 90
-    if($window.state -ne 'workspace' -or $window.pid -ne [int]$Version){throw 'workspace'}
-    $quit=Request-Gea360NormalExit $action $window.pid
-    if(!$quit.requested){throw 'exit'}
+    $uiDriver=$driver.ScriptBlock
+    try { $window=Wait-Gea360Ui $uiDriver @('workspace','failed','recovery') 90 } catch { return ('driver-'+$_.Exception.GetType().Name+'-'+$_.InvocationInfo.ScriptLineNumber) }
+    if($window.state -ne 'workspace' -or $window.pid -ne [int]$Version){return ('window-'+$window.state)}
+    $quit=Request-Gea360NormalExit $uiDriver $window.pid
+    if(!$quit.requested){return ('quit-'+$quit.reason)}
     return $quit.method
 }
 $rows=Get-CimInstance Win32_Process
@@ -46,7 +54,7 @@ foreach($app in $parents){
     }
     $ports=@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {$_.OwningProcess -eq $backend.ProcessId} | Select-Object -ExpandProperty LocalPort)
     if($ports.Count -eq 0){continue}
-    if($Kind -eq 'msi' -and ![GeaStandardToken]::Ready((Split-Path $exe),$Version,$app.ProcessId)){continue}
+    if($Kind -eq 'msi' -and $Action -eq 'successor' -and ![GeaStandardToken]::Ready((Split-Path $exe),$Version,$app.ProcessId)){continue}
     return (@{client=$app.ProcessId;backend=$backend.ProcessId;ports=$ports;updated=($app.CommandLine -match '(?:^|\s)--updated(?:\s|$)')}|ConvertTo-Json -Compress)
 }
 return 'null'
