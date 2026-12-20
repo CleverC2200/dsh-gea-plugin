@@ -16,7 +16,28 @@ def check(result):
         raise ValueError('postcommit evidence incomplete')
 
 
+def receive(line, nonce, port, tickets, events):
+    if not line.startswith(nonce+' '):
+        return
+    data=line[len(nonce)+1:]
+    if re.fullmatch(r'step [0-9]+ (bootstrap|runtime)',data):
+        return
+    frame=re.fullmatch(r'report ([a-f0-9]{32}) ([a-zA-Z0-9 ._-]{1,210})',data)
+    check(frame and len(events)<200)
+    ticket,message=frame.groups()
+    check(ticket not in tickets)
+    tickets.add(ticket)
+    events.append(message)
+    print('T5',message,flush=True)
+    port.stream.sendall(('ACK '+nonce+' '+ticket+'\n').encode('ascii'))
+
+
 def verify(events):
+    milestones=['step legacy-signature','step legacy-signature Valid','step legacy-install',
+                'step legacy-exit 0','step legacy-registration','step legacy-registered']
+    milestones.extend('step legacy-hash '+str(i) for i in range(6))
+    milestones+=['step candidate-install','step worker-exit 0','step worker-exit 0']
+    check([s for s in events if s.startswith('step ')]==milestones)
     boots = [int(s.split()[1]) for s in events if s.startswith('boot ')]
     check(len(boots)==2 and boots[1]>boots[0])
     automatic, = [s for s in events if re.fullmatch('automatic [1-9][0-9]* [1-9][0-9]*',s)]
@@ -55,15 +76,10 @@ def run(tmp):
     print('T5 inputs',json.dumps(dict(head=prior['head'],run=prior['run'],files=files)),flush=True)
     os.chdir(work)
     events=[]
-    def record(line):
-        if line.startswith(vm['nonce']+' '):
-            message=line[33:]
-            check(len(events)<200 and re.fullmatch('[a-zA-Z0-9 ._-]{1,210}',message))
-            print('T5',message,flush=True)
-            events.append(message)
+    tickets=set()
     proc,tpm=start_vm(vm,True,False)
     port=SerialChannel('serial.sock',0)
-    lines=Lines(record)
+    lines=Lines(lambda line: receive(line,vm['nonce'],port,tickets,events))
     start=time.monotonic()
     try:
         pressed=0
@@ -77,6 +93,8 @@ def run(tmp):
             time.sleep(.1)
         port.pump(lines,now)
         check(proc.returncode==0)
+        print('Restore host',proc.returncode,'reports',len(events),'connections',port.connections,
+              'errors',port.errors,'trailing bytes',len(lines.buf),flush=True)
         verify(events)
         print('T5 previous registration, original shortcut and new PID verified',flush=True)
     finally:

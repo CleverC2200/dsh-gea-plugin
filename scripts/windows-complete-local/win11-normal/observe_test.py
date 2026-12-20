@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from restore import verify as verify_restoration
+from restore import receive, verify as verify_restoration
 from guarded import Guarded, accepted, CASES
 from observe import EXPECTED, Lines, Recorder, screen_signal, stop_text
 
@@ -22,6 +22,25 @@ class ObservationTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.r.line(2, 'n '+text.replace(' ', ' 1800000000000 ', 1))
 
+    def test_recovery_acknowledges_only_current_unique_reports(self):
+        nonce='1'*32
+        ticket='a'*32
+        frame=nonce+' report '+ticket+' step legacy-exit 0'
+        events=[]
+        seen=set()
+        with contextlib.redirect_stdout(io.StringIO()):
+            feed=Lines(lambda line: receive(line,nonce,self.channel,seen,events))
+            feed.feed(('noise\nwrong report '+ticket+' step legacy-exit 0\n'+frame[:40]).encode())
+            self.channel.stream.sendall.assert_not_called()
+            feed.feed((frame[40:]+'\r\n').encode())
+            self.assertEqual(events,['step legacy-exit 0'])
+            self.channel.stream.sendall.assert_called_once_with(('ACK '+nonce+' '+ticket+'\n').encode())
+            for wrong in [frame,nonce+' boot 1',nonce+' report '+'b'*32+' invalid:data']:
+                with self.assertRaises(ValueError):
+                    receive(wrong,nonce,self.channel,seen,events)
+            self.assertEqual(len(events),1)
+            self.channel.stream.sendall.assert_called_once()
+
     def test_rollback_requires_real_boot_boundary_and_both_entries(self):
         events = ['boot 1','standard 8192','legacy-seeded','install 3010','committed','reboot',
                   'boot 2','standard 8192','resuming','resume 1603','trace readiness-failed retain-recovery',
@@ -29,11 +48,19 @@ class ObservationTest(unittest.TestCase):
                   'trace previous-transaction-commit 0','trace previous-registration-verified',
                   'trace previous-original-shortcut-reopened','legacy-registration-files-entries-data',
                   'automatic 10 20','cold 11 21','restored','complete']
+        events[2:2]=['step legacy-signature','step legacy-signature Valid','step legacy-install',
+                     'step legacy-exit 0','step legacy-registration','step legacy-registered']+[
+                     'step legacy-hash '+str(i) for i in range(6)]
+        events.insert(events.index('install 3010'),'step candidate-install')
+        events.insert(events.index('reboot'),'step worker-exit 0')
+        events.insert(events.index('complete'),'step worker-exit 0')
         verify_restoration(events)
         for i in range(len(events)):
             with self.assertRaises(ValueError):
                 verify_restoration(events[:i]+events[i+1:])
-        for i, wrong in [(6,'boot 1'),(9,'resume 0'),(18,'cold 10 21'),(7,'standard 12288')]:
+        for expected,wrong in [('boot 2','boot 1'),('resume 1603','resume 0'),('cold 11 21','cold 10 21'),
+                               ('standard 8192','standard 12288'),('step legacy-exit 0','step legacy-exit 1603')]:
+            i=events.index(expected)
             with self.assertRaises(ValueError):
                 verify_restoration(events[:i]+[wrong]+events[i+1:])
 

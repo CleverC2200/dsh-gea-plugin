@@ -2,12 +2,18 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[P
 $ErrorActionPreference='Stop'
 $port=[IO.Ports.SerialPort]::new('COM1',115200)
 $port.WriteTimeout=4000
+$port.ReadTimeout=30000
 function Report([string]$Line){
     if($Line -cnotmatch '^[a-zA-Z0-9 ._-]{1,210}$'){throw 'report'}
-    $port.WriteLine("$Nonce $Line")
+    $ticket=[guid]::NewGuid().ToString('N')
+    $port.WriteLine("`n$Nonce report $ticket $Line")
+    if($port.ReadLine().Trim() -cne "ACK $Nonce $ticket"){throw 'ack'}
 }
 function RunPackage([string]$Path,[string]$Options){
-    $worker=Start-Process -FilePath $Path -ArgumentList $Options -PassThru
+    $start=[Diagnostics.ProcessStartInfo]::new($Path,$Options)
+    $start.UseShellExecute=$false
+    $start.WorkingDirectory=$PSScriptRoot
+    $worker=[Diagnostics.Process]::Start($start)
     if(!$worker.WaitForExit(750000)){throw 'timeout'}
     return $worker.ExitCode
 }
@@ -56,6 +62,7 @@ try{
         $child=[Diagnostics.Process]::Start($start)
         if(!$child.WaitForExit(1500000)){throw 'worker'}
         $port.Open()
+        Report "step worker-exit $($child.ExitCode)"
         if($child.ExitCode -ne 0){throw 'worker'}
         if(!$Resume){
             $code=0
@@ -88,19 +95,31 @@ try{
         $old='0.2.0-rc.2.20261211.2'
         $new='0.2.0-rc.2.20261215.914'
         if(!$Resume){
-            $signature=Get-AuthenticodeSignature $baseline
+            Report 'step legacy-signature'
+            $signature=Get-AuthenticodeSignature -LiteralPath $baseline
+            Report "step legacy-signature $($signature.Status)"
             if($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or
-                $signature.SignerCertificate.Thumbprint -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD' -or (RunPackage $baseline '/S') -ne 0){throw 'baseline'}
+                $signature.SignerCertificate.Thumbprint -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD'){throw 'baseline'}
+            Report 'step legacy-install'
+            $result=RunPackage $baseline '/S'
+            Report "step legacy-exit $result"
+            if($result -ne 0){throw 'legacy-exit'}
+            Report 'step legacy-registration'
             $reg=Get-GeaStandardRegistration
             if($reg.hkcu.legacyVersion -ne $old -or $reg.msi.Count -ne 0){throw 'legacy'}
+            Report 'step legacy-registered'
             Set-Content -LiteralPath $draft -Value ([guid]::NewGuid().ToString())
             $dir=$reg.hkcu.legacyLocation.TrimEnd('\')
             $snapshot=@{boot=$boot;directory=$dir;hashes=@{}}
+            $index=0
             foreach($file in @($desktop,$menu,$draft,"$dir\GEA Desktop.exe","$dir\resources\app.asar","$dir\Uninstall GEA Desktop.exe")){
+                Report "step legacy-hash $index"
+                $index++
                 $snapshot.hashes[$file]=(Get-FileHash -LiteralPath $file).Hash
             }
             $snapshot | ConvertTo-Json | Set-Content -LiteralPath $before
             Report 'legacy-seeded'
+            Report 'step candidate-install'
             $result=RunPackage $candidate '--updated /S --force-run'
             Report "install $result"
             $reg=Get-GeaStandardRegistration
@@ -149,7 +168,7 @@ try{
     $code=0
 }catch{
     if(!$port.IsOpen){$port.Open()}
-    Report "failed $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.GetType().Name)"
+    Report "failed $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.GetType().Name) $($_.Exception.HResult)"
 }finally{
     $port.Dispose()
     if($Setup -and ($Resume -or $code -ne 0)){
