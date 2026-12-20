@@ -424,7 +424,7 @@ try {
         $name=if($role-eq 'bootstrap'){'normal-launch.cmd'}else{$role+'.bin'};[IO.File]::WriteAllText((Join-Path $mediaTest $name),$role)
         $files+=@{role=$role;path=$name;sha256=(Get-FileHash (Join-Path $mediaTest $name)).Hash.ToLowerInvariant()}
     }
-    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='2aeb2d9814f971083c6317e489f0d28abcd34725';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
+    $mediaCase=@{schema='gea-win11-normal/v1';intent='normal-no-cut-no-reboot';repository='CleverC2200/dsh-gea-plugin';ref='codex/gea-360-signed-1215';bootstrapUser='GeaSetup';head=('a'*40);productSource='4fb5751494312f6c6749f22a05f75062470778d8';run='1';attempt='1';nonce=('b'*32);vmId=[guid]::NewGuid().ToString('D');version='0.2.0-rc.2.20261215.913';files=$files}
     $facts=@{productType=1;build=26100;caption='Windows 11 Enterprise';name='GEA-VM';manufacturer='QEMU';model='GEA-WIN11-NORMAL';vmId=$mediaCase.vmId;serial=('GEA-WIN11-'+$mediaCase.nonce);x64=$true}
     $accepted=Test-GeaWin11MediaContract $mediaCase $mediaTest $facts
     if($accepted.head-ne $mediaCase.head) {throw 'Dedicated media lost its source binding'}

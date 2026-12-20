@@ -75,14 +75,28 @@ function Assert-GeaMsiRouting {
     return @{appSearch=$true;regLocator=$true;customAction=$true;launchCondition=$true;uiSequence=$true;executeSequence=$true}
 }
 
+function Assert-GeaCompilerRouting {
+    param([object[]]$Files,[object[]]$Components,[type]$Verifier,[string]$Version)
+    $runtime=@($Files | Where-Object {($_.FileName -split '\|')[-1] -ieq 'd3dcompiler_47.dll'})
+    if($runtime.Count -ne 1){throw 'win11-msi-compiler-file'}
+    $rows=@($Components | Where-Object {$_.Component -ceq $runtime[0].Component_})
+    if($rows.Count -ne 1 -or $rows[0].Directory_ -cne 'APPLICATIONFOLDER' -or
+        $rows[0].KeyPath -cne $runtime[0].File -or
+        @($Files | Where-Object {$_.Component_ -ceq $rows[0].Component}).Count -ne 1 -or
+        !$rows[0].Condition.Contains('GEA_RESTORE_LOCAL') -or
+        !$Verifier::LocalCompilerCondition($rows[0].Condition,$Version)){throw 'win11-msi-compiler-condition'}
+}
+
 function Get-GeaMsiRouting {
-    param([string]$Path)
+    param([string]$Path,[type]$Verifier,[string]$Version)
     $engine=New-Object -ComObject WindowsInstaller.Installer
     $database=$null
     try {
         $database=$engine.OpenDatabase([IO.Path]::GetFullPath($Path),0)
         $tables=@{}
         $layout=@{
+            File=@('File','FileName','Component_')
+            Component=@('Component','KeyPath','Directory_','Condition')
             AppSearch=@('Property','Signature_')
             RegLocator=@('Signature_','Root','Key','Name','Type')
             CustomAction=@('Action','Type','Source','Target')
@@ -91,6 +105,7 @@ function Get-GeaMsiRouting {
             InstallExecuteSequence=@('Action','Condition','Sequence')
         }
         foreach($table in $layout.Keys) { $tables[$table]=@(Read-GeaMsiTable $database $table $layout[$table]) }
+        Assert-GeaCompilerRouting $tables.File $tables.Component $Verifier $Version
         return Assert-GeaMsiRouting $tables
     } finally {
         if($database){$null=[Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)}
@@ -100,7 +115,7 @@ function Get-GeaMsiRouting {
 if($MyInvocation.InvocationName-eq '.') { return }
 $ErrorActionPreference='Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT-ne 'github-hosted' -or $env:GITHUB_REPOSITORY-ne 'CleverC2200/dsh-gea-plugin' -or $env:GITHUB_REF_NAME-ne 'codex/gea-360-signed-1215' -or $env:GITHUB_EVENT_NAME-ne 'workflow_dispatch' -or $env:GITHUB_ACTOR-ne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR-ne 'CleverC2200' -or $env:GEA_WINDOWS_SIGNED-ne '0') { throw 'Dedicated unsigned preparation required' }
-$product='2aeb2d9814f971083c6317e489f0d28abcd34725'
+$product='4fb5751494312f6c6749f22a05f75062470778d8'
 & git -C gea merge-base --is-ancestor $product $env:GITHUB_SHA
 if($LASTEXITCODE) { throw 'Verified product ancestor required' }
 & git -C gea diff --exit-code $product -- src package.json pnpm-lock.yaml desktop/build scripts/windows-complete-local/360-candidate.json scripts/windows-complete-local/resume-check.mjs scripts/windows-complete-local/resume-check.ps1 scripts/windows-complete-local/resume-fixture.mjs scripts/windows-complete-local/windows-update.mjs scripts/windows-complete-local/360-msi.mjs scripts/windows-complete-local/360-migration.mjs scripts/windows-complete-local/installer-recovery.mjs scripts/windows-complete-local/windows-predecessors.json
@@ -185,7 +200,8 @@ node "$PSScriptRoot/../resume-check.mjs" $packages['0.2.0-rc.2.20261211.2'] $pac
 if($LASTEXITCODE){throw 'successor-build'}
 node "$PSScriptRoot/postcommit-fixture.mjs"
 if($LASTEXITCODE){throw 'postcommit-wrapper'}
-$msiRouting=Get-GeaMsiRouting (Join-Path $PWD "candidate/Synear-GEA-$version.msi")
+$verifier=$recovery.GetType('GeaUpdate.ManagedInstallation',$true)
+$msiRouting=Get-GeaMsiRouting (Join-Path $PWD "candidate/Synear-GEA-$version.msi") $verifier $version
 $media=Join-Path $env:RUNNER_TEMP 'win11-input'
 $null=New-Item -ItemType Directory -Path (Join-Path $media 'candidate')
 Copy-Item -LiteralPath 'candidate/replay.exe','candidate/manifest.txt',"candidate/Synear-GEA-$version.msi" -Destination (Join-Path $media 'candidate')
