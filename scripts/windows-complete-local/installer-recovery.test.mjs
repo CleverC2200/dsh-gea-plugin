@@ -166,3 +166,20 @@ test(
     }
   },
 );
+
+test("registered recovery and the optional company certificate hook do not pull nsExec into the official layout", async () => {
+  const load = async (name) =>
+    readFile(new URL("../../desktop/build/" + name, import.meta.url), "utf8");
+  const restore = await load("installer-recovery.nsh");
+  const cert = await load("installer-certificate.nsh");
+  const pending = restore.split("!macro GEA_INSTALLER_RECOVERY_FUNCTIONS")[0];
+  assert.doesNotMatch(restore + cert, /nsExec::/iu);
+  assert.doesNotMatch(pending, /powershell|ExecWait/iu);
+  assert.match(
+    pending,
+    /Call InstallerValidatePath[\s\S]*IIDFromString[\s\S]*GetFileAttributesW[\s\S]*RemoveDirectoryW[\s\S]*GEA_MOVE_DIRECTORY recover[\s\S]*DeleteRegValue/,
+  );
+  assert.doesNotMatch(pending, /RMDir\s+\/r/i);
+  assert.match(restore, /-Owner \$0 -Ready/);
+  assert.match(cert, /ExecWait .* -CheckOnly'[\s\S]*MB_OKCANCEL[\s\S]*ExecWait /);
+});
