@@ -15,7 +15,7 @@ import uuid
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
-PRODUCT = '77dde93b3f11f010a0d7a1c6c770ab549a9acba3'
+PRODUCT = '8f9a3d668516df277e09d0cab9d97638befe0710'
 BASELINE = '4da1a93dff20142897ecdf4d7030a552bbb2a48395515209fa96cecab38df283'
 
 

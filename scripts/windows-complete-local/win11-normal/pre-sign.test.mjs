@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateWin11Metadata } from "./pre-sign.mjs";
+import { readFileSync } from "node:fs";
+import { validateCandidateSource, validateWin11Metadata } from "./pre-sign.mjs";
 const head = "b".repeat(40);
 const run = {
   id: 123,
@@ -77,4 +78,39 @@ test("signing requires exact same source owner ref completed Win11 receipt metad
     { artifacts: [{ ...artifacts.artifacts[0], digest: null }] },
   ])
     assert.throws(() => validateWin11Metadata({ id: "123", head, run, jobs, artifacts: bad }));
+});
+
+test("signing rejects a stale plugin, a different checkout or missing live complete package", () => {
+  const { name, version } = JSON.parse(
+    readFileSync(new URL("../../../package.json", import.meta.url)),
+  );
+  const rows = ["gea-plugin-" + head, "Synear-GEA-0.2.0-rc.2.20261218.906-win-x64-complete"].map(
+    (name) => ({ ...artifacts.artifacts[0], name }),
+  );
+  const receipt = {
+    head,
+    run: "123",
+    unsigned: true,
+    version: "0.2.0-rc.2.20261218.906",
+    installer: "Synear-GEA-0.2.0-rc.2.20261218.906-win-x64-complete-local-unsigned.exe",
+    installerSha256: "a".repeat(64),
+    loaded: { name, version },
+    plugin: { name, version, sha256: "d".repeat(64) },
+  };
+  const sample = { head, run, artifacts: rows, receipt };
+  assert.equal(validateCandidateSource(sample), receipt.plugin.sha256);
+  for (const fields of [
+    { head: "e".repeat(40) },
+    { run: "124" },
+    { loaded: { name, version: "0.0.464" } },
+    { plugin: { ...receipt.plugin, version: "0.0.464" } },
+    { unsigned: false },
+  ])
+    assert.throws(() => validateCandidateSource({ ...sample, receipt: { ...receipt, ...fields } }));
+  for (const invalid of [
+    rows.slice(0, 1),
+    [rows[0], { ...rows[1], expired: true }],
+    [...rows, rows[0]],
+  ])
+    assert.throws(() => validateCandidateSource({ ...sample, artifacts: invalid }));
 });

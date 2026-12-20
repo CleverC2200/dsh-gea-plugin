@@ -238,7 +238,20 @@ test("ordinary Windows delivery keeps one build and never runs 360 on the signin
   const build = job.steps.findIndex((step) =>
     step.run?.includes("windows-complete-local/build.mjs"),
   );
-  const uploads = job.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  const [identity, ...uploads] = job.steps.filter((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(
+    identity.if,
+    "!inputs.windows_signed && !inputs.prepare_windows_cache && env.GEA_CANDIDATE_PLUGIN_SHA256 != ''",
+  );
+  assert.equal(
+    identity.with.path,
+    "core/apps/desktop/.desktop-build/targets/win-x64/gea-local/candidate-source.json",
+  );
+  assert.equal(identity.with.name, "gea-plugin-${{ github.sha }}");
+  assert.equal(identity.with["if-no-files-found"], "error");
+  assert.ok(job.steps.indexOf(identity) > build);
   assert.equal(uploads.length, 2);
   assert.equal(
     uploads[1].with.path,

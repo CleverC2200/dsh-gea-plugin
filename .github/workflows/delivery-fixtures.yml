@@ -145,6 +145,8 @@ jobs:
     if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
     runs-on: ubuntu-24.04
     timeout-minutes: 4
+    outputs:
+      plugin: ${{ steps.bind.outputs.plugin }}
     permissions:
       contents: read
       actions: read
@@ -156,6 +158,7 @@ jobs:
         with:
           node-version: "24.14.1"
       - name: Bind candidate signing to successful same-source Win11 verification
+        id: bind
         env:
           GH_TOKEN: ${{ github.token }}
           GEA_WIN11_EVIDENCE_RUN: ${{ inputs.windows_win11_evidence_run }}
@@ -180,6 +183,7 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
+      GEA_VERIFIED_PLUGIN_SHA256: ${{ needs.windows-candidate-preflight.outputs.plugin }}
       GEA_NEXT_VERSION: "0.2.0-rc.2.20261218.906"
       GEA_MSI_UPDATE: "true"
     steps:
@@ -223,31 +227,7 @@ jobs:
         working-directory: gea
         shell: pwsh
         run: |
-          corepack pnpm install --frozen-lockfile --ignore-scripts
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/build.mjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $inputPath = Join-Path $env:RUNNER_TEMP 'gea-desktop-input.json'
-          $fixed = Get-Content scripts/windows-complete-local/360-candidate.json -Raw | ConvertFrom-Json
-          $fixed | Add-Member -NotePropertyName geaSourceSha -NotePropertyValue $env:GITHUB_SHA
-          if ($env:GEA_MSI_UPDATE -eq 'true') {
-            $feed = Invoke-RestMethod -Uri 'https://synear-gea.oss-cn-hangzhou.aliyuncs.com/client-release/electron/win-x64-certum/nightly.yml' -TimeoutSec 30
-            if ([string]$feed -notmatch '(?m)^version: 0\.2\.0-rc\.2\.20261214\.1\s*$' -or !([string]$feed).Contains('ktuVM8DxBOnFQcAJFYilx9ovb/5i3/4zvZ2l7QYp1SPXDWWNFzLEoE6zOojEXNeUMhIJXO5ZrxYQXRyPQ9FjuA==')) { throw 'published-baseline-changed' }
-          }
-          $fixed | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $inputPath -Encoding utf8
-          node scripts/windows-complete-local/input.mjs --input $inputPath --source-sha $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $versions = @{'@changfenhuang/dsh-genui'='0.11.3';'dsh-better-sidebar'='0.24.1'}
-          foreach ($pkg in $fixed.seed.packages) { $versions[$pkg.name]=$pkg.version }
-          $versions['@cleverc2200/gea-dsh-prototype']=(Get-Content package.json -Raw | ConvertFrom-Json).version
-          $versions | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/versions.json" -Encoding utf8
-          node scripts/prepare-package.mjs --versions "$env:RUNNER_TEMP/versions.json" --destination "$env:RUNNER_TEMP/plugin" --pnpm node_modules/pnpm/bin/pnpm.mjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $packed = node scripts/package.mjs --input "$env:RUNNER_TEMP/plugin" --destination "$env:RUNNER_TEMP/candidate-plugin" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $packed.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'candidate-package-failed' }
-          "GEA_CANDIDATE_PLUGIN_SHA256=$($packed.sha256)" >> $env:GITHUB_ENV
-          "DSH_DESKTOP_BUILD_VERSION=$($fixed.desktopVersion)" | Out-File -Append -FilePath $env:GITHUB_ENV
-          "GEA_DESKTOP_INPUT=$inputPath" | Out-File -Append -FilePath $env:GITHUB_ENV
+          ./scripts/windows-complete-local/candidate-plugin.ps1
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -942,6 +922,11 @@ jobs:
           NATIVE_BUNDLE_URL: ${{ inputs.native_acceptance_bundle_url }}
           NATIVE_BUNDLE_SHA256: ${{ inputs.native_acceptance_bundle_sha256 }}
         run: |
+          if ($env:GITHUB_REF_NAME -ceq 'codex/gea-360-signed-1215' -and $env:GEA_WINDOWS_SIGNED -eq '0') {
+            if ($env:NATIVE_BUNDLE_URL -or $env:NATIVE_BUNDLE_SHA256) {throw 'unexpected-candidate-bundle'}
+            ./scripts/windows-complete-local/candidate-plugin.ps1
+            exit $LASTEXITCODE
+          }
           npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
@@ -1050,6 +1035,14 @@ jobs:
         if: "!inputs.windows_signed && !inputs.prepare_windows_cache"
         timeout-minutes: 3
         run: ./gea/scripts/windows-complete-local/retry-smoke.ps1 -Helper core/apps/desktop/.desktop-build/targets/win-x64/installer-ui/window-frame.dll
+      - name: Preserve verified candidate plugin identity
+        if: "!inputs.windows_signed && !inputs.prepare_windows_cache && env.GEA_CANDIDATE_PLUGIN_SHA256 != ''"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-plugin-${{ github.sha }}
+          path: core/apps/desktop/.desktop-build/targets/win-x64/gea-local/candidate-source.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Verify signed downloads and unsigned-to-signed overwrite
         if: inputs.windows_update_acceptance && inputs.windows_signed && !inputs.prepare_windows_cache
         run: node gea/scripts/windows-complete-local/signed-upgrade.mjs core gea

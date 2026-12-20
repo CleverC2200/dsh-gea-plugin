@@ -77,11 +77,22 @@ for (const [cwd, sha] of [
     throw Error("SOURCE_DIRTY");
 }
 let candidatePlugin;
-if (process.env.GITHUB_JOB === "windows-candidate" || process.env.GEA_CANDIDATE_PLUGIN_SHA256) {
+const unsignedCandidate =
+  process.env.GITHUB_JOB === "windows-complete-package" &&
+  process.env.GITHUB_REF_NAME === "codex/gea-360-signed-1215" &&
+  !signed;
+if (
+  unsignedCandidate ||
+  process.env.GITHUB_JOB === "windows-candidate" ||
+  process.env.GEA_CANDIDATE_PLUGIN_SHA256
+) {
   if (
-    process.env.GITHUB_JOB !== "windows-candidate" ||
-    !signed ||
-    process.env.GEA_MSI_UPDATE !== "true"
+    !unsignedCandidate &&
+    (process.env.GITHUB_JOB !== "windows-candidate" ||
+      !signed ||
+      process.env.GEA_MSI_UPDATE !== "true" ||
+      !process.env.GEA_VERIFIED_PLUGIN_SHA256 ||
+      process.env.GEA_CANDIDATE_PLUGIN_SHA256 !== process.env.GEA_VERIFIED_PLUGIN_SHA256)
   )
     throw Error("CANDIDATE_SCOPE_INVALID");
   candidatePlugin = await bindCandidatePlugin(
@@ -627,6 +638,35 @@ async function buildVersion(input, output, stages, run) {
     )
   )
     throw Error("DESKTOP_PACKAGED_SEED_MISMATCH");
+  if (candidatePlugin) {
+    const plugin = actualSeed.packages.find((row) => row.name === candidatePlugin.name);
+    const loaded = receipt.packages.find((row) => row.name === candidatePlugin.name);
+    const archive = join(seed, "archives", candidatePlugin.filename);
+    if (
+      pluginSource.head !== geaSha ||
+      plugin.file !== candidatePlugin.filename ||
+      !loaded ||
+      loaded.version !== plugin.version ||
+      !(await readFile(archive)).equals(candidatePlugin.bytes)
+    )
+      throw Error("CANDIDATE_INSTALLED_PLUGIN_MISMATCH");
+    const identity = {
+      head: geaSha,
+      run: process.env.GITHUB_RUN_ID,
+      version: input.desktopVersion,
+      plugin,
+      loaded,
+      unsigned: !signed,
+      installer: files[0],
+      installerSha256: createHash("sha256")
+        .update(await readFile(artifact))
+        .digest("hex"),
+    };
+    await writeFile(join(output, "candidate-source.json"), JSON.stringify(identity), {
+      flag: "wx",
+    });
+    console.log("CANDIDATE_PLUGIN_VERIFIED", JSON.stringify(identity));
+  }
   const fileIdentity = async (path) => ({
     path,
     size: (await stat(path)).size,
