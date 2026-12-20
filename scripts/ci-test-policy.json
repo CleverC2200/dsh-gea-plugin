@@ -812,7 +812,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^scripts/(?:windows-complete-local/(?:(?:build|compile|prepare|shared-cache|cache-report|input|run-bundle|legacy-bootstrap|core-cache|file-properties|installer-recovery)\\.mjs|retry-dialog\\.h|(?:input|core-cache|installer-recovery)\\.test\\.mjs|released-input\\.fixture\\.json)|mac-complete-local/(?:build|baseline|full-source|ad-hoc(?:\\.test)?)\\.mjs)$",
+      "pattern": "^scripts/(?:windows-complete-local/(?:(?:build|compile|prepare|shared-cache|cache-report|input|run-bundle|legacy-bootstrap|core-cache|file-properties|installer-recovery)\\.mjs|candidate-plugin\\.ps1|retry-dialog\\.h|retry-smoke\\.(?:nsi|ps1)|(?:input|core-cache|installer-recovery)\\.test\\.mjs|released-input\\.fixture\\.json)|mac-complete-local/(?:build|baseline|full-source|ad-hoc(?:\\.test)?)\\.mjs)$",
       "tests": [
         "scripts/windows-complete-local/core-cache.test.mjs",
         "scripts/windows-complete-local/input.test.mjs",
@@ -1019,7 +1019,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/win11-normal/(?:comparison/)?[^/]+|\\.github/actions/observe-win11/(?:action\\.yml|index\\.mjs)|\\.github/workflows/(?:compare-win11|observe-win11|verify-win11-normal|delivery-fixtures)\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/win11-normal/(?:comparison/)?[^/]+|\\.github/actions/observe-win11/(?:action\\.yml|index\\.mjs)|\\.github/workflows/(?:compare-win11|observe-win11|verify-win11-(?:normal|installed)|delivery-fixtures)\\.yml)$",
       "tests": [
         "scripts/windows-complete-local/win11-normal/workflow.test.mjs",
         "scripts/windows-complete-local/win11-normal/pre-sign.test.mjs",
@@ -1041,7 +1041,7 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:scripts/windows-complete-local/360-transfer(?:\\.test)?\\.mjs|\\.github/workflows/(?:windows-360-probe|delivery-fixtures)\\.yml)$",
+      "pattern": "^(?:scripts/windows-complete-local/360-transfer(?:\\.test)?\\.mjs|\\.github/workflows/(?:windows-360-probe|verify-win11-installed|delivery-fixtures)\\.yml)$",
       "tests": ["scripts/windows-complete-local/360-transfer.test.mjs"]
     },
     {
