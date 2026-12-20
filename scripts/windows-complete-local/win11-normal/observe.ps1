@@ -52,23 +52,33 @@ try {
                 $startup.Arguments="$arguments -Resume"
                 $startup.Save()
             }
-            $options=@{}
-            if($mode -ne 'Install'){$options=@{Credential=$credential;LoadUserProfile=$true;UseNewEnvironment=$true}}
-            $child=Start-Process -FilePath "$PSHOME\pwsh.exe" -WorkingDirectory $PSScriptRoot -ArgumentList "$arguments -Probe $mode" -PassThru @options
+            $plan=[Diagnostics.ProcessStartInfo]::new("$PSHOME\pwsh.exe","$arguments -Probe $mode")
+            $plan.WorkingDirectory=$PSScriptRoot
+            $plan.UseShellExecute=$false
+            if($mode -ne 'Install'){
+                $plan.UserName='GeaControl'
+                $plan.Domain=$env:COMPUTERNAME
+                $plan.Password=$credential.Password
+                $plan.LoadUserProfile=$true
+            }
+            $child=[Diagnostics.Process]::Start($plan)
             do {
                 Send pulse "$($child.Id) $([Environment]::TickCount64)"
             } until ($child.WaitForExit(2000))
-            if($child.ExitCode -ne 0){break}
+            if(!$child.HasExited -or $null -eq $child.ExitCode){throw 'child-exit-unavailable'}
+            $code=$child.ExitCode
+            $child.Dispose()
+            if($code -ne 0){break}
         }
-        if(!$Resume -and $child.ExitCode -eq 0){
+        if(!$Resume -and $code -eq 0){
             Send step reboot
             & "$env:SystemRoot\System32\shutdown.exe" /r /t 0
             exit $LASTEXITCODE
         }
-        Send exit "$($child.ExitCode)"
+        Send exit "$code"
         Start-Sleep -Seconds 4
         & "$env:SystemRoot\System32\shutdown.exe" /s /t 0
-        exit $child.ExitCode
+        exit $code
     }
     if($standard){
         $env:TEMP=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
