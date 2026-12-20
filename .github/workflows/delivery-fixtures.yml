@@ -176,8 +176,6 @@ jobs:
     needs: windows-candidate-preflight
     if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
     environment: windows-certum
-    outputs:
-      cases: ${{ steps.plan.outputs.cases }}
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -204,14 +202,6 @@ jobs:
         id: node
         with:
           node-version: "24.14.1"
-      - name: Bind acceptance cases to the pinned release inventory
-        id: plan
-        shell: pwsh
-        run: |
-          . ./gea/scripts/windows-complete-local/360-matrix.ps1
-          $rows = Get-Content -Raw gea/scripts/windows-complete-local/windows-predecessors.json | ConvertFrom-Json
-          $cases = @(Get-GeaSignedCases $rows.version)
-          "cases=$(ConvertTo-Json -InputObject $cases -Compress)" >> $env:GITHUB_OUTPUT
       - name: Select required desktop Core
         id: desktop-core
         shell: bash
@@ -346,10 +336,10 @@ jobs:
 
   signed-acceptance:
     if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
-    needs: windows-candidate
-    uses: ./.github/workflows/windows-360-probe.yml
+    needs: [windows-candidate-preflight, windows-candidate]
+    uses: ./.github/workflows/verify-win11-installed.yml
     with:
-      cases: ${{ needs.windows-candidate.outputs.cases }}
+      plugin: ${{ needs.windows-candidate-preflight.outputs.plugin }}
     secrets:
       transfer_key: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
 

@@ -859,6 +859,17 @@ test("Win11 normal dispatch isolates one unsigned case and its sealed inputs wit
     );
   const inputs = { windows_win11_only: true, windows_signed: false };
   assert.deepEqual(selected(inputs), ["windows-win11-only"]);
+  const trial = { ...inputs, windows_win11_evidence_run: "install-check" };
+  assert.deepEqual(selected(trial), ["windows-installed-rehearsal"]);
+  assert.deepEqual(selected({ ...trial, windows_signed: true }), []);
+  assert.deepEqual(
+    selected({ ...trial, windows_candidate_acceptance: true }),
+    [],
+  );
+  const rehearsal = workflow.jobs["windows-installed-rehearsal"];
+  assert.deepEqual(rehearsal.with, { rehearsal: true });
+  assert.equal(rehearsal.secrets, undefined);
+  assert.equal(rehearsal.uses, workflow.jobs["signed-acceptance"].uses);
   assert.deepEqual(selected({ ...inputs, windows_signed: true }), []);
   for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"])
     assert.deepEqual(selected(inputs, { ...event, [key]: "other" }), []);
@@ -976,7 +987,7 @@ test("only the direct candidate job signs and only the isolated probe receives t
   assert.equal(signer.environment, "windows-certum");
   assert.equal(signer.uses, undefined);
   assert.equal(signer.secrets, undefined);
-  assert.equal(signer.outputs.cases, "${{ steps.plan.outputs.cases }}");
+  assert.equal(signer.outputs, undefined);
   const auth = signer.steps.filter((step) => step.uses === "./gea/.github/actions/windows-certum");
   assert.equal(auth.length, 1);
   assert.deepEqual(auth[0].with, {
@@ -989,9 +1000,36 @@ test("only the direct candidate job signs and only the isolated probe receives t
   const others = signer.steps.filter((step) => step !== auth[0] && step !== seal);
   assert.doesNotMatch(JSON.stringify({ ...signer, steps: others }), /\bsecrets\s*(?:\.|\[)/i);
   const probe = workflow.jobs["signed-acceptance"];
-  assert.equal(probe.needs, "windows-candidate");
-  assert.equal(probe.uses, "./.github/workflows/windows-360-probe.yml");
-  assert.deepEqual(probe.with, { cases: "${{ needs.windows-candidate.outputs.cases }}" });
+  assert.deepEqual(probe.needs, [
+    "windows-candidate-preflight",
+    "windows-candidate",
+  ]);
+  assert.equal(probe.uses, "./.github/workflows/verify-win11-installed.yml");
+  assert.deepEqual(probe.with, {
+    plugin: "${{ needs.windows-candidate-preflight.outputs.plugin }}",
+  });
+  const receiver = parse(readFileSync(probe.uses, "utf8"));
+  assert.deepEqual(receiver.permissions, { contents: "read" });
+  assert.deepEqual(Object.keys(receiver.jobs), ["receiver"]);
+  assert.equal(receiver.on.workflow_call.inputs.rehearsal.default, false);
+  const job = receiver.jobs.receiver;
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.doesNotMatch(
+    JSON.stringify(job),
+    /windows-certum|GEA_CERTUM|self-hosted|matrix|360-probe/,
+  );
+  assert.equal(JSON.stringify(job).split("secrets.").length, 2);
+  const open = job.steps.find((s) => s.run?.endsWith("360-transfer.mjs open"));
+  assert.equal(open.if, "!inputs.rehearsal");
+  assert.deepEqual(open.env, {
+    GEA_TRANSFER_KEY: "${{ secrets.transfer_key }}",
+  });
+  assert.deepEqual(
+    job.steps
+      .filter((s) => s.uses?.startsWith("actions/upload-artifact@"))
+      .map((s) => s.with.path),
+    ["${{ runner.temp }}/installed.json"],
+  );
   assert.deepEqual(probe.secrets, { transfer_key: transfer });
   assert.equal(workflow.jobs["recovery-fixtures"], undefined);
   assert.equal(signer.needs, "windows-candidate-preflight");
