@@ -1,5 +1,10 @@
-param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[Parameter(Mandatory)][guid]$Vm,[switch]$Setup,[switch]$Resume)
+param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[Parameter(Mandatory)][guid]$Vm,[switch]$Setup,[switch]$Resume,[long]$AfterBoot)
 $ErrorActionPreference='Stop'
+if($Setup -and $Resume){
+    if($AfterBoot -le 0){throw 'prior-boot-required'}
+    if((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks -le $AfterBoot){return}
+}
+$ownsShutdown=$false
 $port=[IO.Ports.SerialPort]::new('COM1',115200)
 $port.WriteTimeout=4000
 $port.ReadTimeout=30000
@@ -34,6 +39,7 @@ try{
         $startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'Resume verification.lnk'
         $options='-NoProfile -NonInteractive -File "'+$PSCommandPath+'" -Nonce '+$Nonce+' -Vm '+$Vm
         Report "boot $boot"
+        $ownsShutdown=$true
         if($Resume){
             $credential=Import-Clixml $key
             Remove-Item -LiteralPath $key,$startup
@@ -45,11 +51,6 @@ try{
             $local=New-LocalUser -Name TestRestore -Password $secret
             if($local.SID.Value -notin (Get-LocalGroupMember -SID 'S-1-5-32-545').SID.Value){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $local}
             $credential=[pscredential]::new('GEA-VM\TestRestore',$secret)
-            $credential | Export-Clixml $key
-            $next=(New-Object -ComObject WScript.Shell).CreateShortcut($startup)
-            $next.TargetPath="$PSHOME\pwsh.exe"
-            $next.Arguments="$options -Setup -Resume"
-            $next.Save()
         }
         $start=[Diagnostics.ProcessStartInfo]::new("$PSHOME\pwsh.exe",$options)
         $start.WorkingDirectory=$PSScriptRoot
@@ -65,11 +66,17 @@ try{
         Report "step worker-exit $($child.ExitCode)"
         if($child.ExitCode -ne 0){throw 'worker'}
         if(!$Resume){
-            $code=0
+            $credential | Export-Clixml $key
+            $next=(New-Object -ComObject WScript.Shell).CreateShortcut($startup)
+            $next.TargetPath="$PSHOME\pwsh.exe"
+            $next.Arguments="$options -Setup -Resume -AfterBoot $boot"
+            $next.Save()
             Report reboot
             Start-Sleep -Seconds 2
             & "$env:SystemRoot\System32\shutdown.exe" /r /t 0
-            exit $LASTEXITCODE
+            if($LASTEXITCODE -ne 0){throw 'restart-command'}
+            $code=0
+            return
         }
         Report complete
     }else{
@@ -171,7 +178,7 @@ try{
     Report "failed $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.GetType().Name) $($_.Exception.HResult)"
 }finally{
     $port.Dispose()
-    if($Setup -and ($Resume -or $code -ne 0)){
+    if($ownsShutdown -and ($Resume -or $code -ne 0)){
         Start-Sleep -Seconds 3
         & "$env:SystemRoot\System32\shutdown.exe" /s /t 0
     }
