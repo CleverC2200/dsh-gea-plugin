@@ -63,10 +63,72 @@ jobs:
           path: observation.json
           retention-days: 7
           if-no-files-found: error
-      - name: Run original GEA setup and verify the installed files
+      - name: Verify 360 alone for minute 1 before launching GEA
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($interval in 1..6) {
+            Start-Sleep -Seconds 10
+            if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
+            if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
+          }
+      - name: Verify 360 alone for minute 2 before launching GEA
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($interval in 1..6) {
+            Start-Sleep -Seconds 10
+            if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
+            if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
+          }
+      - name: Verify 360 alone for minute 3 before launching GEA
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          foreach ($interval in 1..6) {
+            Start-Sleep -Seconds 10
+            if (!(Get-Process ZhuDongFangYu -ErrorAction SilentlyContinue) -and (Get-Service ZhuDongFangYu -ErrorAction SilentlyContinue).Status -ne 'Running') { throw 'active defense stopped before GEA' }
+            if (Test-Path 'D:\GEA') { throw 'unexpected existing application' }
+          }
+      - name: Record setup invocation independently of setup exit
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $runner = Start-Process pwsh -ArgumentList '-NoProfile -NonInteractive -File scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} install' -WorkingDirectory $PWD.Path -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/probe.txt" -RedirectStandardError "$env:RUNNER_TEMP/probe-error.txt"
+          "PROBE_ID=$($runner.Id)" >> $env:GITHUB_ENV
+          for ($i=0; $i -lt 75; $i++) {
+            if ($runner.HasExited -or (Test-Path "$env:RUNNER_TEMP/record-install.json")) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (!(Test-Path "$env:RUNNER_TEMP/record-install.json")) { throw 'no invocation evidence' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: invocation-${{ matrix.sample }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/record-*.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Capture early installation evidence
+        shell: pwsh
+        run: |
+          Start-Sleep -Seconds 12
+          if (!(Test-Path "$env:RUNNER_TEMP/record-running.json")) { Write-Host "No process handle reported after 12 seconds" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: startup-${{ matrix.sample }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/record-*.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Wait for the original installer result and verify files
         shell: pwsh
         timeout-minutes: 7
-        run: ./scripts/windows-complete-local/installer-ab.ps1 ${{ matrix.sample }} install
+        run: |
+          for ($i=0; $i -lt 185; $i++) {
+            if (!(Get-Process -Id $env:PROBE_ID -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Seconds 2
+          }
+          $report = Get-Content observation.json -Raw | ConvertFrom-Json
+          Write-Host ('MEASURED ' + ($report | ConvertTo-Json -Depth 8 -Compress))
+          if ($report.stage -ne 'measured' -or $report.result -ne 'verified') { throw 'installation not verified' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: checkpoint-install-${{ matrix.sample }}-${{ github.run_attempt }}
