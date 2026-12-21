@@ -36,7 +36,12 @@ def run(tmp):
     vm=dict(nonce=secrets.token_hex(16),vmId=str(uuid.uuid4()))
     files=setup(tmp,work,vm,ROOT/'fresh.ps1')
     result=dict(identity=row,files=files,events=[],status='incomplete',acceptance=False)
-    output=tmp/'receipt.json'
+    def passed(events):
+        return events[-1:]==['complete'] and 'standard 8192' in events and 'outer 0' in events and 'verified' in events
+    observe_once(work,vm,result,tmp/'receipt.json',dict(row,attempt=1),passed)
+
+
+def observe_once(work,vm,result,output,identity,passed):
     output.write_text(json.dumps(result))
     os.chdir(work)
     events=result['events']
@@ -46,7 +51,7 @@ def run(tmp):
         receive(line,vm['nonce'],port,seen,events)
         if len(events)>before:
             output.write_text(json.dumps(result))
-    rec=Recorder(work,dict(row,attempt=1))
+    rec=Recorder(work,identity)
     proc,tpm=start_vm(vm,True,False)
     port=SerialChannel('serial.sock',0)
     qmp=SerialChannel('qmp',0)
@@ -70,11 +75,11 @@ def run(tmp):
         qmp.pump(system,now)
         port.pump(lines,now)
         result.update(vmExit=proc.returncode,shutdown=rec.shutdown,serial=port.summary())
-        success=(not rec.bad and rec.shutdown and proc.returncode==0 and events[-1:]==['complete']
-                 and 'standard 8192' in events and 'outer 0' in events and 'verified' in events)
+        success=not rec.bad and rec.shutdown and proc.returncode==0 and passed(events)
         result['status']='diagnostic-passed' if success else 'diagnostic-failed'
         output.write_text(json.dumps(result))
-        check(success)
+        if not success:
+            raise ValueError("incomplete-offline-diagnostic")
     finally:
         for channel in (port,qmp):
             channel.close()

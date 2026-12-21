@@ -43,13 +43,12 @@ class Trust(Diagnostic):
                 trusted_events(self.evidence['events']))
 
 
-def check(tmp):
+def check(tmp, standalone=False):
     run=os.environ['GITHUB_RUN_ID']
     head=os.environ['GITHUB_SHA']
     vm=dict(head=head,run=run,attempt='1',nonce=secrets.token_hex(16),vmId=str(uuid.uuid4()))
     report=dict(head=head,run=run,source=SOURCE,build=BUILD,verifier=digest(VERIFIER),
                 acceptance=False,diagnosticComplete=False,beats=0,protected=dict(events=[],timeline=[]))
-    rec=Trust(tmp,vm,report)
     def stage(root):
         controls=tmp/'controls'
         files={}
@@ -64,6 +63,26 @@ def check(tmp):
         (root/'controls.json').write_text(json.dumps(files))
         for source in (controls/'node.exe',CERT,VERIFIER,ROOT/'trust.ps1',ROOT/'trust.mjs',ROOT.parent/'360-standard-user.ps1'):
             shutil.copyfile(source,root/source.name)
+    if standalone:
+        from comparison.machine import setup
+        from fresh import observe_once
+        work=tmp/'native-verification'
+        work.mkdir(mode=0o700)
+        media=tmp/'media'
+        media.mkdir(mode=0o700)
+        stage(media)
+        report.pop('protected')
+        report.pop('beats')
+        report.update(events=[],scenario='windows-trust-only',guardSnapshot=False)
+        files=setup(tmp,work,vm,ROOT/'trust-check.ps1')
+        report['media']=files
+        require(any(r['path']==VERIFIER.name and r['sha256']==report['verifier'] for r in files),'verifier')
+        def passed(events):
+            report['diagnosticComplete']=trusted_events(events)
+            return report['diagnosticComplete']
+        observe_once(work,vm,report,tmp/'installed.json',vm,passed)
+        return
+    rec=Trust(tmp,vm,report)
     try:
         report['diagnosticComplete']=bool(run_case(tmp,vm,rec,stage))
         require(report['diagnosticComplete'],'incomplete trust check')
@@ -81,5 +100,5 @@ if __name__=='__main__':
     elif sys.argv[1:]==['inputs']:
         inputs(tmp)
     else:
-        require(sys.argv[1:]==['snapshot'],'phase')
-        check(tmp)
+        require(sys.argv[1:] in (['snapshot'],['standalone']) and not os.getenv('GH_TOKEN') and not os.getenv('GITHUB_TOKEN'),'phase')
+        check(tmp,sys.argv[1]=='standalone')

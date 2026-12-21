@@ -312,11 +312,14 @@ test("a trust snapshot uses one isolated runner, one cold boot and only bounded 
   assert.equal(job.strategy,undefined);
   assert.doesNotMatch(JSON.stringify(job),/secrets\.|windows-certum|build\.mjs|\.iso|\.qcow2/);
   const commands=job.steps.filter(s=>s.run);
+  assert.deepEqual(enabled({...input,windows_win11_evidence_run:"trust-only"}), [name]);
+  const native=commands.find(s=>s.run.includes("trust.py standalone"));
+  assert.equal(native.if,"inputs.windows_win11_evidence_run == 'trust-only'");
   const base=commands.findIndex(s=>s.run.includes("snapshot.py base"));
   const test=commands.findIndex(s=>s.run.includes("trust.py snapshot"));
   assert.ok(base>0 && test>base);
   for (const i of [base,test]) {
-    assert.equal(commands[i].if,undefined);
+    assert.equal(commands[i].if,"inputs.windows_win11_evidence_run == 'trust-snapshot'");
     assert.equal(commands[i].env,undefined);
     assert.equal(commands[i]["continue-on-error"],undefined);
   }

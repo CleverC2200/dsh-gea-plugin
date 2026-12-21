@@ -1,10 +1,10 @@
-param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[Parameter(Mandatory)][guid]$Vm,[ValidateSet('Trust')][string]$Case,[switch]$Protected)
+param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[Parameter(Mandatory)][guid]$Vm,[ValidateSet('Trust')][string]$Case,[switch]$Protected,[switch]$Standalone)
 $ErrorActionPreference='Stop'
 try {
     $machine=Get-CimInstance Win32_ComputerSystemProduct
     $os=Get-CimInstance Win32_OperatingSystem
     $user=[Security.Principal.WindowsIdentity]::GetCurrent()
-    if(!$Protected -or $Case -cne 'Trust' -or $env:COMPUTERNAME -ne 'GEA-VM' -or $user.Name -ine 'GEA-VM\TestFresh' -or
+    if([bool]$Protected -eq [bool]$Standalone -or $Case -cne 'Trust' -or $env:COMPUTERNAME -ne 'GEA-VM' -or $user.Name -ine 'GEA-VM\TestFresh' -or
         $machine.UUID -ine $Vm.ToString() -or $machine.IdentifyingNumber -cne "GEA-WIN11-$Nonce" -or
         $os.ProductType -ne 1 -or $os.BuildNumber -ne '26100' -or $env:GITHUB_ACTIONS -or $env:GH_TOKEN -or
         (Get-ExecutionPolicy) -notin 'RemoteSigned','AllSigned'){throw 'environment'}
