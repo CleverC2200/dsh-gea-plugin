@@ -232,12 +232,12 @@ namespace GeaUpdate {
             using (var owner = Timed(() => Owner(state, dir), left, record, "readiness-owner")) {
                 var pipe = new NamedPipeClientStream(".", "SynearGEAReady-" + state.Nonce, PipeDirection.InOut, PipeOptions.Asynchronous);
                 try {
-                record("readiness-connect");
-                if (left() == 0) throw new TimeoutException();
-                pipe.Connect(left());
-                uint peer;
-                if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || peer != owner.Id)
-                    throw new InvalidDataException();
+                    record("readiness-connect");
+                    if (left() == 0) throw new TimeoutException();
+                    pipe.Connect(command == "status" ? Math.Min(4000, left()) : left());
+                    uint peer;
+                    if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) || peer != owner.Id)
+                        throw new InvalidDataException();
                     string response = ReadinessChannel.Exchange(pipe, command + "|" + state.Nonce, left, record);
                     if (response.EndsWith("|ack", StringComparison.Ordinal)) {
                         ReadinessChannel.Send(pipe, "ack", left, record);
@@ -401,6 +401,7 @@ namespace GeaUpdate {
                 } catch (Exception ex) {
                     record("readiness-observation-unconfirmed " + ex.GetType().Name);
                 }
+                if (process.HasExited) record("readiness-client-exit " + process.ExitCode);
                 record("readiness-failed retain-recovery");
                 try {
                     if (Finish(dir, false, record, left) == 0) {

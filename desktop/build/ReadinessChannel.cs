@@ -21,11 +21,13 @@ namespace GeaUpdate {
         }
 
         public static bool WaitForReady(string version, Func<int, string> query, Func<int> remaining, Func<bool> exited, Action<string> record) {
+            bool connected = false;
             while (!exited()) {
                 int budget = remaining();
                 if (budget <= 0) break;
                 try {
-                    string reply = query(Math.Min(4000, budget));
+                    string reply = query(Math.Min(connected ? 4000 : 180000, budget));
+                    connected = true;
                     if (reply == "ready|" + version) return !exited() && remaining() > 0;
                 } catch (TimeoutException) {
                     record("readiness-status-timeout");

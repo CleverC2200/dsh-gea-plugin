@@ -9,7 +9,7 @@ public static class ReadinessChannelFixture {
     public static void Startup() {
         int attempts = 0;
         bool ready = GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
-            if (timeout > 4000) throw new Exception("status timeout");
+            if (timeout != (attempts >= 4 ? 4000 : 5000)) throw new Exception("status timeout");
             switch (++attempts) {
                 case 1: throw new TimeoutException();
                 case 2: throw new IOException("pipe busy", unchecked((int)0x800700E7));
@@ -20,6 +20,10 @@ public static class ReadinessChannelFixture {
             }
         }, () => 5000, () => attempts > 6, stage => {});
         if (!ready || attempts != 6) throw new Exception("lost startup after disconnect");
+        if (!GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
+            if (timeout != 180000) throw new Exception("unbounded first response");
+            return "ready|candidate";
+        }, () => 245000, () => false, stage => {})) throw new Exception("initial response");
         int budget = 15;
         if (GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
             if (timeout > 15) throw new Exception("deadline");
@@ -57,6 +61,7 @@ public static class ReadinessChannelFixture {
                     if (mode == "backpressure") { stopped.WaitOne(1500); return; }
                     new StreamReader(server).ReadLine();
                     if (mode == "silent") { stopped.WaitOne(1500); return; }
+                    if (mode == "initializing") Thread.Sleep(4500);
                     byte[] response=System.Text.Encoding.UTF8.GetBytes("ready|candidate\n");
                     server.Write(response,0,response.Length);
                     stopped.WaitOne(1500);
@@ -68,6 +73,18 @@ public static class ReadinessChannelFixture {
             using (var client=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous)) {
                 client.Connect(1000);
                 var elapsed=Stopwatch.StartNew();
+                if (mode == "initializing") {
+                    int queries = 0;
+                    try {
+                        bool ready = GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
+                            queries++;
+                            return GeaUpdate.ReadinessChannel.Exchange(client,"status",()=>timeout-(int)elapsed.ElapsedMilliseconds,stage=>{});
+                        }, () => 8000-(int)elapsed.ElapsedMilliseconds, () => queries > 1, stage => {});
+                        if (!ready || queries != 1) throw new Exception("abandoned live startup pipe");
+                        Console.WriteLine("initializing: one query elapsed-"+elapsed.ElapsedMilliseconds);
+                    } finally { stopped.Set(); thread.Join(1000); }
+                    return;
+                }
                 bool timedOut=false;
                 string response=null;
                 try {
@@ -91,4 +108,5 @@ try {
     [ReadinessChannelFixture]::Run('backpressure')
     [ReadinessChannelFixture]::Run('silent')
     [ReadinessChannelFixture]::Run('responsive')
+    [ReadinessChannelFixture]::Run('initializing')
 } finally { Remove-Item $fixtureDirectory -Recurse -Force }
