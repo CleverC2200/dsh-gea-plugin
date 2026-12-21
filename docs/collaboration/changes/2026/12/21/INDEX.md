@@ -5,4 +5,5 @@
 |---|---|---|---|
 | CHANGE-20261221-sales-plan-h | 产销协同 | 待发布 | [兼容销售计划工作台 0.1.285](CHANGE-20261221-sales-plan-h.md) |
 | CHANGE-20261221-role-alerts-h | 产销协同 | 待发布 | [核验预警接收人数据授权并支持工作台 0.1.286](CHANGE-20261221-role-alerts-h.md) |
+| CHANGE-20261221-plan-overview-client-h | 销售计划 | 待发布 | [销售计划概览复用客户端授权查询](CHANGE-20261221-plan-overview-client-h.md) |
 | CHANGE-20261221-inventory-108-110-h | 产销协同 | 待发布 | [支持库存工作台 0.1.287](CHANGE-20261221-inventory-108-110-h.md) |
