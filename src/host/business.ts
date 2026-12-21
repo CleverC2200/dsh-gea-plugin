@@ -6,6 +6,7 @@ import {
   sapFreezeOperatePermission,
   type SapFreezeStatusEnvironments,
 } from "./sap-freeze-status.ts";
+import { warningScopeDirectory } from "./warning-scope.ts";
 import { warningStorage } from "./warning-storage.ts";
 import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
@@ -1825,6 +1826,13 @@ export class Business {
 
   async warningStorage(payload: unknown, caller: AbortSignal) {
     this.assertExecutionAllowed("aps");
+    if (object(payload).operation === "scope-directory") {
+      keys(object(payload), ["operation", "kind"]);
+      const signal = AbortSignal.any([caller, this.epoch.signal]);
+      return warningScopeDirectory(object(payload).kind, (query) =>
+        this.pluginSql(query, signal, true),
+      );
+    }
     const auth = this.authenticated();
     const signal = AbortSignal.any([
       caller,
