@@ -650,6 +650,18 @@ def iso_part(url, path, start, stop):
                 and path.is_file() and path.stat().st_size == length):
             return
         path.unlink(missing_ok=True)
+        if result.returncode == 18 and attempt >= 1 and length > 1024*1024:
+            middle = start + length//2
+            print('split interrupted ISO range', start, middle, stop, flush=True)
+            with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+                part = pathlib.Path(folder)/'part'
+                with path.open('xb') as combined:
+                    for left, right in ((start, middle), (middle, stop)):
+                        iso_part(url, part, left, right)
+                        with part.open('rb') as source:
+                            shutil.copyfileobj(source, combined)
+                        part.unlink()
+            return
         if attempt < 3:
             time.sleep(2**attempt)
     raise ValueError(f'iso-range-incomplete-{start}-{stop-1}')

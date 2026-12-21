@@ -46,6 +46,29 @@ class Win11HostTest(unittest.TestCase):
                         self.assertEqual(calls,[0,4,8] if fault=='tampered' else [0,4,4,4,4])
                 self.assertEqual(list(target.parent.iterdir()),[])
 
+    def test_repeated_truncation_splits_only_that_range_and_still_requires_the_final_digest(self):
+        from unittest.mock import patch
+        m = 1024*1024
+        body = b'a'*(2*m)+b'b'*m+b'c'*m
+        asset = dict(url='https://example.invalid/system.iso', sha256=host.hashlib.sha256(body).hexdigest())
+        calls = []
+        def curl(args, **kwargs):
+            start, end = map(int, args[args.index('--range')+1].split('-'))
+            calls.append((start,end+1))
+            broken = start==2*m and end+1==4*m
+            data = body[start:end+1]
+            pathlib.Path(args[args.index('--output')+1]).write_bytes(data[:100] if broken else data)
+            return host.subprocess.CompletedProcess(args,18 if broken else 0,stdout=f'206 bytes {start}-{end}/{len(body)}')
+        with tempfile.TemporaryDirectory() as folder, patch.object(host, 'ISO_BYTES',len(body)), patch.object(host,'ISO_CHUNK',2*m), patch.object(host.time,'sleep'), patch.object(host.subprocess,'run',side_effect=curl):
+            target=pathlib.Path(folder)/'windows.iso'
+            host.download_iso(asset,target)
+            self.assertEqual(calls,[(0,2*m),(2*m,4*m),(2*m,4*m),(2*m,3*m),(3*m,4*m)])
+            self.assertEqual(target.read_bytes(),body)
+            target.unlink()
+            with self.assertRaisesRegex(ValueError,'asset-digest'):
+                host.download_iso(dict(asset,sha256='0'*64),target)
+            self.assertEqual(list(target.parent.iterdir()),[])
+
     def test_vm_waits_for_exact_successful_preparation(self):
         for fresh in (False,True):
             with self.subTest(fresh=fresh):
