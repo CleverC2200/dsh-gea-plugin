@@ -41,7 +41,7 @@ function Write-Layers([string]$Native,[string]$Recovery,[string]$Target){
         $io=@($rows | Where-Object {$_ -match ' readiness-status-io -?[0-9]+$'})
         Report "retries timeout-$($timeouts.Count) io-$($io.Count)"
         foreach($entry in @($io|Select-Object -First 3)){Report "retry $entry"}
-        foreach($entry in @($rows|Where-Object {$_ -match ' readiness-(duration|observed|failed|committed|broker-unresolved|observation-unconfirmed)\b'}|Select-Object -Last 8)){Report "checkpoint $entry"}
+        foreach($entry in @($rows|Where-Object {$_ -match ' readiness-(duration|observed|failed|committed|broker-unresolved|client-exit|observation-unconfirmed)\b'}|Select-Object -Last 8)){Report "checkpoint $entry"}
         if($rows.Count -gt 86){$rows=@($rows[0..14]) + @($rows[-71..-1])}
         foreach($line in $rows){Report "trace $line"}
     }
@@ -51,7 +51,19 @@ function Sample([int]$Seconds){
         $ids=@(Get-Process -Name $image -ErrorAction SilentlyContinue|Select-Object -First 4 -ExpandProperty Id)
         if($ids.Count){$ids -join '-'}else{'none'}
     }
-    Report "sample $Seconds $($parts -join ' ')"
+    $kinds=if($parts[3] -ne 'none'){
+        try{
+            foreach($item in Get-CimInstance Win32_Process -Filter "Name='GEA Desktop.exe'" -OperationTimeoutSec 3 | Select-Object -First 5){
+                $role=if($item.CommandLine -match 'company-bootstrap\.mjs'){'bootstrap'}
+                    elseif($item.CommandLine -match 'dsh-desktop-host'){'host'}
+                    elseif($item.CommandLine -match '--type=renderer'){'page'}
+                    elseif($item.CommandLine -match '--type='){'child'}
+                    elseif($item.CommandLine -match '--updated'){'main'}else{'other'}
+                "$role-$($item.ProcessId)"
+            }
+        }catch{'unavailable'}
+    }else{'absent'}
+    Report "sample $Seconds $($parts -join ' ') $($kinds -join ' ')"
 }
 $owner=$false
 $code=1
@@ -119,6 +131,7 @@ try{
         $start=[Diagnostics.ProcessStartInfo]::new($source,'/S')
         $start.UseShellExecute=$false
         $start.WorkingDirectory=$PSScriptRoot
+        $started=Get-Date
         $watch=[Diagnostics.Stopwatch]::StartNew()
         $task=[Diagnostics.Process]::Start($start)
         Report "started $($task.Id)"
@@ -127,9 +140,17 @@ try{
             Sample ([int]$watch.Elapsed.TotalSeconds)
             if($watch.Elapsed.TotalSeconds -ge 600){$deadline=$true;break}
         }
-        if($deadline){Report 'outer timeout'}else{Report "outer $($task.ExitCode)"}
+        if($deadline){
+            Report 'outer timeout'
+            if($task.WaitForExit(300000)){Report "late-exit $($task.ExitCode)"}
+        }else{Report "outer $($task.ExitCode)"}
         Report "elapsed $($watch.ElapsedMilliseconds)"
         try{Write-Layers $native $recovery $target}catch{Report "log-error $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.GetType().Name)"}
+        $faults=Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1001,1002;StartTime=$started} -MaxEvents 16 -ErrorAction SilentlyContinue
+        foreach($event in @($faults|Where-Object {$_.Message -match 'GEA Desktop\.exe'}|Select-Object -First 3)){
+            $reason=if($event.Message -match '\b0x[cC][0-9A-Fa-f]{7}\b'){$Matches[0]}else{'unknown'}
+            Report "app-event $($event.Id) $reason"
+        }
         $state=Get-ItemProperty -LiteralPath $pending -ErrorAction SilentlyContinue
         if($state -and $state.Phase -cmatch '^[a-z-]{1,64}$'){Report "pending $($state.Phase)"}
         try{$reg=Get-GeaStandardRegistration}

@@ -62,7 +62,7 @@ const identity = {
   diagnostic: "fresh-1618",
   signed: false,
   version,
-  helperSource: "e24d193f450a56afe7b903734bd4eda7df5a47a9",
+  helperSource: "7e3d3bd142de18d3f722dbc9f96c21942f36de81",
   source: "810d5032fb1ea61e84c1d72193a1a49de5d79139",
   run: env.GITHUB_RUN_ID,
   head: env.GITHUB_SHA,
