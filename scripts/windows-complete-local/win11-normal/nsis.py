@@ -27,6 +27,10 @@ def prepare(tmp):
     head = os.environ['GITHUB_SHA']
     subprocess.run(['git','merge-base','--is-ancestor',SOURCE,head],check=True)
     subprocess.run(['git','diff','--exit-code','--quiet',SOURCE,head,'--','.',':!scripts/windows-complete-local/win11-normal',':!.github/workflows/delivery-fixtures.yml'],check=True)
+    fetch_original(tmp)
+
+
+def fetch_original(tmp):
     path = 'actions/runs/'+BUILD
     build = api(path)
     require(build['head_sha']==SOURCE and build['run_attempt']==1 and build['conclusion']=='success' and
@@ -39,7 +43,7 @@ def prepare(tmp):
         require(not item['expired'] and item['size_in_bytes']<limit and
                 item['workflow_run']['head_sha']==SOURCE and str(item['workflow_run']['id'])==BUILD, 'archive')
         with dest.open('xb') as output:
-            subprocess.run(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/artifacts/'+str(item['id'])+'/zip'],stdout=output,check=True)
+            subprocess.run(['gh','api','repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/artifacts/'+str(item['id'])+'/zip'],stdout=output,stderr=subprocess.DEVNULL,check=True)
         require(item['digest']=='sha256:'+digest(dest),'artifact hash')
         return zipfile.ZipFile(dest)
     with fetch('gea-plugin-'+SOURCE,tmp/'plugin.zip',65536) as z:

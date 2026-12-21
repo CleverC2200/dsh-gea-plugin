@@ -34,7 +34,7 @@ FIELDS = {
 }
 
 
-def media(tmp, work, vm, client=None):
+def media(tmp, work, vm, client=None, *, base=False):
     root = work/'media'
     root.mkdir()
     assets = json.loads((ROOT/'assets.json').read_text())
@@ -70,12 +70,14 @@ def media(tmp, work, vm, client=None):
     (root/'GEA-BOOT.CMD').write_bytes(cmd.replace('\n', '\r\n').encode('ascii'))
     answer = work/'answer'
     answer.mkdir(mode=0o700)
-    (answer/'Autounattend.xml').write_text((ROOT/'answer.xml').read_text().replace('<LogonCount>1</LogonCount>', '<LogonCount>1</LogonCount>' if client else '<LogonCount>2</LogonCount>').replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
+    (answer/'Autounattend.xml').write_text((ROOT/'answer.xml').read_text().replace('<LogonCount>1</LogonCount>', '<LogonCount>1</LogonCount>' if client and not base else '<LogonCount>2</LogonCount>').replace('@PASSWORD@', 'Qa2!'+secrets.token_hex(20)))
     create_diagnostic(work, vm)
     for folder, label in [(answer, 'GEA_SETUP'), (root, 'GEA_WIN11')]:
         iso = work/(folder.name+'.iso')
         subprocess.run(['genisoimage', '-quiet', '-J', '-r', '-V', label, '-o', str(iso), str(folder)], check=True)
         verify_iso(iso, folder)
+    if base:
+        return dict(iso=assets['iso']['sha256'], guard=GUARD, manifest=vm['mediaSha256'])
     if client:
         return dict(iso=assets['iso']['sha256'], guard=GUARD, installer=digest(root/'next.exe'), manifest=vm['mediaSha256'])
     return dict(iso=assets['iso']['sha256'], guard=GUARD, msi=digest(root/'sample.msi'), source=digest(work/'control.wxs'), payload=digest(work/'sample.txt'), manifest=vm['mediaSha256'])
@@ -366,20 +368,39 @@ def run(tmp, vm, rec, client=None):
     work = tmp/'offline-guard'
     work.mkdir(mode=0o700)
     rec.log('media', media(tmp, work, vm, client))
+    return observe_machine(work, vm, rec, client)
+
+
+def machine_arguments(vm, protected, resumed):
+    args = qemu_arguments(vm)+['-chardev','socket,id=serial1,path=probe.sock,server=on,wait=off','-serial','chardev:serial1','-qmp','unix:qmp,server=on,wait=off']
+    if protected:
+        args[args.index('-smp')+1]='2'
+    if resumed:
+        for name in ('../windows.iso','answer.iso'):
+            index = next(i for i, arg in enumerate(args) if arg.startswith('file='+name+','))
+            if args[index-1]!='-drive':
+                raise ValueError('bootstrap disk')
+            del args[index-1:index+1]
+        args[args.index('order=c,once=d')]='order=c'
+        args+=['-device','usb-storage,drive=diag,bus=diag-usb.0,removable=on,id=diag-storage']
+    return args
+
+
+def observe_machine(work, vm, rec, client, *, resumed=False):
     os.chdir(work)
-    if shutil.disk_usage(work).free < 24000*1048576:
+    if shutil.disk_usage(work).free < (8000 if resumed else 24000)*1048576:
         raise ValueError('storage')
-    subprocess.run(['qemu-img', 'create', '-f', 'qcow2', 'system.qcow2', '84G'], check=True, stdout=subprocess.DEVNULL)
-    shutil.copyfile('/usr/share/OVMF/OVMF_VARS_4M.ms.fd', 'vars.fd')
-    pathlib.Path('tpm').mkdir()
+    if not resumed:
+        subprocess.run(['qemu-img', 'create', '-f', 'qcow2', 'system.qcow2', '84G'], check=True, stdout=subprocess.DEVNULL)
+        shutil.copyfile('/usr/share/OVMF/OVMF_VARS_4M.ms.fd', 'vars.fd')
+        pathlib.Path('tpm').mkdir()
     emulator = subprocess.Popen(['swtpm', 'socket', '--tpm2', '--tpmstate', 'dir=tpm', '--ctrl', 'type=unixio,path=tpm.sock', '--terminate'], stdout=subprocess.DEVNULL)
     for _ in range(100):
         if pathlib.Path('tpm.sock').exists():
             break
         time.sleep(.05)
-    args = qemu_arguments(vm)+['-chardev','socket,id=serial1,path=probe.sock,server=on,wait=off','-serial','chardev:serial1','-qmp','unix:qmp,server=on,wait=off']
+    args = machine_arguments(vm, client, resumed)
     if client:
-        args[args.index('-smp')+1]='2'
         rec.log('guest-profile',dict(cpus=2,network=False,prewarmSeconds=120,protectedSeconds=300))
     proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rec.log('started', proc.pid)
@@ -393,7 +414,7 @@ def run(tmp, vm, rec, client=None):
     last_classified = -30
     category = "unavailable"
     changed = None
-    attached = False
+    attached = resumed
     pressed = 0
     qmp = 0
     while True:
@@ -406,8 +427,11 @@ def run(tmp, vm, rec, client=None):
             ports[2].stream.sendall(b'{"execute":"qmp_capabilities"}\n')
         rec.ack(ports[1])
         if proc.poll() is not None:
+            for port, reader in zip(ports, readers):
+                if port.stream is not None:
+                    port.pump(reader, elapsed)
             break
-        if 2 < elapsed < 32 and int(elapsed) > pressed:
+        if not resumed and 2 < elapsed < 32 and int(elapsed) > pressed:
             pressed = int(elapsed)
             try:
                 monitor('sendkey spc')
@@ -458,6 +482,10 @@ def run(tmp, vm, rec, client=None):
         except (OSError,subprocess.TimeoutExpired):
             proc.terminate()
             proc.wait(timeout=20)
+    for port in ports:
+        port.close()
+    if client and proc.poll() is not None and emulator.wait(timeout=20)!=0:
+        rec.bad=True
     rec.log('end', dict(exitCode=proc.poll(), shutdown=rec.shutdown, guestExit=rec.exit, complete=rec.done, sent=rec.sent, confirmed=rec.confirmed, invalid=rec.bad, tpmExit=emulator.poll()))
     if proc.poll() is not None:
         for n in range(1,len(rec.expected)+1):
@@ -465,7 +493,7 @@ def run(tmp, vm, rec, client=None):
                 result = subprocess.run(['mtype','-i','diagnostic.img',f'::P{n}.{ext}'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
                 if result.returncode == 0:
                     record = result.stdout.decode('ascii', 'replace')
-                    matches = record == str(n) if ext == 'ACK' else (tmp/f'point-{n}.json').exists() and record == json.loads((tmp/f'point-{n}.json').read_text())['data']['value']
+                    matches = record == str(n) if ext == 'ACK' else (rec.tmp/f'point-{n}.json').exists() and record == json.loads((rec.tmp/f'point-{n}.json').read_text())['data']['value']
                     rec.log('disk', [n, ext, matches])
                     rec.bad |= not matches
                 else:

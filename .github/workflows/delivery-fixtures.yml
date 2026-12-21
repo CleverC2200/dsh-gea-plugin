@@ -215,6 +215,69 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-trust-snapshot:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == 'trust-snapshot')
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    env:
+      GEA_WIN11_ONLY: "true"
+      GEA_NSIS_CASE: Trust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Validate the isolated observer and client scripts
+        working-directory: scripts/windows-complete-local/win11-normal
+        run: |
+          node --check trust.mjs
+          node --test host.test.mjs
+          pwsh -NoProfile -File ./preflight.ps1
+      - name: Check one pinned negative control without running it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/windows-complete-local/win11-normal/trust.py prepare
+      - name: Verify published control hashes before allocating the VM
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/trust.py inputs
+      - name: Verify isolated host and enable existing KVM access
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h / /mnt
+          nproc
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          python3 -c 'import os,fcntl; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0)==12'
+      - name: Prepare offline VM tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools python3-pil
+      - name: Retrieve and verify fixed Microsoft evaluation ISO
+        run: python3 scripts/windows-complete-local/win11-normal/host.py assets
+      - name: Require stable guard and a verified cold snapshot
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/snapshot.py base
+      - name: Preserve bounded guard evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guard-base-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guard-base.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify three setup identities without installation on a fresh overlay
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/trust.py snapshot
+      - name: Preserve bounded verifier evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guard-trust-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed.json
+          if-no-files-found: warn
+          retention-days: 7
+
   windows-candidate-preflight:
     if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
     runs-on: ubuntu-24.04

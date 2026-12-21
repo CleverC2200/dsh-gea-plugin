@@ -23,6 +23,7 @@
   ],
   "tests": [
     "desktop/windows-restart-feedback.test.mjs",
+    "scripts/windows-complete-local/update-trust.test.mjs",
     "scripts/windows-complete-local/restart-first-frame.test.mjs",
     "scripts/windows-complete-local/360-progress.test.mjs",
     "tests/*.test.mjs",
@@ -224,9 +225,10 @@
   "rules": [
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^(?:desktop/windows-restart-feedback(?:\\.test)?\\.mjs|scripts/windows-complete-local/(?:restart-first-frame|360-progress)(?:\\.test)?\\.mjs)$",
+      "pattern": "^(?:desktop/windows-(?:restart-feedback|update-trust)(?:\\.test)?\\.mjs|scripts/windows-complete-local/(?:restart-first-frame|360-progress|update-trust|build)(?:\\.test)?\\.mjs)$",
       "tests": [
         "desktop/windows-restart-feedback.test.mjs",
+        "scripts/windows-complete-local/update-trust.test.mjs",
         "scripts/windows-complete-local/restart-first-frame.test.mjs",
         "scripts/windows-complete-local/360-progress.test.mjs"
       ]

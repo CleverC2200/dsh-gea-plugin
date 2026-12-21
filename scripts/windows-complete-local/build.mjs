@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { withWindowsUpdateTrust } from "./update-trust.mjs";
 import { withWindowsRestartFeedback } from "../../desktop/windows-restart-feedback.mjs";
 import { createHash, X509Certificate } from "node:crypto";
 import {
@@ -250,6 +251,7 @@ import { execFileSync } from 'node:child_process';
 installNativeInstallerExtraction(${JSON.stringify(desktop)}, ${JSON.stringify(installerManifest)});
 const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { companySeed: ${JSON.stringify(join(target, "company-seed"))}, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
 if (config.extraMetadata.dshMandatoryUpdatePolicy !== undefined || ${signedUpdate ? "config.publish?.[0]?.url !== " + JSON.stringify(signedUpdate.publicUrl) : "config.publish !== null"}) throw Error('COMPANY_DESKTOP_ADAPTER_DRIFT');
+config.files.push({from: ${JSON.stringify(join(gea, "desktop"))},to: ".",filter:["windows-update-trust.mjs"]});
 config.artifactName = ${JSON.stringify(installerName)};
 configureWindowsProperties(config, ${JSON.stringify(desktop)}, ${JSON.stringify(version)}, ${JSON.stringify(phaseOutput)});
 config.extraMetadata = { ...config.extraMetadata, dshLocalTestBuild: ${!signed}, geaBrandingCommit: process.env.GEA_COMPLETE_SOURCE_SHA, dshLocalPackaging: '${signed ? "official-layout-gea-windows-signed-no-publish" : "official-layout-gea-windows-unsigned-no-publish"}' };
@@ -390,7 +392,11 @@ execFileSync(
 stages.push({ name: "prepare-company-seed", code: 0, seconds: (Date.now() - seedStarted) / 1000 });
 if (signed) process.env.DSH_DESKTOP_UNSIGNED = "0";
 const restartMain = await prepareOfficialGeaMain(desktop, output);
-await writeFile(restartMain, withWindowsRestartFeedback(await readFile(restartMain, "utf8")));
+const trustedMain = withWindowsUpdateTrust(
+  withWindowsRestartFeedback(await readFile(restartMain, "utf8")),
+  signedUpdate?.publisherCertificate,
+);
+await writeFile(restartMain, trustedMain);
 const qualification = process.env.GEA_MSI_UPDATE === "true";
 const legacy = qualification
   ? await loadPredecessors(join(target, "previous-installers"))
@@ -607,6 +613,12 @@ async function buildVersion(input, output, stages, run) {
     )
       throw Error("BUILD_SOURCE_CHANGED");
   const asar = createRequire(require.resolve("app-builder-lib/package.json"))("@electron/asar");
+  if (
+    asar.extractFile(appRoot, "lib/main.js").toString("utf8") !== trustedMain ||
+    !asar.extractFile(appRoot, "windows-update-trust.mjs").equals(
+      await readFile(join(gea, "desktop/windows-update-trust.mjs")),
+    )
+  ) throw Error("WINDOWS_UPDATE_TRUST_MISSING");
   const packaged = JSON.parse(asar.extractFile(appRoot, "package.json").toString("utf8"));
   if (
     packaged.dshBuildCommit !== coreSha ||

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[Parameter(Mandatory)][guid]$Vm,[switch]$Probe)
+param([Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$Nonce,[Parameter(Mandatory)][guid]$Vm,[switch]$Probe,[switch]$Resume)
 $ErrorActionPreference='Stop'
 $port=[IO.Ports.SerialPort]::new($(if($Probe){'COM2'}else{'COM1'}),115200)
 $port.ReadTimeout=90000
@@ -13,8 +13,10 @@ try {
     $machine=Get-CimInstance Win32_ComputerSystemProduct
     $os=Get-CimInstance Win32_OperatingSystem
     $user=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $snapshotBase=Test-Path "$PSScriptRoot\guard-base.json"
+    $admin=[Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     if($env:COMPUTERNAME -ne 'GEA-VM' -or $user.Name -ine 'GEA-VM\GeaSetup' -or
-        ![Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+        $admin -eq [bool]$Resume -or ($Resume -and !$snapshotBase) -or
         $machine.UUID -ine $Vm.ToString() -or $machine.IdentifyingNumber -cne "GEA-WIN11-$Nonce" -or
         $os.ProductType -ne 1 -or $os.BuildNumber -ne '26100' -or $env:GITHUB_ACTIONS -or
         (Get-ExecutionPolicy) -notin 'RemoteSigned','AllSigned') { throw 'environment' }
@@ -23,7 +25,8 @@ try {
     $disk=$volume[0].RootDirectory.FullName
     if(!$Probe){
         Send step supervisor
-        $child=Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList "-NoProfile -NonInteractive -File `"$PSCommandPath`" -Nonce $Nonce -Vm $Vm -Probe" -PassThru
+        $mode=if($Resume){' -Resume'}else{''}
+        $child=Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList "-NoProfile -NonInteractive -File `"$PSCommandPath`" -Nonce $Nonce -Vm $Vm -Probe$mode" -PassThru
         $null=$child.Handle
         do {
             Send pulse "$($child.Id) $([Environment]::TickCount64)"
@@ -34,6 +37,7 @@ try {
         exit $child.ExitCode
     }
     . "$PSScriptRoot\state.ps1"
+    if($snapshotBase){. "$PSScriptRoot\snapshot.ps1"}
     function Phase([string]$Name){
         $script:step=$Name
         Send step $Name
@@ -69,17 +73,17 @@ try {
         if(!(Get-Process explorer -ErrorAction SilentlyContinue)){throw 'shell'}
         Send probe "check $j"
     }
-    $setup=Join-Path $env:TEMP '360.exe'
-    Copy-Item "$PSScriptRoot\360.exe" $setup
     foreach($group in 'B'){
-        Point prepared
-        Phase signature
-        $signature=Get-AuthenticodeSignature $setup
-        Send signature "$($signature.Status)"
-        if((Get-FileHash $setup).Hash -ne 'DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373' -or
-            $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN="?Beijing Qihu Technology Co\., Ltd\.') {throw 'signature'}
-        Point verified
-        if($group -eq 'B'){
+        if(!$Resume){
+            $setup=Join-Path $env:TEMP '360.exe'
+            Copy-Item "$PSScriptRoot\360.exe" $setup
+            Point prepared
+            Phase signature
+            $signature=Get-AuthenticodeSignature $setup
+            Send signature "$($signature.Status)"
+            if((Get-FileHash $setup).Hash -ne 'DB9420AB547A8E8EAAD1C11524325AB2E5D12B442C74B3E99F69A46A59C61373' -or
+                $signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN="?Beijing Qihu Technology Co\., Ltd\.') {throw 'signature'}
+            Point verified
             Phase installing
             $proc=Start-Process $setup -ArgumentList '/S' -PassThru
             $null=$proc.Handle
@@ -98,6 +102,8 @@ try {
             Send result "$($proc.ExitCode)"
             Point returned $proc.ExitCode
             if($proc.ExitCode -notin 0,1){throw 'install'}
+        }
+        if($group -eq 'B'){
             Phase defense
             $watch=[Diagnostics.Stopwatch]::StartNew()
             do {
@@ -143,6 +149,15 @@ try {
             Point "minute$minute"
         }
         if($stableCount -lt 6 -or $qualification.Elapsed.TotalSeconds -lt 300){throw 'unstable'}
+        if($snapshotBase){
+            if($Resume){
+                Phase install
+                Invoke-SnapshotCase
+            }else{
+                Save-GuardController
+            }
+            continue
+        }
         $plan=Get-Content "$PSScriptRoot\identity.json" -Raw | ConvertFrom-Json
         $diagnostic=$plan.diagnostic -ceq 'nsis-b'
         if($diagnostic){

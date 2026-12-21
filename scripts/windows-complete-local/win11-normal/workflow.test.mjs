@@ -298,3 +298,27 @@ test("NSIS diagnostics share one unsigned package and isolate each requested cas
     assert.deepEqual(enabled(input, { ...github, actor: "other" }), []);
   }
 });
+
+test("a trust snapshot uses one isolated runner, one cold boot and only bounded receipts", () => {
+  const input = { windows_win11_only:true, windows_signed:false, windows_win11_evidence_run:"trust-snapshot" };
+  const name = "windows-trust-snapshot";
+  assert.deepEqual(enabled(input),[name]);
+  for (const key of ["windows_signed","windows_guard_only","windows_recovery_only","windows_candidate_acceptance","windows_store_signing","windows_online_update"]) assert.deepEqual(enabled({...input,[key]:true}),[]);
+  assert.deepEqual(enabled(input,{...github,actor:"other"}),[]);
+  const job=workflow.jobs[name];
+  assert.deepEqual(job.permissions,{contents:"read",actions:"read"});
+  assert.equal(job["runs-on"],"ubuntu-24.04");
+  assert.equal(job.environment,undefined);
+  assert.equal(job.strategy,undefined);
+  assert.doesNotMatch(JSON.stringify(job),/secrets\.|windows-certum|build\.mjs|\.iso|\.qcow2/);
+  const commands=job.steps.filter(s=>s.run);
+  const base=commands.findIndex(s=>s.run.includes("snapshot.py base"));
+  const test=commands.findIndex(s=>s.run.includes("trust.py snapshot"));
+  assert.ok(base>0 && test>base);
+  for (const i of [base,test]) {
+    assert.equal(commands[i].if,undefined);
+    assert.equal(commands[i].env,undefined);
+    assert.equal(commands[i]["continue-on-error"],undefined);
+  }
+  assert.deepEqual(job.steps.filter(s=>s.uses?.startsWith("actions/upload-artifact")).map(s=>s.with.path),["${{ runner.temp }}/guard-base.json","${{ runner.temp }}/installed.json"]);
+});
