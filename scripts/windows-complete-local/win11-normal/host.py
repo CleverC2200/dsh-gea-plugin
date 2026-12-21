@@ -562,10 +562,10 @@ def api(suffix):
     return json.loads(subprocess.check_output(['gh', 'api', 'repos/'+os.environ['GITHUB_REPOSITORY']+'/'+suffix], stderr=subprocess.DEVNULL))
 
 
-def wait_preparation():
+def wait_preparation(fresh=False):
     run = os.environ['GITHUB_RUN_ID']
     attempt = os.environ['GITHUB_RUN_ATTEMPT']
-    job_name = 'windows-win11-fresh / prepare' if os.getenv('GEA_FRESH_1618') == 'true' else 'windows-win11-only / prepare'
+    job_name = 'windows-win11-fresh / prepare' if fresh else 'windows-win11-only / prepare'
     for _ in range(100):
         jobs = api(f'actions/runs/{run}/attempts/{attempt}/jobs?per_page=100')['jobs']
         prepares = [row for row in jobs if row['name'] == job_name]
@@ -924,7 +924,7 @@ def main():
     verify_host(os.environ)
     tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
     if sys.argv[1] == 'wait':
-        wait_preparation()
+        wait_preparation(os.getenv('GEA_FRESH_1618') == 'true')
     elif sys.argv[1] == 'receive':
         receive_inputs(tmp)
     elif sys.argv[1] == 'assets':

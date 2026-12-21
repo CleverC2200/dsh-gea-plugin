@@ -47,21 +47,26 @@ class Win11HostTest(unittest.TestCase):
                 self.assertEqual(list(target.parent.iterdir()),[])
 
     def test_vm_waits_for_exact_successful_preparation(self):
+        for fresh in (False,True):
+            with self.subTest(fresh=fresh):
+                self.check_preparation(fresh)
+
+    def check_preparation(self,fresh):
         from unittest.mock import patch
-        row=dict(name='windows-win11-only / prepare',status='completed',conclusion='success',head_sha='a'*40,run_id=33,run_attempt=1)
+        row=dict(name='windows-win11-fresh / prepare' if fresh else 'windows-win11-only / prepare',status='completed',conclusion='success',head_sha='a'*40,run_id=33,run_attempt=1)
         with patch.dict(host.os.environ, GITHUB_RUN_ID='33', GITHUB_RUN_ATTEMPT='1', GITHUB_SHA='a'*40), patch.object(host,'api') as api, patch.object(host.time,'sleep'):
             for update in [dict(conclusion='failure'), dict(conclusion='skipped'), dict(conclusion='cancelled'), dict(run_id=34), dict(run_attempt=2), dict(head_sha='b'*40)]:
                 api.return_value=dict(jobs=[dict(row,**update)])
                 with self.assertRaisesRegex(ValueError,'input-preparation-failed'):
-                    host.wait_preparation()
+                    host.wait_preparation(fresh)
             api.return_value=dict(jobs=[row,row])
             with self.assertRaisesRegex(ValueError,'ambiguous'):
-                host.wait_preparation()
+                host.wait_preparation(fresh)
             api.return_value=dict(jobs=[])
             with self.assertRaises(TimeoutError):
-                host.wait_preparation()
+                host.wait_preparation(fresh)
             api.side_effect=[dict(jobs=[dict(row,status='in_progress')]),dict(jobs=[row])]
-            host.wait_preparation()
+            host.wait_preparation(fresh)
             api.assert_called_with('actions/runs/33/attempts/1/jobs?per_page=100')
 
     def test_script_packaging_refuses_modified_or_marked_checkout(self):
