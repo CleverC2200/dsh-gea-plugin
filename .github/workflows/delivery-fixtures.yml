@@ -149,6 +149,15 @@ jobs:
       actions: read
     uses: ./.github/workflows/verify-win11-normal.yml
 
+  windows-win11-fresh:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == 'fresh-1618')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/verify-win11-normal.yml
+    with:
+      fresh_diagnostic: true
+
   windows-candidate-preflight:
     if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
     runs-on: ubuntu-24.04

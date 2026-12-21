@@ -1,6 +1,10 @@
 name: Win11 standard-user normal verification
 on:
   workflow_call:
+    inputs:
+      fresh_diagnostic:
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -11,6 +15,7 @@ jobs:
     timeout-minutes: 185
     env:
       GEA_WIN11_ONLY: "true"
+      GEA_FRESH_1618: ${{ inputs.fresh_diagnostic && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,15 +55,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/windows-complete-local/win11-normal/host.py receive
+      - name: Collect only the isolated unsigned fresh installation trace
+        if: inputs.fresh_diagnostic
+        run: python3 -B scripts/windows-complete-local/win11-normal/fresh.py
       - name: Verify one first-desktop standard-user normal session
+        if: '!inputs.fresh_diagnostic'
         run: python3 scripts/windows-complete-local/win11-normal/host.py run
       - name: Check prior registration after a committed update and guest reboot
+        if: '!inputs.fresh_diagnostic'
         run: python3 -B scripts/windows-complete-local/win11-normal/restore.py
       - name: Retain one non-sensitive receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: win11-normal-${{ github.run_attempt }}
+          name: ${{ inputs.fresh_diagnostic && 'fresh-diagnostic' || 'win11-normal' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/receipt.json
           retention-days: 5
           if-no-files-found: error
@@ -71,6 +81,7 @@ jobs:
       GEA_WINDOWS_SIGNED: "0"
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       GEA_WIN11_ONLY: "true"
+      GEA_FRESH_1618: ${{ inputs.fresh_diagnostic && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,7 +117,14 @@ jobs:
           npm install --prefix runtime --ignore-scripts --no-audit --no-fund --no-package-lock electron-builder@26.15.3 app-builder-lib@26.15.3
           if ($LASTEXITCODE) { throw 'tools' }
           Set-Content -Path runtime/package.json -Value '{"name":"synear-gea-desktop","version":"0.2.0-rc.2.20261215.913","description":"GEA MSI test","author":"Synear","devDependencies":{"electron":"44.0.0"}}'
+      - name: Reuse the pinned unsigned payload for fresh installation only
+        if: inputs.fresh_diagnostic
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./gea/scripts/windows-complete-local/win11-normal/prepare-fresh.ps1
       - name: Build one unsigned comparable candidate without exercising Server cases
+        if: '!inputs.fresh_diagnostic'
         shell: pwsh
         run: ./gea/scripts/windows-complete-local/win11-normal/prepare.ps1
       - name: Obtain this attempt's ephemeral receiver

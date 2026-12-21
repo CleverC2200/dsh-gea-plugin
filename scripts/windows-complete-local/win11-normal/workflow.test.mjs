@@ -250,3 +250,25 @@ test("cold directory study cannot request signing or publish normal acceptance e
   assert.match(source, /GEA_WINDOWS_SIGNED: "0"/);
   assert.match(source, /transport.mjs seal/);
 });
+
+test("fresh 1618 runs only a non-signing Win11 diagnosis", () => {
+  const selection = {
+    windows_win11_only: true,
+    windows_signed: false,
+    windows_win11_evidence_run: "fresh-1618",
+  };
+  assert.deepEqual(enabled(selection), ["windows-win11-fresh"]);
+  const job = workflow.jobs["windows-win11-fresh"];
+  assert.equal(job.secrets, undefined);
+  assert.deepEqual(job.with, { fresh_diagnostic: true });
+  for (const field of [
+    "windows_signed",
+    "windows_candidate_acceptance",
+    "windows_guard_only",
+    "windows_recovery_only",
+    "windows_diagnostics",
+    "windows_update_acceptance",
+  ]) {
+    assert.deepEqual(enabled({ ...selection, [field]: true }), []);
+  }
+});

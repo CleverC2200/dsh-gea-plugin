@@ -565,9 +565,10 @@ def api(suffix):
 def wait_preparation():
     run = os.environ['GITHUB_RUN_ID']
     attempt = os.environ['GITHUB_RUN_ATTEMPT']
+    job_name = 'windows-win11-fresh / prepare' if os.getenv('GEA_FRESH_1618') == 'true' else 'windows-win11-only / prepare'
     for _ in range(100):
         jobs = api(f'actions/runs/{run}/attempts/{attempt}/jobs?per_page=100')['jobs']
-        prepares = [row for row in jobs if row['name'] == 'windows-win11-only / prepare']
+        prepares = [row for row in jobs if row['name'] == job_name]
         if len(prepares) > 1:
             raise ValueError('ambiguous-preparation')
         if prepares and prepares[0]['status'] == 'completed':
@@ -594,6 +595,8 @@ def receive_inputs(tmp):
             path = tmp/'sealed.zip'
             with path.open('xb') as stream:
                 subprocess.run(['gh', 'api', 'repos/'+os.environ['GITHUB_REPOSITORY']+'/actions/artifacts/'+str(matches[0]['id'])+'/zip'], stdout=stream, stderr=subprocess.DEVNULL, check=True)
+            if os.getenv('GEA_FRESH_1618') == 'true' and matches[0]['digest'] != 'sha256:'+digest(path):
+                raise ValueError('wrong-encrypted-input')
             with zipfile.ZipFile(path) as archive:
                 if set(archive.namelist()) != {'gea-updates.enc', 'key.bin'}:
                     raise ValueError('unexpected-sealed-archive')
@@ -605,6 +608,8 @@ def receive_inputs(tmp):
                 members = [member for member in archive.getmembers() if member.isfile()]
                 names = {member.name.removeprefix('./') for member in members}
                 expected = {'candidate/replay.exe', 'candidate/manifest.txt', 'candidate/Synear-GEA-0.2.0-rc.2.20261215.913.msi', 'previous.exe', 'prepared.json', 'postcommit.exe'}
+                if os.getenv('GEA_FRESH_1618') == 'true':
+                    expected = {'next.exe', 'identity.json'}
                 if names != expected or len(members) != len(expected) or any(not (member.isfile() or member.isdir()) for member in archive.getmembers()):
                     raise ValueError('unexpected-plaintext-input')
                 for member in members:
