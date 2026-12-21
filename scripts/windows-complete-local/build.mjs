@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   candidateSequence,
+  verifySetupFeed,
   loadPredecessors,
   packageWindowsUpdate,
   retainCandidate,
@@ -391,8 +392,7 @@ if (signed) process.env.DSH_DESKTOP_UNSIGNED = "0";
 const restartMain = await prepareOfficialGeaMain(desktop, output);
 await writeFile(restartMain, withWindowsRestartFeedback(await readFile(restartMain, "utf8")));
 const qualification = process.env.GEA_MSI_UPDATE === "true";
-const useWindowsInstaller = signing?.provider === "windows-store" || qualification;
-const legacy = useWindowsInstaller
+const legacy = qualification
   ? await loadPredecessors(join(target, "previous-installers"))
   : null;
 const sharedOutput = output;
@@ -569,11 +569,7 @@ async function buildVersion(input, output, stages, run) {
     )
       throw Error("DESKTOP_SIGNED_UPDATE_CONFIG_MISMATCH");
     const metadata = yaml.load(await readFile(join(artifactDirectory, "nightly.yml"), "utf8"));
-    if (
-      metadata.version !== input.desktopVersion ||
-      !metadata.files?.some((file) => file.url === files[0] && typeof file.sha512 === "string")
-    )
-      throw Error("DESKTOP_SIGNED_UPDATE_METADATA_MISMATCH");
+    await verifySetupFeed(metadata, input.desktopVersion, artifact);
     const { inspectWindowsRuntimeSignature } = await import(
       pathToFileURL(join(desktop, "scripts/windows-runtime-signature.mjs")).href
     );

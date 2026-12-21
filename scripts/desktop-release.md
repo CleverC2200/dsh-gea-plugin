@@ -22,7 +22,7 @@ corepack pnpm release:desktop --publish --source-sha FULL_GEA_SHA \
 
 ## Windows 安装方式与专项验收
 
-[Windows 构建](windows-complete-local/build.mjs)按签名方式选择安装器。普通 Certum 构建使用原生 EXE 封装 MSI，外层 EXE 保留原更新器的入口和参数。旧 PFX 构建沿用 NSIS。Certum 构建逐项核对 EXE、应用主程序、MSI、恢复程序的签名身份和时间戳。可迁移旧版及其摘要见[版本清单](windows-complete-local/windows-predecessors.json)，各版文件差异见[迁移清单](windows-complete-local/360-layout-changes.json)。覆盖时保留原安装目录和已有快捷方式，补建缺失入口。若安装已提交但快捷方式创建失败，先核[安装诊断](../desktop/diagnostics/README.md)，再用同版安装包重试。
+[Windows 构建](windows-complete-local/build.mjs)默认沿用 electron-builder 的 NSIS 完整安装器，Certum 与旧 PFX 都核对外层 EXE 和主程序签名、时间戳及发布者。更新清单必须唯一指向同一 EXE，核对文件名、版本、长度和 SHA-512。仅显式设置 GEA_MSI_UPDATE=true 的 MSI 专项重组外壳并额外校验 MSI 与恢复程序，仍沿用[版本清单](windows-complete-local/windows-predecessors.json)和[迁移清单](windows-complete-local/360-layout-changes.json)。MSI 专项回执不能作为 NSIS 安装或更新验收。
 
 普通 PR 在 [Company update](../.github/workflows/company-update.yml) 的 Windows startup 作业逐个运行离线 PowerShell 用例。候选源码检查覆盖迁移、恢复、签名输入传输和工作流分派。两者都不会触发 360 签名专项。普通签名机只构建单版，不运行 360。正式发布前须在隔离环境复验本次实际交付原件，核对摘要和连续两跳更新。候选专项回执仅对该次签名原件有效。
 

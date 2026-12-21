@@ -16,6 +16,23 @@ import { packageMsi, parseInventory } from "./360-msi.mjs";
 import { writeApplicationManifest } from "./installer-recovery.mjs";
 import { certumWindowsCertificate, createCompanyWindowsSigner } from "./signing.mjs";
 
+export async function verifySetupFeed(metadata, version, artifact) {
+  const name = basename(artifact);
+  const sha512 = createHash("sha512").update(await readFile(artifact)).digest("base64");
+  const size = (await stat(artifact)).size;
+  const file = metadata.files?.[0];
+  if (
+    metadata.version !== version ||
+    metadata.files?.length !== 1 ||
+    file?.url !== name ||
+    file.sha512 !== sha512 ||
+    file.size !== size ||
+    metadata.path !== name ||
+    metadata.sha512 !== sha512
+  )
+    throw Error("DESKTOP_SIGNED_UPDATE_METADATA_MISMATCH");
+}
+
 export function candidateSequence(version, next) {
   if (next === undefined) return [version];
   const order = (item) =>

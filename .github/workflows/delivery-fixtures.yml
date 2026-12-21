@@ -1038,6 +1038,10 @@ jobs:
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
           DSH_DELIVERY_PREFLIGHT: ${{ runner.temp }}/windows-cache-preflight.json
         run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
+      - name: Check recovery and inspect the Windows installer contents
+        if: "!inputs.windows_signed && !inputs.prepare_windows_cache"
+        timeout-minutes: 3
+        run: ./gea/scripts/windows-complete-local/recovery-smoke.ps1 -Desktop core/apps/desktop -Package core/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts
       - name: Exercise interactive and silent extraction failures
         if: "!inputs.windows_signed && !inputs.prepare_windows_cache"
         timeout-minutes: 3

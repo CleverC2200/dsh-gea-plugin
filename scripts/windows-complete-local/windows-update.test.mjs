@@ -7,6 +7,7 @@ import { join } from "node:path";
 import catalog from "./windows-predecessors.json" with { type: "json" };
 import {
   candidateSequence,
+  verifySetupFeed,
   verifyCandidatePair,
   historicalLayouts,
   retainCandidate,
@@ -19,6 +20,36 @@ test("a production build emits only its requested version, qualification adds on
   assert.deepEqual(candidateSequence(initial, next), [initial, next]);
   for (const invalid of [initial, "0.2.0-rc.2.20261214.999", "invalid"])
     assert.throws(() => candidateSequence(initial, invalid));
+});
+
+test("the signed feed must identify the one complete installer byte for byte", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gea-feed-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const name = "setup.exe";
+  const artifact = join(dir, name);
+  await writeFile(artifact, "test");
+  const sha512 = createHash("sha512").update("test").digest("base64");
+  const file = { url: name, size: 4, sha512 };
+  const feed = { version: initial, path: name, sha512, files: [file] };
+  await verifySetupFeed(feed, initial, artifact);
+  for (const change of [
+    { path: "other.exe" },
+    { version: next },
+    { sha512: "" },
+    { files: [file, file] },
+    ...[{ size: 1 }, { url: "other.exe" }, { sha512: "" }].map((delta) => ({
+      files: [{ ...file, ...delta }],
+    })),
+  ])
+    await assert.rejects(
+      verifySetupFeed({ ...feed, ...change }, initial, artifact),
+      /METADATA_MISMATCH/,
+    );
+  await writeFile(artifact, "edit");
+  await assert.rejects(
+    verifySetupFeed(feed, initial, artifact),
+    /METADATA_MISMATCH/,
+  );
 });
 
 test("require each candidate to have its own verified inputs and first install", () => {
