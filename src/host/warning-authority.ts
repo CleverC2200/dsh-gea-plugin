@@ -179,6 +179,7 @@ export async function warningAuthority(input: unknown, opts: RequestOptions) {
       versions.set(userId, version);
       for (const code of ["AGENT:aps", "MCP:" + cube]) {
         const caps = user.capabilities.filter((c) => c.capabilityCode === code);
+        if (code === "AGENT:aps" && userId !== req.operator && caps.length === 0) continue;
         if (caps.length !== 1 || caps[0].decision !== "ALLOW") return { allowed: false };
       }
       if (complete.has(userId)) continue;

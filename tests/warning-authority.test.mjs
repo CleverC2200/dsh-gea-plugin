@@ -197,3 +197,18 @@ test("多页必须取齐，汇总批次发生变化时整次核验失败", async
   changed = true;
   await assert.rejects(run(), /汇总版本变化/);
 });
+test("接收人只收授权结果，执行人必须有 APS，明确拒绝和数据限制仍拦截", async (t) => {
+  const { users, run, calls } = fixture(t);
+  users[1].capabilities.shift();
+  assert.equal((await run(access)).allowed, true);
+  assert.equal((await run()).complete, true);
+  users[1].dataResources.records[0].effective.actions.QUERY.allowed = false;
+  assert.equal((await run()).allowed, false);
+  users[1] = identity("b");
+  users[1].capabilities[0].decision = "DENY";
+  assert.equal((await run()).allowed, false);
+  users[1].capabilities.shift();
+  users[0].capabilities.shift();
+  assert.equal((await run()).allowed, false);
+  assert.equal(calls.length, 1);
+});
