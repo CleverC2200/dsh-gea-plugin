@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 
 const digest = (data) => createHash("sha256").update(data).digest("hex");
 
@@ -48,7 +49,7 @@ export async function prepareClient(unpacked, desktop) {
     }
   }
   collect(original.header, "");
-  await asar.createPackageFromStreams(output, streams);
+  await finished(await asar.createPackageFromStreams(output, streams));
   const generated = asar.getRawHeader(output);
   assert.deepEqual(asar.listPackage(input), asar.listPackage(output));
   for (const { path, type } of streams) {
