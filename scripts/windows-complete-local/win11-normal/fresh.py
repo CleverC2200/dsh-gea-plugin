@@ -25,6 +25,7 @@ def run(tmp):
     work.mkdir(mode=0o700)
     row=json.loads((media/'identity.json').read_text())
     check(row['diagnostic']=='fresh-1618' and row['signed'] is False and
+          row['helperSource']=='e24d193f450a56afe7b903734bd4eda7df5a47a9' and
           row['source']=='810d5032fb1ea61e84c1d72193a1a49de5d79139' and
           row['version']=='0.2.0-rc.2.20261218.906' and row['head']==os.environ['GITHUB_SHA'] and
           row['run']==os.environ['GITHUB_RUN_ID'] and digest(media/'next.exe')==row['sha256'])

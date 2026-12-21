@@ -6,9 +6,16 @@ if(!$IsWindows -or $env:GEA_WIN11_ONLY -ne 'true' -or $env:GEA_FRESH_1618 -ne 't
 $source='810d5032fb1ea61e84c1d72193a1a49de5d79139'
 $artifact='17403846596'
 $digest='bd4c57aac9a4ac24eed3d25793b5c667094226954b5f0854d00109b7f5991954'
-git -C gea merge-base --is-ancestor $source $env:GITHUB_SHA
+$helper='e24d193f450a56afe7b903734bd4eda7df5a47a9'
+git -C gea merge-base --is-ancestor $source $helper
+if($LASTEXITCODE){throw 'payload-origin'}
+git -C gea merge-base --is-ancestor $helper $env:GITHUB_SHA
 if($LASTEXITCODE){throw 'source'}
-git -C gea diff --exit-code $source $env:GITHUB_SHA -- src desktop package.json pnpm-lock.yaml scripts/windows-complete-local ':!scripts/windows-complete-local/win11-normal'
+$scope=@('src','desktop','package.json','pnpm-lock.yaml','scripts/windows-complete-local',':!scripts/windows-complete-local/win11-normal')
+$changes=@(git -C gea diff --name-only $source $helper -- @scope)
+$expected=@('desktop/build/InstallationReadiness.cs','desktop/build/ReadinessChannel.cs','scripts/windows-complete-local/360-readiness-channel.test.ps1')
+if($LASTEXITCODE -or $changes.Count -ne $expected.Count -or (Compare-Object $changes $expected)){throw 'unexpected-delta'}
+git -C gea diff --exit-code $helper $env:GITHUB_SHA -- @scope
 if($LASTEXITCODE){throw 'product-drift'}
 $meta=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$artifact" | ConvertFrom-Json
 if($LASTEXITCODE -or $meta.workflow_run.id -ne 50718326963 -or $meta.workflow_run.head_sha -cne $source -or

@@ -37,6 +37,11 @@ function Write-Layers([string]$Native,[string]$Recovery,[string]$Target){
             }
         })
         Report "trace-count $($rows.Count)"
+        $timeouts=@($rows | Where-Object {$_ -match ' readiness-status-timeout$'})
+        $io=@($rows | Where-Object {$_ -match ' readiness-status-io -?[0-9]+$'})
+        Report "retries timeout-$($timeouts.Count) io-$($io.Count)"
+        foreach($entry in @($io|Select-Object -First 3)){Report "retry $entry"}
+        foreach($entry in @($rows|Where-Object {$_ -match ' readiness-(duration|observed|failed|committed|broker-unresolved|observation-unconfirmed)\b'}|Select-Object -Last 8)){Report "checkpoint $entry"}
         if($rows.Count -gt 86){$rows=@($rows[0..14]) + @($rows[-71..-1])}
         foreach($line in $rows){Report "trace $line"}
     }
@@ -127,7 +132,12 @@ try{
         try{Write-Layers $native $recovery $target}catch{Report "log-error $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.GetType().Name)"}
         $state=Get-ItemProperty -LiteralPath $pending -ErrorAction SilentlyContinue
         if($state -and $state.Phase -cmatch '^[a-z-]{1,64}$'){Report "pending $($state.Phase)"}
-        $reg=Get-GeaStandardRegistration
+        try{$reg=Get-GeaStandardRegistration}
+        catch{
+            $installed=Get-ItemProperty -LiteralPath 'HKCU:\Software\Synear GEA\Installer' -ErrorAction SilentlyContinue
+            Report "registration-unconfirmed $($_.Exception.GetType().Name) $($_.Exception.HResult) version-$($installed.Version -eq $version) shortcut-$(Test-Path $desktop) pending-$([bool]$state)"
+            throw
+        }
         $registered=$reg.hkcu.version -eq $version -and $reg.hkcu.location -and $reg.hkcu.location.TrimEnd('\') -ieq $target -and $reg.msi.Count -eq 1 -and $reg.msi[0].mainPath -ieq $exe
         $shortcut=(Test-Path $desktop) -and (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ieq $exe
         Report "end-state registration-$registered desktop-$shortcut pending-$([bool]$state) msi-$($reg.msi.Count)"
