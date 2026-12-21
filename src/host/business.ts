@@ -13,7 +13,7 @@ import { redactObservationText, type ObservationScope } from "./ai-observation.t
 import { searchPeople } from "./people-search.ts";
 import { readAnnouncements } from "./announcements.ts";
 import { nativeTaskCenter, type TaskOperation } from "./native-task-center.ts";
-import { retryingFetch } from "./http-attempt.ts";
+import { retryingFetch, httpAttempt, type HttpAttempt, type AttemptInit } from "./http-attempt.ts";
 import { GeaRequestCapture, type CaptureConfig } from "./request-capture.ts";
 import {
   orderSalesConfirmation,
@@ -85,6 +85,7 @@ import { workbenchPresence, type WorkbenchPresence } from "./workbench-presence.
 import { normalizeSurface, type WorkbenchSurface } from "./workbench-surface.ts";
 import { compressForModel } from "@cleverc2200/dsh-agent-workbench/page-interaction/payload-budget";
 import { readSalesPlanSkuReview } from "./sales-plan-sku-review.js";
+import { salesPlanDealers } from "./sales-plan-dealers.ts";
 import { readSalesPlanReportBatch } from "./sales-plan-report-batch.ts";
 import { readSalesPlanReportFacts } from "./sales-plan-monthly-report.ts";
 import { aggregateSalesPlans } from "./sales-plan-aggregate.ts";
@@ -475,6 +476,7 @@ const PLAN_QUERY_FIELDS: Record<string, string[]> = {
   skuReview: ["planId", "versionId"],
   skuQuotes: ["planId", "versionId", "skuCodes"],
   reportBatch: ["month", "plans"],
+  authorizedDealers: ["month"],
   reportList: ["periodId", "orderType", "pageNo", "pageSize"],
   reportFacts: ["planId", "versionId", "resolveAreaName"],
   compare: ["planId", "fromVersionId", "toVersionId"],
@@ -911,6 +913,7 @@ export class Business {
         "compare",
         "skuReview",
         "skuQuotes",
+        "authorizedDealers",
         "reportList",
         "reportBatch",
       ].includes(payload.kind);
@@ -4186,6 +4189,62 @@ export class Business {
     return { page: this.page, row };
   }
 
+  private async authorizedDealers(month: string, caller: AbortSignal) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw Error("INVALID_QUERY");
+    const auth = this.authenticated();
+    const signal = AbortSignal.any([caller, this.epoch.signal]);
+    const consumerCode = this.config.analysisAgentCode;
+    const page = await this.salesPlanPeriodPage(
+      { periodMonth: month, planType: "MONTHLY", pageNo: 1, pageSize: 200 },
+      signal,
+    );
+    if (page.records.length !== page.total) throw Error("GEA_INCOMPLETE_COLLECTION");
+    const periods = page.records.map((row) => ({
+      periodId: text(row.periodId),
+      planTypeCode: text(row.planTypeCode),
+    }));
+    return salesPlanDealers(
+      month,
+      periods,
+      (input, active) => this.pluginSql({ ...input, consumerCode }, active),
+      async (period, codes, active) => {
+        this.assertExecutionAllowed(consumerCode);
+        const delegation = this.pluginDelegations.get(consumerCode);
+        if (this.auth !== auth || delegation?.authToken !== auth.token) throw Error("STALE_LOGIN");
+        const requestId = randomUUID();
+        const attempt: HttpAttempt = {};
+        const response = await this.apiLog.metadataFetch(
+          this.base + "/api/v1/internal/sales-plans/submission-statuses",
+          {
+            method: "POST",
+            redirect: "error",
+            signal: AbortSignal.any([active, AbortSignal.timeout(this.config.requestTimeoutMs)]),
+            headers: {
+              "Content-Type": "application/json",
+              "X-Delegation-Token": this.capture.reuse(delegation).delegationToken,
+              "X-Request-Id": requestId,
+            },
+            body: JSON.stringify({ ...period, cust_codes: codes }),
+            [httpAttempt]: attempt,
+          } as AttemptInit,
+        );
+        active.throwIfAborted();
+        if (!response.ok) throw Error("GEA_DEALER_SCOPE_DENIED");
+        const body = object(parseJson(await response.text()));
+        active.throwIfAborted();
+        if (
+          this.auth !== auth ||
+          body.success !== true ||
+          body.code !== 200 ||
+          body.requestId !== (attempt.requestId ?? requestId)
+        )
+          throw Error("GEA_DEALER_SCOPE_INVALID");
+        return body.result;
+      },
+      signal,
+    );
+  }
+
   private async salesPlanPeriodPage(
     query: Record<string, unknown>,
     signal: AbortSignal,
@@ -4913,6 +4972,10 @@ export class Business {
       )
         return this.startupPeriodIndex(query, signal, options.periodIndex);
       return this.salesPlanPeriodPage(query, signal);
+    }
+    if (kind === "authorizedDealers") {
+      if (options.forModel) throw Error("INVALID_QUERY");
+      return this.authorizedDealers(text(query.month), signal);
     }
     if (kind === "reportList") {
       if (options.forModel || !query.orderType) throw new Error("INVALID_QUERY");
