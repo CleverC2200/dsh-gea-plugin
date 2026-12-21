@@ -6,6 +6,8 @@ import {
   sapFreezeOperatePermission,
   type SapFreezeStatusEnvironments,
 } from "./sap-freeze-status.ts";
+import { warningAuthority } from "./warning-authority.ts";
+import { warningScopeDirectory } from "./warning-scope.ts";
 import { warningStorage } from "./warning-storage.ts";
 import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
@@ -1825,6 +1827,34 @@ export class Business {
 
   async warningStorage(payload: unknown, caller: AbortSignal) {
     this.assertExecutionAllowed("aps");
+    if (["warning-access", "warning-measure"].includes(text(object(payload).operation))) {
+      const auth = this.authenticated();
+      const signal = AbortSignal.any([caller, this.epoch.signal, AbortSignal.timeout(145000)]);
+      if (!auth.id || !auth.username || !auth.tenantId) throw Error("GEA_IDENTITY_INCOMPLETE");
+      const result = await warningAuthority(payload, {
+        auth: {
+          id: String(auth.id),
+          username: auth.username,
+          tenantId: auth.tenantId,
+          token: auth.token,
+        },
+        base: this.base,
+        signal,
+        fetcher: this.apiLog.fetch,
+        client: () => this.moduleMcp("aps", signal),
+        cube: this.config.cubeMcpCodes?.[this.environment] ?? "",
+      });
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      return result;
+    }
+    if (object(payload).operation === "scope-directory") {
+      keys(object(payload), ["operation", "kind"]);
+      const signal = AbortSignal.any([caller, this.epoch.signal]);
+      return warningScopeDirectory(object(payload).kind, (query) =>
+        this.pluginSql(query, signal, true),
+      );
+    }
     const auth = this.authenticated();
     const signal = AbortSignal.any([
       caller,

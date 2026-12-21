@@ -24,3 +24,11 @@ test("only APS profiles with the daily skill can use the daily tool", async () =
   assert.equal(enabled({ ...aps, skills: [] }), false);
   assert.equal(enabled({ ...aps, consumerCode: "order" }), false);
 });
+
+test("only the APS workbench preset admits the session-bound warning reader", async () => {
+  const { allowedTools, PROFILES } = await import("../src/host/prompt-policy.ts");
+  assert.deepEqual(
+    Object.keys(PROFILES).filter((k) => allowedTools(PROFILES[k]).has("gea_warning_read")),
+    ["gea-html-inventory-apsplan"],
+  );
+});

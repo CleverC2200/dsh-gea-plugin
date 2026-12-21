@@ -9,7 +9,8 @@ const directoryRows = z
   .array(
     z
       .object({
-        type: z.enum(["基地", "品类", "基地×品类", "分仓"]),
+        type: z.enum(["基地", "品类", "基地×品类", "分仓", "大区", "省区"]),
+        objectKey: text.optional(),
         scope: z.string().trim().min(1).max(160),
         name: z.string().trim().min(1).max(80),
         employeeNo: z.string().regex(/^\d{5,20}$/),
@@ -18,7 +19,12 @@ const directoryRows = z
   )
   .max(500)
   .superRefine((rows, ctx) => {
-    const keys = rows.map((row) => JSON.stringify([row.type, row.scope, row.employeeNo]));
+    for (const row of rows)
+      if (Boolean(row.objectKey) !== ["大区", "省区"].includes(row.type))
+        ctx.addIssue({ code: "custom", message: "请核对组织编码" });
+    const keys = rows.map((row) =>
+      JSON.stringify([row.type, row.objectKey ?? row.scope, row.employeeNo]),
+    );
     if (new Set(keys).size !== keys.length)
       ctx.addIssue({ code: "custom", message: "责任关系不能重复" });
   });
