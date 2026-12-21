@@ -6,6 +6,47 @@ using System.IO;
 using System.IO.Pipes;
 using System.Threading;
 public static class ReadinessChannelFixture {
+    public static void Startup() {
+        int attempts = 0;
+        bool ready = GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
+            if (timeout > 4000) throw new Exception("status timeout");
+            switch (++attempts) {
+                case 1: throw new TimeoutException();
+                case 2: throw new IOException("pipe busy", unchecked((int)0x800700E7));
+                case 3: throw new EndOfStreamException();
+                case 4: return "starting";
+                case 5: return "ready|other";
+                default: return "ready|candidate";
+            }
+        }, () => 5000, () => attempts > 6, stage => {});
+        if (!ready || attempts != 6) throw new Exception("lost startup after disconnect");
+        int budget = 15;
+        if (GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
+            if (timeout > 15) throw new Exception("deadline");
+            budget = 0;
+            throw new IOException("disconnected");
+        }, () => budget, () => false, stage => {})) throw new Exception("deadline accepted");
+        bool exited = false;
+        if (GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
+            exited = true;
+            return "ready|candidate";
+        }, () => 5000, () => exited, stage => {})) throw new Exception("exit accepted");
+        foreach (Exception failure in new Exception[] { new InvalidDataException(), new UnauthorizedAccessException(),
+            new IOException("denied", unchecked((int)0x80070005)), new IOException("disk", unchecked((int)0x80070070)) }) {
+            int calls = 0;
+            try {
+                GeaUpdate.ReadinessChannel.WaitForReady("candidate", timeout => {
+                    calls++;
+                    throw failure;
+                }, () => 5000, () => calls > 0, stage => {});
+            } catch (Exception ex) {
+                if (ex == failure && calls == 1) continue;
+                throw;
+            }
+            throw new Exception("non-transport failure ignored");
+        }
+        Console.WriteLine("bounded startup retry and rejection controls passed");
+    }
     public static void Run(string mode) {
         string name="gr"+Guid.NewGuid().ToString("N").Substring(0,8);
         using (var stopped=new ManualResetEvent(false))
@@ -46,6 +87,7 @@ try {
     $fixturePath=Join-Path $fixtureDirectory 'fixture.cs'
     [IO.File]::WriteAllText($fixturePath,$fixtureSource)
     Add-Type -Path @((Join-Path $PSScriptRoot '../../desktop/build/ReadinessChannel.cs'),$fixturePath) -CompilerOptions '/langversion:5'
+    [ReadinessChannelFixture]::Startup()
     [ReadinessChannelFixture]::Run('backpressure')
     [ReadinessChannelFixture]::Run('silent')
     [ReadinessChannelFixture]::Run('responsive')

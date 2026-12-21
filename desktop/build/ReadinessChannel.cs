@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace GeaUpdate {
     public static class ReadinessChannel {
@@ -17,6 +18,28 @@ namespace GeaUpdate {
                 CancelIoEx(pipe.SafePipeHandle.DangerousGetHandle(), IntPtr.Zero);
             else pipe.Dispose();
             throw new TimeoutException();
+        }
+
+        public static bool WaitForReady(string version, Func<int, string> query, Func<int> remaining, Func<bool> exited, Action<string> record) {
+            while (!exited()) {
+                int budget = remaining();
+                if (budget <= 0) break;
+                try {
+                    string reply = query(Math.Min(4000, budget));
+                    if (reply == "ready|" + version) return !exited() && remaining() > 0;
+                } catch (TimeoutException) {
+                    record("readiness-status-timeout");
+                } catch (IOException ex) {
+                    int code = ex.HResult & 0xffff;
+                    if (!(ex is EndOfStreamException) && ex.HResult != unchecked((int)0x80131620) &&
+                        code != 2 && code != 38 && code != 109 && code != 121 && code != 231 && code != 232 && code != 233 && code != 995) throw;
+                    record("readiness-status-io " + ex.HResult);
+                }
+                int pause = Math.Min(250, remaining());
+                if (pause <= 0) break;
+                Thread.Sleep(pause);
+            }
+            return false;
         }
 
         public static void Send(PipeStream pipe, string request, Func<int> remaining, Action<string> record) {

@@ -390,16 +390,13 @@ namespace GeaUpdate {
                     return true;
                 }, () => Math.Max(0, left() - 20000), record, "readiness-register");
                 try {
-                    while (left() > 20000 && !process.HasExited) {
-                        try {
-                            if (Exchange(State(dir), dir, "status", Math.Min(1000, left() - 20000), record) == "ready|" + version) {
-                                using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) { key.SetValue("Active", value + "|ready"); key.Flush(); }
-                                record("readiness-observed");
-                                record("readiness-duration " + elapsed.ElapsedMilliseconds + " ready");
-                                return 0;
-                            }
-                        } catch (TimeoutException) { }
-                        Thread.Sleep(250);
+                    if (ReadinessChannel.WaitForReady(version,
+                        timeout => Exchange(State(dir), dir, "status", timeout, record),
+                        () => left() - 20000, () => process.HasExited, record)) {
+                        using (var key = Registry.CurrentUser.OpenSubKey(Key(dir), true)) { key.SetValue("Active", value + "|ready"); key.Flush(); }
+                        record("readiness-observed");
+                        record("readiness-duration " + elapsed.ElapsedMilliseconds + " ready");
+                        return 0;
                     }
                 } catch (Exception ex) {
                     record("readiness-observation-unconfirmed " + ex.GetType().Name);
