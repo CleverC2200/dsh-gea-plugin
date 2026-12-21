@@ -14,6 +14,13 @@ function Report([string]$Line){
     $port.WriteLine("`n$Nonce report $ticket $Line")
     if($port.ReadLine().Trim() -cne "ACK $Nonce $ticket"){throw 'ack'}
 }
+function Confirm-ResumeController($Token,[bool]$Admin,[string]$Sid,[long]$Previous,[long]$Current){
+    if(!$Sid -or $Token.sid -cne $Sid){throw 'controller-identity'}
+    if($Previous -le 0 -or $Current -le $Previous){throw 'controller-boot'}
+    if($Admin -or $Token.isElevated -or $Token.elevationType -ne 3 -or $Token.integrity -ne 8192){
+        throw 'controller-token'
+    }
+}
 function RunPackage([string]$Path,[string]$Options){
     $start=[Diagnostics.ProcessStartInfo]::new($Path,$Options)
     $start.UseShellExecute=$false
@@ -30,18 +37,27 @@ try{
     $user=[Security.Principal.WindowsIdentity]::GetCurrent()
     $admin=[Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $name=if($Setup){'GeaSetup'}else{'TestRestore'}
-    if($env:COMPUTERNAME -ne 'GEA-VM' -or $user.Name -ine "GEA-VM\$name" -or $env:GITHUB_ACTIONS -or
-        $admin -ne [bool]$Setup -or $machine.UUID -ine $Vm.ToString() -or $machine.IdentifyingNumber -cne "GEA-WIN11-$Nonce" -or
-        $os.ProductType -ne 1 -or $os.BuildNumber -ne '26100' -or (Get-ExecutionPolicy) -notin 'RemoteSigned','AllSigned'){throw 'environment'}
     $boot=$os.LastBootUpTime.ToUniversalTime().Ticks
+    if($env:COMPUTERNAME -ne 'GEA-VM' -or $env:GITHUB_ACTIONS){throw 'machine'}
+    if($user.Name -ine "GEA-VM\$name" -or 'S-1-5-4' -notin $user.Groups.Value){throw 'account'}
+    if($machine.UUID -ine $Vm.ToString() -or $machine.IdentifyingNumber -cne "GEA-WIN11-$Nonce"){throw 'vm'}
+    if($os.ProductType -ne 1 -or $os.BuildNumber -ne '26100'){throw 'os'}
+    if((Get-ExecutionPolicy) -notin 'RemoteSigned','AllSigned'){throw 'policy'}
+    if($Setup -and !$Resume -and !$admin){throw 'bootstrap-token'}
+    if(!$Setup -and $admin){throw 'worker-token'}
     if($Setup){
         $key=Join-Path $env:LOCALAPPDATA 'restore.xml'
         $startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'Resume verification.lnk'
         $options='-NoProfile -NonInteractive -File "'+$PSCommandPath+'" -Nonce '+$Nonce+' -Vm '+$Vm
         Report "boot $boot"
-        $ownsShutdown=$true
         if($Resume){
-            $credential=Import-Clixml $key
+            . "$PSScriptRoot\360-standard-user.ps1"
+            $token=Get-GeaStandardToken
+            Report "trace resume-controller $($token.elevationType) $($token.integrity)"
+            $saved=Import-Clixml $key
+            Confirm-ResumeController $token $admin $saved.sid $saved.boot $boot
+            if($saved.boot -ne $AfterBoot -or $saved.credential.UserName -ine 'GEA-VM\TestRestore'){throw 'resume-binding'}
+            $credential=$saved.credential
             Remove-Item -LiteralPath $key,$startup
             $options+=' -Resume'
         }else{
@@ -52,6 +68,7 @@ try{
             if($local.SID.Value -notin (Get-LocalGroupMember -SID 'S-1-5-32-545').SID.Value){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $local}
             $credential=[pscredential]::new('GEA-VM\TestRestore',$secret)
         }
+        $ownsShutdown=$true
         $start=[Diagnostics.ProcessStartInfo]::new("$PSHOME\pwsh.exe",$options)
         $start.WorkingDirectory=$PSScriptRoot
         $start.UseShellExecute=$false
@@ -66,7 +83,7 @@ try{
         Report "step worker-exit $($child.ExitCode)"
         if($child.ExitCode -ne 0){throw 'worker'}
         if(!$Resume){
-            $credential | Export-Clixml $key
+            [pscustomobject]@{credential=$credential;sid=$user.User.Value;boot=$boot} | Export-Clixml $key
             $next=(New-Object -ComObject WScript.Shell).CreateShortcut($startup)
             $next.TargetPath="$PSHOME\pwsh.exe"
             $next.Arguments="$options -Setup -Resume -AfterBoot $boot"
@@ -117,7 +134,7 @@ try{
             Report 'step legacy-registered'
             Set-Content -LiteralPath $draft -Value ([guid]::NewGuid().ToString())
             $dir=$reg.hkcu.legacyLocation.TrimEnd('\')
-            $snapshot=@{boot=$boot;directory=$dir;hashes=@{}}
+            $snapshot=@{boot=$boot;sid=$token.sid;directory=$dir;hashes=@{}}
             $index=0
             foreach($file in @($desktop,$menu,$draft,"$dir\GEA Desktop.exe","$dir\resources\app.asar","$dir\Uninstall GEA Desktop.exe")){
                 Report "step legacy-hash $index"
@@ -137,6 +154,7 @@ try{
         }else{
             $snapshot=Get-Content $before -Raw|ConvertFrom-Json -AsHashtable
             if($boot -le $snapshot.boot){throw 'same-boot'}
+            if($token.sid -cne $snapshot.sid){throw 'worker-identity'}
             $state=Get-ItemProperty $pending
             if($state.Version -ne $new -or (Get-FileHash $state.RecoverySource).Hash -ne (Get-FileHash $candidate).Hash){throw 'source'}
             Report 'resuming'

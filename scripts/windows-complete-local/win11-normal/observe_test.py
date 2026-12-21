@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from restore import receive, verify as verify_restoration
+from restore import RecoveryMonitor, receive, verify as verify_restoration
 from guarded import Guarded, accepted, CASES
 from observe import EXPECTED, Lines, Recorder, screen_signal, stop_text
 
@@ -21,6 +21,34 @@ class ObservationTest(unittest.TestCase):
     def frame(self, text):
         with contextlib.redirect_stdout(io.StringIO()):
             self.r.line(2, 'n '+text.replace(' ', ' 1800000000000 ', 1))
+
+    def test_restore_requires_host_reset_between_guest_boot_reports(self):
+        def monitor():
+            return RecoveryMonitor(self.tmp,dict(head='h',run='1',attempt='1'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for fault in ('none','missing','early','duplicate','no-shutdown','panic'):
+                r=monitor()
+                r.qmp('{"event":"RESET"}')
+                r.stage('boot 1')
+                if fault=='early':
+                    r.qmp('{"event":"RESET"}')
+                    with self.assertRaises(ValueError):
+                        r.stage('reboot')
+                    continue
+                r.stage('reboot')
+                if fault=='missing':
+                    with self.assertRaises(ValueError):
+                        r.stage('boot 2')
+                    continue
+                r.qmp('{"event":"RESET"}')
+                r.stage('boot 2')
+                if fault=='duplicate':
+                    r.qmp('{"event":"RESET"}')
+                if fault=='panic':
+                    r.qmp('{"event":"GUEST_PANICKED"}')
+                if fault!='no-shutdown':
+                    r.qmp('{"event":"SHUTDOWN"}')
+                self.assertEqual(r.confirmed_restart(), fault=='none')
 
     def test_recovery_acknowledges_only_current_unique_reports(self):
         nonce='1'*32

@@ -8,7 +8,7 @@ import time
 import uuid
 from comparison.machine import setup, start_vm
 from host import ROOT, BASELINE, SerialChannel, digest, monitor, verify_host
-from observe import Lines
+from observe import Lines, Recorder
 
 
 def check(result):
@@ -55,6 +55,25 @@ def verify(events):
     check(not any(s.startswith('trace previous-transaction-rollback') for s in events))
 
 
+class RecoveryMonitor(Recorder):
+    def log(self, kind, data):
+        if kind == 'vm':
+            print('Restore VM',data,'boots',len(self.boots),'reboot',self.reboot,flush=True)
+        return super().log(kind,data)
+
+    def stage(self, message):
+        if message.startswith('boot '):
+            check(not self.boots or self.reset)
+            self.boots.append(int(message.split()[1]))
+            self.guest=time.monotonic()
+        elif message=='reboot':
+            check(len(self.boots)==1 and not self.reset)
+            self.reboot=True
+
+    def confirmed_restart(self):
+        return self.finished() and self.shutdown and not self.bad
+
+
 def run(tmp):
     verify_host(os.environ)
     prior=json.loads((tmp/'receipt.json').read_text())
@@ -77,27 +96,48 @@ def run(tmp):
     os.chdir(work)
     events=[]
     tickets=set()
+    observer=RecoveryMonitor(work,prior)
     proc,tpm=start_vm(vm,True,False)
     port=SerialChannel('serial.sock',0)
-    lines=Lines(lambda line: receive(line,vm['nonce'],port,tickets,events))
+    qmp=SerialChannel('qmp',0)
+    machine=Lines(observer.qmp,262144)
+    connections=0
+    failed_at=None
+    def record(line):
+        before=len(events)
+        receive(line,vm['nonce'],port,tickets,events)
+        if len(events)>before:
+            observer.stage(events[-1])
+    lines=Lines(record)
     start=time.monotonic()
     try:
         pressed=0
         while proc.poll() is None:
             now=int(time.monotonic()-start)
+            qmp.pump(machine,now)
+            if qmp.stream is not None and qmp.connections>connections:
+                qmp.stream.sendall(b'{"execute":"qmp_capabilities"}\n')
+                connections=qmp.connections
             port.pump(lines,now)
+            if failed_at is None and any(s.startswith('failed ') for s in events):
+                failed_at=now
+            if failed_at is not None and now-failed_at>90:
+                raise RuntimeError('guest-reported-failure')
             if 2<now<32 and now>pressed:
                 monitor('sendkey spc')
                 pressed=now
             check(now<4800)
             time.sleep(.1)
+        qmp.pump(machine,now)
         port.pump(lines,now)
         check(proc.returncode==0)
         print('Restore host',proc.returncode,'reports',len(events),'connections',port.connections,
               'errors',port.errors,'trailing bytes',len(lines.buf),flush=True)
         verify(events)
+        check(observer.confirmed_restart())
         print('T5 previous registration, original shortcut and new PID verified',flush=True)
     finally:
+        qmp.close()
         port.close()
         for process in (proc,tpm):
             if process.poll() is None:
