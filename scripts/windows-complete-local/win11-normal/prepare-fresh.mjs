@@ -1,3 +1,4 @@
+import { prepareClient } from "./fresh-client.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -29,6 +30,7 @@ const manifest = resolve(folder, "inventory.txt");
 const exe = resolve("fresh/next.exe");
 await mkdir(folder);
 await mkdir("fresh");
+const application = await prepareClient(unpacked, desktop);
 await writeApplicationManifest(unpacked, manifest);
 const legacy = await loadPredecessors(resolve("layouts"));
 const { file, incoming, obsolete, readyGate } = await packageMsi({
@@ -61,8 +63,9 @@ async function digest(path) {
 const identity = {
   diagnostic: "fresh-1618",
   signed: false,
+  ...application,
   version,
-  helperSource: "7e3d3bd142de18d3f722dbc9f96c21942f36de81",
+  helperSource: "dd1978d6b57f6331131c5a47102abb5913b7bff4",
   source: "810d5032fb1ea61e84c1d72193a1a49de5d79139",
   run: env.GITHUB_RUN_ID,
   head: env.GITHUB_SHA,

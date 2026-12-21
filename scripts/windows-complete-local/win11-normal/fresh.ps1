@@ -41,8 +41,8 @@ function Write-Layers([string]$Native,[string]$Recovery,[string]$Target){
         $io=@($rows | Where-Object {$_ -match ' readiness-status-io -?[0-9]+$'})
         Report "retries timeout-$($timeouts.Count) io-$($io.Count)"
         foreach($entry in @($io|Select-Object -First 3)){Report "retry $entry"}
-        foreach($entry in @($rows|Where-Object {$_ -match ' readiness-(duration|observed|failed|committed|broker-unresolved|client-exit|observation-unconfirmed)\b'}|Select-Object -Last 8)){Report "checkpoint $entry"}
-        if($rows.Count -gt 86){$rows=@($rows[0..14]) + @($rows[-71..-1])}
+        foreach($entry in @($rows|Where-Object {$_ -match ' readiness-(parent-connected|parent-disconnected|duration|observed|failed|committed|broker-unresolved|client-exit|observation-unconfirmed)\b'}|Select-Object -Last 8)){Report "checkpoint $entry"}
+        if($rows.Count -gt 64){$rows=@($rows[0..14]) + @($rows[-49..-1])}
         foreach($line in $rows){Report "trace $line"}
     }
 }
@@ -134,17 +134,31 @@ try{
         $started=Get-Date
         $watch=[Diagnostics.Stopwatch]::StartNew()
         $task=[Diagnostics.Process]::Start($start)
+        $spawned=$task.StartTime
         Report "started $($task.Id)"
         $deadline=$false
-        while(!$task.WaitForExit(20000)){
-            Sample ([int]$watch.Elapsed.TotalSeconds)
-            if($watch.Elapsed.TotalSeconds -ge 600){$deadline=$true;break}
+        while(!$task.HasExited){
+            $left=600000-$watch.ElapsedMilliseconds
+            if($left -le 0){$deadline=$true;break}
+            if($task.WaitForExit([int][Math]::Min([long]20000,$left))){break}
+            if($watch.ElapsedMilliseconds -lt 600000){Sample ([int]$watch.Elapsed.TotalSeconds)}
         }
+        if($task.HasExited){$deadline=($task.ExitTime-$spawned).TotalMilliseconds -gt 600000}
         if($deadline){
             Report 'outer timeout'
             if($task.WaitForExit(300000)){Report "late-exit $($task.ExitCode)"}
         }else{Report "outer $($task.ExitCode)"}
         Report "elapsed $($watch.ElapsedMilliseconds)"
+        if($task.HasExited){Report "process-ms $([long]($task.ExitTime-$spawned).TotalMilliseconds)"}
+        $logs=@(Get-ChildItem -LiteralPath $env:TEMP -File -Filter 'Synear-GEA-ready-*.log' | Where-Object {$_.LastWriteTime -ge $started -and $_.Name -cmatch '^Synear-GEA-ready-\d+\.log$'} | Select-Object -First 2)
+        foreach($log in $logs){
+            $clientId=$log.BaseName.Split('-')[-1]
+            foreach($entry in @(Get-Content -LiteralPath $log.FullName -TotalCount 10)){
+                if($entry -cmatch '^(\d{13}) (startup|parent-lost|parent-confirmed|stop|commit|server-error|primary-window|page-ready|host-ready|quit)$'){
+                    Report "client $clientId $entry"
+                }
+            }
+        }
         try{Write-Layers $native $recovery $target}catch{Report "log-error $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.GetType().Name)"}
         $faults=Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1001,1002;StartTime=$started} -MaxEvents 16 -ErrorAction SilentlyContinue
         foreach($event in @($faults|Where-Object {$_.Message -match 'GEA Desktop\.exe'}|Select-Object -First 3)){
@@ -162,10 +176,13 @@ try{
         $registered=$reg.hkcu.version -eq $version -and $reg.hkcu.location -and $reg.hkcu.location.TrimEnd('\') -ieq $target -and $reg.msi.Count -eq 1 -and $reg.msi[0].mainPath -ieq $exe
         $shortcut=(Test-Path $desktop) -and (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ieq $exe
         Report "end-state registration-$registered desktop-$shortcut pending-$([bool]$state) msi-$($reg.msi.Count)"
-        if($deadline -or $task.ExitCode -ne 0 -or $state -or !$registered -or !$shortcut){throw 'install'}
+        if(!$task.HasExited -or $task.ExitCode -ne 0 -or $state -or !$registered -or !$shortcut){throw 'install'}
+        if((Get-FileHash $exe).Hash -ine $plan.executable -or (Get-FileHash "$target\resources\app.asar").Hash -ine $plan.asar){throw 'installed-identity'}
+        Report 'application verified'
         $ready=& "$PSScriptRoot\client.ps1" ready $version msi $exe | ConvertFrom-Json
         if(!$ready.client -or !$ready.backend -or !(Get-Process -Id $ready.client).Responding){throw 'readiness'}
         Report "window-host $($ready.client) $($ready.backend)"
+        if($deadline){throw 'deadline'}
         Report verified
     }
     $code=0

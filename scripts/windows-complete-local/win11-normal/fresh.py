@@ -25,11 +25,12 @@ def run(tmp):
     work.mkdir(mode=0o700)
     row=json.loads((media/'identity.json').read_text())
     check(row['diagnostic']=='fresh-1618' and row['signed'] is False and
-          row['helperSource']=='7e3d3bd142de18d3f722dbc9f96c21942f36de81' and
+          row['helperSource']=='dd1978d6b57f6331131c5a47102abb5913b7bff4' and
           row['source']=='810d5032fb1ea61e84c1d72193a1a49de5d79139' and
           row['version']=='0.2.0-rc.2.20261218.906' and row['head']==os.environ['GITHUB_SHA'] and
           row['run']==os.environ['GITHUB_RUN_ID'] and digest(media/'next.exe')==row['sha256'])
-    check(all(re.fullmatch('[a-f0-9]{64}',row[k]) for k in ('sha256','msi','helper','manifest')))
+    check(row['entries']==15522)
+    check(all(re.fullmatch('[a-f0-9]{64}',row[k]) for k in ('sha256','msi','helper','manifest','client','asar','executable')))
     for script in ('../360-standard-user.ps1','../360-ui.ps1','client.ps1'):
         shutil.copyfile(ROOT/script,media/pathlib.Path(script).name)
     vm=dict(nonce=secrets.token_hex(16),vmId=str(uuid.uuid4()))
