@@ -181,3 +181,66 @@ test("normal desktop startup hands off only its exact retained recovery source",
     /GEA_INSTALL_RECOVERY_SOURCE_INVALID/,
   );
 });
+
+test("Windows installer follows its own parent connection even when Electron gives stdin immediate EOF", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "gea-guard-"));
+  const pipe = ipcPath(folder);
+  const app = new EventEmitter();
+  let quits = 0;
+  app.quit = () => {
+    quits++;
+    app.emit("before-quit");
+  };
+  const original = Object.getOwnPropertyDescriptor(process, "stdin");
+  const input = new (require("node:stream").Readable)();
+  input.push(null);
+  Object.defineProperty(process, "stdin", {
+    configurable: true,
+    get: () => input,
+  });
+  const parent = net.createServer();
+  const nonce = "fa".repeat(16);
+  process.env.GEA_INSTALL_READINESS = nonce;
+  t.after(async () => {
+    Object.defineProperty(process, "stdin", original);
+    delete process.env.GEA_INSTALL_READINESS;
+    if (!quits) app.emit("before-quit");
+    parent.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  parent.listen(pipe + "-parent");
+  await once(parent, "listening");
+  const connected = once(parent, "connection");
+  installationReadiness(app, "candidate", pipe);
+  const [peer] = await connected;
+  const window = new EventEmitter();
+  window.webContents = new EventEmitter();
+  window.webContents.getLastWebPreferences = () => ({
+    additionalArguments: ["--dsh-company-desktop"],
+  });
+  window.webContents.executeJavaScript = async () => ({
+    ready: true,
+    desktopVersion: "candidate",
+  });
+  app.emit("browser-window-created", {}, window);
+  window.webContents.emit("did-finish-load");
+  const status = async () => {
+    const socket = net.createConnection(pipe);
+    await once(socket, "connect");
+    socket.write("status|" + nonce + "\n");
+    let reply = "";
+    for await (const data of socket) reply += data;
+    return reply.trim();
+  };
+  await new Promise((resolve) => setTimeout(resolve, 320));
+  assert.equal(quits, 0);
+  assert.equal(await status(), "starting");
+  peer.write("parent-");
+  peer.write(process.ppid + "\n");
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(await status(), "ready|candidate");
+  const quit = once(app, "before-quit");
+  peer.destroy();
+  await quit;
+  assert.equal(quits, 1);
+});

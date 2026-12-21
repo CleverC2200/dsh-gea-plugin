@@ -334,6 +334,25 @@ namespace GeaUpdate {
         }
 
         static readonly List<Process> lifetimes = new List<Process>();
+        static readonly List<NamedPipeServerStream> supervisors = new List<NamedPipeServerStream>();
+
+        static void Supervise(NamedPipeServerStream pipe, Process client, Action<string> record) {
+            supervisors.Add(pipe);
+            pipe.BeginWaitForConnection(result => {
+                try {
+                    pipe.EndWaitForConnection(result);
+                    uint peer;
+                    if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out peer) ||
+                        peer != client.Id || client.HasExited) throw new InvalidDataException();
+                    using (var current = Process.GetCurrentProcess())
+                        ReadinessChannel.Send(pipe, "parent-" + current.Id, Budget(5000), record);
+                    record("readiness-parent-connected");
+                } catch (Exception ex) {
+                    pipe.Dispose();
+                    record("readiness-parent-disconnected " + ex.GetType().Name);
+                }
+            }, null);
+        }
 
         public static int Probe(string dir, Action<string> record) { return Probe(dir, Payload.Version, true, record); }
 
@@ -373,15 +392,18 @@ namespace GeaUpdate {
             var start = new ProcessStartInfo(exe, updated ? "--updated" : "") { UseShellExecute = false, WorkingDirectory = dir, RedirectStandardInput = true, ErrorDialog = false };
             start.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
             start.EnvironmentVariables["GEA_INSTALL_READINESS"] = nonce;
+            var supervisor = new NamedPipeServerStream("SynearGEAReady-" + nonce + "-parent", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             Process process;
             try { process = Timed(() => Process.Start(start), () => Math.Max(0, left() - 20000), record, "readiness-launch"); }
             catch (System.ComponentModel.Win32Exception) {
+                supervisor.Dispose();
                 record("readiness-launch-refused Win32Exception");
                 return 1603;
             }
             record("readiness-launched");
             using (var creator = Process.GetCurrentProcess()) record("readiness-process " + process.Id + " parent-" + creator.Id);
             lifetimes.Add(process);
+            Supervise(supervisor, process, record);
             {
                 long started = Timed(() => process.StartTime.ToUniversalTime().Ticks, () => Math.Max(0, left() - 20000), record, "readiness-process-time");
                 string value = dir + "|" + version + "|" + nonce + "|" + process.Id + "|" + started;

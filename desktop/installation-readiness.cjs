@@ -1,6 +1,6 @@
 const net = require("node:net");
 
-function installationReadiness(app, version, pipePath, lifetime = process.stdin) {
+function installationReadiness(app, version, pipePath, lifetime) {
   const nonce = process.env.GEA_INSTALL_READINESS;
   if (!nonce) return;
   if (!/^[a-f0-9]{32}$/.test(nonce)) throw Error("GEA_INSTALL_READINESS_INVALID");
@@ -8,9 +8,56 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
   let primary;
   let confirmed = false;
   let committed = false;
-  const parentLost = () => {
-    if (!committed) app.quit();
+  pipePath ??= "\\\\.\\pipe\\SynearGEAReady-" + nonce;
+  let supervised = Boolean(lifetime);
+  let lost = false;
+  let log;
+  const fs = require("node:fs");
+  if (process.platform === "win32" && !lifetime) {
+    try {
+      log = fs.openSync(
+        require("node:path").join(
+          require("node:os").tmpdir(),
+          "Synear-GEA-ready-" + process.pid + ".log",
+        ),
+        "wx",
+      );
+    } catch {}
+  }
+  const record = (stage) => {
+    if (log === undefined) return;
+    try {
+      fs.writeSync(log, Date.now() + " " + stage + "\n");
+    } catch {}
   };
+  const closeLog = () => {
+    if (log === undefined) return;
+    try {
+      fs.closeSync(log);
+    } catch {}
+    log = undefined;
+  };
+  record("startup");
+  const parentLost = () => {
+    if (committed || lost) return;
+    lost = true;
+    record("parent-lost");
+    app.quit();
+  };
+  if (!lifetime) {
+    lifetime = net.createConnection(pipePath + "-parent");
+    const expected = "parent-" + process.ppid + "\n";
+    let proof = "";
+    lifetime.on("data", (chunk) => {
+      proof += chunk;
+      if (!expected.startsWith(proof)) return lifetime.destroy();
+      if (proof === expected) {
+        supervised = true;
+        record("parent-confirmed");
+      }
+    });
+  }
+  lifetime.on("close", parentLost);
   lifetime.on("end", parentLost);
   lifetime.on("error", parentLost);
   lifetime.resume();
@@ -24,19 +71,26 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
       if (!body.endsWith("\n")) return;
       const [command, token] = body.trim().split("|");
       if (token !== nonce) return socket.destroy();
-      const ready = pageReady && confirmed;
+      const ready = supervised && !lost && pageReady && confirmed;
       if (command === "status") socket.end((ready ? "ready|" + version : "starting") + "\n");
       else if (command === "stop") {
+        record("stop");
         socket.end("stop\n", () => app.quit());
       } else if (command === "commit" && ready) {
         committed = true;
+        record("commit");
+        closeLog();
+        lifetime.destroy();
         delete process.env.GEA_INSTALL_READINESS;
         socket.end("commit\n");
       } else socket.destroy();
     });
   });
-  server.on("error", () => app.quit());
-  server.listen(pipePath ?? "\\\\.\\pipe\\SynearGEAReady-" + nonce);
+  server.on("error", () => {
+    record("server-error");
+    app.quit();
+  });
+  server.listen(pipePath);
   app.on("browser-window-created", (_event, window) => {
     if (
       !window.webContents
@@ -45,8 +99,10 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
     )
       return;
     primary = window;
+    record("primary-window");
     window.webContents.on("did-finish-load", () => {
       pageReady = true;
+      record("page-ready");
     });
     window.webContents.on("did-fail-load", (_event, code, _description, _url, mainFrame) => {
       if (mainFrame && code !== -3) pageReady = false;
@@ -66,7 +122,9 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
       const proof = await primary.webContents.executeJavaScript(
         `fetch("/api/gea/plugin-updates/installation-ready", {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(r=>r.json())`,
       );
-      confirmed = proof.ready === true && proof.desktopVersion === version;
+      const ready = proof.ready === true && proof.desktopVersion === version;
+      if (ready && !confirmed) record("host-ready");
+      confirmed = ready;
     } catch {
       confirmed = false;
     } finally {
@@ -75,8 +133,12 @@ function installationReadiness(app, version, pipePath, lifetime = process.stdin)
   }, 250);
   timer.unref();
   app.on("before-quit", () => {
+    record("quit");
+    closeLog();
+    lifetime.removeListener("close", parentLost);
     lifetime.removeListener("end", parentLost);
     lifetime.removeListener("error", parentLost);
+    lifetime.destroy();
     clearInterval(timer);
     server.close();
   });
@@ -162,7 +224,9 @@ async function resumePendingInstallation(app, options = {}) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 30000);
   try {
-    for await (const chunk of createReadStream(source, { signal: abort.signal }))
+    for await (const chunk of createReadStream(source, {
+      signal: abort.signal,
+    }))
       digest.update(chunk);
   } finally {
     clearTimeout(timer);
