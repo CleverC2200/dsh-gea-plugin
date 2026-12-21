@@ -144,7 +144,10 @@ try {
         }
         if($stableCount -lt 6 -or $qualification.Elapsed.TotalSeconds -lt 300){throw 'unstable'}
         $plan=Get-Content "$PSScriptRoot\identity.json" -Raw | ConvertFrom-Json
-        if($plan.rehearsal -or ($plan.cases -join ',') -cne 'Fresh,Recent,Old,Retry'){throw 'cases'}
+        $diagnostic=$plan.diagnostic -ceq 'nsis-b'
+        if($diagnostic){
+            if($plan.acceptance -ne $false -or $plan.target.signed -ne $false -or $plan.cases.Count -ne 1 -or $plan.cases[0] -cnotin 'Fresh','Recent','Retry'){throw 'diagnostic'}
+        }elseif($plan.rehearsal -or ($plan.cases -join ',') -cne 'Fresh,Recent,Old,Retry'){throw 'cases'}
         $target=$plan.target.version
         $index=0
         $step='install'
@@ -159,7 +162,7 @@ try {
                 Point client-end
             }elseif($event -ceq "$case restart-confirmed $target"){
                 Point apply
-            }elseif($event -ceq "$case verified $target"){
+            }elseif($event -ceq "$case verified $target" -or ($diagnostic -and $event -ceq "$case blocked-signature")){
                 Point file-check
             }elseif($event -ceq "$case exit 0"){
                 Point terminal

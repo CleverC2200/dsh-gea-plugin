@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
-import { readFile, writeFile, stat } from "node:fs/promises";
+import { readFile, writeFile, stat, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createServer as createSocket } from "node:net";
@@ -70,6 +70,14 @@ const [mode, source, ps] = process.argv.slice(2);
 const me = fileURLToPath(import.meta.url);
 const dir = dirname(me);
 const plan = JSON.parse(readFileSync(join(dir, "identity.json")));
+const diagnostic = plan.diagnostic === "nsis-b";
+if (diagnostic) {
+  assert.equal(plan.acceptance, false);
+  assert.equal(plan.target.signed, false);
+  assert.equal(plan.protected, true);
+  assert.deepEqual(plan.cases, [mode]);
+  assert.equal(source, { Fresh: "next", Recent: "recent", Retry: "old" }[mode]);
+}
 const environment = process.env;
 assert.equal(process.platform, "win32");
 assert.equal(environment.COMPUTERNAME, "GEA-VM");
@@ -78,6 +86,8 @@ assert.ok(plan.cases.includes(mode));
 const initial =
   source === "old" ? plan.previous[0] : source === "recent" ? plan.previous[1] : plan.target;
 const root = environment.TEMP;
+const journal = join(root, "nsis-journal");
+if (diagnostic) environment.DSH_DESKTOP_UPDATE_JOURNAL_DIR = journal;
 const companyHome = join(environment.APPDATA, "Synear GEA", "DSH");
 const session = "session-" + randomUUID();
 const draftKey = "dsh.conversation." + session;
@@ -239,7 +249,10 @@ const server = createServer(async (request, response) => {
     if (request.method === "HEAD") response.end();
     else {
       await pipeline(createReadStream(path, { start, end }), response);
-      if (request.method === "GET") requests.push(key);
+      if (request.method === "GET") {
+        requests.push(key);
+        if (diagnostic && key.endsWith(".exe") && !match) mark("served-full", size);
+      }
     }
   } catch {
     response.destroy();
@@ -282,9 +295,9 @@ function probe(action, version, timeout = 60000) {
   return result.stdout.trim();
 }
 async function verify(row) {
-  kind = row === plan.target && !plan.rehearsal ? "msi" : "legacy";
+  kind = row === plan.target && !plan.rehearsal && !diagnostic ? "msi" : "legacy";
   mark("registration", kind, row.version);
-  executable = probe("registration", row.version);
+  executable = probe(diagnostic ? "nsis-diagnostic" : "registration", row.version);
   resources = join(dirname(executable), "resources");
   assert.equal(readVersion(), row.version);
   for (const [file, expected] of [
@@ -294,6 +307,11 @@ async function verify(row) {
     const hash = createHash("sha256");
     for await (const part of createReadStream(file)) hash.update(part);
     assert.equal(hash.digest("hex"), expected);
+  }
+  if (diagnostic && row === plan.target) {
+    assert.equal(mode, "Fresh");
+    mark("verified", row.version);
+    return;
   }
   const settings = await readFile(join(resources, "app-update.yml"), "utf8");
   assert.ok(
@@ -423,6 +441,54 @@ async function update() {
     mark("retry-click");
   }
   mark("downloading");
+  if (diagnostic) {
+    await until(
+      "signature rejection",
+      async () => {
+        const status = await state();
+        assert.ok(!["installing", "ready"].includes(status.phase));
+        if (!requests.includes("/" + name) || status.phase !== "error") return false;
+        assert.equal(status.version, plan.target.version);
+        const error = await dialog();
+        if (error) {
+          const reason = await evaluate(
+            error,
+            "Promise.resolve(window.dshUpdateDialog.status()).then(s => s?.technicalDetails ?? '')",
+          ).catch(() => "");
+          if (
+            reason.includes(
+              "New version " + plan.target.version + " is not signed by the application owner:",
+            )
+          ) {
+            mark("publisher-rejected");
+            return true;
+          }
+        }
+        const files = (await readdir(journal)).filter((file) => file.endsWith(".jsonl"));
+        for (const file of files) {
+          const events = (await readFile(join(journal, file), "utf8"))
+            .trim()
+            .split("\n")
+            .map(JSON.parse);
+          if (
+            events.some(
+              (entry) =>
+                entry.pid === app.pid && entry.errorCode === "ERR_UPDATER_INVALID_SIGNATURE",
+            )
+          )
+            return true;
+        }
+        return false;
+      },
+      360000,
+    );
+    assert.ok(requests.includes("/nightly.yml"));
+    mark("feed-requested", plan.target.version);
+    assert.equal(readVersion(), initial.version);
+    mark("blocked-signature");
+    await writeFile(path, before);
+    return;
+  }
   const prompt = await until(
     "restart",
     async () => {
@@ -481,7 +547,7 @@ try {
   assert.equal(result.status, 0);
   await verify(initial);
   if (mode === "Fresh") {
-    if (!plan.rehearsal) await close(await ready(plan.target, true));
+    if (!plan.rehearsal && !diagnostic) await close(await ready(plan.target, true));
     await cold();
     await cold();
   } else await update();

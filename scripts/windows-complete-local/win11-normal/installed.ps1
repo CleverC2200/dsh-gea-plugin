@@ -73,14 +73,22 @@ try {
         $env:USERNAME=$name
         Send "$Case standard $($token.integrity)"
         $source=if($Case -eq 'Fresh'){'next'}elseif($Case -eq 'Recent'){'recent'}else{'old'}
+        $diagnostic=$Protected -and $plan.diagnostic -ceq 'nsis-b'
+        if($diagnostic){
+            if($plan.acceptance -ne $false -or $plan.target.signed -ne $false -or $plan.cases.Count -ne 1 -or $plan.cases[0] -cne $Case){throw 'diagnostic'}
+            if((Get-FileHash "$PSScriptRoot\next.exe").Hash -ine $plan.target.sha256 -or
+                (Get-AuthenticodeSignature "$PSScriptRoot\next.exe").Status -ne 'NotSigned'){throw 'unsigned-identity'}
+            Send "$Case unsigned-checked"
+        }
         foreach($id in @($source,'next') | Select-Object -Unique){
+            if($diagnostic -and $id -eq 'next'){continue}
             $sign=Get-AuthenticodeSignature "$PSScriptRoot\$id.exe"
             Send "$Case $id $($sign.Status) $($sign.SignerCertificate.Thumbprint)"
             if($sign.SignerCertificate.Thumbprint -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD' -or !$sign.TimeStamperCertificate -or $sign.Status -ne 'Valid'){throw 'signature'}
         }
         & "$PSScriptRoot\node.exe" "$PSScriptRoot\installed.mjs" $Case $source "$PSHOME\pwsh.exe" 2> "$env:TEMP\diagnostics.log" | ForEach-Object {Send "$Case $_"}
         if($LASTEXITCODE -ne 0){throw 'client'}
-        Send "$Case passed"
+        if($diagnostic){Send "$Case diagnosed"}else{Send "$Case passed"}
     }
     $code=0
 }catch{

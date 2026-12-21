@@ -272,3 +272,29 @@ test("fresh 1618 runs only a non-signing Win11 diagnosis", () => {
     assert.deepEqual(enabled({ ...selection, [field]: true }), []);
   }
 });
+
+test("NSIS diagnostics share one unsigned package and isolate each requested case", () => {
+  const job = workflow.jobs["windows-nsis-diagnostic"];
+  assert.equal(job.strategy["fail-fast"], false);
+  assert.equal(job.strategy["max-parallel"], 3);
+  assert.equal(job.environment, undefined);
+  assert.deepEqual(job.permissions, { contents: "read", actions: "read" });
+  assert.doesNotMatch(JSON.stringify(job), /secrets\.|windows-certum|windows-candidate|build\.mjs/);
+  for (const scenario of ["nsis-b", "Fresh", "Recent", "Retry"]) {
+    const input = {
+      windows_win11_only: true,
+      windows_signed: false,
+      windows_win11_evidence_run: scenario,
+    };
+    assert.deepEqual(enabled(input), ["windows-nsis-diagnostic"]);
+    for (const key of [
+      "windows_signed",
+      "windows_guard_only",
+      "windows_recovery_only",
+      "windows_candidate_acceptance",
+      "windows_store_signing",
+    ])
+      assert.deepEqual(enabled({ ...input, [key]: true }), []);
+    assert.deepEqual(enabled(input, { ...github, actor: "other" }), []);
+  }
+});

@@ -13,6 +13,21 @@ if($Action -eq 'settled'){
     $state=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\6a6743eb-e8a2-51c1-bd58-37428caebe5c' -ErrorAction SilentlyContinue
     return [int]($state.DisplayVersion -eq $Version)
 }
+if($Action -eq 'nsis-diagnostic'){
+    $plan=Get-Content "$PSScriptRoot\identity.json" -Raw | ConvertFrom-Json
+    if($plan.diagnostic -cne 'nsis-b' -or $plan.acceptance -ne $false -or $plan.target.signed -ne $false){throw 'profile'}
+    $id='6a6743eb-e8a2-51c1-bd58-37428caebe5c'
+    $uninstall=Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+    $location=(Get-ItemProperty "HKCU:\Software\$id").InstallLocation
+    $target=(New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+    if(!(Test-Path $link) -or !$location -or $uninstall.DisplayVersion -ne $Version -or
+        $target -ine (Join-Path $location 'GEA Desktop.exe') -or !(Test-Path $target)){throw 'registration'}
+    $sign=Get-AuthenticodeSignature -LiteralPath $target
+    if($Version -eq $plan.target.version){
+        if($env:USERNAME -ne 'TestFresh' -or $sign.Status -ne 'NotSigned'){throw 'fresh'}
+    }elseif($sign.SignerCertificate.Thumbprint -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD' -or !$sign.TimeStamperCertificate -or $sign.Status -ne 'Valid'){throw 'signature'}
+    return $target
+}
 if($Action -eq 'registration'){
     $reg=Get-GeaStandardRegistration
     $target=(New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath

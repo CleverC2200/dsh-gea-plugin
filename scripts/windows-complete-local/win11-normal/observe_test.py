@@ -229,5 +229,29 @@ class ObservationTest(unittest.TestCase):
         self.assertTrue(self.r.bad)
 
 
+class NsisDiagnosticTests(unittest.TestCase):
+    def test_negative_download_requires_real_retry_and_no_restart(self):
+        from nsis import observed, VERSION
+        events=['start','standard 8192','unsigned-checked','installer-exit 0','download-failed-503 1',
+                'retry-entry','retry-click','served-full 54321','feed-requested '+VERSION,'blocked-signature','diagnosed','exit 0']
+        def check(items):
+            return observed(['Retry '+event for event in items]+['complete'],'Retry')
+        self.assertTrue(check(events))
+        for i in range(len(events)):
+            self.assertFalse(check(events[:i]+events[i+1:]))
+        self.assertFalse(check(events[:9]+['restart-click']+events[9:]))
+
+    def test_fresh_requires_two_distinct_responsive_windows(self):
+        from nsis import observed, VERSION
+        events=['start','standard 8192','unsigned-checked','installer-exit 0','verified '+VERSION]
+        for pid in ('123','234'):
+            events+=['desktop-shortcut','responsive '+pid,'window-host '+pid+' 345 401','closed application-menu-click']
+        def check(items):
+            return observed(['Fresh '+event for event in items]+['Fresh diagnosed','Fresh exit 0','complete'],'Fresh')
+        self.assertTrue(check(events))
+        self.assertFalse(check([r.replace('234','123') for r in events]))
+        self.assertFalse(check(events[:-1]))
+
+
 if __name__ == '__main__':
     unittest.main()
