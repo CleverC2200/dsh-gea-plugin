@@ -1067,6 +1067,7 @@ export async function apply(
                       ...business.status(),
                       salesPlanStartupReads: true,
                       salesPlanDetailReads: true,
+                      salesPlanDealerReads: !business.status().readonlyValidation,
                       htmlPlugins: htmlPackages.length > 0,
                       modules: capability.modules(),
                     };
