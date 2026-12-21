@@ -1,6 +1,6 @@
 const queries = {
   region:
-    "SELECT DISTINCT t.region_code AS region_id, t.region_name AS region_name, t.province_region_code AS province_id, t.province_region_name AS province_name FROM agents_sales_target_data_d AS t WHERE t.bill_date = :gea_p1 ORDER BY region_id, province_id, region_name, province_name",
+    "SELECT DISTINCT t.region_code AS region_id, t.region_name AS region_name, t.province_region_code AS province_id, t.province_region_name AS province_name FROM agents_scm_cust_plan_order_analysis_d AS t WHERE t.month = :gea_p1 ORDER BY region_id, province_id, region_name, province_name",
   product:
     "SELECT DISTINCT t.belong_base AS base, t.product_categ_name AS category FROM agents_scm_goods_inventory_turnover_data_m AS t WHERE t.year_month = :gea_p1 ORDER BY base, category",
   branch:

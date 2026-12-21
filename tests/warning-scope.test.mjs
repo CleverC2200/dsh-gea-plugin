@@ -7,6 +7,10 @@ test("组织目录按上海月份分页，拒绝不完整和越界响应", async
   const result = await warningScopeDirectory(
     "region",
     async (request) => {
+      assert.match(
+        request.sql,
+        /FROM agents_scm_cust_plan_order_analysis_d AS t WHERE t\.month = :gea_p1/,
+      );
       calls.push(request.parameters);
       return { rows: Array(calls.length === 1 ? 200 : 1).fill({ region_id: "r" }) };
     },
