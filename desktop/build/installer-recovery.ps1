@@ -57,7 +57,8 @@ if (!(Test-Path -LiteralPath $Target) -and (Test-PhysicalPath $Target) -and
         if (!(Test-ExistingInstallation $Target)) { throw }
         exit 0
     }
-    $staged = "$Target.new-" + $Backup.Substring("$Target.old-".Length)
+    $suffix = $Backup.Substring("$Target.old-".Length)
+    $staged = "$Target.new-" + $suffix.Substring(1, 8) + $suffix.Substring(29, 8)
     if ([IO.Directory]::Exists($staged) -and (Test-PhysicalPath $staged)) {
         try {
             [IO.Directory]::Delete($staged, $true)

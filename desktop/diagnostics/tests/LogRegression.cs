@@ -51,10 +51,13 @@ internal static class LogRegression {
             Directory.CreateDirectory(target + ".new-" + id);
             Directory.CreateDirectory(target + ".old-" + id);
             Directory.CreateDirectory(target + ".old-{unrelated}");
+            Directory.CreateDirectory(target + ".new-28CDF80A7E368CB7");
+            Directory.CreateDirectory(target + ".old-28CDF80A7E368CB7");
+            Directory.CreateDirectory(target + ".new-28CDF80A7E368CBZ");
             File.WriteAllText(Path.Combine(target, "GEA Desktop.exe"), "");
             var states = InstallerEvidence.Directories(target);
             string output = Privacy.Json.Serialize(states);
-            return states.Length == 3 && output.Contains("installed") && output.Contains("new") && output.Contains("old") && !output.Contains(target);
+            return states.Length == 4 && !output.Contains("28CDF80A") && output.Contains("installed") && output.Contains("new") && output.Contains("old") && !output.Contains(target);
         });
         Check(failures, "update-process-ownership", delegate {
             return InstallerEvidence.Role("Synear-GEA-0.2.0-rc.2.20261214.1-win-x64-signed.exe", false) == "installer" &&

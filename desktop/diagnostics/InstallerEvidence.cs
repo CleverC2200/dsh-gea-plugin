@@ -56,9 +56,11 @@ namespace GeaDiagnostics {
             result.Add(DirectoryState(root.FullName, "installed"));
             foreach (string role in new [] { "new", "old" }) {
                 string prefix = root.Name + "." + role + "-";
-                foreach (var item in root.Parent.EnumerateDirectories(prefix + "{*}").Take(8)) {
+                foreach (var item in root.Parent.EnumerateDirectories(prefix + (role == "new" ? "*" : "{*}")).Take(8)) {
                     Guid id;
-                    if (item.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Guid.TryParseExact(item.Name.Substring(prefix.Length), "B", out id))
+                    if (!item.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    string suffix = item.Name.Substring(prefix.Length);
+                    if (Guid.TryParseExact(suffix, "B", out id) || (role == "new" && Regex.IsMatch(suffix, @"\A[0-9a-fA-F]{16}\z")))
                         result.Add(DirectoryState(item.FullName, role));
                 }
             }

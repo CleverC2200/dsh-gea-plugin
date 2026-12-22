@@ -4,7 +4,7 @@ function Start-GeaInstallWatch([string]$Destination, $Record) {
     $parent = Split-Path $Destination
     $leaf = Split-Path -Leaf $Destination
     $stages = @(Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf.new-*" -ErrorAction Stop |
-        Where-Object { $_.Name -match ('^' + [regex]::Escape($leaf) + '\.new-\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$') -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+        Where-Object { $_.Name -match ('^' + [regex]::Escape($leaf) + '\.new-(?:[0-9a-f]{16}|\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?)$') -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
     if ($stages.Count -ne 1) { return }
     $source = 'gea-files-' + [guid]::NewGuid()
     $watcher = [IO.FileSystemWatcher]::new($stages[0].FullName)

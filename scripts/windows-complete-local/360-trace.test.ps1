@@ -39,6 +39,11 @@ if ($dll.dllFailures.Count -ne 3 -or $dll.dllFailures[0].fileName -cne 'vulkan-1
 if (($dll.dllFailures[0].failureKinds -join ',') -ne 'access-denied,cannot-open-output' -or ($dll.dllFailures[1].failureKinds -join ',') -ne 'access-denied' -or ($dll.dllFailures[2].failureKinds -join ',') -ne 'cannot-open-output') { throw 'Each DLL must retain only failures from its own output line' }
 if (($dll | ConvertTo-Json -Depth 6) -match 'D:|resources|12345678') { throw 'DLL evidence leaked an installation path' }
 'PASS installer DLL names retain their own failure kinds without paths'
+$compact = ConvertTo-GeaInstallerFailure @(
+    'ERROR: Access is denied : D:\GEA.new-28CDF80A7E368CB7\resources\vulkan-1.dll',
+    'ERROR: Access is denied : D:\GEA.new-28CDF80A7E368CB\secret.dll'
+)
+if ($compact.dllFailures.Count -ne 1 -or $compact.dllFailures[0].fileName -cne 'vulkan-1.dll') { throw 'Invalid compact staging evidence' }
 $filteredDll = ConvertTo-GeaInstallerFailure @(
     'ERROR: Cannot open output file : Access is denied. : C:\Users\private\secret.dll',
     'ERROR: Cannot open output file : D:\GEA.new-private\secret.dll',

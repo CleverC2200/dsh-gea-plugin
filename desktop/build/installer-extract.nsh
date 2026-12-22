@@ -43,6 +43,7 @@ Function GeaValidateExtractedApplication
   Push $2
   Push $3
   Push $4
+  Push $5
   StrCpy $R0 2
   StrCpy $R1 "GEA_APPLICATION_MANIFEST_INVALID"
   ClearErrors
@@ -72,7 +73,17 @@ Function GeaValidateExtractedApplication
       Goto validationClose
     ${EndIf}
     StrCpy $2 $2 -2
-    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$2") i.r3 ?e'
+    StrLen $3 $INSTDIR
+    StrLen $4 $2
+    IntOp $3 $3 + $4
+    IntOp $3 $3 + 5
+    StrCpy $5 "\\?\$INSTDIR\$2"
+    StrLen $4 $5
+    ${If} $3 != $4
+      StrCpy $R1 "GEA_APPLICATION_ENTRY_PATH_TRUNCATED: $2"
+      Goto validationClose
+    ${EndIf}
+    System::Call 'kernel32::GetFileAttributesW(w r5) i.r3 ?e'
     Pop $4
     ${If} $3 == -1
       StrCpy $R1 "GEA_APPLICATION_ENTRY_MISSING_OR_UNREADABLE: $2; win32=$4"
@@ -101,7 +112,7 @@ Function GeaValidateExtractedApplication
       ${EndIf}
       StrCpy $1 $1 -2
       StrCpy $1 $1 "" 1
-      ${StdUtils.HashFile} $3 "SHA2-256" "$INSTDIR\$2"
+      ${StdUtils.HashFile} $3 "SHA2-256" "$5"
       ${If} $3 != $1
         StrCpy $R1 "GEA_APPLICATION_FILE_HASH_MISMATCH: $2; actual=$3"
         Goto validationClose
@@ -111,6 +122,7 @@ Function GeaValidateExtractedApplication
   validationClose:
     FileClose $0
   validationDone:
+    Pop $5
     Pop $4
     Pop $3
     Pop $2

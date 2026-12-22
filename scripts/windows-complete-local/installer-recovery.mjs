@@ -73,6 +73,15 @@ export function recoverableDirectoryInstaller(source) {
     fallback,
     '    !error "GEA_NATIVE_INSTALLER_EXTRACTION_REQUIRED"',
   );
+  source = replaceOnce(
+    source,
+    '  StrCpy $dshNewDirectory "$INSTDIR.new-$0"',
+    [
+      "  StrCpy $1 $0 8 1",
+      "  StrCpy $2 $0 8 29",
+      '  StrCpy $dshNewDirectory "$INSTDIR.new-$1$2"',
+    ].join("\n"),
+  );
   const extractor = '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"';
   let installer = replaceOnce(
     source.replaceAll("\r\n", "\n"),

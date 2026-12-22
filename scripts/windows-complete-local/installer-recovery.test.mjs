@@ -49,6 +49,32 @@ test("adapts the public extraction hook to one native extraction with complete-f
   assert.doesNotMatch(extraction, /\b(?:Exec|ExecWait|Sleep|CopyFiles)\b|d3dcompiler|7za\.exe/u);
 });
 
+test("validation reads staged attributes and hashes through one extended Windows path", async () => {
+  const source = await readFile(
+    new URL("../../desktop/build/installer-extract.nsh", import.meta.url),
+    "utf8",
+  );
+  const relative =
+    "resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\libreoffice-kit-win32-x64\\program\\share\\config\\soffice.cfg\\modules\\scalc\\popupmenu\\column_operations.xml";
+  const directory = "C:\\Users\\TestRecent\\AppData\\Local\\Programs\\GEA Desktop";
+  const staged = directory + ".new-{28CDF80A-3E3A-41FB-B842-65C37E368CB7}";
+  assert.equal((directory + "\\" + relative).length, 217);
+  assert.equal((staged + "\\" + relative).length, 260);
+  const suffix = staged.slice(-38);
+  const compact = directory + ".new-" + suffix.slice(1, 9) + suffix.slice(29, 37);
+  assert.equal(compact, directory + ".new-28CDF80A7E368CB7");
+  assert.equal((compact + "\\" + relative).length, 238);
+  assert.equal((compact + "\\" + "x".repeat(173)).length, 249);
+  const validator = source.split("Function GeaValidateExtractedApplication")[1];
+  assert.ok(validator.includes('StrCpy $5 "\\\\?\\$INSTDIR\\$2"'));
+  assert.ok(validator.includes("GetFileAttributesW(w r5)"));
+  assert.ok(validator.includes('SHA2-256" "$5"'));
+  assert.match(
+    validator,
+    /GEA_APPLICATION_ENTRY_REPARSE_POINT[\s\S]+GEA_APPLICATION_FILE_HASH_MISMATCH/u,
+  );
+});
+
 test("records every application file and empty directory with final bytes and Unicode paths", async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), "gea-installer-manifest-"));
   t.after(() => rm(scratch, { recursive: true, force: true }));
@@ -98,6 +124,8 @@ test("starts recovery before extraction and refuses directory changes until reco
     "  !endif",
     "!macroend",
     "!macro dshStageApplication",
+    '  StrCpy $dshNewDirectory "$INSTDIR.new-$0"',
+    '  StrCpy $dshOldDirectory "$INSTDIR.old-$0"',
     "  CreateDirectory $dshNewDirectory",
     '  File /oname=$PLUGINSDIR\\dsh-7za.exe "${DSH_SEVENZIP_PATH}"',
     "  !insertmacro installApplicationFiles",
@@ -112,6 +140,16 @@ test("starts recovery before extraction and refuses directory changes until reco
     "!macroend",
   ].join("\n");
   const installer = recoverableDirectoryInstaller(source);
+  assert.ok(installer.includes("StrCpy $1 $0 8 1\n  StrCpy $2 $0 8 29"));
+  assert.ok(installer.includes('StrCpy $dshNewDirectory "$INSTDIR.new-$1$2"'));
+  assert.ok(installer.includes('StrCpy $dshOldDirectory "$INSTDIR.old-$0"'));
+  const recovery = await readFile(
+    new URL("../../desktop/build/installer-recovery.ps1", import.meta.url),
+    "utf8",
+  );
+  assert.ok(
+    recovery.includes('"$Target.new-" + $suffix.Substring(1, 8) + $suffix.Substring(29, 8)'),
+  );
   assert.doesNotMatch(installer, /dsh-7za\.exe|nsExec::ExecToStack/u);
   assert.match(
     installer,
