@@ -46,15 +46,7 @@ export function installPromptProfile(preset: string, profile: PromptProfile): ()
   };
 }
 
-export const CORE_TOOLS = [
-  "gea_capabilities",
-  "gea_evidence_read",
-  "mcp__gea-gateway__inspect_cube_model",
-  "mcp__gea-gateway__query_business_data",
-  "mcp__gea-gateway__weknora_list_knowledge_bases",
-  "mcp__gea-gateway__weknora_ask",
-  "gea_visible_workbench_context",
-];
+const CORE_TOOLS = ["gea_capabilities", "gea_evidence_read", "gea_visible_workbench_context"];
 export function allowedTools(profile: PromptProfile, pageTool?: string): Set<string> {
   const names = new Set(CORE_TOOLS);
   if (profile.consumerCode === "aps" && profile === PROFILES["gea-html-inventory-apsplan"])
