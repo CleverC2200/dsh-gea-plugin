@@ -428,7 +428,7 @@ for (const transition of ["preset", "resource", "identity", "cancel"])
     assert.equal(count(f, "weknora_ask"), 1);
   });
 
-test("forged knowledge source and retired LightRAG tools cannot register", async (t) => {
+test("forged knowledge sources are rejected and other published tools have no knowledge adapter", async (t) => {
   const f = await currentMcp(t, {
     extraTools: [
       ...tools.map((tool) => ({
@@ -445,7 +445,16 @@ test("forged knowledge source and retired LightRAG tools cannot register", async
   });
   assert.equal(f.ctx.tools.get(ask), undefined);
   assert.equal(f.ctx.tools.get(catalog), undefined);
-  assert.equal(f.ctx.tools.get("mcp__gea-gateway__lightrag_query"), undefined);
+  const generic = "mcp__gea-gateway__lightrag_query";
+  assert.ok(f.ctx.tools.get(generic));
+  f.setHandler((wire, _init, reply) =>
+    wire.params.name === "lightrag_query"
+      ? reply({ content: [{ type: "text", text: "opaque" }] })
+      : undefined,
+  );
+  assert.deepEqual(successful(await f.execute(generic, args)), {
+    content: [{ type: "text", text: "opaque" }],
+  });
   assert.equal((await f.execute(queryTool, query)).isError, false);
 });
 
