@@ -73,6 +73,7 @@ test("a new question refreshes only the caller's grants and revokes old schemas 
   assert.equal((await f.execute(name, args, "dealer")).isError, true);
   assert.equal(sent(f).length, 0);
   const retained = f.ctx.tools.get(name);
+  const connections = f.calls.filter(({ wire }) => wire.method === "initialize").length;
   enabled = false;
   const agent = f.agents.get("sales");
   f.ctx.emit("agent/inbox/inserted", { agent });
@@ -84,6 +85,7 @@ test("a new question refreshes only the caller's grants and revokes old schemas 
     false,
   );
   assert.equal(f.ctx.tools.get(name), undefined);
+  assert.equal(f.calls.filter(({ wire }) => wire.method === "initialize").length, connections);
   await assert.rejects(retained.execute(args, { agent, signal: new AbortController().signal }));
   assert.equal(sent(f).length, 0);
   assert.equal(visible(f, "dealer", other), true);

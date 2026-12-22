@@ -24,6 +24,7 @@ export type GatewayMcpTool = {
 };
 export type GatewayMcpClient = {
   tools(): GatewayMcpTool[];
+  refresh(signal: AbortSignal): Promise<void>;
   call(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string>;
 
   authorizedResources: GatewayMcpTransport["authorizedResources"];
@@ -194,38 +195,47 @@ export async function openGatewayMcp(
   await ready.body?.cancel();
   throwIfAborted(signal);
   if (!ready.ok) throw Error(`GEA_MCP_HTTP_${ready.status}`);
-  const tools: GatewayMcpTool[] = [];
-  let cursor: string | undefined;
-  do {
-    const { result: listed } = await rpc("tools/list", cursor ? { cursor } : {}, signal);
-    if (!Array.isArray(listed.tools)) throw Error("GEA_MCP_TOOLS_INVALID");
-    for (const raw of listed.tools) {
-      const tool = record(raw);
-      const name = tool?.name;
-      if (typeof name !== "string" || !name.trim()) continue;
-      if (dedicatedMethods && !dedicatedMethods.includes(name)) continue;
-      if (!dedicatedMethods && record(tool?._meta)?.sourceType !== "MCP") continue;
-      const annotations = record(tool?.annotations);
-      if (
-        annotations?.destructiveHint === true ||
-        (annotations?.readOnlyHint === false &&
-          !(dedicatedMethods && ["bkn_start_interaction", "bkn_finish_interaction"].includes(name)))
-      ) {
-        if (dedicatedMethods) throw Error("GEA_MCP_READONLY_REQUIRED");
-        continue;
+  let tools: GatewayMcpTool[] = [];
+  const refresh = async (signal: AbortSignal) => {
+    const listedTools: GatewayMcpTool[] = [];
+    let cursor: string | undefined;
+    do {
+      const { result: listed } = await rpc("tools/list", cursor ? { cursor } : {}, signal);
+      if (!Array.isArray(listed.tools)) throw Error("GEA_MCP_TOOLS_INVALID");
+      for (const raw of listed.tools) {
+        const tool = record(raw);
+        const name = tool?.name;
+        if (typeof name !== "string" || !name.trim()) continue;
+        if (dedicatedMethods && !dedicatedMethods.includes(name)) continue;
+        if (!dedicatedMethods && record(tool?._meta)?.sourceType !== "MCP") continue;
+        const annotations = record(tool?.annotations);
+        if (
+          annotations?.destructiveHint === true ||
+          (annotations?.readOnlyHint === false &&
+            !(
+              dedicatedMethods && ["bkn_start_interaction", "bkn_finish_interaction"].includes(name)
+            ))
+        ) {
+          if (dedicatedMethods) throw Error("GEA_MCP_READONLY_REQUIRED");
+          continue;
+        }
+        const schema = record(tool?.inputSchema);
+        if (!schema || schema.type !== "object" || listedTools.some((t) => t.name === name))
+          throw Error("GEA_MCP_TOOLS_INVALID");
+        listedTools.push({
+          name,
+          description: typeof tool?.description === "string" ? tool.description : name,
+          inputSchema: schema,
+        });
       }
-      const schema = record(tool?.inputSchema);
-      if (!schema || schema.type !== "object" || tools.some((t) => t.name === name))
-        throw Error("GEA_MCP_TOOLS_INVALID");
-      tools.push({
-        name,
-        description: typeof tool?.description === "string" ? tool.description : name,
-        inputSchema: schema,
-      });
-    }
-    cursor = typeof listed.nextCursor === "string" ? listed.nextCursor : undefined;
-  } while (cursor);
+      cursor = typeof listed.nextCursor === "string" ? listed.nextCursor : undefined;
+    } while (cursor);
+    throwIfAborted(signal);
+    tools = listedTools;
+  };
+  await refresh(signal);
   return {
+    refresh,
     tools: () => structuredClone(tools),
     authorizedResources: transport.authorizedResources,
     async call(name, args, callSignal) {

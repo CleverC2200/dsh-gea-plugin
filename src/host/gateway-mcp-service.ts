@@ -64,14 +64,13 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
         try {
           const access = resolveCubeAccess(ctx, business, agent.id);
           const consumer = access.consumerCode;
-          if (refreshed.delete(consumer)) business.invalidateModuleMcp(consumer);
           const ownedSignal = AbortSignal.any([
             signal,
             access.sourceSignal,
             ...(access.associationSignal ? [access.associationSignal] : []),
           ]);
           const module = await business.capture.run(agent.id, "MCP 工具发现", () =>
-            business.moduleMcp(consumer, ownedSignal),
+            business.moduleMcp(consumer, ownedSignal, refreshed.delete(consumer)),
           );
           throwIfAborted(signal);
           if (!sameCubeAccess(access, resolveCubeAccess(ctx, business, agent.id)))
