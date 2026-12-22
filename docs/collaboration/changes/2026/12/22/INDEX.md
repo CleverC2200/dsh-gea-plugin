@@ -4,3 +4,4 @@
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
 | CHANGE-20261222-prototype-reports-plugin | 产销协同 | 待发布 | [限定销售计划各列表查询参数并兼容新版工作台与报表 · 0.0.501](CHANGE-20261222-prototype-reports-plugin.md) |
+| CHANGE-20261222-alert-task-review-plugin | 产销协同 | 待发布 | [新派任务固定由派发人验收，兼容历史任务 · 0.0.502](CHANGE-20261222-alert-task-review-plugin.md) |
