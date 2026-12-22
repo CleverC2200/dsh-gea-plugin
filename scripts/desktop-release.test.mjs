@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, X509Certificate } from "node:crypto";
@@ -11,6 +11,7 @@ import {
   publishDesktopRelease,
   verifyDesktopUpdateRegression,
 } from "./desktop-release.mjs";
+import { retainNsisCandidate } from "./windows-complete-local/windows-update.mjs";
 import { compareDesktopUpdateData } from "./desktop-update-data.mjs";
 import {
   certumWindowsCertificate,
@@ -639,4 +640,87 @@ test("data comparison preserves every original event and user setting, allowing 
     () => compareDesktopUpdateData({ ...before, sessions: [] }, after, installedCore),
     /EXISTING_HISTORY_REQUIRED/,
   );
+});
+
+test("an isolated NSIS package retains only the verified feed, blockmap and one installer and cannot publish", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gea-nsis-contract-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const version = "0.2.0-rc.2.20261218.906";
+  const artifact = "Synear-GEA-" + version + "-win-x64-signed.exe";
+  const data = Buffer.from("offline metadata test only");
+  const sha512 = createHash("sha512").update(data).digest("base64");
+  const sha256 = createHash("sha256").update(data).digest("hex");
+  const source = "a".repeat(40);
+  const cert = new X509Certificate(await readFile(certumWindowsCertificate));
+  const signer = cert.fingerprint.replaceAll(":", "");
+  const proof = {
+    geaSha: source,
+    geaPluginSourceSha: source,
+    windowsHost: "win32-x64",
+    localCandidate: true,
+    publish: false,
+    packaged: { version, geaBrandingCommit: source },
+    status: "packaged-and-runtime-smoke-passed",
+    unsigned: false,
+    artifact,
+    size: data.length,
+    sha256,
+    windowsSigning: {
+      provider: "windows-store",
+      publisher: cert.subject,
+      fingerprint: cert.fingerprint256,
+      updateUrl: certumWindowsUpdateUrl,
+    },
+    runner: { runId: "123", runAttempt: "1" },
+    inputSha256: sha256,
+    executable: { sha256 },
+    appAsar: { sha256 },
+    stages: ["package-windows", "smoke-windows", "isolated-first-install"].map((name) => ({
+      name,
+      code: 0,
+    })),
+  };
+  const output = join(dir, "out");
+  await mkdir(output);
+  const receipt = join(dir, "result.json");
+  await writeFile(receipt, JSON.stringify(proof));
+  await writeFile(join(output, artifact), data);
+  await writeFile(join(output, artifact + ".blockmap"), "map");
+  await writeFile(
+    join(output, "nightly.yml"),
+    JSON.stringify({
+      version,
+      path: artifact,
+      sha512,
+      files: [{ url: artifact, sha512, size: data.length }],
+    }),
+  );
+  const plan = await prepareDesktopRelease(output, source, receipt);
+  await assert.rejects(publishDesktopRelease(plan), /NOT_PUBLISHABLE/);
+  const target = join(dir, "transfer");
+  const retain = (identity = signer) => retainNsisCandidate(target, plan, receipt, identity);
+  await assert.rejects(retain("0".repeat(40)));
+  for (const delta of [
+    { windowsInstaller: {} },
+    { unsigned: true },
+    { publish: true },
+    { localCandidate: false },
+    { stages: [] },
+    { geaPluginSourceSha: "b".repeat(40) },
+    { runner: { runId: "123", runAttempt: "2" } },
+    { stages: [...proof.stages, { name: "package-msi-update", code: 0 }] },
+  ]) {
+    await writeFile(receipt, JSON.stringify({ ...proof, ...delta }));
+    await assert.rejects(retain());
+  }
+  await writeFile(receipt, JSON.stringify(proof));
+  const row = await retain();
+  assert.equal(row.timestampedSigner, signer);
+  assert.equal(row.sha256, sha256);
+  assert.equal(row.blockmap, plan.files[1].sha256);
+  assert.equal(row.feed, plan.files[2].sha256);
+  assert.deepEqual(await readFile(join(target, version, "artifacts", artifact)), data);
+  await assert.rejects(retain(), /EEXIST/);
+  await writeFile(join(output, artifact + ".blockmap"), "changed");
+  await assert.rejects(retainNsisCandidate(join(dir, "changed"), plan, receipt, signer));
 });

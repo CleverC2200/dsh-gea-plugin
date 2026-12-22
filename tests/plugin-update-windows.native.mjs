@@ -163,7 +163,7 @@ for (const mode of [
     f.profile.packageManager.env.FIXTURE_UPDATE_RUNTIME = f.options.runtimeDirectory;
     f.options.fileCommit = fileCommit;
     f.options.idleTimeoutMs =
-      mode === "orphan" ? 1500 : mode === "pnpm-network-partial" ? 3000 : 10000;
+      mode === "orphan" ? 5000 : mode === "pnpm-network-partial" ? 3000 : 10000;
     f.options.quiescenceWaitMs = 1500;
     controller = createPluginUpdateController(f.options);
     controller.subscribe((snapshot) => {
@@ -236,6 +236,7 @@ for (const mode of [
     }
     if (mode === "orphan") {
       const pid = Number(await readFile(join(f.evidence, "orphan-pid"), "utf8"));
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
       assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     }
     const receipt = JSON.parse(

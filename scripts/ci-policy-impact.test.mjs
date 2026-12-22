@@ -36,6 +36,7 @@ test("Windows installer and manual acceptance changes select the corresponding o
     ["desktop/build/msi-update.nsi", update],
     ["desktop/diagnostics/InstallerEvidence.cs", delivery],
     ["desktop/diagnostics/tests/LogRegression.cs", delivery],
+    [windows + "windows-update.mjs", "scripts/desktop-release.test.mjs"],
     [windows + "resume-check.mjs", update],
     [windows + "resume-check.ps1", recovery],
     [windows + "360-matrix.test.ps1", delivery],
