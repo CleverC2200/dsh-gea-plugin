@@ -4,6 +4,37 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      windows_win11_only:
+        description: "Unsigned Win11 only. Cold guard mode observes 360. Cold recovery mode compares MSI and version directories. Requires windows_signed=false"
+        default: false
+        required: false
+        type: boolean
+      windows_guard_only:
+        description: "Compare two isolated Windows runners with and without 360, without a GEA installation"
+        default: false
+        required: false
+        type: boolean
+      windows_recovery_case:
+        description: "With windows_recovery_only, run all four fixtures or one diagnostic case. Single cases do not qualify for acceptance"
+        type: choice
+        default: all
+        required: false
+        options: [all, small, committed, rollback, logon]
+      windows_recovery_only:
+        description: "Run only the isolated Windows path preflight and four unsigned MSI recovery fixtures"
+        default: false
+        required: false
+        type: boolean
+      windows_win11_evidence_run:
+        description: "Successful same-HEAD Win11-only run required before candidate signing"
+        default: ""
+        required: false
+        type: string
+      windows_candidate_acceptance:
+        description: "Isolated only. Prefix evidence run with nsis-b: for a single package or msi-pair: for legacy qualification"
+        default: false
+        required: false
+        type: boolean
       windows_diagnostics:
         description: "Build the standalone log collector and run its privacy and durable-state regressions"
         default: false
@@ -90,8 +121,421 @@ permissions:
   contents: read
 
 jobs:
+  windows-directory-study:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.reuse_prepared_inputs && inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == '')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/compare-win11.yml
+
+  windows-win11-observation:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && inputs.windows_guard_only && !inputs.reuse_prepared_inputs && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == '')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/observe-win11.yml
+
+  windows-installed-rehearsal:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == 'install-check')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify-win11-installed.yml
+    with:
+      rehearsal: true
+
+  windows-win11-only:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == '')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/verify-win11-normal.yml
+
+  windows-win11-fresh:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && inputs.windows_win11_evidence_run == 'fresh-1618')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/verify-win11-normal.yml
+    with:
+      fresh_diagnostic: true
+
+  windows-nsis-diagnostic:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && (inputs.windows_win11_evidence_run == 'nsis-b' || inputs.windows_win11_evidence_run == 'Fresh' || inputs.windows_win11_evidence_run == 'Recent' || inputs.windows_win11_evidence_run == 'Retry'))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        scenario: ${{ fromJSON(inputs.windows_win11_evidence_run == 'nsis-b' && '["Fresh","Recent","Retry"]' || format('["{0}"]', inputs.windows_win11_evidence_run)) }}
+    env:
+      GEA_WIN11_ONLY: "true"
+      GEA_NSIS_CASE: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Validate the isolated observer and client scripts
+        working-directory: scripts/windows-complete-local/win11-normal
+        run: |
+          node --check installed.mjs
+          node --test host.test.mjs
+          pwsh -NoProfile -File ./preflight.ps1
+      - name: Verify the single unsigned build before starting a guest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/windows-complete-local/win11-normal/nsis.py prepare
+      - name: Verify isolated host and enable existing KVM access
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h / /mnt
+          nproc
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          python3 -c 'import os,fcntl; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0)==12'
+      - name: Prepare offline VM tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools python3-pil
+      - name: Retrieve and verify fixed Microsoft evaluation ISO
+        run: python3 scripts/windows-complete-local/win11-normal/host.py assets
+      - name: Observe a single standard user with default protection
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/nsis.py run
+      - name: Retain only diagnostic events and content identities
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nsis-diagnostic-${{ matrix.scenario }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed.json
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-trust-snapshot:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_win11_only && !inputs.windows_candidate_acceptance && !inputs.windows_guard_only && !inputs.windows_recovery_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_store_signing && !inputs.windows_store_probe && !inputs.windows_certum_bridge && !inputs.windows_certificate_test && !inputs.windows_update_acceptance && !inputs.windows_online_update && !inputs.windows_signed && inputs.windows_complete_input == '' && inputs.mac_complete_input == '' && inputs.windows_overwrite_artifact_run == '' && inputs.native_acceptance_bundle_url == '' && inputs.native_acceptance_bundle_sha256 == '' && inputs.source_types_input == '' && inputs.cache_request == '' && (inputs.windows_win11_evidence_run == 'trust-snapshot' || inputs.windows_win11_evidence_run == 'trust-only'))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    env:
+      GEA_WIN11_ONLY: "true"
+      GEA_NSIS_CASE: Trust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Validate the isolated observer and client scripts
+        working-directory: scripts/windows-complete-local/win11-normal
+        run: |
+          node --check trust.mjs
+          node --test host.test.mjs
+          pwsh -NoProfile -File ./preflight.ps1
+      - name: Check one pinned negative control without running it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/windows-complete-local/win11-normal/trust.py prepare
+      - name: Verify published control hashes before allocating the VM
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/trust.py inputs
+      - name: Verify isolated host and enable existing KVM access
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h / /mnt
+          nproc
+          sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+          python3 -c 'import os,fcntl; assert fcntl.ioctl(os.open("/dev/kvm",os.O_RDWR),0xAE00,0)==12'
+      - name: Prepare offline VM tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" -o Dir::Etc::sourceparts="-" -o Acquire::Retries=3 install --no-install-recommends -y -qq qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools genisoimage tesseract-ocr tesseract-ocr-eng mtools python3-pil
+      - name: Retrieve and verify fixed Microsoft evaluation ISO
+        run: python3 scripts/windows-complete-local/win11-normal/host.py assets
+      - name: Run only the Windows trust checks without starting installers
+        if: inputs.windows_win11_evidence_run == 'trust-only'
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/trust.py standalone
+      - name: Require stable guard and a verified cold snapshot
+        if: inputs.windows_win11_evidence_run == 'trust-snapshot'
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/snapshot.py base
+      - name: Preserve bounded guard evidence
+        if: always() && inputs.windows_win11_evidence_run == 'trust-snapshot'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guard-base-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guard-base.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Verify three setup identities without installation on a fresh overlay
+        if: inputs.windows_win11_evidence_run == 'trust-snapshot'
+        run: /usr/bin/python3 -B scripts/windows-complete-local/win11-normal/trust.py snapshot
+      - name: Preserve bounded verifier evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.windows_win11_evidence_run == 'trust-only' && 'native-trust' || 'guard-trust' }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows-candidate-preflight:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    outputs:
+      plugin: ${{ steps.bind.outputs.plugin }}
+      format: ${{ steps.bind.outputs.format }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Bind candidate signing to successful same-source Win11 verification
+        id: bind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEA_WIN11_EVIDENCE_RUN: ${{ inputs.windows_win11_evidence_run }}
+        run: node scripts/windows-complete-local/win11-normal/pre-sign.mjs
+
+  windows-candidate:
+    needs: windows-candidate-preflight
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
+    environment: windows-certum
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      DSH_DESKTOP_TARGET_PLATFORM: win32
+      DSH_DESKTOP_TARGET_ARCH: x64
+      DSH_DESKTOP_APP_ID: com.cleverc2200.gea.desktop
+      DSH_DESKTOP_UNSIGNED: "1"
+      GEA_WINDOWS_SIGNED: "1"
+      GEA_WINDOWS_STORE_CERT_SHA1: ${{ vars.GEA_WINDOWS_STORE_CERT_SHA1 }}
+      DSH_DESKTOP_BUILD_DIRTY: "0"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      ELECTRON_BUILDER_7Z_FILTER: BCJ
+      DSH_DELIVERY_REUSE_INPUTS: "true"
+      GEA_VERIFIED_PLUGIN_SHA256: ${{ needs.windows-candidate-preflight.outputs.plugin }}
+      GEA_CANDIDATE_FORMAT: ${{ needs.windows-candidate-preflight.outputs.format }}
+      GEA_NEXT_VERSION: ${{ needs.windows-candidate-preflight.outputs.format == 'msi-pair' && '0.2.0-rc.2.20261218.906' || '' }}
+      GEA_MSI_UPDATE: ${{ needs.windows-candidate-preflight.outputs.format == 'msi-pair' && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: "24.14.1"
+      - name: Select required desktop Core
+        id: desktop-core
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { ciCores } from './gea/scripts/ci-core-policy.mjs';
+          const core = ciCores('required')[0];
+          appendFileSync(process.env.GITHUB_OUTPUT, 'head=' + core.head + '\n');
+          appendFileSync(process.env.GITHUB_ENV, 'DSH_DESKTOP_BUILD_COMMIT=' + core.head + '\n');
+          NODE
+      - uses: actions/checkout@v4
+        with:
+          repository: CleverC2200/deepseek-harness
+          ref: ${{ steps.desktop-core.outputs.head }}
+          path: core
+          persist-credentials: false
+      - name: Initialize isolated delivery download paths
+        run: node --input-type=module -e "import { appendFileSync } from 'node:fs'; import { join } from 'node:path'; for (const [name, directory] of [['COREPACK_HOME', 'corepack'], ['ELECTRON_CACHE', 'electron'], ['ELECTRON_BUILDER_CACHE', 'electron-builder']]) appendFileSync(process.env.GITHUB_ENV, name + '=' + join(process.env.RUNNER_TEMP, 'delivery-downloads', directory) + '\n')"
+      - name: Bind the published companions and build GEA from the candidate checkout
+        working-directory: gea
+        shell: pwsh
+        run: |
+          ./scripts/windows-complete-local/candidate-plugin.ps1
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Locate declared tool download cache
+        id: delivery-tool-path
+        working-directory: core
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $store = corepack pnpm store path --silent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "store=$store" | Out-File -Append -FilePath $env:GITHUB_OUTPUT
+      - name: Restore tool downloads
+        uses: actions/cache/restore@v4
+        id: delivery-downloads
+        continue-on-error: true
+        with:
+          path: |
+            ${{ env.COREPACK_HOME }}
+            ${{ env.ELECTRON_CACHE }}
+            ${{ env.ELECTRON_BUILDER_CACHE }}
+            core/apps/desktop/.desktop-build/downloads
+            ${{ steps.delivery-tool-path.outputs.store }}
+          key: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
+      - name: Prepare declared Core toolchain
+        working-directory: core
+        run: |
+          corepack pnpm install --frozen-lockfile --prefer-offline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preflight cold packaging tools
+        id: delivery-tools-verify
+        run: node gea/scripts/windows-complete-local/core-cache.mjs preflight core official
+      - name: Plan compiled Core cache
+        id: delivery-core-plan
+        run: node gea/scripts/windows-complete-local/core-cache.mjs plan core official
+      - name: Restore compiled Core
+        uses: actions/cache/restore@v4
+        id: delivery-core-restore
+        continue-on-error: true
+        with:
+          path: ${{ steps.delivery-core-plan.outputs.paths }}
+          key: ${{ steps.delivery-core-plan.outputs.key }}
+      - name: Plan prepared Windows runtime cache
+        id: delivery-runtime-plan
+        run: node gea/scripts/windows-complete-local/core-cache.mjs plan core windows-runtime
+      - name: Restore prepared Windows runtime
+        uses: actions/cache/restore@v4
+        id: delivery-runtime-restore
+        continue-on-error: true
+        with:
+          path: ${{ steps.delivery-runtime-plan.outputs.paths }}
+          key: ${{ steps.delivery-runtime-plan.outputs.key }}
+      - name: Select GNU tar for Unicode published archives
+        shell: pwsh
+        run: |
+          $tarDirectory = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          $tarExecutable = Join-Path $tarDirectory 'tar.exe'
+          if (!(Test-Path -LiteralPath $tarExecutable)) { throw 'DELIVERY_GNU_TAR_REQUIRED' }
+          & $tarExecutable --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tarDirectory | Out-File -Append -FilePath $env:GITHUB_PATH
+          'TAR_OPTIONS=--force-local --quoting-style=literal' | Out-File -Append -FilePath $env:GITHUB_ENV
+      - name: Verify the current plugin before signing
+        working-directory: gea
+        run: node scripts/windows-complete-local/input.mjs --input "$env:GEA_DESKTOP_INPUT" --source-sha $env:GITHUB_SHA --check-candidate
+      - name: Authenticate the approved Windows signing identity
+        uses: ./gea/.github/actions/windows-certum
+        with:
+          account: ${{ secrets.GEA_CERTUM_ACCOUNT }}
+          seed: ${{ secrets.GEA_CERTUM_TOTP_SECRET }}
+      - name: Build full Windows package and verify isolated first installation
+        env:
+          DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}
+          DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
+        run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
+      - name: Verify isolated signed build identities before transfer
+        shell: pwsh
+        run: |
+          $record = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'gea-updates/packages.json') | ConvertFrom-Json
+          if ($record.source -cne $env:GITHUB_SHA -or $record.run -cne $env:GITHUB_RUN_ID -or $record.signed -ne $true) { throw 'invalid-candidate-evidence' }
+          if ($env:GEA_CANDIDATE_FORMAT -ceq 'nsis-b') {
+            $item = $record.candidates[0]
+            if ($record.candidates.Count -ne 1 -or $item.msi -or $item.version -cne $env:DSH_DESKTOP_BUILD_VERSION -or $item.phases -contains 'package-msi-update') { throw 'single-nsis-required' }
+          } elseif ($env:GEA_CANDIDATE_FORMAT -cne 'msi-pair' -or $record.candidates.Count -ne 2) { throw 'invalid-candidate-pair' }
+          Get-PSDrive -Name C,D | Select-Object Name,Free
+          $record.candidates | Select-Object version,sha256,msi | Format-List
+      - name: Save only hashes and stage names before installation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-build-identities-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-updates/packages.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Gather signed acceptance inputs
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'gea-updates'
+          & "$env:WINDIR/System32/tar.exe" -cf "$env:RUNNER_TEMP/gea-updates.tar" -C $dir .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Encrypt the archive for this run
+        env:
+          GEA_TRANSFER_KEY: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
+        run: node gea/scripts/windows-complete-local/360-transfer.mjs seal
+      - name: Transfer ciphertext only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-encrypted-${{ github.run_id }}
+          path: ${{ runner.temp }}/gea-updates.enc
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  signed-acceptance:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only)) && needs['windows-candidate-preflight'].outputs.format == 'msi-pair'
+    needs: [windows-candidate-preflight, windows-candidate]
+    uses: ./.github/workflows/verify-win11-installed.yml
+    with:
+      plugin: ${{ needs.windows-candidate-preflight.outputs.plugin }}
+    secrets:
+      transfer_key: ${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}
+
+  windows-guard-only:
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && inputs.windows_guard_only))
+    name: Guard control ${{ matrix.group }}
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        group: [A, B]
+    runs-on: windows-2025
+    timeout-minutes: 22
+    permissions:
+      contents: read
+    env:
+      GEA_GUARD_ONLY: "true"
+      GEA_SIGNED_GROUP: ${{ matrix.group }}
+      GEA_CASE_ID: guard-${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gea
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.14.1"
+      - name: Prepare locked checkpoint SDK
+        working-directory: gea/.github/actions/serial-merge
+        shell: pwsh
+        run: |
+          corepack pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts --modules-dir ../360-checkpoint/node_modules
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../360-checkpoint
+          node --input-type=module -e "import { DefaultArtifactClient } from '@actions/artifact'; if (typeof new DefaultArtifactClient().uploadArtifact !== 'function') process.exit(1)"
+      - name: Observe the isolated guard comparison
+        id: desktop
+        timeout-minutes: 19
+        uses: ./gea/.github/actions/360-checkpoint
+      - name: Retain guard-only terminal evidence
+        if: always() && steps.desktop.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-guard-${{ matrix.group }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gea-360-evidence/result.json
+          retention-days: 7
+          if-no-files-found: error
+
+  windows-recovery-only:
+    if: inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && !inputs.windows_candidate_acceptance && inputs.windows_recovery_only && !inputs.windows_guard_only)
+    uses: ./.github/workflows/verify-msi-recovery.yml
+    with:
+      selection: ${{ inputs.windows_recovery_case }}
+
   windows-diagnostics:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_diagnostics))
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -129,7 +573,7 @@ jobs:
             ${{ runner.temp }}/diagnostics-ui/*.zip
 
   windows-overwrite-recheck:
-    if: github.event_name == 'workflow_dispatch' && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update)
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && (inputs.windows_overwrite_artifact_run != '' || inputs.windows_online_update)))
     runs-on: windows-2025
     timeout-minutes: 20
     permissions:
@@ -260,7 +704,7 @@ jobs:
             ${{ runner.temp }}/native-artifact-recheck/*.json
             ${{ runner.temp }}/native-artifact-recheck/public/**
   windows-store-signature-probe:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_store_probe
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_store_probe))
     runs-on: windows-2025
     timeout-minutes: 10
     environment: windows-certum
@@ -286,7 +730,7 @@ jobs:
           if-no-files-found: error
 
   windows-certificate-fixture:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_certificate_test
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_certificate_test))
     runs-on: windows-2025
     timeout-minutes: 10
     defaults:
@@ -305,7 +749,7 @@ jobs:
           path: ${{ runner.temp }}/gea-certificate-result/result.json
           if-no-files-found: warn
   core-cache-fixtures:
-    if: github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''))
     strategy:
       fail-fast: false
       matrix:
@@ -322,13 +766,13 @@ jobs:
       - run: node --test scripts/windows-complete-local/core-cache.test.mjs
 
   mac-complete-package:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''))
     uses: ./.github/workflows/mac-source-package.yml
     with:
       desktop_input: ${{ inputs.mac_complete_input }}
 
   delivery-fixtures:
-    if: (github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && ((github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -552,7 +996,7 @@ jobs:
             candidate-group.json
 
   windows-complete-package:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')))
     permissions:
       contents: read
       actions: write
@@ -616,6 +1060,11 @@ jobs:
           NATIVE_BUNDLE_URL: ${{ inputs.native_acceptance_bundle_url }}
           NATIVE_BUNDLE_SHA256: ${{ inputs.native_acceptance_bundle_sha256 }}
         run: |
+          if ($env:GITHUB_REF_NAME -ceq 'codex/gea-360-signed-1215' -and $env:GEA_WINDOWS_SIGNED -eq '0') {
+            if ($env:NATIVE_BUNDLE_URL -or $env:NATIVE_BUNDLE_SHA256) {throw 'unexpected-candidate-bundle'}
+            ./scripts/windows-complete-local/candidate-plugin.ps1
+            exit $LASTEXITCODE
+          }
           npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
@@ -720,6 +1169,22 @@ jobs:
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
           DSH_DELIVERY_PREFLIGHT: ${{ runner.temp }}/windows-cache-preflight.json
         run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
+      - name: Check recovery and inspect the Windows installer contents
+        if: "!inputs.windows_signed && !inputs.prepare_windows_cache"
+        timeout-minutes: 3
+        run: ./gea/scripts/windows-complete-local/recovery-smoke.ps1 -Desktop core/apps/desktop -Package core/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts
+      - name: Exercise interactive and silent extraction failures
+        if: "!inputs.windows_signed && !inputs.prepare_windows_cache"
+        timeout-minutes: 3
+        run: ./gea/scripts/windows-complete-local/retry-smoke.ps1 -Helper core/apps/desktop/.desktop-build/targets/win-x64/installer-ui/window-frame.dll
+      - name: Preserve verified candidate plugin identity
+        if: "!inputs.windows_signed && !inputs.prepare_windows_cache && env.GEA_CANDIDATE_PLUGIN_SHA256 != ''"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gea-plugin-${{ github.sha }}
+          path: core/apps/desktop/.desktop-build/targets/win-x64/gea-local/candidate-source.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Verify signed downloads and unsigned-to-signed overwrite
         if: inputs.windows_update_acceptance && inputs.windows_signed && !inputs.prepare_windows_cache
         run: node gea/scripts/windows-complete-local/signed-upgrade.mjs core gea

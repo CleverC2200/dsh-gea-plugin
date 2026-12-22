@@ -9,8 +9,8 @@ const hash = (data) => createHash("sha256").update(data).digest("hex");
 
 const policy = {
   "quality-baseline.json": [
-    "7a0b2da1102c657493e1a341ff7097edf2fec3a9953cbc8684aa5ebdee904b35",
-    "097a805f888a0ed0ad17e8c14e4ecb9c049a4908a472fc07967728559c79718c",
+    "5e68c3b66705f5226228e136a9ba6cca9d2ccfabc55e6b955f0a05c7d71d33b7",
+    "910b1c78eea37cb926cb3a728ada821122fe69880fa11e80ee0678795fae8f9d",
   ],
   ".oxlintrc.json": [
     "a376bdb153dec5b819ecf3e922089929437dd6160471bf77e5823d8a32c0c02b",

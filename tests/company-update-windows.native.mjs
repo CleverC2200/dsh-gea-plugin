@@ -330,10 +330,10 @@ if (process.argv[2] === "initialize-worker") {
         start();
         await until(async () => (await installation.store.status()).active === "failed-startup");
         await until(async () => (await installation.store.status()).active === "baseline", 130000);
-        await until(
-          async () =>
-            (await realpath(join(profile, "node_modules"))) ===
-            (await realpath(join(installation.store.baseline, "node_modules"))),
+        await until(async () => (await installation.verifiedMounted())?.id === "baseline");
+        assert.notEqual(
+          await realpath(join(profile, "node_modules")),
+          await realpath(join(installation.store.baseline, "node_modules")),
         );
         results.push({ stage: "automatic-rollback", window: await window("automatic-rollback") });
         assert.deepEqual(

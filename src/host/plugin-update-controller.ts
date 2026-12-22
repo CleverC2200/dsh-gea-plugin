@@ -562,7 +562,8 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       !journalBroken &&
       process.env.GEA_COMPANY_RECOVERY !== "1" &&
       !blocking(state.operation) &&
-      !storageMaintenance
+      !storageMaintenance &&
+      !process.env.GEA_INSTALL_READINESS
     ) {
       storageMaintenance = true;
       void installation.collectGarbage().then(

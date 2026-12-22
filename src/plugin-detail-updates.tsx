@@ -281,6 +281,9 @@ function updateView(
 ) {
   const state = client.presentation;
   const desktopTarget = desktopRestartTarget(state);
+  const installFailed =
+    state?.phase === "error" &&
+    (state.failure === "install" || state.failure === "install-network");
   const pending =
     plugins.testPluginRestart === true ||
     plugins.items.some((row) => row.state === "pending-restart");
@@ -309,7 +312,16 @@ function updateView(
     (client.canRestartUpdate && pending
       ? plugins.restartReady === true
       : Boolean((desktopTarget && client.canOpen) || (pluginAvailable && client.canRestartUpdate)));
-  return { desktopTarget, pending, pluginAvailable, checking, busy, hasUpdate, canUpdate };
+  return {
+    desktopTarget,
+    pending,
+    pluginAvailable,
+    checking,
+    busy,
+    hasUpdate,
+    canUpdate,
+    installFailed,
+  };
 }
 function startAvailableUpdates(updates: Owner, desktop: DesktopOwner) {
   const client = desktop.getSnapshot();
@@ -337,6 +349,8 @@ function UpdateButton({
 }): ReactNode {
   if (!view.hasUpdate && !view.busy) return null;
   const disabled = checking || !view.canUpdate;
+  const retryInstall =
+    view.installFailed && view.desktopTarget && !view.pending && !view.pluginAvailable;
   return (
     <Button
       size="sm"
@@ -348,7 +362,7 @@ function UpdateButton({
         if (!disabled) onClick();
       }}
     >
-      {t(view.busy ? "updatingAll" : "updateAll")}
+      {t(view.busy ? "updatingAll" : retryInstall ? "retryInstallation" : "updateAll")}
     </Button>
   );
 }
@@ -378,6 +392,7 @@ function SettingsUpdate({
           {t("desktopRetry")}
         </Button>
       )}
+      {view.installFailed && !view.busy && <span role="alert">{t("desktopFailureInstall")}</span>}
       {failed && <span role="alert">{t("restartError")}</span>}
     </div>
   );
@@ -439,15 +454,17 @@ function UpdateCard({
       ...(client.canCheck ? [desktop.check()] : []),
     ]).finally(() => setCheckingNow(false));
   };
-  const desktopStatus = desktopTarget
-    ? t("newVersion", { version: desktopTarget })
-    : client.failed || state?.phase === "error"
-      ? t("desktopFailureCheck")
-      : state?.phase === "checking"
-        ? t("checking")
-        : client.checked && state?.phase === "idle"
-          ? t("desktopIdle")
-          : t("idle");
+  const desktopStatus = view.installFailed
+    ? [t("desktopFailureInstall"), desktopTarget].filter(Boolean).join(" · ")
+    : desktopTarget
+      ? t("newVersion", { version: desktopTarget })
+      : client.failed || state?.phase === "error"
+        ? t("desktopFailureCheck")
+        : state?.phase === "checking"
+          ? t("checking")
+          : client.checked && state?.phase === "idle"
+            ? t("desktopIdle")
+            : t("idle");
   const pluginInProgress = plugins.items.find(
     (row) => row.state !== "pending-restart" && row.state !== "unknown" && pluginUpdateBusy([row]),
   );

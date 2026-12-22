@@ -1,0 +1,5 @@
+name: Observe isolated Windows probe
+description: Supervise one foreground process and retain only validated phase summaries
+runs:
+  using: node24
+  main: index.mjs

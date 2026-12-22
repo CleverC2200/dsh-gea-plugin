@@ -6,7 +6,7 @@ export class CompanyInstallation {
   readonly coreHead: string;
   readonly directory: string;
   initialize(
-    prepare?: (directory: string) => Promise<void>,
+    prepare?: (directory: string) => Promise<void | { inherited: true }>,
     options?: { inherit?: boolean },
   ): Promise<void>;
   prepare(

@@ -17,6 +17,167 @@ const businessCore = [
   "tests/optional-companion-manifest.test.mjs",
 ].sort();
 
+test("Windows installer and manual acceptance changes select the corresponding offline checks", (t) => {
+  const fixture = resourceImpactFixture(t);
+  const windows = "scripts/windows-complete-local/";
+  const delivery = "scripts/delivery-events.test.mjs";
+  const transfer = windows + "360-transfer.test.mjs";
+  const recovery = windows + "installer-recovery.test.mjs";
+  const update = windows + "windows-update.test.mjs";
+  const checks = new Map([
+    ["desktop/build/InstallShortcuts.cs", update],
+    ["desktop/build/RollbackFiles.cs", recovery],
+    [windows + "360-rollback.test.ps1", recovery],
+    ["desktop/build/UpdateRecovery.cs", recovery],
+    ["desktop/build/PostCommitRecovery.cs", recovery],
+    ["desktop/build/UpdateInstallation.cs", recovery],
+    ["desktop/build/ManagedInstallation.cs", recovery],
+    ["desktop/build/WindowsCompiler.cs", update],
+    ["desktop/build/msi-update.nsi", update],
+    ["desktop/diagnostics/InstallerEvidence.cs", delivery],
+    ["desktop/diagnostics/tests/LogRegression.cs", delivery],
+    [windows + "windows-update.mjs", "scripts/desktop-release.test.mjs"],
+    [windows + "resume-check.mjs", update],
+    [windows + "resume-check.ps1", recovery],
+    [windows + "360-matrix.test.ps1", delivery],
+    [windows + "360-checkpoint.mjs", delivery],
+    [".github/actions/360-checkpoint/index.mjs", delivery],
+    [".github/actions/360-checkpoint/action.yml", delivery],
+    [windows + "360-shortcut.test.ps1", update],
+    [windows + "360-layout-changes.json", windows + "360-msi.test.mjs"],
+    [windows + "360-transfer.mjs", transfer],
+    [windows + "candidate-plugin.ps1", windows + "input.test.mjs"],
+    [windows + "retry-smoke.nsi", recovery],
+    [windows + "retry-smoke.ps1", recovery],
+    [".github/workflows/verify-win11-installed.yml", transfer],
+    [".github/workflows/verify-msi-recovery.yml", recovery],
+    [".github/workflows/windows-360-probe.yml", delivery],
+    [".github/workflows/delivery-fixtures.yml", transfer],
+  ]);
+  for (const file of checks.keys()) fixture.change(fixture.own, file);
+  for (const sourceOnly of [true, false]) {
+    const plan = fixture.plan({ sourceOnly });
+    for (const [file, check] of checks) {
+      assert.ok(plan.reasons[fixture.own.repo + "/" + file].includes(check), file);
+      assert.equal(plan.files.filter((selected) => selected === check).length, 1, check);
+    }
+    assert.equal(plan.browser, false);
+    assert.equal(plan.runtime, false);
+  }
+});
+
+test("the native resource editor test prepares the Core desktop dependencies", (t) => {
+  const file = "scripts/windows-complete-local/installer-recovery.test.mjs";
+  const fixture = resourceImpactFixture(t, [file]);
+  fixture.change(
+    fixture.own,
+    file,
+    readFileSync(new URL("../" + file, import.meta.url), "utf8") + "\n",
+  );
+  const plan = fixture.plan({ sourceOnly: true });
+  assert.ok(plan.files.includes(file));
+  assert.equal(plan.sdk, true);
+});
+
+test("Win11 normal harness changes select only the corresponding offline guards", (t) => {
+  const fixture = resourceImpactFixture(t);
+  const regression = "scripts/windows-complete-local/win11-normal/workflow.test.mjs";
+  for (const file of [
+    ".github/workflows/verify-win11-normal.yml",
+    ".github/workflows/observe-win11.yml",
+    ".github/actions/observe-win11/action.yml",
+    ".github/actions/observe-win11/index.mjs",
+    "scripts/windows-complete-local/win11-normal/preflight.ps1",
+    "scripts/windows-complete-local/win11-normal/host.py",
+    "scripts/windows-complete-local/win11-normal/prepare.ps1",
+    "scripts/windows-complete-local/win11-normal/normal-first.ps1",
+    "scripts/windows-complete-local/win11-normal/first-command.runtime.mjs",
+    "scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs",
+    "scripts/windows-complete-local/win11-normal/runtime-process.mjs",
+  ])
+    fixture.change(fixture.own, file);
+  for (const sourceOnly of [true, false]) {
+    const plan = fixture.plan({ sourceOnly });
+    for (const file of [
+      ".github/workflows/verify-win11-normal.yml",
+      ".github/workflows/observe-win11.yml",
+      ".github/actions/observe-win11/action.yml",
+      ".github/actions/observe-win11/index.mjs",
+      "scripts/windows-complete-local/win11-normal/preflight.ps1",
+      "scripts/windows-complete-local/win11-normal/host.py",
+      "scripts/windows-complete-local/win11-normal/prepare.ps1",
+      "scripts/windows-complete-local/win11-normal/normal-first.ps1",
+      "scripts/windows-complete-local/win11-normal/first-command.runtime.mjs",
+      "scripts/windows-complete-local/win11-normal/answer-bootstrap.runtime.mjs",
+      "scripts/windows-complete-local/win11-normal/runtime-process.mjs",
+    ])
+      assert.ok(plan.reasons[fixture.own.repo + "/" + file].includes(regression), file);
+    assert.ok(
+      plan.files.includes("scripts/windows-complete-local/win11-normal/first-command.test.mjs"),
+    );
+    assert.ok(
+      !plan.files.some((file) => /win11-normal\/(?:.*\.runtime|runtime-process)\.mjs$/.test(file)),
+    );
+    for (const name of [
+      "first-command.runtime.mjs",
+      "answer-bootstrap.runtime.mjs",
+      "runtime-process.mjs",
+    ])
+      assert.ok(
+        plan.reasons[
+          fixture.own.repo + "/scripts/windows-complete-local/win11-normal/" + name
+        ].includes("scripts/windows-complete-local/win11-normal/first-command.test.mjs"),
+      );
+    assert.equal(plan.browser, false);
+    assert.equal(plan.runtime, false);
+  }
+});
+
+test("T4 readiness and fixture sources select their offline regressions", async (t) => {
+  for (const [source, regression] of [
+    [
+      "scripts/windows-complete-local/360-managed-inventory.mjs",
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+    ],
+    [
+      "scripts/windows-complete-local/resume-fixture.mjs",
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+    ],
+    [
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+      "scripts/windows-complete-local/resume-fixture.test.mjs",
+    ],
+    ["desktop/installation-readiness.cjs", "desktop/installation-readiness.test.cjs"],
+    [
+      "desktop/build/InstallationReadiness.cs",
+      "scripts/windows-complete-local/windows-update.test.mjs",
+    ],
+    ["desktop/build/ReadinessChannel.cs", "scripts/windows-complete-local/windows-update.test.mjs"],
+    ["desktop/build/InstallerSource.cs", "scripts/windows-complete-local/windows-update.test.mjs"],
+    [
+      "desktop/build/RebootContinuation.cs",
+      "scripts/windows-complete-local/windows-update.test.mjs",
+    ],
+  ])
+    await t.test(source, (t) => {
+      const fixture = resourceImpactFixture(t, [regression], {
+        desktop: source.startsWith("desktop/"),
+      });
+      fixture.change(fixture.own, source);
+      for (const sourceOnly of [true, false]) {
+        const plan = fixture.plan({ sourceOnly });
+        assert.ok(
+          plan.reasons[fixture.own.repo + "/" + source].includes(regression),
+          JSON.stringify(plan),
+        );
+        assert.equal(plan.files.filter((file) => file === regression).length, 1);
+        assert.equal(plan.browser, false);
+        assert.equal(plan.runtime, false);
+        assert.equal(plan.sdk, false);
+      }
+    });
+});
+
 test("R9 maintained helpers select offline behavior tests without a runtime SDK", async (t) => {
   const tests = [
     "scripts/windows-complete-local/r9/runtime.test.mjs",

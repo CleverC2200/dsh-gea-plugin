@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
@@ -199,6 +201,44 @@ export function readDesktopPluginSource(input, checkout) {
   }
 }
 
+export async function bindCandidatePlugin(input, checkout, directory, expected) {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: checkout,
+    encoding: "utf8",
+  }).trim();
+  if (head !== input.geaSourceSha) throw Error("CANDIDATE_PLUGIN_SOURCE_MISMATCH");
+  const { name, version } = JSON.parse(await readFile(join(checkout, "package.json"), "utf8"));
+  if (name !== "@cleverc2200/gea-dsh-prototype" || !semver.valid(version) || !validSha(expected))
+    throw Error("CANDIDATE_PLUGIN_INVALID");
+  const filename = `cleverc2200-gea-dsh-prototype-${version}.tgz`;
+  const path = join(directory, filename);
+  const bytes = await readFile(path);
+  if (
+    bytes.length > 32 * 1024 * 1024 ||
+    createHash("sha256").update(bytes).digest("hex") !== expected
+  )
+    throw Error("CANDIDATE_PLUGIN_CHANGED");
+  const entry = (file) =>
+    execFileSync("tar", ["-xOf", path, "package/" + file], { maxBuffer: 32 * 1024 * 1024 });
+  const manifest = JSON.parse(entry("package.json"));
+  if (
+    manifest.name !== name ||
+    manifest.version !== version ||
+    manifest.geaPluginUpdateStrategy !== "managed-suite"
+  )
+    throw Error("CANDIDATE_PLUGIN_IDENTITY");
+  for (const file of ["lib/client.js", "lib/host.js"])
+    if (!entry(file).equals(await readFile(join(checkout, file))))
+      throw Error("CANDIDATE_PLUGIN_BUILD_MISMATCH");
+  const seed = structuredClone(input.seed);
+  const index = seed.packages.findIndex((pkg) => pkg.name === name);
+  if (index < 0) throw Error("DESKTOP_THREE_PACKAGES_REQUIRED");
+  seed.packages[index] = { name, version, sha256: expected };
+  const bound = { ...input, pluginSourceSha: input.geaSourceSha, seed };
+  readDesktopPluginSource(bound, checkout);
+  return { input: bound, name, filename, bytes };
+}
+
 export function resolveDesktopAcceptanceSource(sourceSha, qualifiedSourceSha, checkout) {
   const expected = qualifiedSourceSha ?? sourceSha;
   if (!/^[a-f0-9]{40}$/.test(expected ?? "")) throw Error("DESKTOP_NATIVE_SOURCE_INVALID");
@@ -225,9 +265,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       input: { type: "string" },
       "source-sha": { type: "string" },
       "mac-baseline": { type: "boolean" },
+      "check-candidate": { type: "boolean" },
     },
   });
-  const input = await readDesktopInput(values.input, values["source-sha"]);
+  let input = await readDesktopInput(values.input, values["source-sha"]);
+  if (values["check-candidate"])
+    input = (
+      await bindCandidatePlugin(
+        input,
+        process.cwd(),
+        join(process.env.RUNNER_TEMP, "candidate-plugin"),
+        process.env.GEA_CANDIDATE_PLUGIN_SHA256,
+      )
+    ).input;
   if (values["mac-baseline"]) assertMacBaseline(input.seed.core.head);
   console.log(
     JSON.stringify({

@@ -2,8 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Target,
     [Parameter(Mandatory = $true)][string]$Executable,
     [Parameter(Mandatory = $true)][string]$Backup,
-    [int]$Owner,
-    [string]$Ready
+    [Parameter(Mandatory = $true)][int]$Owner,
+    [Parameter(Mandatory = $true)][string]$Ready
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,21 +39,14 @@ function Test-BackupName([string]$Path) {
 
 if (!(Test-BackupName $Backup) -or !(Test-PhysicalPath $Target)) { exit 2 }
 
-if ($Owner) {
-    if (!(Test-ExistingInstallation $Target)) { exit 2 }
-    $installer = [Diagnostics.Process]::GetProcessById($Owner)
-    try {
-        $null = $installer.Handle
-        [IO.File]::WriteAllText($Ready, '')
-        $installer.WaitForExit()
-    } finally {
-        $installer.Dispose()
-    }
-} else {
-    if (!(Test-ExistingInstallation $Backup)) { exit 0 }
-    if ([IO.Directory]::Exists($Target)) {
-        [IO.Directory]::Delete($Target, $false)
-    }
+if (!(Test-ExistingInstallation $Target)) { exit 2 }
+$installer = [Diagnostics.Process]::GetProcessById($Owner)
+try {
+    $null = $installer.Handle
+    [IO.File]::WriteAllText($Ready, '')
+    $installer.WaitForExit()
+} finally {
+    $installer.Dispose()
 }
 
 if (!(Test-Path -LiteralPath $Target) -and (Test-PhysicalPath $Target) -and
@@ -64,7 +57,8 @@ if (!(Test-Path -LiteralPath $Target) -and (Test-PhysicalPath $Target) -and
         if (!(Test-ExistingInstallation $Target)) { throw }
         exit 0
     }
-    $staged = "$Target.new-" + $Backup.Substring("$Target.old-".Length)
+    $suffix = $Backup.Substring("$Target.old-".Length)
+    $staged = "$Target.new-" + $suffix.Substring(1, 8) + $suffix.Substring(29, 8)
     if ([IO.Directory]::Exists($staged) -and (Test-PhysicalPath $staged)) {
         try {
             [IO.Directory]::Delete($staged, $true)

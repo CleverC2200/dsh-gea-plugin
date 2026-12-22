@@ -1,0 +1,30 @@
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="24062D3B-E36A-458F-810A-ABACDBD2C914" Name="GEA Directory Study 914" Version="26.12.15914" Manufacturer="Isolated QA" Language="1033" UpgradeCode="A730F870-16A6-48B2-A965-3CB540BE2617">
+    <Package InstallerVersion="500" InstallScope="perUser" InstallPrivileges="limited" Compressed="yes" />
+    <Media Id="1" Cabinet="study.cab" EmbedCab="yes" />
+    <Condition Message="Isolated study required">Installed OR (ComputerName = "GEA-VM" AND NOT RollbackDisabled)</Condition>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="STUDY" Name="GEA Directory Study">
+          <Directory Id="REGISTERED" Name="registered">
+            <Directory Id="ACTIVE" Name="914">
+              <Component Id="Body" Guid="12110D89-FF46-4C77-AABA-DADDE491F914">
+                <File Id="Desktop" Source="914\GEA Desktop.exe" KeyPath="yes" />
+                <File Id="Version" Source="914\version" />
+                <File Id="Study" Source="914\study.dll" />
+              </Component>
+              <Directory Id="Resources" Name="resources">
+                <Component Id="Data" Guid="91BB9E53-5E58-4CDD-B81C-444C93530914">
+                  <File Id="Archive" Source="914\resources\app.asar" KeyPath="yes" />
+                </Component>
+              </Directory>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Study" Title="Application" Level="1">
+      <ComponentRef Id="Body" /><ComponentRef Id="Data" />
+    </Feature>
+  </Product>
+</Wix>

@@ -1,0 +1,5 @@
+name: Offline Win11 observation
+description: Report fixed diagnostic events outside the guest
+runs:
+  using: node24
+  main: index.mjs

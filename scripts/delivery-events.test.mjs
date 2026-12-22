@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, cpSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
@@ -160,21 +160,38 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
     "prepare_windows_cache",
     "reuse_prepared_inputs",
     "source_types_input",
+    "windows_candidate_acceptance",
     "windows_certificate_test",
     "windows_certum_bridge",
     "windows_complete_input",
     "windows_diagnostics",
+    "windows_guard_only",
     "windows_online_update",
     "windows_overwrite_artifact_run",
+    "windows_recovery_case",
+    "windows_recovery_only",
     "windows_signed",
     "windows_store_probe",
     "windows_store_signing",
     "windows_update_acceptance",
+    "windows_win11_evidence_run",
+    "windows_win11_only",
   ]);
+  assert.equal(Object.keys(inputs).length, 23);
+  assert.deepEqual(inputs.windows_win11_evidence_run, {
+    description: "Successful same-HEAD Win11-only run required before candidate signing",
+    default: "",
+    required: false,
+    type: "string",
+  });
   for (const [name, input] of Object.entries(inputs)) {
     if (
       [
         "windows_signed",
+        "windows_win11_only",
+        "windows_candidate_acceptance",
+        "windows_recovery_only",
+        "windows_guard_only",
         "windows_certificate_test",
         "windows_diagnostics",
         "windows_certum_bridge",
@@ -204,16 +221,52 @@ test("delivery retains PR and manual contexts without empty main push runs", () 
       });
       continue;
     }
+    if (name === "windows_recovery_case") {
+      assert.equal(input.type, "choice");
+      assert.equal(input.default, "all");
+      assert.deepEqual(input.options, ["all", "small", "committed", "rollback", "logon"]);
+      continue;
+    }
     assert.equal(input.type, "string");
     assert.equal(input.required, false);
   }
+});
+
+test("ordinary Windows delivery keeps one build and never runs 360 on the signing machine", () => {
+  const job = workflow.jobs["windows-complete-package"];
+  assert.doesNotMatch(JSON.stringify(job), /360-probe|GEA_GUARD|GEA_MSI_UPDATE|GEA_NEXT_VERSION/);
+  const build = job.steps.findIndex((step) =>
+    step.run?.includes("windows-complete-local/build.mjs"),
+  );
+  const [identity, ...uploads] = job.steps.filter((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(
+    identity.if,
+    "!inputs.windows_signed && !inputs.prepare_windows_cache && env.GEA_CANDIDATE_PLUGIN_SHA256 != ''",
+  );
+  assert.equal(
+    identity.with.path,
+    "core/apps/desktop/.desktop-build/targets/win-x64/gea-local/candidate-source.json",
+  );
+  assert.equal(identity.with.name, "gea-plugin-${{ github.sha }}");
+  assert.equal(identity.with["if-no-files-found"], "error");
+  assert.ok(job.steps.indexOf(identity) > build);
+  assert.equal(uploads.length, 2);
+  assert.equal(
+    uploads[1].with.path,
+    "core/apps/desktop/.desktop-build/targets/win-x64/**/cache-report.json",
+  );
+  assert.ok(build >= 0 && job.steps.indexOf(uploads[0]) > build);
+  assert.match(uploads[0].with.path, /artifacts\/\*\.exe/);
+  assert.doesNotMatch(uploads[0].with.path, /gea-360|gea-updates|next-local/);
 });
 
 test("macOS complete delivery uses the main-only signed reusable workflow", () => {
   const job = workflow.jobs["mac-complete-package"];
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && github.ref == 'refs/heads/main' && !inputs.prepare_windows_cache && inputs.mac_complete_input != ''))",
   );
   assert.equal(job.uses, "./.github/workflows/mac-source-package.yml");
   assert.deepEqual(job.with, { desktop_input: "${{ inputs.mac_complete_input }}" });
@@ -326,7 +379,7 @@ test("Windows delivery selects checkout and build metadata from the required Cor
 test("Windows complete packaging uses its own input or Native bundle without selecting macOS", () => {
   assert.equal(
     workflow.jobs["windows-complete-package"].if,
-    "github.event_name == 'workflow_dispatch' && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && inputs.windows_overwrite_artifact_run == '' && (inputs.prepare_windows_cache || inputs.windows_complete_input != '' || inputs.native_acceptance_bundle_url != '' || inputs.native_acceptance_bundle_sha256 != '')))",
   );
 });
 
@@ -335,7 +388,7 @@ test("standalone delivery retains package Prompt and source checks while candida
   const steps = job.steps;
   assert.equal(
     job.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && ((github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)))",
   );
   assert.deepEqual(
     steps
@@ -478,7 +531,7 @@ test("manual delivery runs dependency-free Core cache fixtures on Windows and ma
   assert.ok(job);
   assert.equal(
     job.if,
-    "github.event_name == 'workflow_dispatch' && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''",
+    "(!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && !inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only && !inputs.windows_diagnostics && !inputs.prepare_windows_cache && !inputs.windows_certificate_test && inputs.windows_overwrite_artifact_run == ''))",
   );
   assert.deepEqual(job.strategy.matrix.os, ["windows-2025", "macos-15"]);
   assert.equal(job.strategy["fail-fast"], false);
@@ -718,5 +771,564 @@ test("manual type step preserves a failing process status and its tee diagnostic
   assert.match(
     readFileSync(join(directory, ".runtime/source-types/checks.log"), "utf8"),
     /SOURCE_TYPES_FAILED: real configuration/,
+  );
+});
+
+test("signed and recovery-only dispatch isolate the protected branch from delivery jobs", () => {
+  const inputs = {
+    windows_candidate_acceptance: true,
+    windows_complete_input: "unrelated",
+    windows_certificate_test: true,
+    windows_overwrite_artifact_run: "123",
+    windows_store_probe: true,
+    windows_diagnostics: true,
+  };
+  const event = {
+    event_name: "workflow_dispatch",
+    ref: "refs/heads/codex/gea-360-signed-1215",
+    actor: "CleverC2200",
+    triggering_actor: "CleverC2200",
+    repository: "CleverC2200/dsh-gea-plugin",
+  };
+  const selected = (github, format = "msi-pair") =>
+    Object.keys(workflow.jobs).filter((id) =>
+      Function(
+        "github",
+        "inputs",
+        "needs",
+        `return (${workflow.jobs[id].if})`,
+      )(github, inputs, {
+        "windows-candidate-preflight": { outputs: { format } },
+      }),
+    );
+  const candidateJobs = ["windows-candidate-preflight", "windows-candidate", "signed-acceptance"];
+  assert.deepEqual(selected(event), candidateJobs);
+  assert.deepEqual(selected(event, "nsis-b"), candidateJobs.slice(0, 2));
+  const env = workflow.jobs["windows-candidate"].env;
+  for (const [mode, msi, next] of [
+    ["msi-pair", "true", "0.2.0-rc.2.20261218.906"],
+    ["nsis-b", "false", ""],
+  ]) {
+    const evaluate = (key) =>
+      Function(
+        "format",
+        "return (" +
+          env[key]
+            .slice(3, -2)
+            .replace("needs.windows-candidate-preflight.outputs.format", "format") +
+          ")",
+      )(mode);
+    assert.equal(evaluate("GEA_CANDIDATE_FORMAT"), mode);
+    assert.equal(evaluate("GEA_MSI_UPDATE"), msi);
+    assert.equal(evaluate("GEA_NEXT_VERSION"), next);
+  }
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
+    assert.deepEqual(selected({ ...event, [key]: "other" }), []);
+  }
+  inputs.windows_recovery_only = true;
+  assert.deepEqual(selected(event), []);
+  inputs.windows_candidate_acceptance = false;
+  assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
+    assert.deepEqual(selected({ ...event, [key]: "other" }), []);
+  }
+  inputs.windows_overwrite_artifact_run = "";
+  inputs.prepare_windows_cache = true;
+  inputs.windows_store_signing = true;
+  inputs.windows_signed = true;
+  inputs.mac_complete_input = "unrelated";
+  assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  assert.deepEqual(selected({ ...event, ref: "refs/heads/main" }), []);
+  for (const [key, input] of Object.entries(workflow.on.workflow_dispatch.inputs)) {
+    inputs[key] = input.default ?? "";
+  }
+  inputs.windows_recovery_only = true;
+  assert.deepEqual(selected(event), ["windows-recovery-only"]);
+  inputs.windows_guard_only = true;
+  assert.deepEqual(selected(event), []);
+  inputs.windows_recovery_only = false;
+  assert.deepEqual(selected(event), ["windows-guard-only"]);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
+    assert.deepEqual(selected({ ...event, [key]: "other" }), []);
+  }
+  inputs.windows_candidate_acceptance = true;
+  assert.deepEqual(selected(event), []);
+  inputs.windows_candidate_acceptance = false;
+  inputs.windows_guard_only = false;
+  assert.deepEqual(
+    selected(event).filter((id) => candidateJobs.includes(id) || id === "windows-recovery-only"),
+    [],
+  );
+});
+
+test("Win11 normal dispatch isolates one unsigned case and its sealed inputs without repeating Server", () => {
+  const defaults = Object.fromEntries(
+    Object.entries(workflow.on.workflow_dispatch.inputs).map(([name, input]) => [
+      name,
+      input.default ?? "",
+    ]),
+  );
+  const event = {
+    event_name: "workflow_dispatch",
+    ref: "refs/heads/codex/gea-360-signed-1215",
+    actor: "CleverC2200",
+    triggering_actor: "CleverC2200",
+    repository: "CleverC2200/dsh-gea-plugin",
+  };
+  const selected = (inputs, github = event) =>
+    Object.keys(workflow.jobs).filter((id) =>
+      Function(
+        "github",
+        "inputs",
+        `return (${workflow.jobs[id].if})`,
+      )(github, { ...defaults, ...inputs }),
+    );
+  const inputs = { windows_win11_only: true, windows_signed: false };
+  assert.deepEqual(selected(inputs), ["windows-win11-only"]);
+  const trial = { ...inputs, windows_win11_evidence_run: "install-check" };
+  assert.deepEqual(selected(trial), ["windows-installed-rehearsal"]);
+  assert.deepEqual(selected({ ...trial, windows_signed: true }), []);
+  assert.deepEqual(selected({ ...trial, windows_candidate_acceptance: true }), []);
+  const rehearsal = workflow.jobs["windows-installed-rehearsal"];
+  assert.deepEqual(rehearsal.with, { rehearsal: true });
+  assert.equal(rehearsal.secrets, undefined);
+  assert.equal(rehearsal.uses, workflow.jobs["signed-acceptance"].uses);
+  assert.deepEqual(selected({ ...inputs, windows_signed: true }), []);
+  for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"])
+    assert.deepEqual(selected(inputs, { ...event, [key]: "other" }), []);
+  for (const [name, value] of Object.entries(defaults)) {
+    if (
+      name === "windows_win11_only" ||
+      name === "windows_signed" ||
+      name === "reuse_prepared_inputs"
+    )
+      continue;
+    assert.deepEqual(
+      selected({ ...inputs, [name]: typeof value === "boolean" ? true : "other" }),
+      [],
+      name,
+    );
+  }
+  const caller = workflow.jobs["windows-win11-only"];
+  assert.deepEqual(Object.keys(caller).sort(), ["if", "permissions", "uses"]);
+  assert.deepEqual(caller.permissions, { contents: "read", actions: "read" });
+  assert.equal(caller.uses, "./.github/workflows/verify-win11-normal.yml");
+  const child = parse(readFileSync(caller.uses, "utf8"));
+  assert.deepEqual(Object.keys(child.on), ["workflow_call"]);
+  assert.deepEqual(child.permissions, { contents: "read", actions: "read" });
+  assert.deepEqual(Object.keys(child.jobs), ["receiver", "prepare"]);
+  assert.equal(child.jobs.receiver["runs-on"], "ubuntu-24.04");
+  assert.equal(child.jobs.prepare["runs-on"], "windows-2025");
+  assert.equal(child.jobs.prepare.env.GEA_WINDOWS_SIGNED, "0");
+  assert.doesNotMatch(
+    JSON.stringify(child),
+    /"environment"|"secrets"|secrets\s*(?:\.|\[)|windows-certum|resume-check\.ps1|exercise|self-hosted/,
+  );
+  for (const job of Object.values(child.jobs)) {
+    assert.equal(job.strategy, undefined);
+    assert.equal(job.needs, undefined);
+  }
+  assert.deepEqual(
+    Object.values(child.jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+      .map((step) => step.with.path),
+    [
+      "${{ runner.temp }}/public.pem",
+      "${{ runner.temp }}/receipt.json",
+      "${{ runner.temp }}/gea-updates.enc\n${{ runner.temp }}/key.bin\n",
+    ],
+  );
+  const normal = child.jobs.receiver.steps.find(
+    (step) => step.name === "Verify one first-desktop standard-user normal session",
+  );
+  assert.equal(normal.run, "python3 scripts/windows-complete-local/win11-normal/host.py run");
+  const prepare = child.jobs.prepare.steps.find(
+    (step) =>
+      step.name === "Build one unsigned comparable candidate without exercising Server cases",
+  );
+  assert.equal(prepare.run, "./gea/scripts/windows-complete-local/win11-normal/prepare.ps1");
+});
+
+test("recovery-only dispatch requires Windows preflight and separates diagnostic evidence", (t) => {
+  const job = workflow.jobs["windows-recovery-only"];
+  assert.deepEqual(Object.keys(job).sort(), ["if", "uses", "with"]);
+  assert.deepEqual(job.with, { selection: "${{ inputs.windows_recovery_case }}" });
+  assert.equal(job.uses, "./.github/workflows/verify-msi-recovery.yml");
+  const recovery = parse(readFileSync(job.uses, "utf8"));
+  assert.doesNotMatch(
+    JSON.stringify(recovery),
+    /"environment"|"secrets"|secrets\s*(?:\.|\[)|windows-certum/,
+  );
+  assert.deepEqual(Object.keys(recovery.jobs).sort(), ["msi", "preflight"]);
+  assert.equal(recovery.jobs.msi.env.GEA_WINDOWS_SIGNED, "0");
+  assert.equal(recovery.jobs.msi.needs, "preflight");
+  assert.equal(
+    recovery.jobs.msi.strategy.matrix.case,
+    "${{ fromJSON(needs.preflight.outputs.cases) }}",
+  );
+  const evidence = recovery.jobs.msi.steps.at(-1).with;
+  assert.equal(evidence.name, "${{ needs.preflight.outputs.prefix }}-${{ matrix.case }}");
+  assert.equal(evidence.path, "resume.jsonl");
+  assert.equal(evidence["if-no-files-found"], "error");
+  const step = recovery.jobs.preflight.steps.find((item) => item.id === "select");
+  assert.equal(step.env.SELECTION, "${{ inputs.selection }}");
+  const dir = mkdtempSync(join(tmpdir(), "recovery-selection-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cases = ["small", "committed", "rollback", "logon"];
+  for (const [i, value] of [
+    "all",
+    ...cases,
+    "",
+    "ALL",
+    "full",
+    "small,logon",
+    "a\nprefix=x",
+  ].entries()) {
+    const output = join(dir, String(i));
+    const result = spawnSync(process.execPath, ["-e", step.run], {
+      env: { ...process.env, SELECTION: value, GITHUB_OUTPUT: output },
+    });
+    if (i > cases.length) {
+      assert.notEqual(result.status, 0);
+      assert.throws(() => readFileSync(output), { code: "ENOENT" });
+      continue;
+    }
+    assert.equal(result.status, 0);
+    const selected = i ? [value] : cases;
+    const prefix = i ? "msi-diagnostic" : "msi-evidence";
+    assert.equal(
+      readFileSync(output, "utf8"),
+      `cases=${JSON.stringify(selected)}\nprefix=${prefix}\n`,
+    );
+  }
+  assert.ok(recovery.jobs.preflight.steps.some((step) => step.run?.includes("360-*.test.ps1")));
+});
+
+test("only the direct candidate job signs and only the isolated probe receives the transfer key", () => {
+  const signer = workflow.jobs["windows-candidate"];
+  assert.equal(signer.environment, "windows-certum");
+  assert.equal(signer.uses, undefined);
+  assert.equal(signer.secrets, undefined);
+  assert.equal(signer.outputs, undefined);
+  const auth = signer.steps.filter((step) => step.uses === "./gea/.github/actions/windows-certum");
+  assert.equal(auth.length, 1);
+  assert.deepEqual(auth[0].with, {
+    account: "${{ secrets.GEA_CERTUM_ACCOUNT }}",
+    seed: "${{ secrets.GEA_CERTUM_TOTP_SECRET }}",
+  });
+  const transfer = "${{ secrets[format('GEA_QA_TRANSFER_{0}', github.sha)] }}";
+  const seal = signer.steps.find((step) => step.run?.endsWith("360-transfer.mjs seal"));
+  assert.deepEqual(seal.env, { GEA_TRANSFER_KEY: transfer });
+  const others = signer.steps.filter((step) => step !== auth[0] && step !== seal);
+  assert.doesNotMatch(JSON.stringify({ ...signer, steps: others }), /\bsecrets\s*(?:\.|\[)/i);
+  const probe = workflow.jobs["signed-acceptance"];
+  assert.deepEqual(probe.needs, ["windows-candidate-preflight", "windows-candidate"]);
+  assert.equal(probe.uses, "./.github/workflows/verify-win11-installed.yml");
+  assert.deepEqual(probe.with, {
+    plugin: "${{ needs.windows-candidate-preflight.outputs.plugin }}",
+  });
+  const receiver = parse(readFileSync(probe.uses, "utf8"));
+  assert.deepEqual(receiver.permissions, { contents: "read" });
+  assert.deepEqual(Object.keys(receiver.jobs), ["receiver"]);
+  assert.equal(receiver.on.workflow_call.inputs.rehearsal.default, false);
+  const job = receiver.jobs.receiver;
+  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.doesNotMatch(
+    JSON.stringify(job),
+    /windows-certum|GEA_CERTUM|self-hosted|matrix|360-probe/,
+  );
+  assert.equal(JSON.stringify(job).split("secrets.").length, 2);
+  const open = job.steps.find((s) => s.run?.endsWith("360-transfer.mjs open"));
+  assert.equal(open.if, "!inputs.rehearsal");
+  assert.deepEqual(open.env, {
+    GEA_TRANSFER_KEY: "${{ secrets.transfer_key }}",
+  });
+  assert.deepEqual(
+    job.steps.filter((s) => s.uses?.startsWith("actions/upload-artifact@")).map((s) => s.with.path),
+    ["${{ runner.temp }}/installed.json"],
+  );
+  assert.deepEqual(probe.secrets, { transfer_key: transfer });
+  assert.equal(workflow.jobs["recovery-fixtures"], undefined);
+  assert.equal(signer.needs, "windows-candidate-preflight");
+  const preflight = workflow.jobs["windows-candidate-preflight"];
+  assert.equal(preflight.environment, undefined);
+  assert.equal(preflight.secrets, undefined);
+  assert.deepEqual(preflight.permissions, { contents: "read", actions: "read" });
+  assert.doesNotMatch(
+    JSON.stringify(preflight),
+    /secrets\s*(?:\.|\[)|windows-certum|upload-artifact|download-artifact/,
+  );
+  const bind = preflight.steps.find(
+    (step) => step.name === "Bind candidate signing to successful same-source Win11 verification",
+  );
+  assert.deepEqual(bind.env, {
+    GH_TOKEN: "${{ github.token }}",
+    GEA_WIN11_EVIDENCE_RUN: "${{ inputs.windows_win11_evidence_run }}",
+  });
+  assert.equal(bind.run, "node scripts/windows-complete-local/win11-normal/pre-sign.mjs");
+});
+
+test("qualification bounds Windows concurrency and saves input evidence before running the case", () => {
+  const probe = parse(readFileSync(".github/workflows/windows-360-probe.yml", "utf8")).jobs.probe;
+  assert.equal(probe.strategy["max-parallel"], 4);
+  assert.equal(probe.strategy["fail-fast"], false);
+  const check = probe.steps.findIndex((s) => s.id === "preflight");
+  const save = probe.steps.findIndex((s) => s.with?.name?.startsWith("gea-input-"));
+  const run = probe.steps.findIndex((s) => s.id === "desktop");
+  assert.ok(check >= 0 && save > check && run > save);
+  assert.match(probe.steps[check].run, /-Qualification -Preflight/);
+  assert.equal(probe.steps[run].uses, "./gea/.github/actions/360-checkpoint");
+  assert.equal(probe.steps[save].if, "always() && steps.preflight.outcome != 'skipped'");
+  assert.equal(probe.steps[save].with["if-no-files-found"], "error");
+  assert.equal(probe.steps[run].if, undefined);
+});
+
+test("candidate workflows retain only the encrypted input and sanitized evidence", () => {
+  const files = ["windows-360-probe", "verify-msi-recovery"];
+  const jobs = files.flatMap((name) => {
+    const config = parse(readFileSync(`.github/workflows/${name}.yml`, "utf8"));
+    assert.deepEqual(Object.keys(config.on), ["workflow_call"]);
+    assert.deepEqual(config.permissions, { contents: "read" });
+    assert.doesNotMatch(JSON.stringify(config), /GEA_CERTUM|windows-certum/);
+    assert.deepEqual(
+      config.on.workflow_call?.secrets,
+      name === "windows-360-probe" ? { transfer_key: { required: true } } : undefined,
+    );
+    return Object.values(config.jobs);
+  });
+  jobs.unshift(workflow.jobs["windows-candidate"]);
+  assert.doesNotMatch(JSON.stringify(jobs), /gea-application-manifest\.txt/);
+  assert.deepEqual(
+    jobs.flatMap((job) => job.environment ?? []),
+    ["windows-certum"],
+  );
+  const steps = jobs.flatMap((job) => job.steps ?? []);
+  assert.deepEqual(
+    steps
+      .filter((step) => step.uses?.startsWith("actions/upload-artifact@"))
+      .map((s) => s.with.path),
+    [
+      "${{ runner.temp }}/gea-updates/packages.json",
+      "${{ runner.temp }}/gea-updates.enc",
+      "${{ runner.temp }}/gea-360-input/result.json",
+      "${{ runner.temp }}/gea-360-evidence/result.json",
+      "resume.jsonl",
+    ],
+  );
+  assert.deepEqual(
+    steps.filter((step) => step.env?.GEA_TRANSFER_KEY).map((step) => step.run.split(" ").at(-1)),
+    ["seal", "open"],
+  );
+  assert.ok(steps.some((step) => step.run?.includes("360-*.test.ps1")));
+});
+
+test("the control pair uploads observations without access to packages, signing or transfer keys", () => {
+  const control = workflow.jobs["windows-guard-only"];
+  assert.deepEqual(control.strategy.matrix.group, ["A", "B"]);
+  assert.equal(control.strategy["max-parallel"], 1);
+  assert.equal(control.strategy["fail-fast"], false);
+  assert.deepEqual(control.permissions, { contents: "read" });
+  assert.doesNotMatch(
+    JSON.stringify(control),
+    /secrets|environment|signing|download-artifact|gea-updates/i,
+  );
+  const probe = parse(readFileSync(".github/workflows/windows-360-probe.yml", "utf8")).jobs.probe;
+  for (const job of [control, probe]) {
+    const desktop = job.steps.findIndex((step) => step.id === "desktop");
+    const setup = job.steps.findIndex((step) =>
+      step.run?.includes("--modules-dir ../360-checkpoint/node_modules"),
+    );
+    assert.ok(setup >= 0 && desktop > setup);
+    assert.equal(job.steps[setup]["working-directory"], "gea/.github/actions/serial-merge");
+    assert.match(
+      job.steps[setup].run,
+      /--ignore-workspace install --frozen-lockfile --ignore-scripts/,
+    );
+    assert.equal(job.steps[desktop].uses, "./gea/.github/actions/360-checkpoint");
+    assert.doesNotMatch(JSON.stringify(job.steps), /360-checkpoint\.ps1|uses":"[^"]*serial-merge/);
+  }
+  const action = parse(readFileSync(".github/actions/360-checkpoint/action.yml", "utf8"));
+  assert.deepEqual(action.runs, { using: "node24", main: "index.mjs" });
+  assert.equal(action.inputs, undefined);
+});
+
+function foregroundFixture(t, exitCode = 0) {
+  const root = mkdtempSync(join(tmpdir(), "gea-observe-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const stages = join(root, "gea-checkpoints");
+  const terminal = join(root, "gea-360-evidence", "result.json");
+  mkdirSync(stages);
+  mkdirSync(join(root, "gea-360-evidence"));
+  const child = spawn(process.execPath, ["-e", `process.exit(${exitCode})`], { stdio: "ignore" });
+  const env = {
+    RUNNER_TEMP: root,
+    GITHUB_SHA: "a".repeat(40),
+    GITHUB_RUN_ID: "49516563617",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_JOB: "windows-guard-only",
+    GEA_SIGNED_GROUP: "A",
+    GEA_GUARD_ONLY: "true",
+    GEA_CASE_ID: "guard-A",
+  };
+  const write = (stage, extra = {}) =>
+    writeFileSync(
+      join(stages, stage + ".json"),
+      JSON.stringify({
+        source: env.GITHUB_SHA,
+        run: env.GITHUB_RUN_ID,
+        attempt: "1",
+        job: env.GITHUB_JOB,
+        case: "guard-A",
+        scope: "guard-only",
+        probePid: child.pid,
+        stage,
+        status: "incomplete",
+        candidates: [],
+        ...extra,
+      }),
+    );
+  const finish = (extra = {}) =>
+    writeFileSync(
+      terminal,
+      JSON.stringify({
+        group: "A",
+        scope: "guard-only",
+        status: "observed",
+        completedUtc: "2026-12-15T10:31:00Z",
+        ...extra,
+      }),
+    );
+  const result = () => JSON.parse(readFileSync(terminal, "utf8"));
+  return { child, env, write, finish, result };
+}
+
+test("the foreground probe keeps its actual exit and original failure after an incomplete checkpoint sequence", async (t) => {
+  const { observeProbe } = await import("./windows-complete-local/360-checkpoint.mjs");
+  const fixture = foregroundFixture(t, 9);
+  fixture.write("prepared");
+  const failure = { stage: "download-360", reason: "installer-verification-failed" };
+  fixture.finish({ status: "failed", failure });
+  const saved = [];
+  const ok = await observeProbe(fixture.child, fixture.env, {
+    async uploadArtifact(name, files) {
+      saved.push(name);
+      assert.equal(JSON.parse(readFileSync(files[0], "utf8")).stage, "prepared");
+      return { id: 1 };
+    },
+  });
+  assert.equal(ok, false);
+  assert.deepEqual(saved, ["gea-stage-guard-A-prepared-1"]);
+  const result = fixture.result();
+  assert.deepEqual(result.failure, failure);
+  assert.equal(result.observer.pid, fixture.child.pid);
+  assert.equal(result.observer.exitCode, 9);
+  assert.equal(result.observer.missing, "verified");
+});
+
+test("reject foreign or private phase data before publication and retain the original installer error on upload failure", async (t) => {
+  const { observeProbe } = await import("./windows-complete-local/360-checkpoint.mjs");
+  for (const extra of [
+    { source: "b".repeat(40) },
+    { run: "32" },
+    { probePid: -1 },
+    { command: "private" },
+    { previous: { url: "private" } },
+    { image: "https://private" },
+    { msiControl: { package: "private" } },
+    { candidates: ["private"] },
+    { job: "z".repeat(9000) },
+    {},
+  ]) {
+    const fixture = foregroundFixture(t);
+    fixture.write("prepared", extra);
+    const failure = { stage: "install-360", reason: "installer-nonzero-exit" };
+    fixture.finish({ status: "failed", failure });
+    let calls = 0;
+    const ok = await observeProbe(fixture.child, fixture.env, {
+      async uploadArtifact() {
+        calls++;
+        throw Error("private");
+      },
+    });
+    assert.equal(ok, false);
+    assert.equal(calls, Object.keys(extra).length ? 0 : 1);
+    assert.equal(fixture.result().observer.unconfirmed, "prepared");
+    assert.equal(fixture.result().observer.problem, calls ? "upload" : "validation");
+    assert.deepEqual(fixture.result().failure, failure);
+    assert.doesNotMatch(JSON.stringify(fixture.result()), /private/);
+  }
+});
+
+test("the guard control completes only after each required receipt is acknowledged", async (t) => {
+  const { observeProbe, probeStages } = await import("./windows-complete-local/360-checkpoint.mjs");
+  const stages = [
+    "prepared",
+    "verified",
+    "ready",
+    "minute1",
+    "minute2",
+    "minute3",
+    "minute4",
+    "minute5",
+    "msi-before",
+    "msi-returned",
+    "msi-verified",
+    "msi-removed",
+  ];
+  assert.deepEqual(probeStages("A", true), stages);
+  assert.deepEqual(probeStages("B", true), [...stages.slice(0, 2), "returned", ...stages.slice(2)]);
+  assert.deepEqual(probeStages("D", false), [
+    "prepared",
+    "verified",
+    "returned",
+    "ready",
+    "launched",
+    "installed",
+    "reopened",
+  ]);
+  const fixture = foregroundFixture(t);
+  const sample = {
+    status: "incomplete",
+    definition: "b".repeat(64),
+    payload: "c".repeat(64),
+    package: "d".repeat(64),
+  };
+  for (const stage of stages) {
+    if (stage === "msi-returned") Object.assign(sample, { pid: 43, installCode: 0 });
+    if (stage === "msi-verified") Object.assign(sample, { content: true, perUser: true });
+    if (stage === "msi-removed")
+      Object.assign(sample, { removeCode: 0, removed: true, status: "passed" });
+    fixture.write(stage, stage.startsWith("msi-") ? { msiControl: sample } : {});
+  }
+  fixture.finish({ msiControl: sample });
+  const ok = await observeProbe(fixture.child, fixture.env, {
+    async uploadArtifact() {
+      return { id: 74 };
+    },
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(fixture.result().observer.confirmed, stages);
+});
+
+test("the child receives the probe identity and no Action upload credentials", async () => {
+  const { probeEnvironment } = await import("./windows-complete-local/360-checkpoint.mjs");
+  const identity = {
+    GITHUB_RUN_ID: "49516563617",
+    GEA_SIGNED_GROUP: "B",
+    RUNNER_TEMP: "test",
+    RUNNER_TRACKING_ID: "unchanged",
+    GEA_WINDOWS_STORE_CERT_SHA1: "public",
+  };
+  assert.deepEqual(
+    probeEnvironment({
+      ...identity,
+      ACTIONS_RUNTIME_TOKEN: "private",
+      INPUT_TOKEN: "private",
+      GEA_TRANSFER_KEY: "private",
+      ACTIONS_RESULTS_URL: "private",
+      GITHUB_TOKEN: "private",
+    }),
+    identity,
   );
 });

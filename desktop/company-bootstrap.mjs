@@ -36,6 +36,7 @@ import {
   repointCompanyArchives,
   companyPackageNames,
   relocateCompanyLock,
+  linkCompanySeedFiles,
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
 import { migrateCompanyHome } from "./company-home-migration.mjs";
@@ -396,6 +397,7 @@ export async function writeCompanySeedLock({ root, seed, profile }) {
 
 async function mergeCompanySeed(source, target, replace = false) {
   await mkdir(target, { recursive: true, mode: 0o700 });
+  if (!(await lstat(target)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
   for (const entry of await readdir(source, { withFileTypes: true })) {
     const from = join(source, entry.name);
     const to = join(target, entry.name);
@@ -413,30 +415,73 @@ async function mergeCompanySeed(source, target, replace = false) {
   }
 }
 
-async function prepareCompanySeedStore(seed, home, manifest) {
+async function prepareCompanySeedFiles(target, shared) {
+  const entry = await lstat(target).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (entry) {
+    if (entry.isSymbolicLink()) {
+      const valid = await Promise.all([realpath(target), realpath(shared)])
+        .then(([actual, expected]) => actual === expected)
+        .catch(() => false);
+      if (!valid) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+      return shared;
+    }
+    if (process.platform !== "win32" || !entry.isDirectory())
+      throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+  } else if (process.platform === "win32") {
+    await mkdir(target, { recursive: true, mode: 0o700 });
+  } else {
+    await mkdir(shared, { recursive: true, mode: 0o700 });
+    await symlink(shared, target, "dir");
+    return shared;
+  }
+  return target;
+}
+
+async function prepareCompanySeedStore(seed, home, manifest, profile) {
   const cache = join(home, "desktop-company-cache");
   const identity = digest(
     Buffer.from(JSON.stringify([manifest.packages, manifest.dependencyLockSha256 ?? null])),
   );
-  const store = join(cache, "seed-stores", identity);
-  const files = join(cache, "installation/content-files");
+  const store =
+    process.platform === "win32" && profile
+      ? join(profile, "gea/seed-stores", identity)
+      : join(cache, "seed-stores", identity);
+  if (process.platform === "win32" && profile) {
+    let directory = profile;
+    for (const part of ["gea", "seed-stores", identity, "v11"]) {
+      directory = join(directory, part);
+      await mkdir(directory, { mode: 0o700 }).catch((error) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+      if (!(await lstat(directory)).isDirectory()) throw Error("GEA_SEED_STORE_UNSAFE_PATH");
+    }
+  } else await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
+  const files = await prepareCompanySeedFiles(
+    join(store, "v11/files"),
+    join(cache, "installation/content-files"),
+  );
   const source = join(seed, "store/v11/files");
   if (existsSync(source)) await mergeCompanySeed(source, files);
   else await mkdir(files, { recursive: true, mode: 0o700 });
+  const seedIndex = join(seed, "store/v11/index.db");
+  if (process.platform === "win32" && existsSync(seedIndex)) {
+    if (!(await lstat(seedIndex)).isFile()) throw Error("GEA_SEED_ENTRY_INVALID");
+    await writeFile(join(store, "v11/index.db"), await readFile(seedIndex), {
+      flag: "wx",
+      mode: 0o600,
+    }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
   await cp(join(seed, "store"), store, {
     recursive: true,
     force: false,
     errorOnExist: false,
-    filter: (path) => path !== source,
+    filter: (path) => path !== source && (process.platform !== "win32" || path !== seedIndex),
   });
-  await mkdir(join(store, "v11"), { recursive: true, mode: 0o700 });
-  const target = join(store, "v11/files");
-  try {
-    await symlink(files, target, process.platform === "win32" ? "junction" : "dir");
-  } catch (error) {
-    if (error.code !== "EEXIST" || (await realpath(target)) !== (await realpath(files)))
-      throw error;
-  }
   await mergeCompanySeed(join(seed, "metadata"), join(cache, "metadata"), true);
   return store;
 }
@@ -475,33 +520,14 @@ async function recoverCompanySeedStore(store, previousStore, home) {
       columns[1].notnull !== 1
     )
       throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-    for (const prefix of await readdir(source, { withFileTypes: true })) {
-      if (!/^[a-f0-9]{2}$/.test(prefix.name) || !prefix.isDirectory())
-        throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-      const directory = join(files, prefix.name);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      for (const entry of await readdir(join(source, prefix.name), { withFileTypes: true })) {
-        if (!/^[a-f0-9]{126}(?:-exec)?$/.test(entry.name) || !entry.isFile())
-          throw Error("GEA_PREVIOUS_STORE_UNSUPPORTED");
-        if (source !== files)
-          await link(join(source, prefix.name, entry.name), join(directory, entry.name)).catch(
-            (error) => {
-              if (error.code !== "EEXIST") throw error;
-            },
-          );
-      }
-    }
     await mkdir(join(recovered, "v11"), { recursive: true, mode: 0o700 });
+    const content = await prepareCompanySeedFiles(join(recovered, "v11/files"), files);
+    await linkCompanySeedFiles(source, files);
+    if (content !== files) await linkCompanySeedFiles(files, content);
     const index = join(recovered, "v11/index.db");
     await copyFile(join(store, "v11/index.db"), index, constants.COPYFILE_EXCL).catch((error) => {
       if (error.code !== "EEXIST") throw error;
     });
-    const content = join(recovered, "v11/files");
-    try {
-      await symlink(files, content, process.platform === "win32" ? "junction" : "dir");
-    } catch (error) {
-      if (error.code !== "EEXIST" || (await realpath(content)) !== files) throw error;
-    }
     target = new DatabaseSync(index);
     target.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
     const insert = target.prepare("INSERT OR IGNORE INTO package_index (key, data) VALUES (?, ?)");
@@ -556,9 +582,10 @@ export async function installCompanyPackages({
       await beforeInstall?.();
       const modulesPath = join(profile, "node_modules/.modules.yaml");
       let selectedStore = store;
+      let modules;
       let offlineArguments = offline ? ["--offline"] : [];
       if (existsSync(modulesPath)) {
-        const modules = require("yaml").parse(await readFile(modulesPath, "utf8"));
+        modules = require("yaml").parse(await readFile(modulesPath, "utf8"));
         if (typeof modules?.storeDir !== "string" || !isAbsolute(modules.storeDir))
           throw Error("GEA_COMPANY_STORE_INVALID");
         selectedStore = modules.storeDir;
@@ -602,9 +629,20 @@ export async function installCompanyPackages({
         for (const [index, row] of manifest.packages.entries())
           relocated.importers["."].dependencies[row.name].specifier =
             "file:" + archives.packages[index].replaceAll("\\", "/");
-        await writeFileAtomic(lockPath, YAML.stringify(relocated), { mode: 0o600 });
+        await writeFileAtomic(lockPath, YAML.stringify(relocated), {
+          mode: 0o600,
+        });
         seededLock = true;
       }
+      const relativeStore = relative(profile, selectedStore);
+      const hoisted =
+        process.platform === "win32" &&
+        (modules
+          ? modules.nodeLinker === "hoisted"
+          : seededLock &&
+            relativeStore !== "" &&
+            !isAbsolute(relativeStore) &&
+            relativeStore.split(/[\\/]/)[0] !== "..");
       let result;
       try {
         result = await runProfilePnpm(
@@ -620,6 +658,7 @@ export async function installCompanyPackages({
             ...archives.packages,
             ...offlineArguments,
             ...(seededLock ? ["--config.frozen-lockfile=true", "--trust-lockfile"] : []),
+            ...(hoisted ? ["--config.node-linker=hoisted"] : []),
             ...(strictPeers
               ? ["--strict-peer-dependencies", "--config.auto-install-peers=false"]
               : []),
@@ -646,7 +685,15 @@ export async function installCompanyPackages({
           },
         );
         if (result.exitCode !== 0 || result.timedOut)
-          throw Error("GEA_COMPANY_INSTALL_FAILED: " + result.logPath);
+          throw Error("GEA_COMPANY_INSTALL_FAILED: " + result.logPath, {
+            cause: {
+              profilePnpmExitCode: Number.isSafeInteger(result.exitCode) ? result.exitCode : null,
+              timedOut: result.timedOut === true,
+              node: process.versions.node,
+              electron: process.versions.electron ?? null,
+              uv: process.versions.uv,
+            },
+          });
       } catch (error) {
         if (seededLock) {
           if (previousLock === undefined) await rm(lockPath, { force: true });
@@ -805,11 +852,19 @@ export async function bootstrapCompanyProfile({
             force: false,
           });
       }
-      const store = await prepareCompanySeedStore(seed, home, manifest);
+      const selected = manifest.packages.filter((row) => missing.includes(row.name));
+      const store = await prepareCompanySeedStore(
+        seed,
+        home,
+        manifest,
+        selected.length === manifest.packages.length &&
+          !existsSync(join(profile, "node_modules/.modules.yaml"))
+          ? profile
+          : undefined,
+      );
       let operationStarted = false;
       let disabled = [];
       try {
-        const selected = manifest.packages.filter((row) => missing.includes(row.name));
         await install({
           root,
           support,
@@ -1236,7 +1291,10 @@ async function prepareLegacyCompanyMigration({
         join(record, "receipt.before-recovery-" + randomUUID() + ".json"),
         constants.COPYFILE_EXCL,
       );
-    await writePluginStoreJson(path, { status: "installing", packages: [memory] });
+    await writePluginStoreJson(path, {
+      status: "installing",
+      packages: [memory],
+    });
     return true;
   });
 }
@@ -1356,7 +1414,10 @@ async function prepareCompanyBootUpdate({
       );
       if (typeof modules?.storeDir !== "string" || !isAbsolute(modules.storeDir)) throw error;
       const recovered = await recoverCompanySeedStore(store, modules.storeDir, home);
-      await rm(join(directory, "node_modules"), { recursive: true, force: true });
+      await rm(join(directory, "node_modules"), {
+        recursive: true,
+        force: true,
+      });
       await install({ ...options, store: recovered });
     }
   };
@@ -1365,6 +1426,7 @@ async function prepareCompanyBootUpdate({
       if (!inherit) return installOfflineSuite(directory);
       try {
         await installation.validate(directory);
+        return { inherited: true };
       } catch (error) {
         if (error.code !== "ENOENT" && error.message !== "GEA_INSTALLATION_INCOMPLETE") throw error;
         await installBundled(directory);
@@ -1382,7 +1444,12 @@ async function prepareCompanyBootUpdate({
       (legacyFallback || existsSync(legacySnapshot)) &&
       !(await json(join(profile, "package.json"))).dependencies?.[memory];
     if (!workspace && (!recover || migrateLegacy))
-      await refreshCompanyCore({ root, seed, home, installationProtocol: 1 }).catch((error) => {
+      await refreshCompanyCore({
+        root,
+        seed,
+        home,
+        installationProtocol: 1,
+      }).catch((error) => {
         console.error("GEA_BOOT_CORE_PROOF_DEFERRED", error.message);
       });
     return {
@@ -1450,7 +1517,10 @@ async function prepareCompanyBootUpdate({
             const stagedManifest = await json(manifestPath);
             for (const { name } of targets) delete stagedManifest.dependencies[name];
             await writePluginStoreJson(manifestPath, stagedManifest);
-            await rm(join(directory, "node_modules"), { recursive: true, force: true });
+            await rm(join(directory, "node_modules"), {
+              recursive: true,
+              force: true,
+            });
             await installOfflineSuite(directory);
           } else await installBundled(directory);
         });

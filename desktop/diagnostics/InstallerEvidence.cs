@@ -15,7 +15,7 @@ namespace GeaDiagnostics {
             return match.Success ? match.Groups[1].Value : "unrecognized";
         }
         internal static object InstallFailure(string file) {
-            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
+            var match = Regex.Match(Privacy.ReadBounded(file, 512), @"\A([0-9]+(?:\.[0-9]+){2}(?:-rc\.[0-9]+)?(?:\.[0-9]+)*)\|([0-9]{1,10})\|(stage|backup|activate|restore|running|recover|recovery-start|recovery-timeout|recovery-register|shortcut)\|(-|[1-9][0-9]{0,9})\r?\n?\z");
             uint pid, code = 0;
             if (!match.Success || !UInt32.TryParse(match.Groups[2].Value, out pid) ||
                 (match.Groups[4].Value != "-" && !UInt32.TryParse(match.Groups[4].Value, out code))) throw new InvalidDataException();
@@ -56,9 +56,11 @@ namespace GeaDiagnostics {
             result.Add(DirectoryState(root.FullName, "installed"));
             foreach (string role in new [] { "new", "old" }) {
                 string prefix = root.Name + "." + role + "-";
-                foreach (var item in root.Parent.EnumerateDirectories(prefix + "{*}").Take(8)) {
+                foreach (var item in root.Parent.EnumerateDirectories(prefix + (role == "new" ? "*" : "{*}")).Take(8)) {
                     Guid id;
-                    if (item.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Guid.TryParseExact(item.Name.Substring(prefix.Length), "B", out id))
+                    if (!item.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    string suffix = item.Name.Substring(prefix.Length);
+                    if (Guid.TryParseExact(suffix, "B", out id) || (role == "new" && Regex.IsMatch(suffix, @"\A[0-9a-fA-F]{16}\z")))
                         result.Add(DirectoryState(item.FullName, role));
                 }
             }
