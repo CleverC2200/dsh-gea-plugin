@@ -16,7 +16,6 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-const METHODS = ["inspect_cube_model", "query_business_data", ...KNOWLEDGE_METHODS] as const;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 export type GatewayMcpTool = {
   name: string;
@@ -25,6 +24,7 @@ export type GatewayMcpTool = {
 };
 export type GatewayMcpClient = {
   tools(): GatewayMcpTool[];
+  refresh(signal: AbortSignal): Promise<void>;
   call(name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string>;
 
   authorizedResources: GatewayMcpTransport["authorizedResources"];
@@ -195,34 +195,47 @@ export async function openGatewayMcp(
   await ready.body?.cancel();
   throwIfAborted(signal);
   if (!ready.ok) throw Error(`GEA_MCP_HTTP_${ready.status}`);
-  const tools: GatewayMcpTool[] = [];
-  let cursor: string | undefined;
-  do {
-    const { result: listed } = await rpc("tools/list", cursor ? { cursor } : {}, signal);
-    if (!Array.isArray(listed.tools)) throw Error("GEA_MCP_TOOLS_INVALID");
-    for (const raw of listed.tools) {
-      const tool = record(raw);
-      const name = (dedicatedMethods ?? METHODS).find((name) => name === tool?.name);
-      if (!name) continue;
-      const schema = record(tool?.inputSchema);
-      if (!schema || schema.type !== "object" || tools.some((t) => t.name === name))
-        throw Error("GEA_MCP_TOOLS_INVALID");
-      const annotations = record(tool?.annotations);
-      if (
-        annotations?.destructiveHint === true ||
-        (annotations?.readOnlyHint === false &&
-          !["bkn_start_interaction", "bkn_finish_interaction"].includes(name))
-      )
-        throw Error("GEA_MCP_READONLY_REQUIRED");
-      tools.push({
-        name,
-        description: typeof tool?.description === "string" ? tool.description : name,
-        inputSchema: schema,
-      });
-    }
-    cursor = typeof listed.nextCursor === "string" ? listed.nextCursor : undefined;
-  } while (cursor);
+  let tools: GatewayMcpTool[] = [];
+  const refresh = async (signal: AbortSignal) => {
+    const listedTools: GatewayMcpTool[] = [];
+    let cursor: string | undefined;
+    do {
+      const { result: listed } = await rpc("tools/list", cursor ? { cursor } : {}, signal);
+      if (!Array.isArray(listed.tools)) throw Error("GEA_MCP_TOOLS_INVALID");
+      for (const raw of listed.tools) {
+        const tool = record(raw);
+        const name = tool?.name;
+        if (typeof name !== "string" || !name.trim()) continue;
+        if (dedicatedMethods && !dedicatedMethods.includes(name)) continue;
+        if (!dedicatedMethods && record(tool?._meta)?.sourceType !== "MCP") continue;
+        const annotations = record(tool?.annotations);
+        if (
+          annotations?.destructiveHint === true ||
+          (annotations?.readOnlyHint === false &&
+            !(
+              dedicatedMethods && ["bkn_start_interaction", "bkn_finish_interaction"].includes(name)
+            ))
+        ) {
+          if (dedicatedMethods) throw Error("GEA_MCP_READONLY_REQUIRED");
+          continue;
+        }
+        const schema = record(tool?.inputSchema);
+        if (!schema || schema.type !== "object" || listedTools.some((t) => t.name === name))
+          throw Error("GEA_MCP_TOOLS_INVALID");
+        listedTools.push({
+          name,
+          description: typeof tool?.description === "string" ? tool.description : name,
+          inputSchema: schema,
+        });
+      }
+      cursor = typeof listed.nextCursor === "string" ? listed.nextCursor : undefined;
+    } while (cursor);
+    throwIfAborted(signal);
+    tools = listedTools;
+  };
+  await refresh(signal);
   return {
+    refresh,
     tools: () => structuredClone(tools),
     authorizedResources: transport.authorizedResources,
     async call(name, args, callSignal) {
@@ -242,22 +255,17 @@ export async function openGatewayMcp(
         throw Error("GEA_MCP_PLATFORM_ARGUMENT_REJECTED: 平台身份和路由不属于业务 arguments。");
       if (!tools.some((tool) => tool.name === name))
         throw Error(`GEA_MCP_TOOL_UNAVAILABLE: 当前业务会话未返回 ${name}`);
-      if (dedicatedMethods) {
-        const { result, stringify } = await rpc(
-          "tools/call",
-          { name, arguments: args },
-          callSignal,
-        );
-        return stringify(result);
-      }
-      const knowledge = KNOWLEDGE_METHODS.find((method) => method === name);
+      const knowledge = dedicatedMethods
+        ? undefined
+        : KNOWLEDGE_METHODS.find((method) => method === name);
       if (knowledge) knowledgeArguments(knowledge, args);
-      if (name === "query_business_data") validateCubeQueryMembers(args);
+      if (!dedicatedMethods && name === "query_business_data") validateCubeQueryMembers(args);
       const { result, stringify, parseText, gatewayTrace } = await rpc(
         "tools/call",
         { name, arguments: args },
         callSignal,
       );
+      if (dedicatedMethods) return stringify(result);
       if (knowledge)
         return knowledgeResult(knowledge, result, args, stringify, parseText, gatewayTrace);
       if (name === "inspect_cube_model") {
@@ -269,6 +277,7 @@ export async function openGatewayMcp(
         if (typeof text !== "string") throw Error("GEA_CUBE_NEW_INSPECT_RESULT");
         return text;
       }
+      if (name !== "query_business_data") return stringify(result);
       if (result.structuredContent !== undefined && result.structuredContent !== null) {
         validateCubeQueryResult(result.structuredContent, args, "inline");
         return stringify(result.structuredContent);
