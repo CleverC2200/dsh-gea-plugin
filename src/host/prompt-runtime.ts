@@ -203,9 +203,9 @@ export function mountBusinessPrompts(
         return agent && agedSalesAllowed(agent) ? undefined : "GEA_AGED_SALES_MCP_REQUIRED";
       const independentTool =
         !!agent &&
+        !profileOf(agent) &&
         ((gatewayMethod(exec.name) && cubeAllowed(ctx, business, agent.id)) ||
-          (!profileOf(agent) &&
-            fixedInventoryMethod(exec.name) &&
+          (fixedInventoryMethod(exec.name) &&
             orchestrationInventoryAllowed(ctx, business, agent.id)));
       if (!agent || (!profileOf(agent) && !independentTool)) {
         if (businessMethod(exec.name))
@@ -214,8 +214,8 @@ export function mountBusinessPrompts(
             : "GEA_BUSINESS_PROFILE_REQUIRED: reason=CALLING_AGENT_MISSING。工具调用未绑定实际Core Agent，无法判定业务身份；需核对调用归属。";
         return;
       }
+      if (!businessMethod(exec.name) || gatewayMethod(exec.name)) return;
       const state = stateOf(agent);
-      if (!businessMethod(exec.name)) return;
       if (!independentTool && !namesFor(agent, state).has(exec.name))
         return ["gea_page", "gea_workbench_apply"].includes(exec.name) && !pageBound(agent)
           ? "GEA_BUSINESS_TOOL_NOT_ALLOWED: reason=PAGE_NOT_BOUND。当前业务会话未绑定页面；打开相应业务页面并连接当前会话后再读取页面证据。独立查询结果不能代替页面确定性结果。"

@@ -122,7 +122,13 @@ export async function currentMcp(t, options = {}) {
       username: "fixture",
     },
   });
-  if (options.dealer)
+  const modules = [
+    ...(options.dealer
+      ? [["dealer", "gea-html-inventory-dealer", "dealer-inventory-replenishment"]]
+      : []),
+    ...(options.order ? [["order", "gea-html-inventory-orderworkbench", "order"]] : []),
+  ];
+  if (modules.length)
     business.setCapabilities(
       createCapabilityRegistry([
         {
@@ -132,18 +138,14 @@ export async function currentMcp(t, options = {}) {
           skills: [],
           routing: { keywords: [], summary: "Sales" },
         },
-        {
-          id: "dealer",
-          label: "Dealer",
+        ...modules.map(([id, , consumerCode]) => ({
+          id,
+          label: id,
           maxEffect: "view",
           skills: [],
-          routing: { keywords: [], summary: "Dealer" },
-          data: {
-            consumerCode: "dealer-inventory-replenishment",
-            tables: [],
-            rules: [],
-          },
-        },
+          routing: { keywords: [], summary: id },
+          data: { consumerCode, tables: [], rules: [] },
+        })),
       ]),
     );
   const agents = new Map();
@@ -151,7 +153,7 @@ export async function currentMcp(t, options = {}) {
   for (const [id, preset] of [
     ["sales", "gea-readonly"],
     ["ordinary", "standard"],
-    ...(options.dealer ? [["dealer", "gea-html-inventory-dealer"]] : []),
+    ...modules,
     ...(options.personal ? [["personal", "personal-knowledge"]] : []),
     ...(options.orchestration ? [["orchestration", "auto-negotiation"]] : []),
   ]) {
@@ -186,23 +188,16 @@ export async function currentMcp(t, options = {}) {
   });
   let enabled = true;
   const sourceSignal = new AbortController().signal;
-  const sourceIds = [
-    "gea-readonly",
-    ...(options.dealer ? ["gea-html-inventory-dealer"] : []),
-    ...(options.orchestration ? ["auto-negotiation"] : []),
-  ];
+  const consumers = new Map([
+    ["gea-readonly", "sales_forecast"],
+    ...modules.map(([, preset, consumerCode]) => [preset, consumerCode]),
+    ...(options.orchestration ? [["auto-negotiation", "workbench"]] : []),
+  ]);
+  const sourceIds = [...consumers.keys()];
   ctx.provide("agentResources", {
     cubeSource: (id) =>
-      enabled && sourceIds.includes(id)
-        ? {
-            consumerCode:
-              id === "auto-negotiation"
-                ? "workbench"
-                : id === "gea-readonly"
-                  ? "sales_forecast"
-                  : "dealer-inventory-replenishment",
-            signal: sourceSignal,
-          }
+      enabled && consumers.has(id)
+        ? { consumerCode: consumers.get(id), signal: sourceSignal }
         : undefined,
     list: async () =>
       sourceIds.map((id) => ({
