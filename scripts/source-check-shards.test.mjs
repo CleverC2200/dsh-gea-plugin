@@ -501,7 +501,14 @@ test("the source workflow admits workers only after successful or inapplicable p
       ),
       expected,
     );
-  assert.match(producer.if, /outputs.parallel == 'true'/);
+  assert.equal(
+    workflow.jobs["source-plan"].outputs["dependency-policy-required"],
+    "${{ steps.source-matrix.outputs.parallel }}",
+  );
+  assert.equal(
+    producer.if,
+    "needs.source-plan.outputs.validate == 'true' && needs.source-plan.outputs.engineering == 'true' && needs.source-plan.outputs.dependency-policy-required == 'true'",
+  );
   const upload = producer.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.equal(producer.outputs["artifact-id"], "${{ steps.upload.outputs.artifact-id }}");
@@ -608,4 +615,39 @@ test("a small mixed source selection uses one preparation and still assigns ever
     environment: { platform: "linux", fileConcurrency: 3 },
   });
   assert.deepEqual(cost.shards.flatMap((shard) => shard.files).sort(), files.sort());
+});
+
+test("a collapsed main matrix rechecks the original scope in its worker before skipping execution", () => {
+  const { jobs } = parse(readFileSync(".github/workflows/source-quality.yml", "utf8"));
+  const planner = jobs["source-plan"];
+  const worker = jobs["source-checks"];
+  const lookup = worker.steps.find((step) => step.id === "reuse");
+  const prior = planner.steps.find((step) => step.id === "prior");
+  const execute = worker.steps.find((step) => step.run?.endsWith("--phase affected-check"));
+  assert.equal(
+    prior.if,
+    "github.event_name == 'push' && steps.source-matrix.outputs.parallel == 'true'",
+  );
+  assert.equal(prior.env.SOURCE_ORIGINAL_SHARDS, "${{ steps.source-matrix.outputs.shards }}");
+  assert.equal(
+    worker.env.SOURCE_ORIGINAL_SHARDS,
+    "${{ needs.source-plan.outputs.original-shards }}",
+  );
+  assert.equal(
+    planner.outputs["original-shards"],
+    "${{ steps.source-matrix.outputs.shards || '[\"single\"]' }}",
+  );
+  assert.equal(lookup.run, prior.run);
+  assert.match(lookup.run, /source-result\.mjs --phase lookup$/);
+  assert.equal(lookup.if, "needs.source-plan.outputs.engineering == 'true'");
+  assert.equal(
+    execute.if,
+    "needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'",
+  );
+  assert.ok(worker.steps.indexOf(lookup) < worker.steps.indexOf(execute));
+  for (const job of [planner, worker]) {
+    assert.equal(job.permissions.actions, "read");
+    assert.equal(job.permissions["pull-requests"], "read");
+    assert.equal(job.permissions.contents, "read");
+  }
 });

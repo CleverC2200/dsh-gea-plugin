@@ -193,6 +193,7 @@ async function fixture(t, options = {}) {
   }
   const surfaces = new Map();
   const cleanups = [],
+    views = new Map(),
     adapters = new Map(),
     resources = new Set(),
     routes = new Map(),
@@ -225,9 +226,17 @@ async function fixture(t, options = {}) {
         return () => entries.forEach((e) => resources.delete(e.id));
       },
       interpreters: () => [...resources],
+      list: async () =>
+        [...resources].map((id) => ({
+          id,
+          kind: "prompt",
+          installed: true,
+          enabled: !options.disabled,
+        })),
     },
     workbenchPages: {
-      registerBusinessPage(page, authorize) {
+      registerBusinessPage(page, authorize, view) {
+        views.set(page.id, view);
         adapters.set(page.id, authorize);
         return () => adapters.delete(page.id);
       },
@@ -235,6 +244,17 @@ async function fixture(t, options = {}) {
   };
   const business = {
     checkUpdates: async () => {},
+    assertExecutionAllowed: (code, effect) => {
+      assert.equal(code, consumer);
+      assert.equal(effect, "view");
+    },
+    sapFreezeStatus: async () => ({ kind: "unavailable" }),
+    sapFreezeChange: () => {
+      throw Error("SHOULD_NOT_WRITE");
+    },
+    orderReport: async (input) => ({ operation: input.operation }),
+    orderSalesConfirmation: async (input) => ({ operation: input.operation }),
+    branchStorage: async (input) => ({ operation: input.operation }),
     capture: new GeaRequestCapture(
       "",
       () => undefined,
@@ -284,6 +304,8 @@ async function fixture(t, options = {}) {
   t.after(dispose);
   return {
     adapters,
+    view: (expected = "original-principal") =>
+      views.get(pageId)(expected, new AbortController().signal),
     queries,
     launches,
     identities,
@@ -564,4 +586,117 @@ test("a previous page heartbeat cannot replace the current page or survive ident
   assert.equal(h.identities.get(session).pluginId, h.id);
   h.changeIdentity();
   assert.throws(() => current.heartbeat(), /abort/i);
+});
+
+for (const [id, consumer, queryId, parameters = {}] of [
+  ["inventory-apsplan", "aps", "overview.inventory-batch"],
+  ["inventory-aqkc", "base-safety-stock", "calendar.target_versions.count"],
+  [
+    "inventory-dealer",
+    "dealer-inventory-replenishment",
+    "dealer.materials.count",
+    { search_pattern: null },
+  ],
+  ["inventory-fc", "branch-inventory", "calendar.health_dates.count"],
+  ["inventory-qll", "full-chain-inventory", "calendar.target_versions.count"],
+  ["inventory-mps", "mps", "tunnels.count"],
+  ["inventory-orderfulfillment", "order01", "operations.supply.pickup.count"],
+  [
+    "inventory-orderworkbench",
+    "order",
+    "source.stock-date",
+    { month: "2026-12-01", as_of: "2026-12-19" },
+  ],
+  ["inventory-customer", "customer_inventory"],
+]) {
+  test(id + " opens only declared data reads without creating an Agent identity", async (t) => {
+    const mps = id === "inventory-mps";
+    const h = await fixture(t, {
+      id,
+      consumer,
+      pageId: mps ? "plan-category-production" : id,
+      resourceRoot: workbenchOutput(mps ? "static/mps" : "business/" + id),
+    });
+    const signal = new AbortController().signal;
+    await assert.rejects(h.view("old"), /PAGE_IDENTITY_CHANGED/);
+    const view = await h.view();
+    assert.equal(h.identities.size, 0);
+    assert.equal(h.surfaces.size, 0);
+    if (
+      id === "inventory-apsplan" &&
+      JSON.parse(await readFile(workbenchOutput("business", id, "plugin.json"), "utf8")).mode ===
+        "mock"
+    ) {
+      assert.equal((await view.read("access", {}, signal)).mode, "mock");
+      await assert.rejects(view.read("sql", { queryId, parameters }, signal), /MOCK_DATA_ONLY/);
+      assert.deepEqual(h.launches, []);
+      assert.deepEqual(h.queries, []);
+      return;
+    }
+    assert.deepEqual(h.launches, [consumer]);
+    const access = await view.read("access", {}, signal);
+    assert.equal(access.principalId, "user");
+    assert.equal(access.gatewayScopeRef, "delegation");
+    assert.deepEqual(access.roles, ["reader"]);
+    const result = await view.read(
+      "sql",
+      queryId ? { queryId, parameters } : { sql: "SELECT 1", consumerCode: "other" },
+      signal,
+    );
+    assert.deepEqual(result.rows, [{ qty: 42 }]);
+    assert.equal(h.queries[0].consumerCode, consumer);
+    if (id === "inventory-fc")
+      assert.deepEqual(await view.read("branch-storage", { operation: "load" }, signal), {
+        operation: "load",
+      });
+    if (id === "inventory-orderworkbench")
+      assert.deepEqual(await view.read("workspace", { operation: "load" }, signal), {
+        operation: "load",
+      });
+    if (id === "inventory-orderfulfillment")
+      assert.deepEqual(await view.read("workspace", { operation: "lookup_batch" }, signal), {
+        operation: "lookup_batch",
+      });
+    for (const [method, operation] of [
+      ["insight"],
+      ["branch-dms", "submit"],
+      ["branch-storage", "save"],
+      ["workspace", "create"],
+      ["workspace", "settings_save"],
+      ["workspace", "save"],
+      ["sap-freeze-change"],
+      ["context"],
+      ["prompt"],
+    ]) {
+      await assert.rejects(view.read(method, { operation }, signal), /PAGE_VIEW_READ_ONLY/);
+    }
+    h.changeIdentity();
+    assert.equal(view.signal.aborted, true);
+    await assert.rejects(view.read("sql", { queryId, parameters }, signal));
+    assert.equal(h.queries.length, 1);
+  });
+}
+test("view access refuses disabled resources or a signed out user before delegation", async (t) => {
+  for (const options of [{ disabled: true }, { authenticated: false }]) {
+    const h = await fixture(t, options);
+    await assert.rejects(h.view(), /GEA_AGENT_RESOURCE_DISABLED|PAGE_IDENTITY_CHANGED/);
+    assert.deepEqual(h.launches, []);
+    h.dispose();
+  }
+});
+
+test("an open page stops reading as soon as its resource is disabled or removed", async (t) => {
+  const options = { disabled: false };
+  const h = await fixture(t, options);
+  const view = await h.view();
+  const signal = new AbortController().signal;
+  options.disabled = true;
+  await assert.rejects(
+    view.read("sql", { sql: "SELECT 1" }, signal),
+    /GEA_AGENT_RESOURCE_DISABLED/,
+  );
+  options.disabled = false;
+  h.resources.clear();
+  await assert.rejects(view.read("access", {}, signal), /GEA_AGENT_RESOURCE_MISSING/);
+  assert.deepEqual(h.queries, []);
 });

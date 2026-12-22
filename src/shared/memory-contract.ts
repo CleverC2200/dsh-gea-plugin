@@ -21,6 +21,7 @@ export const memoryStateSchema = strict(
       bankGeneration: z.natural().required(),
       count: z.natural().required(),
       updatedAt: z.union([z.string(), z.const(null)]).default(null),
+      protocolVersion: z.const(2),
       pendingCleanup: strict(
         z.object({
           operationId: z
@@ -79,6 +80,14 @@ export const memoryOperationSchema = strict(
         .pattern(/^[A-Za-z0-9_-]{8,128}$/)
         .required(),
       status: z.union(["completed", "processing", "failed", "unknown"]).required(),
+      outcome: z.union([
+        "created",
+        "updated",
+        "unchanged",
+        "no_candidate",
+        "partial",
+        "applied_cleanup",
+      ]),
       state: memoryStateSchema,
       errorCode: z.string(),
     })
@@ -99,14 +108,67 @@ export type MemoryListInput = {
   category?: MemoryItem["category"];
 };
 
-export const memoryRecallSchema = strict(
+export const memoryActivityRecallSchema = strict(
+  z
+    .object({
+      status: z.union(["matched", "empty", "skipped", "unavailable", "partial"]).required(),
+      injectedCount: z.natural().max(5).required(),
+      candidateCount: z.natural(),
+    })
+    .required(),
+);
+export const memoryGenerationStatusSchema = z.union([
+  "disabled",
+  "skipped",
+  "processing",
+  "created",
+  "updated",
+  "unchanged",
+  "no_candidate",
+  "partial",
+  "applied_cleanup",
+  "completed",
+  "failed",
+  "unknown",
+  "invalidated",
+]);
+export const memoryActivityEventSchema = strict(
+  z
+    .object({
+      id: z
+        .string()
+        .pattern(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i)
+        .required(),
+      recall: memoryActivityRecallSchema,
+      generation: memoryGenerationStatusSchema,
+    })
+    .required(),
+);
+export type MemoryActivityEvent = ReturnType<typeof memoryActivityEventSchema>;
+export type MemoryActivity = Omit<MemoryActivityEvent, "id"> & { at: string };
+
+const memoryRecallResultSchema = strict(
   z
     .object({
       scope: memoryScopeSchema,
       memories: z.array(memoryItemSchema).max(5).required(),
+      candidateCount: z.natural(),
+      partial: z.boolean(),
+      skipped: z.boolean(),
     })
     .required(),
 );
+export const memoryRecallSchema = z.transform(z.any<unknown>(), (value) => {
+  if (
+    value &&
+    typeof value === "object" &&
+    "skipped" in value &&
+    value.skipped !== undefined &&
+    typeof value.skipped !== "boolean"
+  )
+    throw Error("MEMORY_INVALID_RESPONSE");
+  return z.resolve(value, memoryRecallResultSchema, {}, true)[0];
+});
 export type MemoryGenerateInput = {
   operationId: string;
   expectedRevision: number;

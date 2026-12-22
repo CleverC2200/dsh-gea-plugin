@@ -4,4 +4,5 @@
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
 | CHANGE-20261215-mps-peer | MPS | 待发布 | [允许安装含 MPS 页面优化的 Workbench 0.1.259](CHANGE-20261215-mps-peer.md) |
+| CHANGE-20261215-aps-drill-peer | 产销协同 | 待发布 | [追加产销协同工作台的插件兼容版本](CHANGE-20261215-aps-drill-peer.md) |
 | CHANGE-20261215-aged-openbkn | 大日期库存 | 待发布 | [大日期问答和报告按当前账号接入 GEA OpenBKN 网关](CHANGE-20261215-aged-openbkn.md) |

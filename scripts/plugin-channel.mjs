@@ -3,7 +3,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { parsePluginChannel, mergePluginChannelRelease } from "../src/shared/plugin-release.mjs";
+import {
+  parsePluginChannel,
+  mergePluginChannelRelease,
+  personalMemoryPackageName,
+  isManagedPluginName,
+} from "../src/shared/plugin-release.mjs";
 import { readReleaseDesktopCore, runPluginReleasePreflight } from "./plugin-release-preflight.mjs";
 import { verifyPluginPublication } from "./plugin-publication.mjs";
 export { mergePluginChannelRelease };
@@ -18,6 +23,7 @@ async function preparePluginSuiteChannel(
     pullRequests,
     preflightInput,
     references,
+    additionalReferences = [],
     revision,
     issuedAt,
     expiresAt,
@@ -50,6 +56,20 @@ async function preparePluginSuiteChannel(
     if (references.filter((row) => row.name === release.name && row.sha256 === hash).length !== 1)
       throw Error("CHANNEL_SUITE_TARGET_MISMATCH");
   }
+  if (
+    !Array.isArray(additionalReferences) ||
+    additionalReferences.some(
+      (row) => row?.name !== personalMemoryPackageName && !isManagedPluginName(row?.name),
+    ) ||
+    new Set(additionalReferences.map((row) => row.name)).size !== additionalReferences.length
+  )
+    throw Error("CHANNEL_ADDITIONAL_REFERENCE_INVALID");
+  const managed = new Map((prior.managedReleases ?? []).map((row) => [row.name, row]));
+  let optional = prior.optionalReleases;
+  for (const ref of additionalReferences) {
+    if (ref.name === personalMemoryPackageName) optional = [ref];
+    else managed.set(ref.name, ref);
+  }
   const payload = parsePluginChannel({
     schema: 1,
     suite: true,
@@ -59,8 +79,8 @@ async function preparePluginSuiteChannel(
     expiresAt,
     releases: references.filter((row) => row.name === "@cleverc2200/gea-dsh-prototype"),
     companionReleases: references.filter((row) => row.name !== "@cleverc2200/gea-dsh-prototype"),
-    ...(prior.optionalReleases ? { optionalReleases: prior.optionalReleases } : {}),
-    ...(prior.managedReleases ? { managedReleases: prior.managedReleases } : {}),
+    ...(optional ? { optionalReleases: optional } : {}),
+    ...(managed.size || prior.managedReleases ? { managedReleases: [...managed.values()] } : {}),
   });
   const sources = await verifyPluginPublication(
     { channel, pullRequests, sources: checked.sources },

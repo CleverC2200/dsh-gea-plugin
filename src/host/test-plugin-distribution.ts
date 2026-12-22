@@ -5,7 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import {
   type PluginRelease,
-  companyPackageNames,
+  updatablePackageNames,
   validatePluginCombination,
   isManagedPluginName,
 } from "../shared/plugin-release.mjs";
@@ -25,6 +25,7 @@ import { prepareWindowsFileCommit } from "./plugin-update-windows.ts";
 import {
   managedInstallAttempts,
   managedConflict,
+  isPluginPeer,
   stageTestBundles,
   type TestBundleArchive,
 } from "./test-plugin-installation.ts";
@@ -191,8 +192,15 @@ export function mountManagedPluginDistribution(
     });
     if (suite && managedConflict(core, suite, applicable))
       throw Error("UPDATE_COMBINATION_INCOMPATIBLE");
-    const installedCompany = installed.flatMap(({ name, version }) =>
-      version && companyPackageNames.some((pkg) => pkg === name) ? [{ name, version }] : [],
+    const installedPeers = installed.flatMap(({ name, version }) =>
+      version &&
+      (updatablePackageNames.some((pkg) => pkg === name) ||
+        applicable.some(
+          (row) =>
+            row.name === name && row.version === version && managedArchive(dependencies[name]),
+        ))
+        ? [{ name, version }]
+        : [],
     );
     const archives: TestBundleArchive[] = [];
     if (!suite) approved = new Map(applicable.map((release) => [release.name, release.version]));
@@ -216,12 +224,14 @@ export function mountManagedPluginDistribution(
         }
         if (suite) continue;
         if (
-          validatePluginCombination({ core, manifests: [...installedCompany, ...applicable] }).some(
+          validatePluginCombination({
+            core,
+            manifests: [...installedPeers.filter((peer) => peer.name !== release.name), release],
+          }).some(
             (problem) =>
               problem.packageName === release.name &&
               problem.dependency &&
-              (problem.dependency.startsWith("@deepseek-ai/") ||
-                companyPackageNames.some((pkg) => pkg === problem.dependency)),
+              isPluginPeer(problem.dependency),
           )
         )
           throw Error("TEST_PLUGIN_COMBINATION_INCOMPATIBLE");
@@ -258,9 +268,7 @@ export function mountManagedPluginDistribution(
           assertCurrent,
           signal,
           attempts,
-          paused?.key,
-          replacePending,
-          applicable,
+          { retryKey: paused?.key, replacePending, finalManaged: applicable },
         );
 
         if (typeof outcome === "object") {

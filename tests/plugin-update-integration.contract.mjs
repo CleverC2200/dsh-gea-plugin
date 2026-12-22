@@ -1236,3 +1236,105 @@ test("dated Desktop builds retain the actual Core runtime version and artifact p
   await writeFile(join(f.root, "dsh/package.json"), JSON.stringify(f.runtime));
   await assert.rejects(f.readPluginUpdateCore(f.ctx, f.proof), /UPDATE_CORE_VERSION_MISMATCH/);
 });
+
+test("update all keeps its restart intent while a slow submission is still awaiting acceptance", async (t) => {
+  const { createPluginDetailUpdates, pluginUpdateObservationMs } = await subject(
+    t,
+    "src/plugin-updates-client.ts",
+  );
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  const accepted = Promise.withResolvers();
+  const id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  let pending = false;
+  const restarts = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/status"))
+      return Response.json({
+        ok: true,
+        value: {
+          ...status(rows(pending ? "pending-restart" : "available")),
+          restartReady: pending,
+          operationId: pending ? id : null,
+        },
+      });
+    assert.ok(url.endsWith("/update-all"));
+    await accepted.promise;
+    pending = true;
+    return Response.json({ ok: true, value: { id, names: [name] } });
+  });
+  const owner = createPluginDetailUpdates(ctx, {
+    restartUpdate: async (request) => restarts.push(request),
+  });
+  t.after(() => owner.dispose());
+  const close = owner.retain();
+  await new Promise(setImmediate);
+  const submitted = owner.updateAll();
+  close();
+  t.mock.timers.tick(pluginUpdateObservationMs + 1);
+  await new Promise(setImmediate);
+  assert.deepEqual(restarts, []);
+  accepted.resolve();
+  await submitted;
+  t.mock.timers.tick(2000);
+  await new Promise(setImmediate);
+  assert.deepEqual(restarts, [{ kind: "plugins-restart" }]);
+});
+
+test("managed activation is visible only after both Loader and client checks", async (t) => {
+  const { createTestPluginRuntime } = await subject(t, "src/host/test-plugin-runtime.ts");
+  const dir = await mkdtemp(join(tmpdir(), "managed-runtime-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const managed = "@future/widget";
+  const pkg = join(dir, "node_modules", managed);
+  await mkdir(pkg, { recursive: true });
+  await writeFile(
+    join(pkg, "package.json"),
+    JSON.stringify({
+      name: managed,
+      version: "1.0.0",
+      dsh: { bundle: { patch: "./cordis.patch.yml" }, client: { platform: "web" } },
+    }),
+  );
+  await writeFile(
+    join(pkg, "cordis.patch.yml"),
+    JSON.stringify([{ insert: [{ id: "widget", name: managed }] }]),
+  );
+  for (const client of [true, false]) {
+    const started = Promise.withResolvers(),
+      ready = Promise.withResolvers();
+    const store = {};
+    const runtime = createTestPluginRuntime({
+      profileContext: { dir },
+      reflect: { provide: () => () => {} },
+      get: (key) =>
+        key === "pluginPackages"
+          ? { packageOf: () => ({ dir: pkg }) }
+          : { clientPath: () => (client ? "entry.js" : undefined) },
+      loader: {
+        store,
+        entries: () => [],
+        root: {
+          tree: { ctx: { baseUrl: "file:///fixture/" } },
+          create({ id }) {
+            store[id] = { fiber: { state: 2, await: () => ready.promise } };
+            started.resolve();
+          },
+          remove(id) {
+            delete store[id];
+          },
+        },
+      },
+    });
+    const pending = runtime.activate(managed, new AbortController().signal);
+    await Promise.race([started.promise, pending]);
+    assert.equal(runtime.has(managed), false);
+    ready.resolve();
+    if (client) await pending;
+    else await assert.rejects(pending, /TEST_PLUGIN_RUNTIME_UNCONFIRMED/);
+    assert.equal(runtime.has(managed), client);
+    runtime.retain(new Set());
+    assert.equal(runtime.has(managed), false);
+  }
+});

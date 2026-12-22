@@ -1,15 +1,19 @@
-import { sapRequest } from "./sap-proxy.ts";
+import { PageConnectionLog } from "./page-connection-log.ts";
+import { desktopLoginStore, type LoginStore } from "./remembered-login.ts";
+import { requestSapDaily, sapRequest } from "./sap-proxy.ts";
 import {
   querySapFreezeStatus,
   sapFreezeOperatePermission,
   type SapFreezeStatusEnvironments,
 } from "./sap-freeze-status.ts";
+import { warningAuthority } from "./warning-authority.ts";
+import { warningScopeDirectory } from "./warning-scope.ts";
 import { warningStorage } from "./warning-storage.ts";
 import { redactObservationText, type ObservationScope } from "./ai-observation.ts";
 import { searchPeople } from "./people-search.ts";
 import { readAnnouncements } from "./announcements.ts";
 import { nativeTaskCenter, type TaskOperation } from "./native-task-center.ts";
-import { retryingFetch } from "./http-attempt.ts";
+import { retryingFetch, httpAttempt, type HttpAttempt, type AttemptInit } from "./http-attempt.ts";
 import { GeaRequestCapture, type CaptureConfig } from "./request-capture.ts";
 import {
   orderSalesConfirmation,
@@ -81,6 +85,8 @@ import { workbenchPresence, type WorkbenchPresence } from "./workbench-presence.
 import { normalizeSurface, type WorkbenchSurface } from "./workbench-surface.ts";
 import { compressForModel } from "@cleverc2200/dsh-agent-workbench/page-interaction/payload-budget";
 import { readSalesPlanSkuReview } from "./sales-plan-sku-review.js";
+import { salesPlanDealers } from "./sales-plan-dealers.ts";
+import { readSalesPlanReportBatch } from "./sales-plan-report-batch.ts";
 import { readSalesPlanReportFacts } from "./sales-plan-monthly-report.ts";
 import { aggregateSalesPlans } from "./sales-plan-aggregate.ts";
 
@@ -123,6 +129,7 @@ type SalesPlanPeriodPage = {
 type WorkbenchQueryOptions = {
   forModel?: boolean;
   deferMaterialNames?: true;
+  reportList?: true;
   detailLoad?: SalesPlanDetailLoad;
   onPlanPage?: (page: unknown) => void;
   periodIndex?: "refresh" | "reuse";
@@ -468,6 +475,9 @@ const PLAN_QUERY_FIELDS: Record<string, string[]> = {
   versionSkus: ["versionId", "pageNo", "pageSize", "offset"],
   skuReview: ["planId", "versionId"],
   skuQuotes: ["planId", "versionId", "skuCodes"],
+  reportBatch: ["month", "plans"],
+  authorizedDealers: ["month"],
+  reportList: ["periodId", "orderType", "pageNo", "pageSize"],
   reportFacts: ["planId", "versionId", "resolveAreaName"],
   compare: ["planId", "fromVersionId", "toVersionId"],
 };
@@ -739,6 +749,7 @@ export class Business {
     id: string;
     createdAt: number;
     submitting: boolean;
+    remembered?: { username?: string; hasPassword: boolean };
   };
   private warningAccess: {
     state: "unknown" | "allowed" | "denied";
@@ -762,7 +773,7 @@ export class Business {
   private skusByVersion = new Map<string, Collection>();
   private readonly visibleWorkbenchContexts = new Map<
     string,
-    { sequence: number; receivedAt: string; context: VisibleWorkbenchContext }
+    { sequence: number; receivedAt: string; context: VisibleWorkbenchContext | null }
   >();
 
   private readonly pageIdentities = new Map<string, PageIdentity>();
@@ -884,10 +895,34 @@ export class Business {
     return this.auth ? `${this.runId}:${this.pageIdentityGeneration}` : undefined;
   }
 
-  salesPlanStartupSignal(scope: string, endpoint: string, kind: unknown): AbortSignal {
+  salesPlanStartupSignal(
+    scope: string,
+    endpoint: string,
+    payload: Record<string, unknown>,
+  ): AbortSignal {
+    const queryRead =
+      endpoint === "workbench/query" &&
+      typeof payload.kind === "string" &&
+      [
+        "periods",
+        "list",
+        "versionSkus",
+        "detail",
+        "versions",
+        "logs",
+        "compare",
+        "skuReview",
+        "skuQuotes",
+        "authorizedDealers",
+        "reportList",
+        "reportBatch",
+      ].includes(payload.kind);
+    const draftRead = endpoint === "sales-plan/draft" && !Object.hasOwn(payload, "draft");
     if (
       endpoint !== "workflow/config" &&
-      !(endpoint === "workbench/query" && (kind === "periods" || kind === "list"))
+      !(endpoint === "approval/roles" && Object.keys(payload).length === 0) &&
+      !queryRead &&
+      !draftRead
     )
       throw Error("GEA_SALES_PLAN_STARTUP_READ_ONLY");
     this.authenticated();
@@ -984,7 +1019,10 @@ export class Business {
 
   readonly capture: GeaRequestCapture;
 
-  constructor(readonly config: Deployment) {
+  constructor(
+    readonly config: Deployment,
+    private readonly logins: LoginStore | undefined = desktopLoginStore(config.runtimeDir),
+  ) {
     this.capture = new GeaRequestCapture(
       resolve(config.runtimeDir, "feedback-evidence"),
       () => {
@@ -1198,6 +1236,7 @@ export class Business {
     this.epoch.abort();
     this.epoch = new AbortController();
     this.warningAccess = { state: "unknown" };
+    this.pageConnections = new PageConnectionLog();
     this.pageIdentityGeneration = randomUUID();
     this.auth = undefined;
     this.salesPlanPeriodIndex = undefined;
@@ -1227,14 +1266,21 @@ export class Business {
   updateVisibleWorkbenchContext(sessionId: string, payload: Record<string, unknown>): void {
     this.authenticated();
     if (!/^session-[0-9a-f-]{36}$/.test(sessionId)) throw new Error("INVALID_WORKBENCH_SESSION");
-    const context = validateVisibleWorkbenchContext(payload);
+    const sequence = integer(payload.sequence, 1);
     const previous = this.visibleWorkbenchContexts.get(sessionId);
-    if (previous && context.sequence < previous.sequence) return;
-    this.visibleWorkbenchContexts.set(sessionId, {
-      sequence: context.sequence,
-      receivedAt: new Date().toISOString(),
-      context,
-    });
+    if (
+      previous &&
+      (sequence < previous.sequence || (sequence === previous.sequence && !previous.context))
+    )
+      return;
+    const receivedAt = new Date().toISOString();
+    this.visibleWorkbenchContexts.set(sessionId, { sequence, receivedAt, context: null });
+    if (payload.format === "gea-workbench-unavailable-v1") {
+      keys(payload, ["format", "sequence"]);
+      return;
+    }
+    const context = validateVisibleWorkbenchContext(payload);
+    this.visibleWorkbenchContexts.set(sessionId, { sequence, receivedAt, context });
   }
 
   clearVisibleWorkbenchContext(sessionId: string): void {
@@ -1246,7 +1292,7 @@ export class Business {
     sessionId: string,
   ): { sequence: number; state: VisibleWorkbenchContext } | undefined {
     const value = this.visibleWorkbenchContexts.get(sessionId);
-    return value ? { sequence: value.sequence, state: value.context } : undefined;
+    return value?.context ? { sequence: value.sequence, state: value.context } : undefined;
   }
 
   touchPageIdentity(sessionId: string, identity: Omit<PageIdentity, "at">): void {
@@ -1324,7 +1370,7 @@ export class Business {
           "确实需要“这一屏”时，说清需要哪一页，让用户从左侧功能区点开对应菜单。",
       });
     }
-    if (!value) {
+    if (!value?.context) {
       const identity = this.currentPageIdentity(sessionId);
       if (identity) return currentPageEnvelope(identity);
       return JSON.stringify({
@@ -1784,6 +1830,38 @@ export class Business {
 
   async warningStorage(payload: unknown, caller: AbortSignal) {
     this.assertExecutionAllowed("aps");
+    if (
+      ["warning-access", "warning-measure", "warning-inventory-age"].includes(
+        text(object(payload).operation),
+      )
+    ) {
+      const auth = this.authenticated();
+      const signal = AbortSignal.any([caller, this.epoch.signal, AbortSignal.timeout(145000)]);
+      if (!auth.id || !auth.username || !auth.tenantId) throw Error("GEA_IDENTITY_INCOMPLETE");
+      const result = await warningAuthority(payload, {
+        auth: {
+          id: String(auth.id),
+          username: auth.username,
+          tenantId: auth.tenantId,
+          token: auth.token,
+        },
+        base: this.base,
+        signal,
+        fetcher: this.apiLog.fetch,
+        client: () => this.moduleMcp("aps", signal),
+        cube: this.config.cubeMcpCodes?.[this.environment] ?? "",
+      });
+      signal.throwIfAborted();
+      if (this.auth !== auth) throw Error("STALE_LOGIN");
+      return result;
+    }
+    if (object(payload).operation === "scope-directory") {
+      keys(object(payload), ["operation", "kind"]);
+      const signal = AbortSignal.any([caller, this.epoch.signal]);
+      return warningScopeDirectory(object(payload).kind, (query) =>
+        this.pluginSql(query, signal, true),
+      );
+    }
     const auth = this.authenticated();
     const signal = AbortSignal.any([
       caller,
@@ -1978,6 +2056,23 @@ export class Business {
     }
   }
 
+  async sapDaily(payload: Record<string, unknown>, caller: AbortSignal) {
+    this.assertExecutionAllowed("base-safety-stock");
+    if (this.environment !== "production" || this.base !== "https://gea.synear.cn/gea-boot")
+      throw Error("SAP 服务环境无效");
+    const auth = this.authenticated();
+    const signal = AbortSignal.any([caller, this.identitySignal()]);
+    const value = await requestSapDaily(
+      this.transport.warningUrl(),
+      auth,
+      payload,
+      signal,
+      this.transport.fetch,
+    );
+    signal.throwIfAborted();
+    if (this.auth !== auth) throw Error("STALE_LOGIN");
+    return value;
+  }
   private async sapProxy(
     plant: string,
     sku: string,
@@ -2800,7 +2895,12 @@ export class Business {
     return this.completeLogin(token, user, combined);
   }
 
-  private async completeLogin(token: string, user: Record<string, unknown>, signal: AbortSignal) {
+  private async completeLogin(
+    token: string,
+    user: Record<string, unknown>,
+    signal: AbortSignal,
+    remember?: () => Promise<void>,
+  ) {
     signal.throwIfAborted();
     const tenantId = String(user.loginTenantId ?? user.tenantId ?? "");
     if (!user.id || !/^\d+$/.test(tenantId)) throw new Error("GEA_IDENTITY_INCOMPLETE");
@@ -2819,6 +2919,10 @@ export class Business {
       await this.refreshPermissions(signal);
       await this.refreshApprovalRoles(signal);
       signal.throwIfAborted();
+      if (remember) {
+        await remember();
+        signal.throwIfAborted();
+      }
     } catch (error) {
       if (this.auth === auth) this.clearLogin();
       throw error;
@@ -2878,8 +2982,13 @@ export class Business {
           throw Error("GEA_LOGIN_RATE_LIMITED");
         case 503:
           throw Error("GEA_LOGIN_UNAVAILABLE");
+        case 428:
+          if (response.ok && path === "/sys/login")
+            throw Error("GEA_LOGIN_PASSWORD_CHANGE_REQUIRED");
+          throw Error("GEA_LOGIN_UNAVAILABLE");
         case 500:
-          throw Error("GEA_LOGIN_REJECTED");
+          if (response.ok && path === "/sys/login") throw Error("GEA_LOGIN_REJECTED");
+          throw Error("GEA_LOGIN_UNAVAILABLE");
         default:
           throw Error(!response.ok ? "GEA_HTTP_" + response.status : "GEA_INVALID_LOGIN");
       }
@@ -2897,23 +3006,50 @@ export class Business {
     if (typeof image !== "string" || !/^data:image\/jpe?g;base64,[A-Za-z0-9+/=\r\n]+$/.test(image))
       throw Error("GEA_INVALID_CAPTCHA");
     combined.throwIfAborted();
-    this.passwordChallenge = { id, createdAt: Date.now(), submitting: false };
-    return { challengeId: id, image, expiresIn: 60 };
+    const saved = await this.logins?.read(this.loginScope()).catch(() => undefined);
+    combined.throwIfAborted();
+    const remembered =
+      saved === undefined
+        ? undefined
+        : { username: saved?.username, hasPassword: !!saved?.password };
+    this.passwordChallenge = { id, createdAt: Date.now(), submitting: false, remembered };
+    return { challengeId: id, image, expiresIn: 60, ...(remembered && { remembered }) };
+  }
+
+  private loginScope() {
+    return JSON.stringify([this.environment, this.base]);
   }
 
   async passwordLogin(payload: Record<string, unknown>, signal: AbortSignal) {
-    keys(payload, ["challengeId", "username", "password", "captcha"]);
+    keys(payload, [
+      "challengeId",
+      "username",
+      "password",
+      "captcha",
+      "remember",
+      "useSavedPassword",
+    ]);
     const challenge = this.passwordChallenge;
     if (!challenge || payload.challengeId !== challenge.id) throw Error("STALE_LOGIN");
     if (Date.now() - challenge.createdAt >= 60000) throw Error("GEA_LOGIN_CAPTCHA_INVALID");
     if (challenge.submitting) throw Error("GEA_LOGIN_IN_PROGRESS");
+    const { remember, useSavedPassword } = payload;
+    const scope = this.loginScope();
+    const stored = challenge.remembered;
     if (
       typeof payload.username !== "string" ||
       !payload.username.trim() ||
       payload.username.length > 256 ||
-      typeof payload.password !== "string" ||
-      !payload.password ||
-      payload.password.length > 4096 ||
+      (remember !== undefined &&
+        (!stored || (remember !== "none" && remember !== "account" && remember !== "password"))) ||
+      (useSavedPassword !== undefined && useSavedPassword !== true) ||
+      (useSavedPassword
+        ? !stored?.hasPassword ||
+          stored.username !== payload.username.trim() ||
+          payload.password !== undefined
+        : typeof payload.password !== "string" ||
+          !payload.password ||
+          payload.password.length > 4096) ||
       typeof payload.captcha !== "string" ||
       !/^[A-Za-z0-9]{4}$/.test(payload.captcha.trim())
     )
@@ -2921,9 +3057,28 @@ export class Business {
     const combined = AbortSignal.any([signal, this.epoch.signal]);
     challenge.submitting = true;
     try {
+      const username = payload.username.trim();
+      const logins = this.logins;
+      let password = payload.password;
+      if (useSavedPassword) {
+        const saved = await logins?.read(scope).catch(() => undefined);
+        combined.throwIfAborted();
+        if (saved?.username !== username || !saved.password) throw Error("GEA_LOGIN_SAVED_INVALID");
+        password = saved.password;
+      }
+      if (typeof password !== "string" || !password) throw Error("GEA_INVALID_LOGIN_INPUT");
+      const updateLogin = loginPreferenceChange(
+        logins,
+        scope,
+        stored,
+        remember,
+        username,
+        password,
+        useSavedPassword === true,
+      );
       const data = await this.authenticationRequest("/sys/login", combined, {
-        username: payload.username.trim(),
-        password: payload.password,
+        username,
+        password,
         captcha: payload.captcha.trim(),
         checkKey: challenge.id,
       });
@@ -2935,7 +3090,12 @@ export class Business {
       );
       combined.throwIfAborted();
       if (this.passwordChallenge !== challenge) throw Error("STALE_LOGIN");
-      return await this.completeLogin(result.token, object(identity.userInfo), combined);
+      return await this.completeLogin(
+        result.token,
+        object(identity.userInfo),
+        combined,
+        updateLogin,
+      );
     } finally {
       if (this.passwordChallenge === challenge) this.passwordChallenge = undefined;
     }
@@ -3038,13 +3198,29 @@ export class Business {
       this.moduleMcpCache.delete(consumerCode);
   }
 
-  async moduleMcp(consumerCode: string, signal: AbortSignal): Promise<GatewayMcpClient> {
+  async moduleMcp(
+    consumerCode: string,
+    signal: AbortSignal,
+    refresh = false,
+  ): Promise<GatewayMcpClient> {
     this.assertExecutionAllowed(consumerCode);
     const auth = this.authenticated();
     const identity = this.epoch.signal;
     signal.throwIfAborted();
     const cached = this.moduleMcpCache.get(consumerCode);
-    if (cached && cached.token === auth.token) return this.capture.reuse(cached.module);
+    if (cached && cached.token === auth.token) {
+      if (refresh) {
+        try {
+          await cached.module.refresh(signal);
+          identity.throwIfAborted();
+          signal.throwIfAborted();
+        } catch (error) {
+          this.invalidateModuleMcp(consumerCode, cached.module);
+          throw error;
+        }
+      }
+      return this.capture.reuse(cached.module);
+    }
     return this.capture.prepare(async () => {
       const transport = await this.openMcpConnection(
         { consumerType: "AGENT", consumerCode },
@@ -3897,16 +4073,31 @@ export class Business {
     };
   }
 
+  private pageConnections = new PageConnectionLog();
+  recordPageConnection(payload: Record<string, unknown>, pages: ReadonlySet<string>) {
+    keys(payload, ["scope", "record"]);
+    this.authenticated();
+    if (typeof payload.scope !== "string" || payload.scope !== this.pageSessionScope())
+      throw Error("PAGE_IDENTITY_CHANGED");
+    this.pageConnections.record(payload.record, pages);
+    return { recorded: true };
+  }
+
   apiLogSnapshot(payload: Record<string, unknown>): ApiLogSnapshot {
     keys(payload, []);
     this.authenticated();
-    return this.apiLog.snapshot();
+    return {
+      ...this.apiLog.snapshot(),
+      connections: this.pageConnections.snapshot(),
+      connectionLimit: this.pageConnections.limit,
+    };
   }
 
   apiLogClear(payload: Record<string, unknown>): ApiLogSnapshot {
     keys(payload, []);
     this.authenticated();
-    return this.apiLog.clear();
+    this.pageConnections.clear();
+    return { ...this.apiLog.clear(), connections: [], connectionLimit: this.pageConnections.limit };
   }
 
   async apiLogReplay(payload: Record<string, unknown>, signal: AbortSignal) {
@@ -4016,6 +4207,62 @@ export class Business {
     const row = this.page.records.find((row) => row.planId === payload.planId);
     if (!row) throw new Error("INVALID_SELECTION");
     return { page: this.page, row };
+  }
+
+  private async authorizedDealers(month: string, caller: AbortSignal) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw Error("INVALID_QUERY");
+    const auth = this.authenticated();
+    const signal = AbortSignal.any([caller, this.epoch.signal]);
+    const consumerCode = this.config.analysisAgentCode;
+    const page = await this.salesPlanPeriodPage(
+      { periodMonth: month, planType: "MONTHLY", pageNo: 1, pageSize: 200 },
+      signal,
+    );
+    if (page.records.length !== page.total) throw Error("GEA_INCOMPLETE_COLLECTION");
+    const periods = page.records.map((row) => ({
+      periodId: text(row.periodId),
+      planTypeCode: text(row.planTypeCode),
+    }));
+    return salesPlanDealers(
+      month,
+      periods,
+      (input, active) => this.pluginSql({ ...input, consumerCode }, active),
+      async (period, codes, active) => {
+        this.assertExecutionAllowed(consumerCode);
+        const delegation = this.pluginDelegations.get(consumerCode);
+        if (this.auth !== auth || delegation?.authToken !== auth.token) throw Error("STALE_LOGIN");
+        const requestId = randomUUID();
+        const attempt: HttpAttempt = {};
+        const response = await this.apiLog.metadataFetch(
+          this.base + "/api/v1/internal/sales-plans/submission-statuses",
+          {
+            method: "POST",
+            redirect: "error",
+            signal: AbortSignal.any([active, AbortSignal.timeout(this.config.requestTimeoutMs)]),
+            headers: {
+              "Content-Type": "application/json",
+              "X-Delegation-Token": this.capture.reuse(delegation).delegationToken,
+              "X-Request-Id": requestId,
+            },
+            body: JSON.stringify({ ...period, cust_codes: codes }),
+            [httpAttempt]: attempt,
+          } as AttemptInit,
+        );
+        active.throwIfAborted();
+        if (!response.ok) throw Error("GEA_DEALER_SCOPE_DENIED");
+        const body = object(parseJson(await response.text()));
+        active.throwIfAborted();
+        if (
+          this.auth !== auth ||
+          body.success !== true ||
+          body.code !== 200 ||
+          body.requestId !== (attempt.requestId ?? requestId)
+        )
+          throw Error("GEA_DEALER_SCOPE_INVALID");
+        return body.result;
+      },
+      signal,
+    );
   }
 
   private async salesPlanPeriodPage(
@@ -4357,7 +4604,7 @@ export class Business {
   async workbenchQuery(
     payload: Record<string, unknown>,
     signal: AbortSignal,
-    options: Omit<WorkbenchQueryOptions, "forModel" | "deferMaterialNames"> = {},
+    options: Omit<WorkbenchQueryOptions, "forModel" | "deferMaterialNames" | "reportList"> = {},
   ): Promise<unknown> {
     this.assertExecutionAllowed(this.config.analysisAgentCode);
     this.clearQuery();
@@ -4367,9 +4614,10 @@ export class Business {
   private async fillMaterialNames(
     rows: Record<string, unknown>[],
     caller: AbortSignal,
+    index = this.materialNames,
   ): Promise<void> {
     const signal = AbortSignal.any([caller, this.epoch.signal]);
-    this.materialNames.apply(rows);
+    index.apply(rows);
     const missing = [
       ...new Set(
         rows
@@ -4420,13 +4668,13 @@ export class Business {
         const resolved = [...names].flatMap(([skuCode, values]) =>
           values.size === 1 ? [{ skuCode, materialDescription: [...values][0] }] : [],
         );
-        this.materialNames.apply(resolved);
+        index.apply(resolved);
       } catch {
         signal.throwIfAborted();
       }
     }
     signal.throwIfAborted();
-    this.materialNames.apply(rows);
+    index.apply(rows);
   }
 
   private async salesPlanShipments(
@@ -4745,6 +4993,37 @@ export class Business {
         return this.startupPeriodIndex(query, signal, options.periodIndex);
       return this.salesPlanPeriodPage(query, signal);
     }
+    if (kind === "authorizedDealers") {
+      if (options.forModel) throw Error("INVALID_QUERY");
+      return this.authorizedDealers(text(query.month), signal);
+    }
+    if (kind === "reportList") {
+      if (options.forModel || !query.orderType) throw new Error("INVALID_QUERY");
+      text(query.periodId);
+      return this.readWorkbenchQuery({ kind: "list", query }, signal, { reportList: true });
+    }
+    if (kind === "reportBatch") {
+      if (options.forModel) throw new Error("INVALID_QUERY");
+      return readSalesPlanReportBatch(
+        query,
+        {
+          periodMonth: salesPlan.salesPlanPeriodMonthForPlanId,
+          readDetail: (planId, current) =>
+            this.readWorkbenchQuery({ kind: "detail", query: { planId } }, current, {
+              deferMaterialNames: true,
+            }),
+          readSkus: (versionId, current) =>
+            this.readWorkbenchQuery({ kind: "versionSkus", query: { versionId } }, current, {
+              deferMaterialNames: true,
+            }),
+          fillNames: (rows, current) =>
+            this.fillMaterialNames(rows, current, new MaterialNameIndex()),
+          sql: (input, current) =>
+            this.pluginSql({ ...input, consumerCode: this.config.analysisAgentCode }, current),
+        },
+        AbortSignal.any([signal, this.epoch.signal]),
+      );
+    }
     if (kind === "reportFacts") {
       if (options.forModel) throw new Error("INVALID_QUERY");
       if (query.resolveAreaName !== undefined && query.resolveAreaName !== true)
@@ -4987,7 +5266,7 @@ export class Business {
         current: integer(page.current ?? current, 1),
         pages: integer(page.pages ?? Math.ceil(total / pageSize), 0),
       };
-      if (!orderType) return planPage;
+      if (!orderType || options.reportList) return planPage;
       if (options.onPlanPage && query.summaryOnly !== "true") {
         const records = planRows.map((row) =>
           orderType === "M" && row.shipQty != null && row.shipAmount != null
@@ -5068,7 +5347,8 @@ export class Business {
       throw new Error("GEA_IDENTITY_MISMATCH");
     if (kind === "versionSkus" && values.some((row) => row.versionId !== query.versionId))
       throw new Error("GEA_IDENTITY_MISMATCH");
-    if (kind === "versionSkus") await this.fillMaterialNames(values, signal);
+    if (kind === "versionSkus" && !options.deferMaterialNames)
+      await this.fillMaterialNames(values, signal);
     if (
       kind === "compare" &&
       values.some((row) => {
@@ -5200,4 +5480,28 @@ export class Business {
     if (!this.preview || this.preview.previewId !== id) throw new Error("STALE_PREVIEW");
     return this.preview;
   }
+}
+
+function loginPreferenceChange(
+  store: LoginStore | undefined,
+  scope: string,
+  stored: { username?: string; hasPassword: boolean } | undefined,
+  remember: "none" | "account" | "password" | undefined,
+  username: string,
+  password: string,
+  useSavedPassword: boolean,
+) {
+  if (!store || !stored || !remember) return;
+  if (remember === "none" && !stored.username) return;
+  if (remember === "account" && stored.username === username && !stored.hasPassword) return;
+  if (remember === "password" && useSavedPassword) return;
+  return async () => {
+    const login =
+      remember === "none" ? null : { username, ...(remember === "password" && { password }) };
+    try {
+      await store.write(scope, login);
+    } catch {
+      throw Error("GEA_LOGIN_STORAGE_UNAVAILABLE");
+    }
+  };
 }

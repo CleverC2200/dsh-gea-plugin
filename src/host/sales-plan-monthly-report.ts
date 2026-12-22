@@ -10,15 +10,15 @@ type ReportSql = {
   includeTotal: true;
 };
 
-type ReadSql = (query: ReportSql, signal: AbortSignal) => Promise<unknown>;
+export type ReadSql = (query: ReportSql, signal: AbortSignal) => Promise<unknown>;
 
-const nullableText = (value: unknown): string | null => {
+export const nullableText = (value: unknown): string | null => {
   if (value === null) return null;
   if (typeof value !== "string") throw new Error("GEA_INVALID_REPORT_FACTS");
   return value.trim() || null;
 };
 
-async function readRows(
+export async function readRows(
   readSql: ReadSql,
   sql: string,
   parameters: Record<string, string>,
@@ -52,15 +52,11 @@ async function readRows(
   }
 }
 
-export async function readSalesPlanReportFacts(
-  query: { planId: string; versionId: string; resolveAreaName?: true },
-  readDetail: (planId: string, signal: AbortSignal) => Promise<unknown>,
-  readSql: ReadSql,
+export function reportScope(
+  query: { planId: string; versionId: string },
+  detail: Record<string, unknown>,
   periodMonth: (planId: string) => string | undefined,
-  signal: AbortSignal,
-): Promise<GeaSalesPlanReportFacts> {
-  signal.throwIfAborted();
-  const detail = object(await readDetail(query.planId, signal));
+) {
   const version = object(detail.currentVersion);
   if (
     version.id !== query.versionId ||
@@ -81,6 +77,19 @@ export async function readSalesPlanReportFacts(
     return text(sku.skuCode);
   });
   if (new Set(codes).size !== codes.length) throw new Error("GEA_INVALID_REPORT_FACTS");
+  return { customer, base, province, month, codes };
+}
+
+export async function readSalesPlanReportFacts(
+  query: { planId: string; versionId: string; resolveAreaName?: true },
+  readDetail: (planId: string, signal: AbortSignal) => Promise<unknown>,
+  readSql: ReadSql,
+  periodMonth: (planId: string) => string | undefined,
+  signal: AbortSignal,
+): Promise<GeaSalesPlanReportFacts> {
+  signal.throwIfAborted();
+  const detail = object(await readDetail(query.planId, signal));
+  const { customer, base, province, month, codes } = reportScope(query, detail, periodMonth);
   const [gradingRows, dealerRows, areaRows] = await Promise.all([
     readRows(
       readSql,

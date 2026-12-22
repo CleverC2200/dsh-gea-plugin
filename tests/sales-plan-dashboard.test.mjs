@@ -48,3 +48,23 @@ test("sales dashboard uses branch authorization and rejects disabled inventory r
   });
   assert.deepEqual(disabled.calls, ["branch-inventory"]);
 });
+
+test("sales list filters validate section and scope before authorization", async () => {
+  const { dashboard, signal, calls } = fixture({ authorize: false });
+  const request = { warehouse: "A030", asOf: "2026-12-21", section: "age" };
+  for (const params of [
+    { ageBand: "60-90,90+", category: "汤圆", ageRisk: "预警" },
+    { section: "replenishment", neededOnly: true, businessOnly: true, filter: "shortage" },
+  ]) {
+    await assert.rejects(dashboard({ ...request, ...params }, signal), /分仓读取权限不足/);
+  }
+  for (const params of [
+    { ageBand: "60" },
+    { ageRisk: "all" },
+    { section: "current-orders", ageBand: "90+" },
+    { businessOnly: true },
+  ]) {
+    await assert.rejects(dashboard({ ...request, ...params }, signal), /参数无效|有效的分仓/);
+  }
+  assert.equal(calls.length, 2);
+});

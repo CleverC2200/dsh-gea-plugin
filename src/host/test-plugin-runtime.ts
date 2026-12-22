@@ -13,7 +13,7 @@ import type {} from "@deepseek-ai/dsh-client-modules";
 
 export function createTestPluginRuntime(ctx: Context) {
   const loader = ctx.loader;
-  const entries = new Map<string, { id: string; revoke: () => unknown }>();
+  const entries = new Map<string, { id: string; revoke: () => unknown; confirmed: boolean }>();
   const remove = (name: string) => {
     const current = entries.get(name);
     if (current === undefined) return;
@@ -23,7 +23,7 @@ export function createTestPluginRuntime(ctx: Context) {
   };
   return {
     has(name: string) {
-      return entries.has(name);
+      return entries.get(name)?.confirmed === true;
     },
     retain(names: ReadonlySet<string>) {
       for (const name of entries.keys()) if (!names.has(name)) remove(name);
@@ -57,7 +57,11 @@ export function createTestPluginRuntime(ctx: Context) {
       signal.throwIfAborted();
       if (Object.hasOwn(loader.store, id)) throw Error("TEST_PLUGIN_ENTRY_ALREADY_PRESENT");
       const service = "gea-test-plugin-" + randomUUID();
-      const admission = { id, revoke: ctx.reflect.provide(service, true, () => !signal.aborted) };
+      const admission = {
+        id,
+        confirmed: false,
+        revoke: ctx.reflect.provide(service, true, () => !signal.aborted),
+      };
       entries.set(name, admission);
       let entry: Entry | undefined;
       try {
@@ -72,6 +76,7 @@ export function createTestPluginRuntime(ctx: Context) {
           (manifest.dsh?.client && !ctx.get("clientModules")?.clientPath(name))
         )
           throw Error("TEST_PLUGIN_RUNTIME_UNCONFIRMED");
+        admission.confirmed = true;
       } catch (error) {
         if (entries.get(name) === admission) remove(name);
         else if (entry?.fiber) entry.fiber.dispose();

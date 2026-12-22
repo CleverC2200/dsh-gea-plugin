@@ -67,7 +67,7 @@ export function mountPluginUpdates(
   deployment: { requestTimeoutMs: number; runtimeDir: string },
   options: Pick<
     PluginUpdateControllerOptions,
-    "priority" | "installRegistries" | "managedPlan" | "managedActive"
+    "priority" | "installRegistries" | "managedPlan" | "managedActive" | "identitySignal"
   > & {
     testRestart?: () => Promise<string | null>;
     managedOffer?: () => string | undefined;
@@ -178,6 +178,7 @@ export function mountPluginUpdates(
           priority: options.priority,
           testRestart: options.testRestart,
           managedPlan: options.managedPlan,
+          identitySignal: options.identitySignal,
           managedActive: options.managedActive,
           installRegistries: options.installRegistries,
           readRuntimeProofs,

@@ -35,13 +35,11 @@ const fixedInventoryMethod = (name: string) =>
   name === "gea_base_inventory" ||
   name === "gea_current_shortage";
 
-const gatewayMethod = (name: string) =>
-  name === "mcp__gea-gateway__inspect_cube_model" ||
-  name === "mcp__gea-gateway__query_business_data" ||
-  name === "mcp__gea-gateway__weknora_list_knowledge_bases" ||
-  name === "mcp__gea-gateway__weknora_ask";
+const gatewayMethod = (name: string) => name.startsWith("mcp__gea-gateway__");
 const businessMethod = (name: string) =>
-  (name.startsWith("gea_") && name !== "gea_runtime_diagnose") || gatewayMethod(name);
+  name === "plan_daily_report" ||
+  (name.startsWith("gea_") && name !== "gea_runtime_diagnose") ||
+  gatewayMethod(name);
 const businessSourceRecovery =
   "请选用已安装并启用的对应业务资源；使用个人 Agent 时，在其 MCP 配置中选择并启用 GEA Workbench。独立业务查询无需打开或绑定页面，服务端仍按当前 Consumer 校验权限。Skill、角色名称和页面可见不授予 Consumer 权限。";
 
@@ -114,21 +112,13 @@ export function mountBusinessPrompts(
       names.add("gea_base_inventory");
       names.add("gea_current_shortage");
     }
-    if (cubeAllowed(ctx, business, agent.id)) {
-      names.add("mcp__gea-gateway__inspect_cube_model");
-      names.add("mcp__gea-gateway__query_business_data");
-      names.add("mcp__gea-gateway__weknora_list_knowledge_bases");
-      names.add("mcp__gea-gateway__weknora_ask");
-    } else {
-      names.delete("mcp__gea-gateway__inspect_cube_model");
-      names.delete("mcp__gea-gateway__query_business_data");
-      names.delete("mcp__gea-gateway__weknora_list_knowledge_bases");
-      names.delete("mcp__gea-gateway__weknora_ask");
-    }
+    const gateway = cubeAllowed(ctx, business, agent.id);
     const deny = ctx.tools
       .schemas()
       .map((tool) => tool.name)
-      .filter((name) => businessMethod(name) && !names.has(name));
+      .filter((name) =>
+        gatewayMethod(name) ? !gateway : businessMethod(name) && !names.has(name),
+      );
     const signature = deny.sort().join("|");
     if (signature === state.mask) return;
 
@@ -224,8 +214,8 @@ export function mountBusinessPrompts(
             : "GEA_BUSINESS_PROFILE_REQUIRED: reason=CALLING_AGENT_MISSING。工具调用未绑定实际Core Agent，无法判定业务身份；需核对调用归属。";
         return;
       }
+      if (!businessMethod(exec.name) || gatewayMethod(exec.name)) return;
       const state = stateOf(agent);
-      if (!businessMethod(exec.name)) return;
       if (!independentTool && !namesFor(agent, state).has(exec.name))
         return ["gea_page", "gea_workbench_apply"].includes(exec.name) && !pageBound(agent)
           ? "GEA_BUSINESS_TOOL_NOT_ALLOWED: reason=PAGE_NOT_BOUND。当前业务会话未绑定页面；打开相应业务页面并连接当前会话后再读取页面证据。独立查询结果不能代替页面确定性结果。"

@@ -18,6 +18,10 @@
 
 客户库存页在为 `customer_inventory` 建立 Gateway 委托后，通过当前用户解析工具取得并核对角色/范围回执；回执必须同时匹配用户、会话、对话和 Consumer。`/api/gea-html/identity` 仅投影角色和 `regions`、`provinces`、`customerCodes`、版本/失效时间，绝不投影委托 token 或原始回执。缺少 `customerInventoryScope.status="granted"` 时范围为未配置，不得把页面角色标签解释为全量数据权。受控 SQL 的实际行级授权仍由 GEA Gateway 按当前委托执行，页面展示或筛选不构成授权。
 
+账号密码登录区分 HTTP 状态和业务结果。登录接口的业务码 500 表示认证被拒，412 表示图形验证码无效，428 提示改密。HTTP 500 和验证码服务的业务码 500 提示服务不可用。客户端不透传认证响应正文。
+
+桌面账号密码登录按本机运行目录、环境及 GEA 地址隔离记忆。首次默认不记住，成功认证后才按用户选择保存、降为只记账号或清除。退出登录仍注销令牌，保留用户主动记住的登录信息。Mac 使用登录钥匙串，Windows 使用当前用户的 DPAPI。系统存储不可读时保留手动登录，不另存明文。登录挑战只向页面提供账号及是否有已存密码的标志，复用仍要求相同账号、当前挑战和新验证码。密码不进入身份投影、接口日志或登录快照。
+
 登录环境只接受 [Host 配置](../src/shared/environments.js) 已登记的名称；client 通过 `businessAccount.startLogin` 将所选名称交给 Host，切环境会清旧二维码、凭据、预览并取消旧身份任务。只读投影同时提供当前环境与可选环境清单，端点/默认值从 [Host Config](../src/host.ts) 和公司产品配置读取，不从浏览器标签推断。
 
 [能力声明](capability-contract.md) 定义模块可用、影响等级与 mock 边界。GEA 使用 Workbench 包登记与 Manage 资源入口，不扫描 HTML SQL、DOM 或 Skill 正文来派生权限。
@@ -52,11 +56,13 @@ Native 页面授权与当前页面身份投影属于同一个 grant。打开时�
 
 Cube-New 的来源由 Host `cubeMcpCodes` 分别登记生产与测试环境。公司默认值从 `desktop/company.config.json` 读取，仅使用当前环境的已确认来源；缺少配置时不开放查询，也不回退旧 Cube。GEA 登录、业务页面和持久会话继续保留。
 
-个人 Agent 在现有配置页的 MCP Tab 选择 `GEA Workbench` 共用来源，也可保留既有可信 Cube 引用；所有个人模式的 Cube 和知识库调用统一使用 `workbench` Consumer，业务预设保持原编码。共用来源只提供工具，不发布额外预设或覆盖模式的提示词与 Skill。每个模式仅保存一个来源 ID 与启停。Manage 将引用声明挂入实际 Core 预设 revision，GEA 用公开 `serviceFor` 读取当前 Session 及其子 Agent 的原声明，再复核当前关联、插件 owner 与身份。该引用只开放已接入的 Cube 查询和知识库工具，不安装业务 profile，不授予页面动作或业务写入。插件来源只允许启停；显式复制为个人 Agent 只复制获准的提示词、Skill 与 Cube 引用。
+个人 Agent 在现有配置页的 MCP Tab 选择 `GEA Workbench` 共用来源，也可保留既有可信 Cube 引用；所有个人模式的 Cube 和知识库调用统一使用 `workbench` Consumer，业务预设保持原编码。共用来源只提供工具，不发布额外预设或覆盖模式的提示词与 Skill。每个模式仅保存一个来源 ID 与启停。Manage 将引用声明挂入实际 Core 预设 revision，GEA 用公开 `serviceFor` 读取当前 Session 及其子 Agent 的原声明，再复核当前关联、插件 owner 与身份。该引用只开放当前会话获准的 MCP 查询工具，不安装业务 profile，不授予页面动作或业务写入。插件来源只允许启停；显式复制为个人 Agent 只复制获准的提示词、Skill 与 Cube 引用。
 
 发现与调用共用 [Cube 准入](../src/host/cube-access.ts)。关联停用、删除或来源撤销立即刷新 schema mask 并取消在途调用；返回前比较完整身份与 owner 归属，相同 Consumer 的新 owner 也不能接收旧结果。原生 v2 工具 schema 与首轮 publication 等待保持。
 
-Manage 注册当前业务会话授权列表中的 Cube 工具 `inspect_cube_model`、`query_business_data`，以及来源为 `mcp.weknora` 的 `weknora_list_knowledge_bases`、`weknora_ask`，使用服务端原始 schema。GEA 根据发起调用的真实 Core Session preset 选择 Consumer，每次调用重新校验身份、业务资源与执行归属；业务 arguments 不能指定身份或路由。旧 `gea_gateway_catalog`、`gea_cube_query`、`gea_module_mcp` 不再注册，旧成员索引、查询拆分、修参和结果分段适配退出运行时，历史回归材料留在 `tests/fixtures/retired-query`。
+收到新问题时，GEA 按发起会话的 Consumer 刷新网关授权，从 `tools/list` 的各页读取 MCP 来源、工具名、说明和输入 schema。Manage 按会话过滤可见工具和直接调用。刷新失败的会话撤下旧工具，其他获准会话继续工作。客户端不按固定工具名称筛选通用 MCP。明确声明非只读或破坏性的工具不挂入查询通道。
+
+新工具沿服务端返回的来源与原名调用，成功时保留 MCP result，错误按原协议处理。Cube 与 WeKnora 的专用方法仍校验来源、参数及结果，OpenBKN 保留独立业务入口。GEA 根据发起调用的真实 Core Session preset 选择 Consumer，每次调用重新校验身份、业务资源与执行归属；业务 arguments 不能指定身份或路由。旧 `gea_gateway_catalog`、`gea_cube_query`、`gea_module_mcp` 不再注册，旧成员索引、查询拆分、修参和结果分段适配退出运行时，历史回归材料留在 `tests/fixtures/retired-query`。
 
 `inspect_cube_model` 返回服务端原始说明，包括 View 的 `aliasMember`。客户端不再二次投影目录或替服务端判断成员发布。`query_business_data` 原样传递 `action=query`、`response_mode=inline_complete` 和具名查询；业务参数及容量约束来自当前 `tools/list` Schema，不写死旧的8条/1000行上限，也不补默认 limit。
 
@@ -102,6 +108,10 @@ M/Z 查询和审批复用原接口。`salesPlanAction` 从新鲜明细核对有�
 桌面重提使用当前员工登录，`resubmitConnected` 只表示已登录，不授予角色或来源数据权限。旧 `serviceAccounts` 引用保留，桌面启动和提报不再读取其环境变量或钥匙串。Host 校验有效来源版本、状态 6–9 和当前修改责任角色；状态 6 仅原提交人可重提。服务端按租户、周期、计划类型和经销商定位原计划，校验功能权限并绑定实际操作员工的幂等回执。接口文档注明目标计划数据范围校验尚未补齐，客户端校验不能替代该服务端约束。响应丢失或损坏后保留原键和原正文重试，身份变化取消旧执行；HTTP 401 仅使对应员工登录过期。系统集成的服务身份接口保留，桌面不回退到服务账号。
 
 ## 通知与日志
+
+Workbench 通过本地 `POST /api/gea-proof/api-log/connection` 提交页面连接诊断。Host 校验当前登录范围和字段白名单，按连接 ID 接收累计步骤，忽略乱序到达的旧进度，防止恢复结果被覆盖。范围只用于校验。记录不含身份、会话 ID、请求参数、令牌、业务数据或异常原文，不参与接口重放。
+
+`api-log/snapshot` 中的 `connections` 独立保留最近 100 条连接记录，接口调用记录容量不变。退出、登录失效、切换身份或环境会撤销旧范围。进程退出后记录不保留。诊断上报不阻塞业务，不增加重试额度。若整个连接期间都无法送达 Host，可能没有记录。
 
 桌面消息导航以 Host 的当前身份与 receipt 完成交付。页面确认可见后的 finish 传输失败保留原 receipt 和阶段，重试同一 finish。Host 只在本身份和本次进程生命周期内保留最近完成的 receipt 用于幂等回读；切身份、退出或释放清除它，重复 finish 不清除新 active 任务或重复 ACK。旧壳 pending 404 可以返回不可用，已有 receipt 的 complete 404 保持 finish 失败。
 

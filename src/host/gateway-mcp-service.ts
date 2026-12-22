@@ -20,6 +20,18 @@ import {
 } from "./module-page-scope.ts";
 
 export function createGatewayMcpService(ctx: Context, business: Business) {
+  type Grant = { access: ReturnType<typeof resolveCubeAccess>; names: Set<string> };
+  let grants: Map<string, Grant> | undefined;
+  const allows = (sessionId: string, name?: string) => {
+    if (name === undefined) return cubeAllowed(ctx, business, sessionId);
+    const grant = grants?.get(sessionId);
+    if (!grant?.names.has(name)) return false;
+    try {
+      return sameCubeAccess(grant.access, resolveCubeAccess(ctx, business, sessionId));
+    } catch {
+      return false;
+    }
+  };
   return {
     version: 2 as const,
     authenticated: () => business.status().authenticated,
@@ -35,12 +47,18 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
       ];
       return () => offs.forEach((off) => off());
     },
-    allows: (sessionId: string) => cubeAllowed(ctx, business, sessionId),
-    listTools: async (signal: AbortSignal) => {
+    allows,
+    listTools: async (signal: AbortSignal, refreshSessions: readonly string[] = []) => {
       signal = AbortSignal.any([signal, business.identitySignal()]);
+      throwIfAborted(signal);
+      const refreshed = new Set<string>();
+      for (const id of refreshSessions) {
+        if (cubeAllowed(ctx, business, id))
+          refreshed.add(resolveCubeAccess(ctx, business, id).consumerCode);
+      }
+      const next = new Map<string, Grant>();
       let failure: unknown;
       const discovered = new Map<string, GatewayMcpTool>();
-      let available = false;
       for (const agent of ctx.agents.list()) {
         if (!cubeAllowed(ctx, business, agent.id)) continue;
         try {
@@ -52,27 +70,31 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
             ...(access.associationSignal ? [access.associationSignal] : []),
           ]);
           const module = await business.capture.run(agent.id, "MCP 工具发现", () =>
-            business.moduleMcp(consumer, ownedSignal),
+            business.moduleMcp(consumer, ownedSignal, refreshed.delete(consumer)),
           );
           throwIfAborted(signal);
           if (!sameCubeAccess(access, resolveCubeAccess(ctx, business, agent.id)))
             throw Error("GEA_MCP_EXECUTION_OWNER_CHANGED");
-          for (const tool of module.tools()) {
+          const tools = module.tools();
+          for (const tool of tools) {
             const previous = discovered.get(tool.name);
             if (previous && !isDeepStrictEqual(previous.inputSchema, tool.inputSchema))
               throw Error("GEA_MCP_SCHEMA_CONFLICT");
             if (!previous) discovered.set(tool.name, tool);
           }
-          available = true;
+          next.set(agent.id, { access, names: new Set(tools.map((tool) => tool.name)) });
         } catch (error) {
           throwIfAborted(signal);
-          if (error instanceof Error && error.message === "GEA_MCP_SCHEMA_CONFLICT") throw error;
+          if (error instanceof Error && error.message === "GEA_MCP_SCHEMA_CONFLICT") {
+            grants = new Map();
+            throw error;
+          }
           failure ??= error;
         }
       }
-      if (available) return [...discovered.values()];
-      if (failure) throw failure;
-      return [];
+      grants = next;
+      if (!grants.size && failure) throw failure;
+      return [...discovered.values()];
     },
     call: async (
       sessionId: string,
@@ -115,6 +137,7 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
             throwIfAborted(signal);
             if (!sameCubeAccess(access, resolveCubeAccess(ctx, business, sessionId)))
               throw Error("GEA_MCP_EXECUTION_OWNER_CHANGED");
+            if (grants && !allows(sessionId, name)) throw Error("GEA_MCP_TOOL_UNAVAILABLE");
             const stopped = business.turnStopped(sessionId);
             if (stopped) throw Error(`GEA_TURN_STOPPED: ${stopped}`);
             if (
@@ -128,6 +151,7 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
             try {
               assertCurrent();
               module ??= await business.moduleMcp(consumer, signal);
+              assertCurrent();
               if (name === "weknora_ask") {
                 knowledgeArguments(name, args);
                 const catalog = await module.call("weknora_list_knowledge_bases", {}, signal);

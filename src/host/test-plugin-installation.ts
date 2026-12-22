@@ -11,6 +11,7 @@ import { companyUpdateActive, readCompanyUpdate } from "../../desktop/company-up
 import { companyPnpmNetworkArguments } from "../../desktop/company-pnpm.mjs";
 import {
   updatablePackageNames,
+  isManagedPluginName,
   validatePluginCombination,
   type FixedCore,
   type PluginRelease,
@@ -105,6 +106,14 @@ export async function managedInstallAttempts(
   };
 }
 
+export function isPluginPeer(name: string) {
+  return (
+    name.startsWith("@deepseek-ai/") ||
+    updatablePackageNames.some((pkg) => pkg === name) ||
+    isManagedPluginName(name)
+  );
+}
+
 export function managedConflict(
   core: FixedCore,
   installed: PluginManifest[],
@@ -114,10 +123,7 @@ export function managedConflict(
   return validatePluginCombination({ core, manifests: [...installed, ...releases] }).some(
     ({ packageName, dependency }) =>
       dependency !== undefined &&
-      (targets.has(dependency) ||
-        (targets.has(packageName) &&
-          (dependency.startsWith("@deepseek-ai/") ||
-            updatablePackageNames.some((name) => name === dependency)))),
+      (targets.has(dependency) || (targets.has(packageName) && isPluginPeer(dependency))),
   );
 }
 
@@ -129,9 +135,15 @@ export async function stageTestBundles(
   assertCurrent: () => void,
   signal: AbortSignal,
   attempts: Awaited<ReturnType<typeof managedInstallAttempts>>,
-  retryKey?: string,
-  replacePending?: string | null,
-  finalManaged?: PluginRelease<string>[],
+  {
+    retryKey,
+    replacePending,
+    finalManaged,
+  }: {
+    retryKey?: string;
+    replacePending?: string | null;
+    finalManaged?: PluginRelease<string>[];
+  } = {},
 ): Promise<"staged" | "waiting" | "incompatible" | { paused: ManagedPause; error?: unknown }> {
   signal.throwIfAborted();
   const profile = ctx.profileContext;

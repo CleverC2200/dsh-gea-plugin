@@ -242,3 +242,92 @@ test("directory save rejects identity switches, stale writes, foreign rows and t
   f.records.get(first.directoryId).owner = other;
   await assert.rejects(f.call({ operation: "directory-load" }), { code: "WARNING_OWNER_DENIED" });
 });
+
+test("gateway-capped pages retain scheduled and manual receipts and their observations", async () => {
+  const rows = (size, make) =>
+    Array.from({ length: size }, (_, i) => {
+      const item = make(i);
+      return { id: item.id, payload: JSON.stringify(item) };
+    });
+  const tables = {
+    detection_tasks: rows(51, (i) => task("t" + i)),
+    detection_runs: rows(98, (i) => ({
+      id: "r" + i,
+      taskId: "t50",
+      status: "执行中",
+      runKey: (i % 2 ? "manual-" : "xxl-") + i,
+      at: "2026-12-18T01:17:00Z",
+    })),
+    warning_events: rows(51, (i) => ({
+      id: "e" + i,
+      monitorId: "t50",
+      monitorKey: "m",
+      objectKey: "o" + i,
+      level: "预警",
+      eventStatus: "活跃",
+      first: "2026-12-18T01:17:00Z",
+      history: i === 50 ? Array.from({ length: 98 }, (_, j) => ({ runId: "r" + j })) : [],
+    })),
+    warning_observations: Array.from({ length: 98 }, (_, i) => ({
+      event_id: "e50",
+      run_id: "r" + i,
+      payload: JSON.stringify({ runId: "r" + i }),
+    })),
+  };
+  const writes = [];
+  const execute = async (sql, params) => {
+    if (sql.startsWith("SELECT")) {
+      const table = tables[sql.match(/FROM (\w+)/)[1]];
+      const offset = params.gea_p200;
+      const records = table.slice(offset, offset + Math.min(params.gea_p199, 50));
+      return {
+        success: true,
+        result: { records, hasMore: offset + records.length < table.length },
+      };
+    }
+    writes.push([sql.split(" ").slice(0, 2).join(" "), params.gea_p200]);
+    return { success: true, result: { affectedRows: 1 } };
+  };
+  const { tasks, runs, events, revision } = await warningStorage(
+    owner,
+    { operation: "load" },
+    execute,
+  );
+  assert.deepEqual([tasks.length, runs.length, events.length], [51, 98, 51]);
+  for (const run of runs.slice(-2)) run.status = "成功";
+  await warningStorage(
+    owner,
+    { operation: "save", expectedRevision: revision, state: { tasks, runs, events } },
+    execute,
+  );
+  assert.deepEqual(writes, [
+    ["UPDATE detection_runs", "r96"],
+    ["UPDATE detection_runs", "r97"],
+  ]);
+});
+test("empty continuation cannot silently produce an incomplete warning state", async () => {
+  await assert.rejects(
+    warningStorage(owner, { operation: "load" }, async () => ({
+      success: true,
+      result: { records: [], hasMore: true },
+    })),
+    { code: "WARNING_PAGE_INVALID" },
+  );
+});
+
+test("partial or rejected fields never replace task state with an empty list", async () => {
+  for (const flags of [
+    { dataStatus: "partial" },
+    { failure: { code: "SCOPE" } },
+    { rejectedColumns: ["payload"] },
+    { truncated: true },
+  ]) {
+    await assert.rejects(
+      warningStorage(owner, { operation: "load" }, async () => ({
+        success: true,
+        result: { records: [], ...flags },
+      })),
+      /预警请求失败|预警分页响应异常/,
+    );
+  }
+});

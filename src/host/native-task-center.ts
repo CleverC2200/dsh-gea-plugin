@@ -82,6 +82,7 @@ const actions = {
   progress: "feedback",
   delegate: "assign",
   advance: "advance",
+  submit: "advance",
   restore_review: "advance",
   accept: "advance",
   return: "return",
@@ -108,6 +109,7 @@ const dispatchInput = z
     title: z.string().trim().min(1).max(160),
     instruction: note.min(1),
     owner_username: username.optional(),
+    issuer_review: z.literal(true).optional(),
     due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u),
     request_key: z.string().max(128).optional(),
     nodes: z
@@ -116,7 +118,11 @@ const dispatchInput = z
       .max(20)
       .optional(),
   })
-  .refine((value) => Boolean(value.nodes) !== Boolean(value.owner_username));
+  .refine(
+    (value) =>
+      Boolean(value.nodes) !== Boolean(value.owner_username) &&
+      (!value.issuer_review || !value.nodes),
+  );
 const actionInput = z
   .strictObject({
     id,
@@ -125,6 +131,7 @@ const actionInput = z
       "progress",
       "delegate",
       "advance",
+      "submit",
       "restore_review",
       "accept",
       "return",
@@ -153,6 +160,13 @@ function parseInput<T>(schema: z.ZodType<T>, input: unknown): T {
 
 function statusFor(task: Task) {
   if (task.state !== "ACTIVE") return statusNames[task.state];
+  if (
+    task.currentStep === 2 &&
+    task.currentStepName === "派发人验收" &&
+    task.assigneeId === task.issuerId &&
+    task.handlingPhase !== "REWORK"
+  )
+    return "待验收";
   return task.currentStepStarted || (task.handlingPhase === "NORMAL" && task.currentStep > 1)
     ? "进行中"
     : "待办理";
@@ -172,7 +186,7 @@ function responseRow(task: Task, names: ReadonlyMap<string, string>, now: number
   };
 }
 
-function taskActions(task: Task, setup: Setup, hasNext: boolean) {
+function taskActions(task: Task, setup: Setup, hasNext: boolean, issuerReview: boolean) {
   if (task.state !== "ACTIVE") return [];
   const available: Array<keyof typeof actions> = [];
   if (task.assigneeId === setup.userId) {
@@ -182,7 +196,7 @@ function taskActions(task: Task, setup: Setup, hasNext: boolean) {
     else {
       if (task.handlingPhase === "REWORK") available.push("restore_review");
       else if (task.handlingPhase === "REVIEW" || !hasNext) available.push("accept");
-      else available.push("advance");
+      else available.push(issuerReview ? "submit" : "advance");
       if (task.currentStep > 1) available.push("return");
     }
   }
@@ -291,12 +305,26 @@ export async function nativeTaskCenter(
     const dueAt = Date.parse(input.due_date + "T23:59:59.999+08:00");
     if (Number.isNaN(dueAt) || shanghai.format(dueAt).slice(0, 10) !== input.due_date)
       throw Error("AGED_TASK_HTTP_400");
+    let nodes = input.nodes;
+    if (input.owner_username) {
+      const setup = await call("/setup", setupSchema);
+      if (!setup.canCreate) throw Error("AGED_TASK_HTTP_403");
+      const members = await call(
+        "/members?" + new URLSearchParams({ ids: setup.userId }),
+        z.array(memberSchema),
+      );
+      const issuer = members.find((member) => member.id === setup.userId);
+      if (!issuer) throw Error("AGED_TASK_HTTP_422");
+      nodes = [
+        { name: "负责人办理", owner_username: input.owner_username },
+        { name: "派发人验收", owner_username: issuer.username },
+      ];
+    }
     return call("/tasks", z.object({ id }), {
       title: input.title,
       instructions: input.instruction,
       dueAt,
-      assigneeUsername: input.owner_username,
-      nodes: input.nodes?.map(({ name, owner_username }) => ({
+      nodes: nodes?.map(({ name, owner_username }) => ({
         name,
         assigneeUsername: owner_username,
         allowSelection: false,
@@ -311,6 +339,13 @@ export async function nativeTaskCenter(
       call("/tasks/" + input.id, detailSchema),
     ]);
     const { task, nodes, events, rework } = detail;
+    const issuerReview =
+      task.issuerType === "USER" &&
+      !!task.issuerId &&
+      nodes.length === 2 &&
+      nodes.some(
+        (node) => node.step === 2 && node.plannedId === task.issuerId && !node.allowSelection,
+      );
     const next =
       task.handlingPhase === "REWORK"
         ? undefined
@@ -325,17 +360,28 @@ export async function nativeTaskCenter(
       ...responseRow(task, names, now),
       native: true,
       version: task.version,
-      actions: taskActions(task, setup, Boolean(next)),
+      actions: taskActions(task, setup, Boolean(next), issuerReview),
+      issuer_review: issuerReview,
+      direct_task: task.currentStep === 0,
       current_node: task.currentStepName ?? undefined,
       has_next_reviewer: Boolean(next),
       next_assignee: next?.allowSelection ? (next.plannedId ? "optional" : "required") : undefined,
-      reviewer: rework ? (names.get(rework.reviewerId) ?? null) : null,
+      reviewer: rework
+        ? (names.get(rework.reviewerId) ?? null)
+        : issuerReview && task.issuerId && task.state === "ACTIVE"
+          ? (names.get(task.issuerId) ?? null)
+          : null,
       rework_reason: rework?.reason,
       progress: task.progress ?? undefined,
       instruction: task.instructions ?? "",
       issue_id: null,
       timeline: events.map((event) => ({
-        action: eventNames.get(event.kind) ?? "任务更新",
+        action:
+          issuerReview && (event.kind === "STEP_DONE" || event.kind === "RESUBMITTED")
+            ? "提交验收"
+            : issuerReview && event.kind === "DONE"
+              ? "验收通过"
+              : (eventNames.get(event.kind) ?? "任务更新"),
         actor:
           (event.actorId && names.get(event.actorId)) ||
           (event.actorType === "USER" ? "用户" : "系统"),
@@ -348,6 +394,8 @@ export async function nativeTaskCenter(
 
   const input = parseInput(actionInput, payload);
   const route = "/tasks/" + input.id;
+  if (input.action === "submit" && (!input.note || input.assignee_id || input.owner_username))
+    throw Error("AGED_TASK_HTTP_400");
   if (input.action === "cancel")
     return call(route + "/cancel", z.object({ taskId: id }), { reason: input.note });
   const kind = actions[input.action];

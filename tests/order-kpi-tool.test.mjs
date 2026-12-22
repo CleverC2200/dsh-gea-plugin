@@ -453,15 +453,32 @@ for (const reason of ["caller", "identity", "resource"]) {
     assert.equal(f.listeners.size, 0);
   });
 }
-test("generic KPI route preserves Cube and knowledge tools for other questions", () => {
-  const names = allowedTools(PROFILES["gea-html-inventory-orderworkbench"]);
-  for (const name of [
-    "gea_order_kpi",
-    "mcp__gea-gateway__query_business_data",
-    "mcp__gea-gateway__weknora_ask",
-    "mcp__gea-gateway__inspect_cube_model",
-  ])
+test("generic KPI route preserves authorized Cube and knowledge tools for other questions", async (t) => {
+  const { currentMcp, queryTool, inspectTool } = await import("./fixtures/current-mcp.mjs");
+  const preset = PROFILES["gea-html-inventory-orderworkbench"];
+  assert.ok(allowedTools(preset).has("gea_order_kpi"));
+  const f = await currentMcp(t, {
+    order: true,
+    prompts: true,
+    extraTools: [
+      {
+        name: "weknora_ask",
+        inputSchema: { type: "object" },
+        _meta: { sourceType: "MCP", sourceCode: "mcp.weknora" },
+      },
+    ],
+  });
+  const agent = f.agents.get("order");
+  const assembled = await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+  const names = new Set(assembled.tools.map((tool) => tool.name));
+  for (const name of [queryTool, "mcp__gea-gateway__weknora_ask", inspectTool])
     assert.ok(names.has(name), name);
+  assert.ok(
+    f.calls.some(
+      ({ wire }) =>
+        wire.method === "tools/list" && wire.params._meta.agentCode === preset.consumerCode,
+    ),
+  );
   assert.equal(
     allowedTools(PROFILES["gea-html-inventory-orderfulfillment"]).has("gea_order_kpi"),
     false,

@@ -59,7 +59,8 @@ export function apply(ctx: Context): void {
         { loginId },
         AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       );
-      if (value.status === "expired") throw Error("二维码已过期，请重新登录。");
+      if (value.status === "expired")
+        throw Object.assign(Error("二维码已过期，请重新登录。"), { code: "GEA_QR_EXPIRED" });
       if (value.status === "authenticated") refreshAccount();
       return value.status === "authenticated";
     },

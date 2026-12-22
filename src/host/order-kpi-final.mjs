@@ -1,3 +1,45 @@
+async function inspectMembers(call, signal, parameters) {
+  const models = new Map();
+  const cursors = new Set();
+  let cursor;
+  let revision;
+  let members = false;
+  do {
+    signal?.throwIfAborted();
+    const page = JSON.parse(
+      await call(
+        "inspect_cube_model",
+        { ...parameters, limit: 50, ...(cursor ? { cursor } : {}) },
+        signal,
+      ),
+    );
+    if (cursor && page.catalogRevision !== revision) throw Error("GEA_CUBE_FINAL_CATALOG_CHANGED");
+    revision = page.catalogRevision;
+    members ||= page.detailLevel === "members" || page.hasMore === true;
+    for (const part of page.semanticModel ?? []) {
+      if (!part.name || part.meta?.source_table !== "ai_db.order_kpi_result_v1") continue;
+      if (parameters.model && part.name !== parameters.model) continue;
+      const previous = models.get(part.name);
+      if (previous && previous.type !== part.type) throw Error("GEA_CUBE_FINAL_CATALOG_CHANGED");
+      if (!previous) models.set(part.name, { ...part, measures: [], dimensions: [] });
+      const target = models.get(part.name);
+      for (const key of ["measures", "dimensions"]) {
+        for (const item of part[key] ?? []) {
+          const prior = target[key].find((entry) => entry.name === item.name);
+          if (prior && prior.aliasMember !== item.aliasMember)
+            throw Error("GEA_CUBE_FINAL_CATALOG_CHANGED");
+          if (!prior) target[key].push(item);
+        }
+      }
+    }
+    if (!page.hasMore) break;
+    cursor = page.nextCursor;
+    if (typeof cursor !== "string" || !cursor || cursors.has(cursor) || cursors.size >= 50)
+      throw Error("GEA_CUBE_FINAL_CATALOG_INCOMPLETE");
+    cursors.add(cursor);
+  } while (cursor);
+  return { models: [...models.values()], members };
+}
 const codes = {
   作废率: "cancellation",
   改单率: "amendment",
@@ -25,20 +67,21 @@ export async function readCubeFinalMetric(
   envelope,
   contracts = { summary: envelope.contract, groups: envelope.contract },
 ) {
-  const inspect = JSON.parse(
-    await call("inspect_cube_model", { keyword: "order_kpi_result_v1", limit: 50 }, signal),
+  const catalog = await inspectMembers(call, signal, {
+    keyword: "order_kpi_result_v1",
+  });
+  const views = catalog.models.filter(
+    (m) => m.type === "view" && m.name === `workbench_${codes[input.metric]}_qa`,
   );
-  const models =
-    inspect.semanticModel?.filter(
-      (model) =>
-        model.meta?.source_table === "ai_db.order_kpi_result_v1" &&
-        (model.type === "cube" ||
-          (model.type === "view" && model.name === `workbench_${codes[input.metric]}_qa`)),
-    ) ?? [];
-  const views = models.filter((m) => m.type === "view");
-  const candidates = views.length ? views : models;
+  const candidates = views.length ? views : catalog.models.filter((m) => m.type === "cube");
   if (candidates.length !== 1) throw Error("GEA_CUBE_FINAL_METRIC_NOT_PUBLISHED");
-  const model = candidates[0];
+  let model = candidates[0];
+  if (catalog.members && input.view !== "contract") {
+    const detail = await inspectMembers(call, signal, { model: model.name });
+    if (detail.models.length !== 1 || detail.models[0].type !== model.type)
+      throw Error("GEA_CUBE_FINAL_METRIC_NOT_PUBLISHED");
+    model = detail.models[0];
+  }
   const businessView = model.type === "view";
   const measureNames = new Set((model.measures ?? []).map((m) => m.name.split(".").at(-1)));
   const dimensionNames = new Set((model.dimensions ?? []).map((m) => m.name.split(".").at(-1)));
@@ -165,6 +208,26 @@ export async function readCubeFinalMetric(
     const decode = (row) => {
       const payload = row[member("metric_result")];
       const value = typeof payload === "string" ? JSON.parse(payload) : payload;
+      if (grouped && value?.resultKind === "groups.rows.current") {
+        for (const key of selected) {
+          const dimension = member(fields[key]);
+          if (!Object.hasOwn(row, dimension) || row[dimension] !== value.dimensions?.[key])
+            throw Error("GEA_CUBE_FINAL_RESULT_SCOPE_MISMATCH");
+        }
+        if (value.current?.dataset_generation !== verifiedSummary.dataset_generation)
+          throw Error("GEA_CUBE_FINAL_SNAPSHOT_CHANGED");
+        for (const key of [
+          "value",
+          "numerator",
+          "denominator",
+          "pending",
+          "periodBasis",
+          "formula",
+        ])
+          if (value.current[key] !== verifiedSummary[key])
+            throw Error("GEA_CUBE_FINAL_COMPONENT_MISMATCH:" + key);
+        return value;
+      }
       if (value?.current) {
         for (const key of ["value", "numerator", "denominator", "pending"])
           if (Object.hasOwn(value, key) && value[key] !== value.current[key])
