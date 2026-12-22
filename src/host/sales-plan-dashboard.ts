@@ -39,6 +39,11 @@ const scope = z.strictObject({
   pageSize: z.union([z.literal(10), z.literal(20), z.literal(50)]).default(10),
   search: z.string().trim().max(80).default(""),
   filter: z.enum(["", "aging", "overstock", "current-shortage", "shortage"]).default(""),
+  ageBand: z.enum(["60-90", "90+", "60-90,90+"]).optional(),
+  ageRisk: z.enum(["预警", "滞库", "正常", "货龄待核实", "无库存"]).optional(),
+  category: z.string().trim().min(1).max(80).optional(),
+  neededOnly: z.boolean().optional(),
+  businessOnly: z.boolean().optional(),
   orderNo: z.string().min(1).max(100).optional(),
   customerCode: z.string().min(1).max(100).optional(),
   freshAfter: z.number().int().nonnegative().optional(),
@@ -58,6 +63,9 @@ export function createSalesPlanDashboardRead(
     if (!parsed.success) throw Error("销售计划查询参数无效");
     const { freshAfter, ...input } = parsed.data;
     if (
+      (input.section !== "age" && (input.ageBand || input.ageRisk || input.category)) ||
+      (input.section !== "replenishment" &&
+        (input.neededOnly !== undefined || input.businessOnly !== undefined)) ||
       (!input.warehouse && input.section !== "warehouses") ||
       (input.section === "current-lines" && (!input.orderNo || !input.customerCode)) ||
       (input.section === "age-batches" && !input.orderNo) ||
