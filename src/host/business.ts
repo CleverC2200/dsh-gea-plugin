@@ -3194,13 +3194,29 @@ export class Business {
       this.moduleMcpCache.delete(consumerCode);
   }
 
-  async moduleMcp(consumerCode: string, signal: AbortSignal): Promise<GatewayMcpClient> {
+  async moduleMcp(
+    consumerCode: string,
+    signal: AbortSignal,
+    refresh = false,
+  ): Promise<GatewayMcpClient> {
     this.assertExecutionAllowed(consumerCode);
     const auth = this.authenticated();
     const identity = this.epoch.signal;
     signal.throwIfAborted();
     const cached = this.moduleMcpCache.get(consumerCode);
-    if (cached && cached.token === auth.token) return this.capture.reuse(cached.module);
+    if (cached && cached.token === auth.token) {
+      if (refresh) {
+        try {
+          await cached.module.refresh(signal);
+          identity.throwIfAborted();
+          signal.throwIfAborted();
+        } catch (error) {
+          this.invalidateModuleMcp(consumerCode, cached.module);
+          throw error;
+        }
+      }
+      return this.capture.reuse(cached.module);
+    }
     return this.capture.prepare(async () => {
       const transport = await this.openMcpConnection(
         { consumerType: "AGENT", consumerCode },
