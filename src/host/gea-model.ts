@@ -27,7 +27,7 @@ import {
 } from "../shared/model-failure.ts";
 import { transportSignal } from "../shared/transport-signal.ts";
 import { geaTextStream, UnofferedToolCall } from "../shared/gea-stream.ts";
-import { CORE_TOOLS } from "./prompt-policy.ts";
+import { KNOWLEDGE_METHODS } from "./knowledge-mcp.ts";
 import { WORKBENCH_AGENT_CODE } from "./shared-agent.ts";
 import type { AiObservation } from "./ai-observation.ts";
 
@@ -74,7 +74,14 @@ function personalToolStatus(options: GenerateOptions, messages: GeaMessage[]) {
   const missing = new Set<string>();
   const guidance: string[] = [];
   const prefix = "mcp__gea-gateway__";
-  for (const fullName of CORE_TOOLS) {
+  const references = new Set([
+    ...offered,
+    ...instructions,
+    ...["inspect_cube_model", "query_business_data", ...KNOWLEDGE_METHODS].map(
+      (name) => prefix + name,
+    ),
+  ]);
+  for (const fullName of references) {
     if (!fullName.startsWith(prefix)) continue;
     const name = fullName.slice(prefix.length);
     if (offered.has(name)) continue;
