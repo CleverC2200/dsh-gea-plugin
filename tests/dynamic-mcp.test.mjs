@@ -148,3 +148,31 @@ test("personal Agent refresh rejects a late response after server revocation", a
   assert.equal(sent(f).length, 1);
   assert.equal(visible(f, "personal", name), false);
 });
+
+test("unchanged global schemas still withdraw a single Consumer's grant without unmounting the tool", async (t) => {
+  let sales = true;
+  const f = await currentMcp(t, {
+    dealer: true,
+    prompts: true,
+    readyTool: name,
+    toolsHandler: (wire, _init, reply) =>
+      reply({
+        tools:
+          sales || wire.params._meta.agentCode !== "sales_forecast"
+            ? [tool("regional_lookup")]
+            : [],
+      }),
+    handler: (_wire, _init, reply) => reply({ structuredContent: { found: true } }),
+  });
+  const registration = f.ctx.tools.get(name);
+  const agent = f.agents.get("sales");
+  for (sales of [false, true]) {
+    f.ctx.emit("agent/inbox/inserted", { agent });
+    await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+    assert.equal(f.ctx.tools.get(name), registration);
+    assert.equal(visible(f, "sales", name), sales);
+    assert.equal(visible(f, "dealer", name), true);
+    assert.equal((await f.execute(name, args, "sales")).isError, !sales);
+  }
+  assert.equal(sent(f).length, 1);
+});
