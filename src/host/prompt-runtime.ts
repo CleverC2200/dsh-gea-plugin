@@ -35,11 +35,7 @@ const fixedInventoryMethod = (name: string) =>
   name === "gea_base_inventory" ||
   name === "gea_current_shortage";
 
-const gatewayMethod = (name: string) =>
-  name === "mcp__gea-gateway__inspect_cube_model" ||
-  name === "mcp__gea-gateway__query_business_data" ||
-  name === "mcp__gea-gateway__weknora_list_knowledge_bases" ||
-  name === "mcp__gea-gateway__weknora_ask";
+const gatewayMethod = (name: string) => name.startsWith("mcp__gea-gateway__");
 const businessMethod = (name: string) =>
   name === "plan_daily_report" ||
   (name.startsWith("gea_") && name !== "gea_runtime_diagnose") ||
@@ -116,21 +112,13 @@ export function mountBusinessPrompts(
       names.add("gea_base_inventory");
       names.add("gea_current_shortage");
     }
-    if (cubeAllowed(ctx, business, agent.id)) {
-      names.add("mcp__gea-gateway__inspect_cube_model");
-      names.add("mcp__gea-gateway__query_business_data");
-      names.add("mcp__gea-gateway__weknora_list_knowledge_bases");
-      names.add("mcp__gea-gateway__weknora_ask");
-    } else {
-      names.delete("mcp__gea-gateway__inspect_cube_model");
-      names.delete("mcp__gea-gateway__query_business_data");
-      names.delete("mcp__gea-gateway__weknora_list_knowledge_bases");
-      names.delete("mcp__gea-gateway__weknora_ask");
-    }
+    const gateway = cubeAllowed(ctx, business, agent.id);
     const deny = ctx.tools
       .schemas()
       .map((tool) => tool.name)
-      .filter((name) => businessMethod(name) && !names.has(name));
+      .filter((name) =>
+        gatewayMethod(name) ? !gateway : businessMethod(name) && !names.has(name),
+      );
     const signature = deny.sort().join("|");
     if (signature === state.mask) return;
 
@@ -215,9 +203,9 @@ export function mountBusinessPrompts(
         return agent && agedSalesAllowed(agent) ? undefined : "GEA_AGED_SALES_MCP_REQUIRED";
       const independentTool =
         !!agent &&
-        !profileOf(agent) &&
         ((gatewayMethod(exec.name) && cubeAllowed(ctx, business, agent.id)) ||
-          (fixedInventoryMethod(exec.name) &&
+          (!profileOf(agent) &&
+            fixedInventoryMethod(exec.name) &&
             orchestrationInventoryAllowed(ctx, business, agent.id)));
       if (!agent || (!profileOf(agent) && !independentTool)) {
         if (businessMethod(exec.name))
