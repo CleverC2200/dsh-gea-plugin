@@ -252,3 +252,116 @@ test("rejects malformed dates and distinguishes an unregistered GEA module from 
     /AGED_TASK_NOT_CONFIGURED/,
   );
 });
+
+test("单人派发自动绑定当前租户派发人，办理后仅派发人验收，可退回重提", async () => {
+  let user = "issuer";
+  let task;
+  const events = [];
+  const nodes = [
+    { step: 1, plannedId: "worker", allowSelection: false },
+    { step: 2, plannedId: "issuer", allowSelection: false },
+  ];
+  const transport = async (url, init) => {
+    if (url === root + "/setup") return ok({ userId: user, canCreate: user === "issuer" });
+    if (url.startsWith(root + "/members?"))
+      return ok(members.map((m) => ({ ...m, username: "acct-" + m.id })));
+    if (url === root + "/tasks/" + taskId)
+      return ok({
+        task,
+        nodes,
+        events,
+        rework: task.handlingPhase === "REWORK" ? { reason: "请补充", reviewerId: "issuer" } : null,
+      });
+    const body = JSON.parse(init.body);
+    if (url === root + "/tasks") {
+      assert.equal(body.assigneeUsername, undefined);
+      assert.deepEqual(body.nodes, [
+        { name: "负责人办理", assigneeUsername: "acct-worker", allowSelection: false },
+        { name: "派发人验收", assigneeUsername: "acct-issuer", allowSelection: false },
+      ]);
+      task = {
+        id: taskId,
+        title: body.title,
+        issuerId: "issuer",
+        issuerType: "USER",
+        assigneeId: "worker",
+        state: "ACTIVE",
+        handlingPhase: "NORMAL",
+        version: 1,
+        currentStep: 1,
+        currentStepStarted: false,
+        currentStepName: "负责人办理",
+      };
+      return ok(task);
+    }
+    assert.equal(url, root + "/tasks/" + taskId + "/actions");
+    assert.equal(body.version, task.version);
+    assert.equal(user, task.assigneeId);
+    assert.equal(body.assigneeId, undefined);
+    const sentBack = body.kind === "return";
+    assert.equal(body.kind, sentBack ? "return" : "advance");
+    const done = !sentBack && task.currentStep === 2;
+    const rework = task.handlingPhase === "REWORK";
+    events.unshift({
+      actorId: user,
+      actorType: "USER",
+      kind: done ? "DONE" : sentBack ? "RETURNED" : rework ? "RESUBMITTED" : "STEP_DONE",
+      note: body.note,
+      createdAt: now,
+    });
+    Object.assign(task, {
+      state: done ? "DONE" : "ACTIVE",
+      currentStep: sentBack ? 1 : 2,
+      currentStepName: sentBack ? "负责人办理" : "派发人验收",
+      assigneeId: sentBack ? "worker" : "issuer",
+      version: task.version + 1,
+      handlingPhase: sentBack ? "REWORK" : rework ? "REVIEW" : "NORMAL",
+    });
+    return ok(task);
+  };
+  const call = (op, input) => nativeTaskCenter("tasks/" + op, input, transport, signal, now);
+  const detail = () => call("detail", { id: taskId });
+  const act = (action, note) => call("action", { id: taskId, version: task.version, action, note });
+  await call("dispatch", {
+    title: "核查",
+    instruction: "验证",
+    due_date: "2026-12-11",
+    owner_username: "acct-worker",
+    issuer_review: true,
+  });
+  user = "worker";
+  assert.deepEqual((await detail()).actions, ["start", "progress", "submit"]);
+  await assert.rejects(act("submit", " "), /400/);
+  await act("submit", "办理结果");
+  assert.deepEqual((await detail()).actions, []);
+  user = "issuer";
+  const pending = await detail();
+  assert.equal(pending.status, "待验收");
+  assert.equal(pending.timeline[0].action, "提交验收");
+  assert.ok(pending.actions.includes("return") && pending.actions.includes("accept"));
+  await act("return", "请补充");
+  user = "worker";
+  assert.ok((await detail()).actions.includes("restore_review"));
+  await act("restore_review", "已补充");
+  user = "issuer";
+  assert.equal((await detail()).timeline[0].note, "已补充");
+  await act("accept", "验收完成");
+  assert.equal((await detail()).status, "已完成");
+  assert.deepEqual((await detail()).actions, []);
+});
+
+test("派发人身份不匹配时禁止降级为普通任务", async () => {
+  await assert.rejects(
+    nativeTaskCenter(
+      "tasks/dispatch",
+      { title: "核查", instruction: "验证", due_date: "2026-12-11", owner_username: "worker" },
+      async (url, init) => {
+        assert.equal(init.method, "GET");
+        return url.endsWith("/setup") ? ok({ userId: "not-found", canCreate: true }) : ok(members);
+      },
+      signal,
+      now,
+    ),
+    /422/,
+  );
+});
