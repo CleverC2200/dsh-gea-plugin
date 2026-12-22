@@ -212,3 +212,54 @@ test("接收人只收授权结果，执行人必须有 APS，明确拒绝和数�
   assert.equal((await run()).allowed, false);
   assert.equal(calls.length, 1);
 });
+
+test("inventory warnings are owner-bound, read one previous-day snapshot and reject missing columns or truncated pages", async () => {
+  const input = { operation: "warning-inventory-age", operator: "a" };
+  const prefix = "agents_scm_inventory_sku_data_d.";
+  const row = {
+    [prefix + "belong_base"]: "华南",
+    [prefix + "base_overaged_qty_total"]: 20,
+    [prefix + "live_qty_total"]: 1000,
+    [prefix + "base_overaged_inventory_share"]: 0.02,
+  };
+  const page = {
+    rows: [row],
+    offset: 0,
+    totalRowCount: 1,
+    rowCount: 1,
+    dataStatus: "ok",
+    hasMorePages: false,
+  };
+  let calls = 0;
+  const opts = {
+    auth: { id: "a", tenantId: "1" },
+    cube: "mcp.cube",
+    signal: new AbortController().signal,
+    client: async () => ({
+      call: async (tool, body) => {
+        calls++;
+        assert.equal(tool, "query_business_data");
+        const query = body.queries[0].query;
+        assert.equal(query.timezone, "UTC");
+        assert.equal(query.total, true);
+        assert.ok(query.measures.includes("inventory_sku_data_qa.base_overaged_qty_total"));
+        assert.ok(JSON.stringify(query.filters).includes("A170"));
+        const day = query.filters[0].values[0];
+        row[prefix + "stat_date"] =
+          day.slice(0, 4) + "-" + day.slice(4, 6) + "-" + day.slice(6) + "T00:00:00.000";
+        return JSON.stringify({ datasets: [page] });
+      },
+    }),
+  };
+  await assert.rejects(warningAuthority({ ...input, operator: "b" }, opts), /身份/);
+  await assert.rejects(warningAuthority({ ...input, filters: [] }, opts));
+  assert.equal(calls, 0);
+  assert.deepEqual((await warningAuthority(input, opts)).rows, [
+    { base: "华南", qty: 20, total: 1000, share: 0.02 },
+  ]);
+  page.hasMorePages = true;
+  await assert.rejects(warningAuthority(input, opts), /不完整/);
+  page.hasMorePages = false;
+  delete row[prefix + "live_qty_total"];
+  await assert.rejects(warningAuthority(input, opts), /字段/);
+});

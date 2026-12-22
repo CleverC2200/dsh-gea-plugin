@@ -1830,7 +1830,11 @@ export class Business {
 
   async warningStorage(payload: unknown, caller: AbortSignal) {
     this.assertExecutionAllowed("aps");
-    if (["warning-access", "warning-measure"].includes(text(object(payload).operation))) {
+    if (
+      ["warning-access", "warning-measure", "warning-inventory-age"].includes(
+        text(object(payload).operation),
+      )
+    ) {
       const auth = this.authenticated();
       const signal = AbortSignal.any([caller, this.epoch.signal, AbortSignal.timeout(145000)]);
       if (!auth.id || !auth.username || !auth.tenantId) throw Error("GEA_IDENTITY_INCOMPLETE");

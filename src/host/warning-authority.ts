@@ -1,3 +1,4 @@
+import { inventorySnapshot } from "./warning-inventory.ts";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { GatewayMcpClient } from "./gateway-mcp-client.ts";
@@ -21,6 +22,7 @@ const common = {
   name: z.string().trim().min(1).max(100),
 };
 const request = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("warning-inventory-age"), operator: common.operator }).strict(),
   z.object({ ...common, operation: z.literal("warning-access") }).strict(),
   z
     .object({
@@ -116,6 +118,8 @@ export async function warningAuthority(input: unknown, opts: RequestOptions) {
   const { auth, base, signal, fetcher, cube } = opts;
   if (!auth.id || String(auth.id) !== req.operator || !auth.tenantId || !cube)
     throw Error("预警操作身份不一致");
+  if (req.operation === "warning-inventory-age")
+    return inventorySnapshot(await opts.client(), signal);
   async function read(path: string, body?: Record<string, unknown>) {
     signal.throwIfAborted();
     const res = await fetcher(base + path, {
