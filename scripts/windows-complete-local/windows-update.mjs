@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { mkdir, readFile, stat, writeFile, rename, copyFile, link, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, join } from "node:path";
@@ -18,7 +18,9 @@ import { certumWindowsCertificate, createCompanyWindowsSigner } from "./signing.
 
 export async function verifySetupFeed(metadata, version, artifact) {
   const name = basename(artifact);
-  const sha512 = createHash("sha512").update(await readFile(artifact)).digest("base64");
+  const sha512 = createHash("sha512")
+    .update(await readFile(artifact))
+    .digest("base64");
   const size = (await stat(artifact)).size;
   const file = metadata.files?.[0];
   if (
@@ -371,5 +373,67 @@ export async function retainCandidate(destination, receipt, output, receiptPath,
     phases: receipt.stages.filter((stage) => stage.code === 0).map((stage) => stage.name),
     exeHash: receipt.executable.sha256,
     asarHash: receipt.appAsar.sha256,
+  };
+}
+
+export async function retainNsisCandidate(destination, plan, receiptPath, timestampedSigner) {
+  const proof = JSON.parse(await readFile(receiptPath, "utf8"));
+  assert.ok(
+    plan.localCandidate === true && proof.localCandidate === true && proof.publish === false,
+    "ISOLATION_REQUIRED",
+  );
+  assert.ok(
+    proof.unsigned === false && proof.windowsSigning?.provider === "windows-store",
+    "SIGNED_NSIS_REQUIRED",
+  );
+  assert.equal(
+    timestampedSigner,
+    new X509Certificate(await readFile(certumWindowsCertificate)).fingerprint.replaceAll(":", ""),
+  );
+  assert.equal(proof.windowsInstaller, undefined, "MSI_EXCLUDED");
+  assert.equal(proof.runner.runAttempt, "1");
+  assert.match(proof.runner.runId, /^[1-9][0-9]*$/);
+  assert.equal(plan.sourceSha, proof.geaSha);
+  assert.equal(proof.geaPluginSourceSha, proof.geaSha);
+  assert.equal(proof.packaged.geaBrandingCommit, proof.geaSha);
+  assert.equal(plan.version, proof.packaged.version);
+  assert.equal(plan.version, "0.2.0-rc.2.20261218.906");
+  const phases = proof.stages.filter((stage) => stage.code === 0).map((stage) => stage.name);
+  assert.ok(!proof.stages.some((stage) => stage.name === "package-msi-update"), "MSI_EXCLUDED");
+  for (const name of ["package-windows", "smoke-windows", "isolated-first-install"])
+    assert.ok(phases.includes(name), "CANDIDATE_STAGE_MISSING");
+  const artifact = "Synear-GEA-" + plan.version + "-win-x64-signed.exe";
+  assert.equal(proof.artifact, artifact);
+  assert.deepEqual(
+    plan.files.map((file) => file.name),
+    [artifact, artifact + ".blockmap", "nightly.yml"],
+  );
+  const [setup, blockmap, feed] = plan.files;
+  assert.equal(setup.sha256, proof.sha256);
+  const dir = join(destination, plan.version);
+  await mkdir(destination);
+  await mkdir(dir);
+  await mkdir(join(dir, "artifacts"));
+  await mkdir(join(dir, "gea-local"));
+  for (const file of plan.files) {
+    const target = join(dir, "artifacts", file.name);
+    await retainFile(file.path, target);
+    assert.deepEqual(await identity(target), { size: file.size, sha256: file.sha256 });
+  }
+  await writeFile(join(dir, "gea-local/result.json"), JSON.stringify(proof), { flag: "wx" });
+  return {
+    source: proof.geaSha,
+    run: proof.runner.runId,
+    signed: true,
+    version: plan.version,
+    artifact,
+    sha256: setup.sha256,
+    blockmap: blockmap.sha256,
+    feed: feed.sha256,
+    inputSha256: proof.inputSha256,
+    exeHash: proof.executable.sha256,
+    asarHash: proof.appAsar.sha256,
+    timestampedSigner,
+    phases,
   };
 }

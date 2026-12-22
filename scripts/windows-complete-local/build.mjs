@@ -21,6 +21,7 @@ import {
   loadPredecessors,
   packageWindowsUpdate,
   retainCandidate,
+  retainNsisCandidate,
   verifyCandidatePair,
 } from "./windows-update.mjs";
 import { prepareDesktopRelease } from "../desktop-release.mjs";
@@ -79,6 +80,8 @@ for (const [cwd, sha] of [
     throw Error("SOURCE_DIRTY");
 }
 let candidatePlugin;
+const singleNsis =
+  process.env.GITHUB_JOB === "windows-candidate" && process.env.GEA_CANDIDATE_FORMAT === "nsis-b";
 const unsignedCandidate =
   process.env.GITHUB_JOB === "windows-complete-package" &&
   process.env.GITHUB_REF_NAME === "codex/gea-360-signed-1215" &&
@@ -92,7 +95,13 @@ if (
     !unsignedCandidate &&
     (process.env.GITHUB_JOB !== "windows-candidate" ||
       !signed ||
-      process.env.GEA_MSI_UPDATE !== "true" ||
+      (singleNsis
+        ? process.env.GEA_MSI_UPDATE !== "false" ||
+          !!process.env.GEA_NEXT_VERSION ||
+          input.desktopVersion !== "0.2.0-rc.2.20261218.906" ||
+          signing.provider !== "windows-store"
+        : process.env.GEA_CANDIDATE_FORMAT !== "msi-pair" ||
+          process.env.GEA_MSI_UPDATE !== "true") ||
       !process.env.GEA_VERIFIED_PLUGIN_SHA256 ||
       process.env.GEA_CANDIDATE_PLUGIN_SHA256 !== process.env.GEA_VERIFIED_PLUGIN_SHA256)
   )
@@ -398,16 +407,15 @@ const trustedMain = withWindowsUpdateTrust(
 );
 await writeFile(restartMain, trustedMain);
 const qualification = process.env.GEA_MSI_UPDATE === "true";
-const legacy = qualification
-  ? await loadPredecessors(join(target, "previous-installers"))
-  : null;
+const legacy = qualification ? await loadPredecessors(join(target, "previous-installers")) : null;
 const sharedOutput = output;
 const versions = candidateSequence(
   input.desktopVersion,
   qualification ? process.env.GEA_NEXT_VERSION : undefined,
 );
 const sequence = [];
-const destination = qualification ? join(process.env.RUNNER_TEMP, "gea-updates") : null;
+const destination =
+  qualification || singleNsis ? join(process.env.RUNNER_TEMP, "gea-updates") : null;
 for (const version of versions) {
   const first = version === input.desktopVersion;
   const phaseOutput = first ? output : join(target, "next-local");
@@ -436,6 +444,9 @@ if (qualification) {
   const original = JSON.parse(await readFile(join(output, "result.json"), "utf8"));
   if (signed) await prepareDesktopRelease(artifactDirectory, geaSha, join(output, "result.json"));
   if (original.sha256 !== sequence[0].sha256) throw Error("DELIVERY_ARTIFACT_MISMATCH");
+}
+if (destination) {
+  if (singleNsis && sequence.length !== 1) throw Error("SINGLE_NSIS_REQUIRED");
   await writeFile(
     join(destination, "packages.json"),
     JSON.stringify({
@@ -615,10 +626,11 @@ async function buildVersion(input, output, stages, run) {
   const asar = createRequire(require.resolve("app-builder-lib/package.json"))("@electron/asar");
   if (
     asar.extractFile(appRoot, "lib/main.js").toString("utf8") !== trustedMain ||
-    !asar.extractFile(appRoot, "windows-update-trust.mjs").equals(
-      await readFile(join(gea, "desktop/windows-update-trust.mjs")),
-    )
-  ) throw Error("WINDOWS_UPDATE_TRUST_MISSING");
+    !asar
+      .extractFile(appRoot, "windows-update-trust.mjs")
+      .equals(await readFile(join(gea, "desktop/windows-update-trust.mjs")))
+  )
+    throw Error("WINDOWS_UPDATE_TRUST_MISSING");
   const packaged = JSON.parse(asar.extractFile(appRoot, "package.json").toString("utf8"));
   if (
     packaged.dshBuildCommit !== coreSha ||
@@ -717,6 +729,7 @@ async function buildVersion(input, output, stages, run) {
             }
           : null,
         publish: false,
+        localCandidate: Boolean(candidatePlugin),
         freshCompanyProfileProvisioning: receipt,
         pluginUpdateSubmit: "no real business or user update submitted",
         nativeDeviceAcceptance: "not performed",
@@ -749,15 +762,13 @@ async function buildVersion(input, output, stages, run) {
   );
 
   await writeFile(join(output, "stages.json"), JSON.stringify(stages, null, 2));
-  if (signed)
-    await writeFile(
-      join(output, "release-plan.json"),
-      JSON.stringify(
-        await prepareDesktopRelease(artifactDirectory, geaSha, join(output, "result.json")),
-        null,
-        2,
-      ),
-    );
+  if (signed) {
+    const receiptPath = join(output, "result.json");
+    const plan = await prepareDesktopRelease(artifactDirectory, geaSha, receiptPath);
+    await writeFile(join(output, "release-plan.json"), JSON.stringify(plan, null, 2));
+    if (singleNsis)
+      sequence.push(await retainNsisCandidate(destination, plan, receiptPath, signing.thumbprint));
+  }
 
   if (qualification) {
     const receiptPath = join(output, "result.json");

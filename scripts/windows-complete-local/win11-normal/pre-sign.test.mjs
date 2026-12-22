@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { validateCandidateSource, validateWin11Metadata } from "./pre-sign.mjs";
+import { candidateRequest, validateCandidateSource, validateWin11Metadata } from "./pre-sign.mjs";
 const head = "b".repeat(40);
 const run = {
   id: 123,
@@ -113,4 +113,21 @@ test("signing rejects a stale plugin, a different checkout or missing live compl
     [...rows, rows[0]],
   ])
     assert.throws(() => validateCandidateSource({ ...sample, artifacts: invalid }));
+});
+
+test("candidate signing requires an explicit format and one numeric verification run", () => {
+  for (const format of ["nsis-b", "msi-pair"])
+    assert.deepEqual(candidateRequest(format + ":123"), { format, id: "123" });
+  for (const value of [
+    undefined,
+    "",
+    "123",
+    "nsis-b",
+    "nsis-b:0",
+    "nsis-b:123:456",
+    "nsis-b:123\n",
+    "trust-only",
+    "other:12",
+  ])
+    assert.throws(() => candidateRequest(value), /EXPLICIT_CANDIDATE_FORMAT_REQUIRED/);
 });

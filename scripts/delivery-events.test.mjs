@@ -790,12 +790,38 @@ test("signed and recovery-only dispatch isolate the protected branch from delive
     triggering_actor: "CleverC2200",
     repository: "CleverC2200/dsh-gea-plugin",
   };
-  const selected = (github) =>
+  const selected = (github, format = "msi-pair") =>
     Object.keys(workflow.jobs).filter((id) =>
-      Function("github", "inputs", `return (${workflow.jobs[id].if})`)(github, inputs),
+      Function(
+        "github",
+        "inputs",
+        "needs",
+        `return (${workflow.jobs[id].if})`,
+      )(github, inputs, {
+        "windows-candidate-preflight": { outputs: { format } },
+      }),
     );
   const candidateJobs = ["windows-candidate-preflight", "windows-candidate", "signed-acceptance"];
   assert.deepEqual(selected(event), candidateJobs);
+  assert.deepEqual(selected(event, "nsis-b"), candidateJobs.slice(0, 2));
+  const env = workflow.jobs["windows-candidate"].env;
+  for (const [mode, msi, next] of [
+    ["msi-pair", "true", "0.2.0-rc.2.20261218.906"],
+    ["nsis-b", "false", ""],
+  ]) {
+    const evaluate = (key) =>
+      Function(
+        "format",
+        "return (" +
+          env[key]
+            .slice(3, -2)
+            .replace("needs.windows-candidate-preflight.outputs.format", "format") +
+          ")",
+      )(mode);
+    assert.equal(evaluate("GEA_CANDIDATE_FORMAT"), mode);
+    assert.equal(evaluate("GEA_MSI_UPDATE"), msi);
+    assert.equal(evaluate("GEA_NEXT_VERSION"), next);
+  }
   for (const key of ["actor", "triggering_actor", "repository", "ref", "event_name"]) {
     assert.deepEqual(selected({ ...event, [key]: "other" }), []);
   }

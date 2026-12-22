@@ -4,6 +4,12 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+export function candidateRequest(value) {
+  const match = /^(nsis-b|msi-pair):([1-9][0-9]*)$/.exec(value);
+  assert.ok(match, "EXPLICIT_CANDIDATE_FORMAT_REQUIRED");
+  return { format: match[1], id: match[2] };
+}
+
 function validateOwner(id, head, run) {
   assert.match(id, /^[1-9][0-9]*$/);
   assert.match(head, /^[a-f0-9]{40}$/);
@@ -98,8 +104,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.equal(env.GITHUB_EVENT_NAME, "workflow_dispatch");
   assert.equal(env.GITHUB_ACTOR, "CleverC2200");
   assert.equal(env.GITHUB_TRIGGERING_ACTOR, "CleverC2200");
-  assert.notEqual(env.GEA_WIN11_EVIDENCE_RUN, env.GITHUB_RUN_ID);
-  const id = env.GEA_WIN11_EVIDENCE_RUN;
+  assert.equal(env.GITHUB_RUN_ATTEMPT, "1");
+  const { format, id } = candidateRequest(env.GEA_WIN11_EVIDENCE_RUN);
+  assert.notEqual(id, env.GITHUB_RUN_ID);
   assert.match(id ?? "", /^[1-9][0-9]*$/);
   const base = `repos/${env.GITHUB_REPOSITORY}/actions/runs/${id}`;
   const query = (path) =>
@@ -140,7 +147,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { artifacts } = query(sourceRun + "/artifacts?per_page=100");
   assert.ok(artifacts.some((row) => row.id === item.id && row.digest === item.digest));
   const plugin = validateCandidateSource({ head: env.GITHUB_SHA, run, artifacts, receipt });
-  appendFileSync(env.GITHUB_OUTPUT, `plugin=${plugin}\n`);
+  appendFileSync(env.GITHUB_OUTPUT, `plugin=${plugin}\nformat=${format}\n`);
   writeFileSync(`${env.RUNNER_TEMP}/win11-signing-metadata.json`, JSON.stringify(proof));
   console.log("WIN11_SIGNING_METADATA_PASSED");
 }

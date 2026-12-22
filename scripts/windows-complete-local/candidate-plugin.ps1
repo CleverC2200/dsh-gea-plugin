@@ -1,6 +1,8 @@
 $ErrorActionPreference='Stop'
 $unsigned=$env:GITHUB_JOB -eq 'windows-complete-package' -and $env:GEA_WINDOWS_SIGNED -eq '0'
-$signing=$env:GITHUB_JOB -eq 'windows-candidate' -and $env:GEA_WINDOWS_SIGNED -eq '1' -and $env:GEA_MSI_UPDATE -eq 'true'
+$nsis=$env:GEA_CANDIDATE_FORMAT -ceq 'nsis-b' -and $env:GEA_MSI_UPDATE -ceq 'false' -and !$env:GEA_NEXT_VERSION
+$pair=$env:GEA_CANDIDATE_FORMAT -ceq 'msi-pair' -and $env:GEA_MSI_UPDATE -ceq 'true' -and $env:GEA_NEXT_VERSION -ceq '0.2.0-rc.2.20261218.906'
+$signing=$env:GITHUB_JOB -eq 'windows-candidate' -and $env:GEA_WINDOWS_SIGNED -eq '1' -and ($nsis -or $pair)
 if((!$unsigned -and !$signing) -or $env:GITHUB_REPOSITORY -cne 'CleverC2200/dsh-gea-plugin' -or
     $env:GITHUB_REF_NAME -cne 'codex/gea-360-signed-1215' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $env:GITHUB_ACTOR -cne 'CleverC2200' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'CleverC2200' -or
@@ -19,8 +21,8 @@ try {
   $inputPath = Join-Path $env:RUNNER_TEMP 'gea-desktop-input.json'
   $fixed = Get-Content scripts/windows-complete-local/360-candidate.json -Raw | ConvertFrom-Json
   $fixed | Add-Member -NotePropertyName geaSourceSha -NotePropertyValue $env:GITHUB_SHA
+  if ($unsigned -or $nsis) { $fixed.desktopVersion='0.2.0-rc.2.20261218.906' }
   if ($unsigned) {
-    $fixed.desktopVersion='0.2.0-rc.2.20261218.906'
     $request=$env:DESKTOP_INPUT_JSON | ConvertFrom-Json
     if (($request | ConvertTo-Json -Depth 12 -Compress) -cne ($fixed | ConvertTo-Json -Depth 12 -Compress)) {throw 'unexpected-candidate-input'}
   } else {

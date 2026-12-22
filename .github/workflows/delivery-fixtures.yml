@@ -31,7 +31,7 @@ on:
         required: false
         type: string
       windows_candidate_acceptance:
-        description: "Run isolated Windows candidate signing and installation tests without delivery"
+        description: "Isolated only. Prefix evidence run with nsis-b: for a single package or msi-pair: for legacy qualification"
         default: false
         required: false
         type: boolean
@@ -289,6 +289,7 @@ jobs:
     timeout-minutes: 4
     outputs:
       plugin: ${{ steps.bind.outputs.plugin }}
+      format: ${{ steps.bind.outputs.format }}
     permissions:
       contents: read
       actions: read
@@ -324,8 +325,9 @@ jobs:
       ELECTRON_BUILDER_7Z_FILTER: BCJ
       DSH_DELIVERY_REUSE_INPUTS: "true"
       GEA_VERIFIED_PLUGIN_SHA256: ${{ needs.windows-candidate-preflight.outputs.plugin }}
-      GEA_NEXT_VERSION: "0.2.0-rc.2.20261218.906"
-      GEA_MSI_UPDATE: "true"
+      GEA_CANDIDATE_FORMAT: ${{ needs.windows-candidate-preflight.outputs.format }}
+      GEA_NEXT_VERSION: ${{ needs.windows-candidate-preflight.outputs.format == 'msi-pair' && '0.2.0-rc.2.20261218.906' || '' }}
+      GEA_MSI_UPDATE: ${{ needs.windows-candidate-preflight.outputs.format == 'msi-pair' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -435,11 +437,15 @@ jobs:
           DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
         run: node gea/scripts/windows-complete-local/build.mjs core gea "$env:GEA_DESKTOP_INPUT"
-      - name: Collect the two signed build identities before setup
+      - name: Verify isolated signed build identities before transfer
         shell: pwsh
         run: |
           $record = Get-Content -Raw (Join-Path $env:RUNNER_TEMP 'gea-updates/packages.json') | ConvertFrom-Json
-          if ($record.candidates.Count -ne 2 -or $record.source -ne $env:GITHUB_SHA) { throw 'invalid-candidate-evidence' }
+          if ($record.source -cne $env:GITHUB_SHA -or $record.run -cne $env:GITHUB_RUN_ID -or $record.signed -ne $true) { throw 'invalid-candidate-evidence' }
+          if ($env:GEA_CANDIDATE_FORMAT -ceq 'nsis-b') {
+            $item = $record.candidates[0]
+            if ($record.candidates.Count -ne 1 -or $item.msi -or $item.version -cne $env:DSH_DESKTOP_BUILD_VERSION -or $item.phases -contains 'package-msi-update') { throw 'single-nsis-required' }
+          } elseif ($env:GEA_CANDIDATE_FORMAT -cne 'msi-pair' -or $record.candidates.Count -ne 2) { throw 'invalid-candidate-pair' }
           Get-PSDrive -Name C,D | Select-Object Name,Free
           $record.candidates | Select-Object version,sha256,msi | Format-List
       - name: Save only hashes and stage names before installation
@@ -469,7 +475,7 @@ jobs:
           if-no-files-found: error
 
   signed-acceptance:
-    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only))
+    if: (!inputs.windows_recovery_case || inputs.windows_recovery_case == 'all') && (inputs.windows_win11_only != true && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/gea-360-signed-1215' && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.triggering_actor == 'CleverC2200' && inputs.windows_candidate_acceptance && !inputs.windows_recovery_only && !inputs.windows_guard_only)) && needs['windows-candidate-preflight'].outputs.format == 'msi-pair'
     needs: [windows-candidate-preflight, windows-candidate]
     uses: ./.github/workflows/verify-win11-installed.yml
     with:
