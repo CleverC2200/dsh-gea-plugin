@@ -173,7 +173,10 @@ test("declared measures stay measures while numeric dimensions remain dimensions
             measures: [{ name: "K.numerator_final", type: "number" }],
             dimensions: model.semanticModel[0].dimensions
               .filter((m) => m.name !== "K.numerator_final")
-              .map((m) => ({ ...m, type: m.name === "K.metric_result" ? "string" : "number" })),
+              .map((m) => ({
+                ...m,
+                type: m.name === "K.metric_result" ? "string" : "number",
+              })),
           },
         ],
       });
@@ -402,4 +405,107 @@ test("turnover daily-plan denominator accepts transport tail only", async () => 
   assert.equal((await run(23752.266666666663)).current.denominator, value.denominator);
   await assert.rejects(run(value.denominator + 1e-6), /COMPONENT_MISMATCH/);
   await assert.rejects(run(null), /COMPONENT_MISMATCH/);
+});
+
+test("catalog search and model pages retain authorized group fields and separate card totals", async () => {
+  const { call: original } = setup();
+  const source = model.semanticModel[0];
+  const run = (change = () => {}) =>
+    readCubeFinalMetric(
+      config,
+      { ...input, view: "groups", dimensions: ["base"] },
+      async (name, args, signal) => {
+        if (name === "inspect_cube_model") {
+          const detail = !!args.model;
+          if (detail) assert.equal(args.model, "K");
+          else assert.equal(args.keyword, "order_kpi_result_v1");
+          const fields = detail
+            ? source.dimensions.slice(args.cursor ? 7 : 0, args.cursor ? undefined : 7)
+            : [];
+          const page = {
+            detailLevel: "members",
+            catalogRevision: detail ? "m" : "s",
+            hasMore: !args.cursor,
+            nextCursor: "second",
+            semanticModel: detail || args.cursor ? [{ ...source, dimensions: fields }] : [],
+          };
+          change(page, detail ? "detail" : "catalog", args);
+          return JSON.stringify(page);
+        }
+        const data = JSON.parse(await original(name, args, signal));
+        if (args.queries[0].query.dimensions.includes("K.base_name")) {
+          const row = data.datasets[0].rows[0];
+          const value = {
+            ...snapshot,
+            numerator: 1,
+            denominator: 10,
+            value: 10,
+            dimensions: { base: "示例基地" },
+            resultKind: "groups.rows.current",
+            current: { ...snapshot },
+          };
+          delete value.formula;
+          Object.assign(row, {
+            "K.base_name": "示例基地",
+            "K.numerator_final": 1,
+            "K.denominator_final": 10,
+            "K.value_final": 10,
+          });
+          change(value, "group", row);
+          row["K.metric_result"] = JSON.stringify(value);
+        }
+        return JSON.stringify(data);
+      },
+      new AbortController().signal,
+      envelope,
+    );
+  const ok = await run();
+  assert.equal(ok.current.value, 0);
+  assert.equal(ok.groups.rows[0].current.value, 10);
+  assert.equal(ok.groups.rows[0].base, "示例基地");
+  await assert.rejects(
+    run((obj, k) => {
+      if (k === "group") obj.current.value = 10;
+    }),
+    /COMPONENT_MISMATCH/,
+  );
+  await assert.rejects(
+    run((obj, k) => {
+      if (k === "group") obj.value = 0;
+    }),
+    /COMPONENT_MISMATCH/,
+  );
+  await assert.rejects(
+    run((obj, k) => {
+      if (k === "group") obj.dimensions.base = "其他基地";
+    }),
+    /SCOPE_MISMATCH/,
+  );
+  await assert.rejects(
+    run((obj, k) => {
+      if (k === "group") obj.current.dataset_generation = "other";
+    }),
+    /SNAPSHOT_CHANGED/,
+  );
+  await assert.rejects(
+    run((obj, k, args) => {
+      if (k === "detail" && args.cursor) obj.catalogRevision = "changed";
+    }),
+    /CATALOG_CHANGED/,
+  );
+  await assert.rejects(
+    run((obj, k) => {
+      if (k === "catalog") obj.hasMore = true;
+    }),
+    /CATALOG_INCOMPLETE/,
+  );
+  await assert.rejects(
+    run((obj, k) => {
+      if (k === "detail")
+        obj.semanticModel[0].dimensions = obj.semanticModel[0].dimensions.filter(
+          (d) => d.name !== "K.base_name",
+        );
+    }),
+    /MEMBER_MISSING:base_name/,
+  );
 });
