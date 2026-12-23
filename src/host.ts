@@ -389,6 +389,7 @@ export async function apply(
     "logout",
     "login/start",
     "login/poll",
+    "login/password/accounts",
     "login/password/prepare",
     "login/password",
   ]);
@@ -1176,6 +1177,9 @@ export async function apply(
                     break;
                   case "login/start":
                     value = await business.loginStart(request.signal, payload);
+                    break;
+                  case "login/password/accounts":
+                    value = await business.manageLoginAccounts(payload);
                     break;
                   case "login/password/prepare":
                     value = await business.passwordLoginPrepare(request.signal, payload);
