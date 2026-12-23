@@ -70,6 +70,7 @@ test("public account actions consume the same GEA Host identity and reject expir
       authenticated = true;
       value = { authenticated: true };
     }
+    if (endpoint === "accounts") value = { shared: false, entries: [] };
     if (endpoint === "logout") {
       authenticated = false;
       value = { authenticated: false, remoteLogout };
@@ -125,6 +126,8 @@ test("public account actions consume the same GEA Host identity and reject expir
   await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.authenticated, false);
   assert.equal(account.getSnapshot().scope, null);
+  const list = await account.manageLoginAccounts({ environment: "test", action: "list" }, signal);
+  assert.equal(list.entries.length, 0);
   const challenge = await account.preparePasswordLogin(signal, "test");
   assert.equal(challenge.challengeId, "host-captcha");
   await account.refreshIdentity(signal);
@@ -145,6 +148,11 @@ test("public account actions consume the same GEA Host identity and reject expir
   await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.authenticated, false);
   assert.equal(account.getSnapshot().scope, null);
+  await assert.rejects(account.logout(signal, true), { code: "GEA_LOGOUT_BOTH_FAILED" });
+  assert.deepEqual(
+    JSON.parse(endpoints.filter(([url]) => url.endsWith("/logout")).at(-1)[1].body),
+    { forget: true },
+  );
   await account.startLogin(signal, "production");
   await account.refreshIdentity(signal);
   assert.equal(account.getSnapshot().status.environment, "production");

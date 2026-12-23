@@ -1,3 +1,4 @@
+import { LoginAccounts, type LoginSelection } from "./login-accounts.ts";
 import { PageConnectionLog } from "./page-connection-log.ts";
 import { desktopLoginStore, type LoginStore } from "./remembered-login.ts";
 import { requestSapDaily, sapRequest } from "./sap-proxy.ts";
@@ -745,11 +746,12 @@ export class Business {
     roles?: SalesPlanApprovalRole[];
   };
   private qr?: { id: string; loginId: string; createdAt: number };
+  private readonly logins?: LoginAccounts;
   private passwordChallenge?: {
     id: string;
     createdAt: number;
     submitting: boolean;
-    remembered?: { username?: string; hasPassword: boolean };
+    selection?: LoginSelection;
   };
   private warningAccess: {
     state: "unknown" | "allowed" | "denied";
@@ -947,10 +949,20 @@ export class Business {
   }
 
   async logout(payload: Record<string, unknown>, signal = new AbortController().signal) {
-    keys(payload, []);
+    keys(payload, ["forget"]);
+    if (payload.forget !== undefined && payload.forget !== true)
+      throw Error("GEA_INVALID_LOGIN_INPUT");
     const auth = this.auth;
+    const scope = this.loginScope();
     const base = this.base;
     this.clearLogin();
+    const removal =
+      payload.forget && auth
+        ? (this.logins?.forget(scope, "remove", auth.username, auth.id).then(
+            () => true,
+            () => false,
+          ) ?? false)
+        : undefined;
     let remoteLogout: "confirmed" | "unconfirmed" | "not-needed" = "not-needed";
     if (auth) {
       try {
@@ -966,7 +978,8 @@ export class Business {
         remoteLogout = "unconfirmed";
       }
     }
-    return { ...this.status(), remoteLogout };
+    const forgotten = await removal;
+    return { ...this.status(), remoteLogout, ...(forgotten !== undefined && { forgotten }) };
   }
 
   private readonly sqlReadLimit: ReturnType<typeof createSqlReadLimit>;
@@ -1021,8 +1034,9 @@ export class Business {
 
   constructor(
     readonly config: Deployment,
-    private readonly logins: LoginStore | undefined = desktopLoginStore(config.runtimeDir),
+    store: LoginStore | undefined = desktopLoginStore(config.runtimeDir),
   ) {
+    this.logins = store && new LoginAccounts(store);
     this.capture = new GeaRequestCapture(
       resolve(config.runtimeDir, "feedback-evidence"),
       () => {
@@ -1166,6 +1180,7 @@ export class Business {
   }
 
   desktopLoginSnapshot(): unknown {
+    if (this.logins?.shared) return null;
     return this.auth
       ? {
           schema: 1,
@@ -1182,6 +1197,7 @@ export class Business {
     this.restoreDesktopLogin(value);
   }
   restoreDesktopLogin(value: unknown): void {
+    if (this.logins?.shared) return;
     const saved = object(value);
     if (
       saved.schema !== 1 ||
@@ -3006,18 +3022,58 @@ export class Business {
     if (typeof image !== "string" || !/^data:image\/jpe?g;base64,[A-Za-z0-9+/=\r\n]+$/.test(image))
       throw Error("GEA_INVALID_CAPTCHA");
     combined.throwIfAborted();
-    const saved = await this.logins?.read(this.loginScope()).catch(() => undefined);
+    const selection = await this.logins?.prepare(this.loginScope()).catch(() => undefined);
     combined.throwIfAborted();
-    const remembered =
-      saved === undefined
-        ? undefined
-        : { username: saved?.username, hasPassword: !!saved?.password };
-    this.passwordChallenge = { id, createdAt: Date.now(), submitting: false, remembered };
-    return { challengeId: id, image, expiresIn: 60, ...(remembered && { remembered }) };
+    this.passwordChallenge = { id, createdAt: Date.now(), submitting: false, selection };
+    const accounts = selection
+      ? {
+          shared: false,
+          entries: selection.accounts.map(({ username, secret, paused, selection }) => ({
+            username,
+            hasPassword: !!secret,
+            paused: !!paused,
+            selection,
+          })),
+        }
+      : this.logins?.shared
+        ? { shared: true, entries: [] }
+        : undefined;
+    return { challengeId: id, image, expiresIn: 60, ...(accounts && { accounts }) };
   }
 
-  private loginScope() {
-    return JSON.stringify([this.environment, this.base]);
+  async manageLoginAccounts(payload: Record<string, unknown>) {
+    keys(payload, ["environment", "action", "username"]);
+    const { action, environment, username } = payload;
+    if (
+      !this.logins ||
+      this.auth ||
+      typeof environment !== "string" ||
+      !Object.hasOwn(this.environments, environment)
+    )
+      throw Error("GEA_LOGIN_STORAGE_UNAVAILABLE");
+    const scope = this.loginScope(environment);
+    if (action === "list") return this.logins.list(scope);
+    if (this.passwordChallenge?.submitting) throw Error("GEA_LOGIN_IN_PROGRESS");
+    this.passwordChallenge = undefined;
+    if (action === "shared" || action === "personal") {
+      await this.logins.setShared(
+        action === "shared",
+        Object.keys(this.environments).map((name) => this.loginScope(name)),
+      );
+    } else if (action === "clear") {
+      await this.logins.forget(scope, "clear");
+    } else if (
+      (action === "password" || action === "remove") &&
+      typeof username === "string" &&
+      username.trim()
+    ) {
+      await this.logins.forget(scope, action, username);
+    } else throw Error("GEA_INVALID_LOGIN_INPUT");
+    return this.logins.list(scope);
+  }
+
+  private loginScope(environment: string = this.environment) {
+    return JSON.stringify([environment, this.environments[environment]]);
   }
 
   async passwordLogin(payload: Record<string, unknown>, signal: AbortSignal) {
@@ -3028,6 +3084,7 @@ export class Business {
       "captcha",
       "remember",
       "useSavedPassword",
+      "selection",
     ]);
     const challenge = this.passwordChallenge;
     if (!challenge || payload.challengeId !== challenge.id) throw Error("STALE_LOGIN");
@@ -3035,19 +3092,23 @@ export class Business {
     if (challenge.submitting) throw Error("GEA_LOGIN_IN_PROGRESS");
     const { remember, useSavedPassword } = payload;
     const scope = this.loginScope();
-    const stored = challenge.remembered;
+    const selection = challenge.selection;
+    const chosen = selection?.accounts.find((row) => row.selection === payload.selection);
     if (
       typeof payload.username !== "string" ||
       !payload.username.trim() ||
       payload.username.length > 256 ||
       (remember !== undefined &&
-        (!stored || (remember !== "none" && remember !== "account" && remember !== "password"))) ||
+        (!selection ||
+          (remember !== "none" && remember !== "account" && remember !== "password"))) ||
       (useSavedPassword !== undefined && useSavedPassword !== true) ||
       (useSavedPassword
-        ? !stored?.hasPassword ||
-          stored.username !== payload.username.trim() ||
+        ? !chosen?.secret ||
+          chosen.paused ||
+          chosen.username !== payload.username.trim() ||
           payload.password !== undefined
-        : typeof payload.password !== "string" ||
+        : payload.selection !== undefined ||
+          typeof payload.password !== "string" ||
           !payload.password ||
           payload.password.length > 4096) ||
       typeof payload.captcha !== "string" ||
@@ -3059,28 +3120,29 @@ export class Business {
     try {
       const username = payload.username.trim();
       const logins = this.logins;
-      let password = payload.password;
-      if (useSavedPassword) {
-        const saved = await logins?.read(scope).catch(() => undefined);
-        combined.throwIfAborted();
-        if (saved?.username !== username || !saved.password) throw Error("GEA_LOGIN_SAVED_INVALID");
-        password = saved.password;
-      }
+      const password =
+        useSavedPassword && selection && logins
+          ? await logins.password(selection, username, payload.selection)
+          : payload.password;
+      combined.throwIfAborted();
+      if (this.passwordChallenge !== challenge || (selection && selection.scope !== scope))
+        throw Error("STALE_LOGIN");
       if (typeof password !== "string" || !password) throw Error("GEA_INVALID_LOGIN_INPUT");
-      const updateLogin = loginPreferenceChange(
-        logins,
-        scope,
-        stored,
-        remember,
-        username,
-        password,
-        useSavedPassword === true,
-      );
       const data = await this.authenticationRequest("/sys/login", combined, {
         username,
         password,
         captcha: payload.captcha.trim(),
         checkKey: challenge.id,
+      }).catch(async (error) => {
+        if (
+          useSavedPassword &&
+          selection &&
+          logins &&
+          error instanceof Error &&
+          ["GEA_LOGIN_REJECTED", "GEA_LOGIN_PASSWORD_CHANGE_REQUIRED"].includes(error.message)
+        )
+          await logins.pause(selection, username);
+        throw error;
       });
       const result = object(data.result);
       if (typeof result.token !== "string" || !result.token.trim() || result.token.length > 16384)
@@ -3090,12 +3152,28 @@ export class Business {
       );
       combined.throwIfAborted();
       if (this.passwordChallenge !== challenge) throw Error("STALE_LOGIN");
-      return await this.completeLogin(
-        result.token,
-        object(identity.userInfo),
-        combined,
-        updateLogin,
-      );
+      const user = object(identity.userInfo);
+      if (!user.id) throw Error("GEA_IDENTITY_INCOMPLETE");
+      const userId = text(user.id);
+      const previous = selection?.accounts.find((row) => row.username === username);
+      if (previous?.userId && previous.userId !== userId) {
+        if (selection && logins) await logins.pause(selection, username);
+        throw Error("GEA_LOGIN_ACCOUNT_CHANGED");
+      }
+      const updateLogin =
+        selection && logins && remember
+          ? () =>
+              logins.save(
+                selection,
+                username,
+                userId,
+                password,
+                remember,
+                useSavedPassword === true,
+                combined,
+              )
+          : undefined;
+      return await this.completeLogin(result.token, user, combined, updateLogin);
     } finally {
       if (this.passwordChallenge === challenge) this.passwordChallenge = undefined;
     }
@@ -5480,28 +5558,4 @@ export class Business {
     if (!this.preview || this.preview.previewId !== id) throw new Error("STALE_PREVIEW");
     return this.preview;
   }
-}
-
-function loginPreferenceChange(
-  store: LoginStore | undefined,
-  scope: string,
-  stored: { username?: string; hasPassword: boolean } | undefined,
-  remember: "none" | "account" | "password" | undefined,
-  username: string,
-  password: string,
-  useSavedPassword: boolean,
-) {
-  if (!store || !stored || !remember) return;
-  if (remember === "none" && !stored.username) return;
-  if (remember === "account" && stored.username === username && !stored.hasPassword) return;
-  if (remember === "password" && useSavedPassword) return;
-  return async () => {
-    const login =
-      remember === "none" ? null : { username, ...(remember === "password" && { password }) };
-    try {
-      await store.write(scope, login);
-    } catch {
-      throw Error("GEA_LOGIN_STORAGE_UNAVAILABLE");
-    }
-  };
 }

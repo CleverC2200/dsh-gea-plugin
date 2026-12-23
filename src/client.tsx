@@ -79,14 +79,31 @@ export function apply(ctx: Context): void {
       await request("login/password", input, AbortSignal.any([signal, AbortSignal.timeout(30000)]));
       refreshAccount();
     },
-    logout: async (signal) => {
-      const value = await request<{ authenticated: boolean; remoteLogout?: string }>(
+    manageLoginAccounts: (input, signal) =>
+      request<Awaited<ReturnType<Context["businessAccount"]["manageLoginAccounts"]>>>(
+        "login/password/accounts",
+        input,
+        signal,
+      ),
+    logout: async (signal, forget) => {
+      const value = await request<{
+        authenticated: boolean;
+        remoteLogout?: string;
+        forgotten?: boolean;
+      }>(
         "logout",
-        {},
+        forget ? { forget: true } : {},
         AbortSignal.any([signal, AbortSignal.timeout(10000)]),
       );
       if (value.authenticated !== false) throw Error("LOGOUT_FAILED");
       refreshAccount();
+      if (forget && value.forgotten !== true)
+        throw Object.assign(Error("GEA_LOGOUT_FORGET_FAILED"), {
+          code:
+            value.remoteLogout === "unconfirmed"
+              ? "GEA_LOGOUT_BOTH_FAILED"
+              : "GEA_LOGOUT_FORGET_FAILED",
+        });
       if (value.remoteLogout === "unconfirmed")
         throw Object.assign(Error("已退出本机，但服务端注销未确认。"), {
           code: "GEA_LOGOUT_UNCONFIRMED",
