@@ -114,10 +114,10 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
       return fail("WARNING_SQL_REQUEST_FAILED", "预警请求失败或返回字段不完整，请核对授权及数据源");
     return data;
   }
-  async function* pages(statement: string, parameters: Record<string, unknown>) {
+  async function* pages(statement: string, parameters: Record<string, unknown>, pageSize = 200) {
     let offset = 0;
     while (offset < 10000) {
-      const limit = Math.min(200, 10000 - offset);
+      const limit = Math.min(pageSize, 10000 - offset);
       const page = await sql(statement, {
         ...parameters,
         gea_p199: limit,
@@ -143,6 +143,7 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
     for await (const page of pages(
       `SELECT t.id AS id, CAST(t.payload AS TEXT) AS payload FROM ${table} AS t${where} ORDER BY ${order} LIMIT :gea_p199 OFFSET :gea_p200`,
       parameters,
+      table === "detection_runs" || table === "warning_events" ? 16 : 200,
     )) {
       const rows = z.array(sqlRow).parse(page);
       result.push(
