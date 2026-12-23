@@ -277,7 +277,11 @@ test("gateway-capped pages retain scheduled and manual receipts and their observ
   const writes = [];
   const execute = async (sql, params) => {
     if (sql.startsWith("SELECT")) {
-      const table = tables[sql.match(/FROM (\w+)/)[1]];
+      const name = sql.match(/FROM (\w+)/)[1];
+      const table = tables[name];
+      if (name === "warning_events" || name === "detection_runs") {
+        assert.ok(params.gea_p199 > 0 && params.gea_p199 <= 16);
+      }
       const offset = params.gea_p200;
       const records = table.slice(offset, offset + Math.min(params.gea_p199, 50));
       return {
