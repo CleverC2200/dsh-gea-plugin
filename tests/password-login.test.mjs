@@ -242,6 +242,10 @@ function loginStore() {
   const entries = new Map();
   return {
     entries,
+    shared: false,
+    async setShared(value) {
+      this.shared = value;
+    },
     read: async (scope) => entries.get(scope) ?? null,
     write: async (scope, value) => {
       if (value) entries.set(scope, value);
@@ -256,17 +260,19 @@ test("desktop remembers only an opted-in successful login and keeps secrets out 
   assert.equal(store.entries.size, 0);
   const input = f.input(await f.prepare());
   await f.business.passwordLogin({ ...input, remember: "password" }, signal());
-  assert.equal(store.entries.size, 1);
+  assert.equal(store.entries.size, 2);
   await f.business.logout({});
   const other = await f.business.passwordLoginPrepare(signal(), { environment: "test" });
-  assert.equal(other.remembered.username, undefined);
+  assert.deepEqual(other.accounts.entries, []);
   const challenge = await f.prepare();
-  assert.deepEqual(challenge.remembered, { username: "employee", hasPassword: true });
+  assert.equal(challenge.accounts.entries[0].username, "employee");
+  assert.equal(challenge.accounts.entries[0].hasPassword, true);
   assert.ok(!JSON.stringify(challenge).includes(input.password));
   const saved = {
     username: "employee",
     captcha: "a1B2",
     useSavedPassword: true,
+    selection: challenge.accounts.entries[0].selection,
     challengeId: challenge.challengeId,
     remember: "account",
   };
@@ -293,9 +299,9 @@ test("desktop remembers only an opted-in successful login and keeps secrets out 
   });
   assert.ok(!JSON.stringify(f.business.desktopLoginSnapshot()).includes(input.password));
   const account = await f.prepare();
-  assert.deepEqual(account.remembered, { username: "employee", hasPassword: false });
+  assert.equal(account.accounts.entries[0].hasPassword, false);
   await f.business.passwordLogin({ ...f.input(account), remember: "none" }, signal());
-  assert.equal(store.entries.size, 0);
+  assert.deepEqual((await f.prepare()).accounts.entries, []);
 });
 
 test("authentication failure never saves or replaces a password", async (t) => {
@@ -313,7 +319,9 @@ test("authentication failure never saves or replaces a password", async (t) => {
     f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "password" }, signal()),
     /GEA_LOGIN_REJECTED/,
   );
-  assert.deepEqual([...store.entries.values()], [{ username: "employee" }]);
+  assert.deepEqual([...store.entries.values()][0].accounts, [
+    { username: "employee", userId: "user-1", secret: undefined },
+  ]);
 });
 
 test("missing or inaccessible storage keeps manual login available without disclosing errors", async (t) => {
@@ -323,7 +331,7 @@ test("missing or inaccessible storage keeps manual login available without discl
   };
   const f = fixture(t, undefined, store);
   const challenge = await f.prepare();
-  assert.equal(challenge.remembered, undefined);
+  assert.equal(challenge.accounts, undefined);
   await assert.rejects(
     f.business.passwordLogin({ ...f.input(challenge), remember: "password" }, signal()),
     /INVALID_LOGIN_INPUT/,
@@ -352,4 +360,230 @@ test("HTTP 500 and image service errors do not implicate the account", async (t)
   t.mock.restoreAll();
   const imageFailure = fixture(t, () => Response.json({ success: false, code: 500 }));
   await assert.rejects(imageFailure.prepare(), { message: "GEA_LOGIN_UNAVAILABLE" });
+});
+
+function reuse(challenge, username, remember = "password") {
+  const row = challenge.accounts.entries.find((row) => row.username === username);
+  return {
+    username,
+    selection: row.selection,
+    challengeId: challenge.challengeId,
+    captcha: "a1B2",
+    useSavedPassword: true,
+    remember,
+  };
+}
+
+const scope = JSON.stringify(["production", "https://production.example/gea-boot"]);
+const manage = (f, action, username) =>
+  f.business.manageLoginAccounts({ environment: "production", action, username });
+
+test("legacy password survives another account and migrates only after success, new records are individually protected", async (t) => {
+  const store = loginStore();
+  store.entries.set(scope, { username: "old", password: "legacy-secret" });
+  let tenant = 1;
+  let uid = "1";
+  const f = fixture(
+    t,
+    ({ url }) =>
+      url.pathname.endsWith("/getUserInfo") &&
+      Response.json({
+        success: true,
+        result: { userInfo: { ...user, id: uid, loginTenantId: tenant } },
+      }),
+    store,
+  );
+  const save = async (username, password, remember) =>
+    f.business.passwordLogin(
+      { ...f.input(await f.prepare()), username, password, remember },
+      signal(),
+    );
+  await save("second", "second-secret", "password");
+  uid = "2";
+  await save("guest", "guest-secret", "none");
+  const first = await f.prepare();
+  assert.deepEqual(
+    first.accounts.entries.map((row) => row.username),
+    ["second", "old"],
+  );
+  assert.equal(JSON.stringify(first).includes("secret"), false);
+  assert.equal(store.entries.has(scope), true);
+  const old = reuse(first, "old");
+  const count = f.calls.length;
+  await assert.rejects(
+    f.business.passwordLogin({ ...old, username: "second" }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  assert.equal(f.calls.length, count);
+  await f.business.passwordLogin(old, signal());
+  assert.equal(store.entries.has(scope), false);
+  assert.equal(JSON.parse(f.calls[count].init.body).password, "legacy-secret");
+  const second = await f.prepare();
+  assert.deepEqual(
+    second.accounts.entries.map((row) => row.username),
+    ["old", "second"],
+  );
+  uid = "1";
+  tenant = 2;
+  await assert.rejects(
+    f.business.passwordLogin({ ...reuse(second, "second"), selection: old.selection }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  await f.business.passwordLogin(reuse(second, "second"), signal());
+  assert.equal(f.business.status().user.tenantId, "2");
+  assert.equal(
+    JSON.parse(f.calls.filter((c) => c.url.pathname.endsWith("/sys/login")).at(-1).init.body)
+      .password,
+    "second-secret",
+  );
+  await f.business.logout({ forget: true });
+  assert.deepEqual(
+    (await manage(f, "list")).entries.map((row) => row.username),
+    ["old"],
+  );
+  const stale = reuse(await f.prepare(), "old");
+  await manage(f, "password", "old");
+  await assert.rejects(f.business.passwordLogin(stale, signal()), /STALE_LOGIN/);
+  assert.equal((await manage(f, "list")).entries[0].hasPassword, false);
+  await manage(f, "remove", "old");
+  assert.deepEqual((await manage(f, "list")).entries, []);
+  assert.ok([...store.entries.values()].every((item) => !("password" in item)));
+});
+
+test("rejected password is paused, captcha errors leave it usable, shared computers retain no sessions", async (t) => {
+  const store = loginStore();
+  let code = 0;
+  const f = fixture(
+    t,
+    ({ url }) =>
+      code && url.pathname.endsWith("/sys/login") && Response.json({ success: false, code }),
+    store,
+  );
+  await f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "password" }, signal());
+  const snapshot = f.business.desktopLoginSnapshot();
+  code = 412;
+  await assert.rejects(
+    f.business.passwordLogin(reuse(await f.prepare(), "employee"), signal()),
+    /CAPTCHA_INVALID/,
+  );
+  code = 500;
+  await assert.rejects(
+    f.business.passwordLogin(reuse(await f.prepare(), "employee"), signal()),
+    /LOGIN_REJECTED/,
+  );
+  const paused = await f.prepare();
+  assert.equal(paused.accounts.entries[0].paused, true);
+  await assert.rejects(
+    f.business.passwordLogin(reuse(paused, "employee"), signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  code = 0;
+  await f.business.passwordLogin({ ...f.input(paused), remember: "password" }, signal());
+  await f.business.logout({});
+  assert.equal((await manage(f, "list")).entries[0].paused, false);
+  await manage(f, "shared");
+  f.business.restoreDesktopLogin(snapshot);
+  assert.equal(f.business.status().authenticated, false);
+  const shared = await f.prepare();
+  assert.deepEqual(shared.accounts, { shared: true, entries: [] });
+  await assert.rejects(
+    f.business.passwordLogin({ ...f.input(shared), remember: "password" }, signal()),
+    /INVALID_LOGIN_INPUT/,
+  );
+  await f.business.passwordLogin(f.input(shared), signal());
+  assert.equal(f.business.desktopLoginSnapshot(), null);
+  await f.business.logout({});
+  await manage(f, "personal");
+  assert.deepEqual((await manage(f, "list")).entries, []);
+});
+
+test("changes of user ID stop reuse and cannot silently rebind a saved account", async (t) => {
+  const store = loginStore();
+  let id = "before";
+  const f = fixture(
+    t,
+    ({ url }) =>
+      url.pathname.endsWith("/getUserInfo") &&
+      Response.json({ success: true, result: { userInfo: { ...user, id } } }),
+    store,
+  );
+  await f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "password" }, signal());
+  id = "after";
+  await assert.rejects(
+    f.business.passwordLogin(reuse(await f.prepare(), "employee"), signal()),
+    /ACCOUNT_CHANGED/,
+  );
+  assert.equal(f.business.status().authenticated, false);
+  await manage(f, "remove", "employee");
+  await f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "account" }, signal());
+  assert.equal(f.business.status().user.id, id);
+});
+
+test("failed old credential removal is retried without reviving forgotten accounts", async (t) => {
+  const store = loginStore();
+  store.entries.set(scope, { username: "employee", password: "saved" });
+  const f = fixture(t, undefined, store);
+  const write = store.write;
+  store.write = async (key, value) => {
+    if (key === scope && !value) throw Error("temporary");
+    await write(key, value);
+  };
+  await assert.rejects(manage(f, "clear"), /STORAGE_UNAVAILABLE/);
+  store.write = write;
+  assert.deepEqual((await f.prepare()).accounts.entries, []);
+  assert.equal(store.entries.has(scope), false);
+});
+
+test("cancelled save and unavailable storage preserve the previous password and allow manual sign-in", async (t) => {
+  const store = loginStore();
+  const f = fixture(t, undefined, store);
+  await f.business.passwordLogin({ ...f.input(await f.prepare()), remember: "password" }, signal());
+  const controller = new AbortController();
+  const write = store.write;
+  store.write = async (key, value) => {
+    await write(key, value);
+    if (value?.password === "new") controller.abort();
+  };
+  await assert.rejects(
+    f.business.passwordLogin(
+      { ...f.input(await f.prepare()), password: "new", remember: "password" },
+      controller.signal,
+    ),
+    /STALE_LOGIN/,
+  );
+  assert.equal(f.business.status().authenticated, false);
+  const challenge = await f.prepare();
+  assert.equal(
+    [...store.entries.values()].some((item) => item.password === "new"),
+    false,
+  );
+  assert.equal(
+    [...store.entries.values()].some((item) => item.password === "  password-kept  "),
+    true,
+  );
+  store.write = async () => {
+    throw Error("synthetic");
+  };
+  await assert.rejects(
+    f.business.passwordLogin({ ...f.input(challenge), remember: "account" }, signal()),
+    /STORAGE_UNAVAILABLE/,
+  );
+  await f.business.passwordLogin(f.input(await f.prepare()), signal());
+  assert.equal(f.business.status().authenticated, true);
+});
+
+test("clearing a login directory is scoped by both environment and address", async (t) => {
+  const store = loginStore();
+  const f = fixture(t, undefined, store);
+  const other = JSON.stringify(["test", "https://test.example/gea-boot"]);
+  const previous = JSON.stringify(["production", "https://old.example/gea-boot"]);
+  for (const key of [scope, other, previous])
+    store.entries.set(key, { username: "employee", password: "fixture" });
+  await manage(f, "clear");
+  assert.equal(store.entries.has(scope), false);
+  assert.equal(store.entries.has(other), true);
+  assert.equal(store.entries.has(previous), true);
+  await manage(f, "shared");
+  assert.equal(store.entries.has(other), false);
+  assert.equal(store.entries.has(previous), true);
 });
