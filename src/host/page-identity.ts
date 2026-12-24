@@ -37,7 +37,7 @@ export function currentPageEnvelope(identity: PageIdentity): string {
       availability: "in-workbench-no-snapshot",
       code: "PAGE_HAS_NO_SNAPSHOT",
       currentPage: currentPage(identity),
-      reason: `当前页是「${identity.label}」，但这一屏还没有上报可见行快照，不能推断页面数据。页面动作由 ${identity.pageTool} 按实际元素目录提供；等待页面上报后，用 gea_visible_workbench_context 读取可见内容。`,
+      reason: `当前页是「${identity.label}」，但这一屏还没有上报可见行快照，不能推断页面数据。页面动作由 ${identity.pageTool} 按实际元素目录提供；可主动采集当前视图，或等待页面上报后用 gea_visible_workbench_context 读取摘要。`,
     });
   return JSON.stringify({
     source: "GEA_RENDERED_WORKBENCH",
@@ -47,8 +47,8 @@ export function currentPageEnvelope(identity: PageIdentity): string {
     code: "PAGE_HAS_NO_SNAPSHOT",
     currentPage: currentPage(identity),
     reason:
-      `当前页是「${identity.label}」：这一类页面不上报可见数据快照，所以拿不到"这一屏"的行数据。` +
-      `要读这一屏请用 ${PAGE_TOOL}（action=context，可按 focus 收窄）；口径或范围问题请用受管只读直读该模块（consumerCode ${identity.consumerCode}）。` +
+      `当前页是「${identity.label}」：尚未获取这一屏的实时表格。` +
+      `要读这一屏请用 ${PAGE_TOOL}（action=snapshot，context 仅为上报摘要）；口径或范围问题请用受管只读直读该模块（consumerCode ${identity.consumerCode}）。` +
       (identity.mock ? "另：这个模块是演示数据，它的数字不能当业务事实引用。" : ""),
   });
 }
