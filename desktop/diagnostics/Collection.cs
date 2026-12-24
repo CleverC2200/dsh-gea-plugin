@@ -61,8 +61,13 @@ namespace GeaDiagnostics {
             if (!File.Exists(Path.Combine(directory, "coverage.json"))) Privacy.Save(Path.Combine(directory, "coverage.json"), new { group = group, status = "partial", items = new [] { issue } });
             Privacy.Save(Path.Combine(plan.Run, group + "-result.json"), new { group = group, state = "partial", found = Directory.GetFiles(directory).Length, unavailable = 1, code = code, timedOut = execution != null && execution.TimedOut, exitCode = execution == null ? (int?)null : execution.ExitCode });
         }
-        internal static CollectionResult Collect(CollectionPlan plan, Action<string, int> progress, CancellationToken cancel) {
+        internal static CollectionResult Collect(CollectionPlan plan, Action<string, int> progress, CancellationToken cancel, bool startup = false) {
             cancel.ThrowIfCancellationRequested();
+            var trace = startup ? StartupLoad.Trace(progress, cancel, 180) : null;
+            if (startup) {
+                var original = progress;
+                progress = (message, percent) => original(message, 50 + percent / 2);
+            }
             progress("正在收集排障信息，通常需要十几秒。", 5);
             var tasks = Probe.Groups.Select(group => Task.Run(() => RunGroup(plan, group, ProbeStart(plan, group), TimeSpan.FromSeconds(25), cancel))).ToArray();
             var all = Task.WhenAll(tasks); int previous = -1;
@@ -73,6 +78,7 @@ namespace GeaDiagnostics {
             }
             all.GetAwaiter().GetResult();
             cancel.ThrowIfCancellationRequested();
+            if (trace != null) Privacy.Save(Path.Combine(plan.Run, "performance-data", "startup-load.json"), trace);
             return Package(plan, progress, cancel);
         }
         internal static CollectionResult Package(CollectionPlan plan, Action<string, int> progress, CancellationToken cancel) {

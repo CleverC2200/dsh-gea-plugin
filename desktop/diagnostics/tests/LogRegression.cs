@@ -15,6 +15,25 @@ internal static class LogRegression {
                 plan.Profiles.Any(p => p.EndsWith(Path.Combine("Synear GEA Test", "DSH", "profiles", "desktop"))) &&
                 plan.UpdaterCache.EndsWith("synear-gea-desktop-updater");
         });
+        Check(failures, "previous-startup-failure-survives-later-updates", delegate {
+            string run = Path.Combine(args[0], "trial");
+            var plan = CollectionPlan.Discover(run, run);
+            plan.Fixture = true;
+            plan.InstallerLogs = Path.Combine(run, "stages");
+            plan.AppRoots = new string[0];
+            plan.Profiles = new [] { Path.Combine(run, "Synear GEA", "DSH", "profiles", "desktop") };
+            plan.UpdaterCache = Path.Combine(run, "cache");
+            string root = Path.Combine(plan.Profiles[0], "gea", "plugin-updates");
+            string folder = Directory.CreateDirectory(Path.Combine(root, "startup-failures")).FullName;
+            string old = Path.Combine(folder, "attempt.json");
+            File.WriteAllText(old, "{\"code\":\"GEA_TRIAL_USER_ROLLBACK\",\"operationId\":\"previous\",\"problem\":{\"stage\":\"client-missing\",\"password\":\"canary-private\"}}");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-90));
+            for (int i = 0; i < 75; i++) File.WriteAllText(Path.Combine(root, i + ".json"), "{\"stage\":\"completed\"}");
+            string output = Path.Combine(run, "updates");
+            new Probe(plan, "updates", output).Run();
+            string data = String.Join("\n", Directory.GetFiles(output).Select(File.ReadAllText));
+            return data.Contains("GEA_TRIAL_USER_ROLLBACK") && data.Contains("client-missing") && !data.Contains("canary-private");
+        });
         Check(failures, "new-profile-and-extract-log-privacy", delegate {
             string run = Path.Combine(args[0], "installer");
             var plan = CollectionPlan.Discover(run, run);
@@ -105,6 +124,13 @@ internal static class LogRegression {
         Check(failures, "host-exit-code-with-private-stderr", delegate {
             string output = Privacy.TechnicalText("Error: dsh desktop host exited with 3221225786: private-body-canary token=private-token-canary\n    at ChildProcess.<anonymous> (C:\\Users\\fixture-user\\app\\lib\\main.js:4012:64)");
             return output.Contains("3221225786") && output.Contains("host-exit") && !output.Contains("private-body-canary") && !output.Contains("private-token-canary") && !output.Contains("fixture-user");
+        });
+        Check(failures, "startup-load", delegate {
+            var probe = new StartupLoad();
+            var first = Privacy.Json.Serialize(probe.Sample());
+            System.Threading.Thread.Sleep(250);
+            var second = Privacy.Json.Serialize(probe.Sample());
+            return first.Contains("systemCpuPercent") && second.Contains("busiest") && second.Contains("threadCount") && !second.Contains("CommandLine") && !second.Contains("ExecutablePath");
         });
         Check(failures, "durable-update-state-outside-log-window", delegate {
             string run = Path.Combine(args[0], "durable-state"), profile = Path.Combine(run, "profile"), updates = Path.Combine(profile, "gea", "plugin-updates");

@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { parse as parseYaml } from "yaml";
 import { openCompanyInstallation } from "../../desktop/company-installation.mjs";
 import {
   updatablePackageNames,
@@ -68,6 +67,7 @@ export async function pluginProfileStoreDirectory(profile: string): Promise<stri
   if (!bytes) throw Error("PROFILE_STORE_UNAVAILABLE");
   let modules: unknown;
   try {
+    const { parse: parseYaml } = await import("yaml");
     modules = parseYaml(bytes.toString("utf8"));
   } catch {
     throw Error("PROFILE_STORE_INVALID");

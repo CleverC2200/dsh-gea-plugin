@@ -35,14 +35,23 @@ async function physicalFile(path) {
 
 export async function installedRepairFiles(directory) {
   const modules = join(directory, "node_modules");
-  const entries = await readdir(modules, {
-    recursive: true,
-    withFileTypes: true,
-  });
-  return entries
-    .filter((entry) => entry.isFile() || entry.isSymbolicLink())
-    .map((entry) => normalized(relative(modules, join(entry.parentPath, entry.name))))
-    .sort();
+  const directories = [""];
+  const files = [];
+  while (directories.length) {
+    await Promise.all(
+      directories.splice(-8).map(async (directory) => {
+        const entries = await readdir(join(modules, directory), {
+          withFileTypes: true,
+        });
+        for (const entry of entries) {
+          const name = directory ? directory + "/" + entry.name : entry.name;
+          if (entry.isDirectory()) directories.push(name);
+          else if (entry.isFile() || entry.isSymbolicLink()) files.push(normalized(name));
+        }
+      }),
+    );
+  }
+  return files.sort();
 }
 
 export async function companyRepairFiles(profile, directory, saved) {

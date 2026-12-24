@@ -441,6 +441,8 @@ export class PromptExecutionState {
 
     if (
       result.isError ||
+      (exec.name === "gea_page" &&
+        (exec.arguments as { action?: string })?.action === "snapshot") ||
       decision.kind !== "accept" ||
       "value" in decision ||
       !(
