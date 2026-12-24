@@ -14,6 +14,7 @@ import {
   windowsNativeInput,
   windowsCompanyInput,
 } from "./ci-windows-update.mjs";
+import { companyStartupIntegration } from "../desktop/company-main-integration.mjs";
 import { officialGeaBranding } from "../desktop/official-branding.mjs";
 if (process.platform !== "win32") throw Error("WINDOWS_NATIVE_REQUIRED");
 const companyDesktop = process.argv.includes("--company-desktop");
@@ -110,6 +111,25 @@ if (companyDesktop) {
   for (const name of companyFiles.filter) {
     await cp(resolve("desktop", name), join(runtime, name));
   }
+  const seedPath = join(app, "resources/company-seed/manifest.json");
+  const seed = JSON.parse(await readFile(seedPath, "utf8"));
+  const main = join(runtime, "lib/main.js");
+  const original = await readFile(main);
+  const artifacts = seed.core.artifacts.filter((row) => row.path === "lib/main.js");
+  if (
+    seed.core.head !== input.coreHead ||
+    artifacts.length !== 1 ||
+    artifacts[0].sha256 !== createHash("sha256").update(original).digest("hex")
+  )
+    throw Error("WINDOWS_FIXED_MAIN_MISMATCH");
+  const candidate = companyStartupIntegration(original.toString("utf8"));
+  const mainBinding = {
+    original: artifacts[0].sha256,
+    candidate: createHash("sha256").update(candidate).digest("hex"),
+  };
+  await writeFile(main, candidate);
+  artifacts[0].sha256 = mainBinding.candidate;
+  await writeFile(seedPath, JSON.stringify(seed, null, 2) + "\n");
   const entry = join(runtime, "official-main.cjs");
   const isolatePaths = `{
     const { app } = require("electron");
@@ -137,7 +157,7 @@ if (companyDesktop) {
   );
   await writeFile(
     join(root, "candidate-company-entry.json"),
-    JSON.stringify({ sourceHead, input, binding }, null, 2),
+    JSON.stringify({ sourceHead, input, binding, mainBinding }, null, 2),
   );
 }
 if (process.argv.includes("--update-policy")) {
@@ -199,7 +219,7 @@ try {
       receipt.userDataPreserved !== true ||
       receipt.productionDataTouched !== false ||
       receipt.results?.map((row) => row.stage).join(",") !==
-        "baseline,killed-preparation,killed-trial,automatic-rollback"
+        "baseline,killed-preparation,killed-trial,user-rollback"
     )
       throw Error("WINDOWS_COMPANY_RECEIPT_REJECTED");
     execFileSync(

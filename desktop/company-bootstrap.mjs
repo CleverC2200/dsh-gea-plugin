@@ -27,6 +27,7 @@ import {
   assertProfileWritersStopped,
   planBundledCompanyRefresh,
 } from "./company-gea-refresh.mjs";
+import { saveTrialFailure } from "./company-startup.mjs";
 import { CompanyInstallation } from "./company-installation.mjs";
 import { companyPnpmNetworkArguments } from "./company-pnpm.mjs";
 import { writePluginStoreJson } from "./plugin-store.mjs";
@@ -1308,6 +1309,7 @@ async function prepareCompanyBootUpdate({
   manifest,
   install = installCompanyPackages,
   retry = false,
+  desktopVersion = process.env.GEA_DESKTOP_VERSION,
   recover = false,
 }) {
   const profile = join(home, "profiles/desktop");
@@ -1468,6 +1470,15 @@ async function prepareCompanyBootUpdate({
     return finishBoot(await installation.beginBoot({ activatePending: false }));
   }
   const previousBoot = await installation.store.status();
+  if (
+    previousBoot.retrySelection === previousBoot.active &&
+    !previousBoot.booting &&
+    !previousBoot.pending &&
+    previousBoot.active !== previousBoot.verified
+  ) {
+    await assertProfileWritersStopped(profile);
+    return finishBoot(await installation.beginBoot({ activatePending: false }));
+  }
   if (previousBoot.booting && previousBoot.active !== previousBoot.verified) {
     const fallback = await installation.beginBoot({ activatePending: false });
     if (
@@ -1500,7 +1511,8 @@ async function prepareCompanyBootUpdate({
     (prepareLegacy || (await plan(selected.path)).status === "ready")
   ) {
     const targets = prepareLegacy ? manifest.packages : bundled;
-    const bundle = "bundled-" + digest(Buffer.from(JSON.stringify(targets))).slice(0, 32);
+    const identity = valid(desktopVersion) ? { desktopVersion, targets } : targets;
+    const bundle = "bundled-" + digest(Buffer.from(JSON.stringify(identity))).slice(0, 32);
     const id = retry ? bundle + "-" + randomUUID() : bundle;
     const attempt = join(installation.directory, bundle + ".json");
     if (retry || !existsSync(attempt)) {
@@ -1526,14 +1538,15 @@ async function prepareCompanyBootUpdate({
         });
         await writePluginStoreJson(attempt, { id, stage: "prepared" });
       } catch (error) {
-        if (error.message !== "PLUGIN_UPDATE_BUSY")
-          await writePluginStoreJson(attempt, {
-            id,
-            stage: "failed",
-            diagnostic: /^[A-Z][A-Z0-9_]+$/.test(error.message)
-              ? error.message
-              : "GEA_BUNDLED_PREPARATION_FAILED",
-          });
+        if (error.message !== "PLUGIN_UPDATE_BUSY") {
+          const diagnostic = /^[A-Z][A-Z0-9_]+$/.test(error.message)
+            ? error.message
+            : "GEA_BUNDLED_PREPARATION_FAILED";
+          await writePluginStoreJson(attempt, { id, stage: "failed", diagnostic });
+          await saveTrialFailure(profile, id, diagnostic, "preparation", targets).catch(() =>
+            console.error("GEA_TRIAL_ARCHIVE_FAILED"),
+          );
+        }
       }
     }
   }
