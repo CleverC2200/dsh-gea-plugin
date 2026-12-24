@@ -89,6 +89,7 @@ const inside = (root, path) => {
   );
 };
 
+let lastTrialStatus;
 export class CompanyInstallation {
   constructor(profile, coreHead) {
     if (!isAbsolute(profile) || !/^[a-f0-9]{40}$/.test(coreHead))
@@ -166,6 +167,7 @@ export class CompanyInstallation {
       throw Error("GEA_INSTALLATION_INCOMPLETE");
     const manifest = await json(join(directory, "package.json"));
     const load = createRequire(join(directory, "package.json"));
+    const modulesRoot = await realpath(join(directory, "node_modules"));
     for (const name of companyPackageNames) {
       const pkg = await json(join(directory, "node_modules", name, "package.json"));
       if (!manifest.dependencies?.[name] || pkg.name !== name || typeof pkg.version !== "string")
@@ -179,8 +181,7 @@ export class CompanyInstallation {
             throw Error("GEA_INSTALLATION_INCOMPLETE");
           throw error;
         }
-        if (!inside(await realpath(join(directory, "node_modules")), resolved))
-          throw Error("GEA_INSTALLATION_INCOMPLETE");
+        if (!inside(modulesRoot, resolved)) throw Error("GEA_INSTALLATION_INCOMPLETE");
       }
     }
   }
@@ -549,7 +550,10 @@ export class CompanyInstallation {
         }
         await rename(next, modules);
         undo.push(() => rename(modules, next));
-        if (windows) await relocateVirtualStore(this.profile, { sourceDirectory: directory });
+        if (windows)
+          await relocateVirtualStore(this.profile, {
+            sourceDirectory: directory,
+          });
       }
       await replaceFile("package.json", current, (path) => writePluginStoreJson(path, merged));
       if (lock) {
@@ -580,8 +584,30 @@ export class CompanyInstallation {
   }
   async confirmRuntime(proofs) {
     const selected = await this.store.selected();
+    const pending = async (stage, packageName) => {
+      if (selected.id === process.env.GEA_TRIAL_GRAPH) {
+        const key = JSON.stringify([this.profile, selected.id, stage, packageName]);
+        if (lastTrialStatus !== key) {
+          lastTrialStatus = key;
+          const usage = process.cpuUsage();
+          await writePluginStoreJson(
+            join(this.profile, "gea/plugin-updates/trial-observation.json"),
+            {
+              operationId: selected.id,
+              pid: process.pid,
+              stage,
+              packageName,
+              timestamp: new Date().toISOString(),
+              elapsedMs: Math.round(performance.now()),
+              durationMs: Math.round((usage.user + usage.system) / 1000),
+            },
+          ).catch(() => {});
+        }
+      }
+      return false;
+    };
     const marker = await json(join(this.profile, "gea/installation.json"));
-    if (!(await this.mountedModules(selected, marker))) return false;
+    if (!(await this.mountedModules(selected, marker))) return pending("mount-mismatch");
     const profile = await json(join(this.profile, "package.json"));
     const memory = "@cleverc2200/dsh-personal-memory";
     const required = [
@@ -593,15 +619,15 @@ export class CompanyInstallation {
     for (const name of required) {
       const manifest = await json(join(selected.path, "node_modules", name, "package.json"));
       const proof = proofs.find((row) => row.name === name);
+      if (proof?.host.kind !== "active") return pending("host-missing", name);
+      if (proof.client?.kind !== "observed") return pending("client-missing", name);
+      if (proof.host.stamp.version !== manifest.version) return pending("host-version", name);
+      if (proof.client.stamp.version !== manifest.version) return pending("client-version", name);
       if (
-        proof?.host.kind !== "active" ||
-        proof?.client.kind !== "observed" ||
-        proof.host.stamp.version !== manifest.version ||
-        proof.client.stamp.version !== manifest.version ||
         (await realpath(proof.resolvedDir)) !==
-          (await realpath(join(this.profile, "node_modules", name)))
+        (await realpath(join(this.profile, "node_modules", name)))
       )
-        return false;
+        return pending("module-directory", name);
     }
     const state = await this.store.status();
     if (state.active !== selected.id) return false;

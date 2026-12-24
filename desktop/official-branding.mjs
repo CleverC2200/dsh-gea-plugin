@@ -1,3 +1,4 @@
+import { companyStartupIntegration } from "./company-main-integration.mjs";
 import { fileURLToPath } from "node:url";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, basename, join } from "node:path";
@@ -14,7 +15,7 @@ export async function prepareOfficialGeaMain(desktop, output) {
   const main = join(directory, "main.js");
   await writeFile(
     main,
-    source
+    companyStartupIntegration(source)
       .replaceAll("DeepSeek Harness", "Synear GEA")
       .replaceAll(/(setAsDefaultProtocolClient\(\s*["'])dsh(["']\s*\))/g, "$1synear-gea$2")
       .replaceAll("dsh://open", "synear-gea://open"),
@@ -72,6 +73,8 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "official-main.cjs",
                 "installation-readiness.cjs",
                 "company-desktop.mjs",
+                "company-startup.mjs",
+                "company-restart.cjs",
                 "company-installation.mjs",
                 "company-repair.mjs",
                 "company-pnpm.mjs",
