@@ -10,7 +10,7 @@ import { companyPackageNames } from "./company-archives.mjs";
 
 async function trial(t) {
   const profile = await mkdtemp(join(tmpdir(), "gea company desktop "));
-  t.after(() => rm(profile, { recursive: true, force: true }));
+  const desktops = [];
   const coreHead = "b".repeat(40);
   await writeFile(
     join(profile, "package.json"),
@@ -66,22 +66,38 @@ async function trial(t) {
     whenReady: async () => {},
     getPath: () => profile,
   });
-  t.after(() => app.emit("before-quit"));
+  t.after(async () => {
+    app.emit("before-quit");
+    for (const desktop of desktops) await desktop.flushDiagnostics?.();
+    await rm(profile, { recursive: true, force: true });
+  });
   const options = {
     app,
     dialog: { showMessageBox: async () => ({ response: 1 }) },
     root: "unused",
     resources: "unused",
     loadOfficial() {},
-    runBootstrap: () => ({ schema: 1, profile, coreHead, graphId: "candidate", trial: true }),
+    runBootstrap: () => ({
+      schema: 1,
+      profile,
+      coreHead,
+      graphId: "candidate",
+      trial: true,
+    }),
     trialTimeoutMs: 500,
+    hostTimeoutMs: 500,
   };
-  return { profile, installation, app, options };
+  async function start(input) {
+    const desktop = await startCompanyDesktop(input);
+    desktops.push(desktop);
+    return desktop;
+  }
+  return { profile, installation, app, options, start };
 }
 
 test("the actual company desktop coordinator restores the verified selection when trial loading throws", async (t) => {
   const f = await trial(t);
-  const result = await startCompanyDesktop({
+  const result = await f.start({
     ...f.options,
     loadOfficial() {
       throw Error("HOST_START_FAILED");
@@ -98,7 +114,7 @@ test("a confirmed Host and client prevent rollback, while a missing startup conf
   for (const confirmed of [true, false])
     await t.test(String(confirmed), async (t) => {
       const f = await trial(t);
-      await startCompanyDesktop(f.options);
+      await f.start(f.options);
       if (confirmed) await f.installation.store.confirmBoot("candidate");
       if (confirmed) await new Promise((resolve) => setTimeout(resolve, 850));
       else {
@@ -119,7 +135,7 @@ test("bootstrap failure starts a verified graph through the recovery entry witho
   const calls = [];
   await f.installation.rollback("BOOTSTRAP_FAILED");
   await f.installation.beginBoot();
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     runBootstrap: (recover) => {
       calls.push(recover);
@@ -147,12 +163,18 @@ test("a verified fallback returned on the first bootstrap skips desktop maintena
     async () => {},
   );
   for (const recovered of [true, false]) {
-    await startCompanyDesktop({
+    await f.start({
       ...f.options,
       root: join(f.options.resources, "app.asar"),
-      runBootstrap: () => ({ ...f.options.runBootstrap(), trial: false, recovered }),
+      runBootstrap: () => ({
+        ...f.options.runBootstrap(),
+        trial: false,
+        recovered,
+      }),
     });
     await f.app.whenReady();
+    assert.equal(maintenance.mock.callCount(), 0);
+    f.app.emit("gea-host-ready", 123);
     assert.equal(maintenance.mock.callCount(), recovered ? 0 : 1);
   }
 });
@@ -163,7 +185,7 @@ test("official pre-ready registration runs before the first asynchronous turn", 
   queueMicrotask(() => {
     yielded = true;
   });
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     loadOfficial() {
       assert.equal(yielded, false);
@@ -196,7 +218,7 @@ test("auxiliary window failures do not roll back a trial and a main window failu
   const f = await trial(t);
   const primary = desktopWindow(true),
     auxiliary = desktopWindow(false);
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     trialTimeoutMs: 15_000,
     loadOfficial() {
@@ -228,7 +250,7 @@ test("auxiliary window failures do not roll back a trial and a main window failu
 test("a confirmed trial rejects a late main window failure before the coordinator polls", async (t) => {
   const f = await trial(t);
   const primary = desktopWindow(true);
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     loadOfficial() {
       f.app.emit("browser-window-created", {}, primary);
@@ -248,7 +270,7 @@ test("an unconfirmed baseline without an alternate graph opens startup recovery"
   await installation.initialize();
   await installation.beginBoot();
   const dialogs = [];
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     dialog: {
       showMessageBox: async (options) => {
@@ -271,4 +293,127 @@ test("an unconfirmed baseline without an alternate graph opens startup recovery"
   assert.equal(dialogs[0].title, "GEA 启动恢复");
   assert.equal(f.app.relaunches, 0);
   assert.equal(f.app.quits, 1);
+});
+
+test("a slow Host has a separate bounded window for client proof", async (t) => {
+  const { startupStages } = await import("./company-startup.mjs");
+  const f = await trial(t);
+  let now = 33_000;
+  const stages = startupStages(f.options.runBootstrap(), 0, 180_000, 90_000, () => now);
+  stages.record("host-started", 103);
+  now += 111_000;
+  assert.equal(stages.expired(), false);
+  stages.record("host-ready", 103);
+  now += 89_999;
+  stages.record("host-ready", 107);
+  assert.equal(stages.expired(), false);
+  now++;
+  assert.equal(stages.expired(), true);
+  assert.equal(stages.timeout(), "GEA_TRIAL_STARTUP_TIMEOUT");
+  await stages.flushed();
+  const log = JSON.parse(await readFile(join(f.profile, "gea/plugin-updates/startup-trial.json")));
+  assert.deepEqual(
+    log.processes.map((row) => row.elapsedMs),
+    [33000, 33000, 144000],
+  );
+  const hung = startupStages(f.options.runBootstrap(), now, 180_000, 90_000, () => now);
+  now += 180_000;
+  hung.record("host-ready", 103);
+  assert.equal(hung.expired(), true);
+  assert.equal(hung.timeout(), "GEA_TRIAL_HOST_TIMEOUT");
+  await hung.flushed();
+});
+
+test("late Host startup still requires the mounted packages and page observations", async (t) => {
+  const f = await trial(t);
+  await f.start({ ...f.options, hostTimeoutMs: 5000 });
+  await new Promise((resolve) => setTimeout(resolve, 750));
+  assert.equal(f.app.relaunches, 0);
+  f.app.emit("gea-host-ready", 321);
+  assert.equal(await f.installation.confirmRuntime([]), false);
+  const pending = JSON.parse(
+    await readFile(join(f.profile, "gea/plugin-updates/trial-observation.json")),
+  );
+  assert.equal(pending.stage, "host-missing");
+  assert.equal(pending.packageName, companyPackageNames[0]);
+  assert.equal(await confirmTrial(f), true);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(f.app.relaunches, 0);
+  assert.equal((await f.installation.store.status()).verified, "candidate");
+});
+
+test("recovery exit requires a final state from the same operation or a completed Host stop", async () => {
+  const { requestPluginExit } = await import("./company-restart.cjs");
+  for (const [state, id, stopped, accepted] of [
+    ["running", "A", false, false],
+    ["unknown", "A", false, false],
+    ["ready", "B", false, false],
+    ["failed", "A", false, true],
+    ["ready", "A", false, true],
+    ["lost", "A", false, false],
+    ["lost", "A", true, true],
+  ]) {
+    const host = {
+      updateTasks: async (action) => assert.equal(action, "lock"),
+      updateOperation: async (request) => {
+        assert.equal(request.operationId, "A");
+        if (state === "lost") throw Error("HOST_LOST");
+        return { ok: true, value: { operationId: id, state } };
+      },
+    };
+    const key = {
+      request: { kind: "plugins-restart" },
+      operationId: "A",
+      promise: Promise.resolve(),
+    };
+    const takeover = {
+      operation: key,
+      paused: true,
+      dependencies: { host: () => host },
+    };
+    let quits = 0;
+    const exit = () =>
+      requestPluginExit(
+        takeover,
+        () => stopped,
+        () => quits++,
+      );
+    const pending = exit();
+    assert.equal(await exit(), false);
+    assert.equal(await pending, accepted);
+    assert.equal(quits, Number(accepted));
+    assert.equal(takeover.recovery, undefined);
+    key.request.kind = "desktop";
+    assert.equal(await exit(), false);
+  }
+});
+
+test("a recovered Host cannot finalize a superseded plugin exit", async () => {
+  const { requestPluginExit } = await import("./company-restart.cjs");
+  const host = {
+    updateTasks: async () => {},
+    updateOperation: async () => {
+      takeover.operation = undefined;
+      return { ok: true, value: { operationId: "A", state: "ready" } };
+    },
+  };
+  const takeover = {
+    operation: {
+      request: { kind: "plugins" },
+      operationId: "A",
+      promise: Promise.resolve(),
+    },
+    paused: true,
+    dependencies: { host: () => host },
+  };
+  let quits = 0;
+  assert.equal(
+    await requestPluginExit(
+      takeover,
+      () => false,
+      () => quits++,
+    ),
+    false,
+  );
+  assert.equal(quits, 0);
 });

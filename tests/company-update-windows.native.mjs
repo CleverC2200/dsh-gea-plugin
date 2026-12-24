@@ -335,7 +335,22 @@ if (process.argv[2] === "initialize-worker") {
           await realpath(join(profile, "node_modules")),
           await realpath(join(installation.store.baseline, "node_modules")),
         );
-        results.push({ stage: "automatic-rollback", window: await window("automatic-rollback") });
+        const trace = JSON.parse(
+          await readFile(join(profile, "gea/plugin-updates/startup-trial.json"), "utf8"),
+        );
+        assert.equal(trace.operationId, "failed-startup");
+        const stages = trace.processes.map((row) => row.stage);
+        assert.deepEqual(
+          stages.filter((stage) => stage !== "page-loaded"),
+          ["bootstrap-complete", "host-started", "host-ready", "GEA_TRIAL_STARTUP_TIMEOUT"],
+        );
+        const hostReady = trace.processes.find((row) => row.stage === "host-ready");
+        assert.ok(trace.processes.at(-1).elapsedMs - hostReady.elapsedMs >= 90000);
+        results.push({
+          stage: "automatic-rollback",
+          stages,
+          window: await window("automatic-rollback"),
+        });
         assert.deepEqual(
           await readFile(join(profile, "node_modules", gea, "lib/host.js")),
           baseline,
