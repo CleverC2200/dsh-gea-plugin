@@ -31,10 +31,10 @@ namespace GeaDiagnostics {
                 foreach (ManagementObject row in search.Get()) using (row) {
                     using (var instance = new ManagementObject("Win32_Process.Handle='" + Convert.ToInt32(row["ProcessId"]) + "'"))
                     using (var owner = instance.InvokeMethod("GetOwnerSid", null, null)) if (owner == null || Convert.ToString(owner["Sid"]) != sid) continue;
-                    string command = Convert.ToString(row["CommandLine"]), path = row["ExecutablePath"] as string;
+                    string command = Convert.ToString(row["CommandLine"]) ?? "", path = row["ExecutablePath"] as string;
                     string version = path != null && File.Exists(path) ? FileVersionInfo.GetVersionInfo(path).ProductVersion : null;
                     var type = Regex.Match(command, @"(?:^|\s)--type=(?<role>renderer|gpu-process|utility)(?:\s|$)");
-                    launches.Add(new ClientLaunch { pid = Convert.ToInt32(row["ProcessId"]), parentPid = Convert.ToInt32(row["ParentProcessId"]), role = type.Success ? type.Groups["role"].Value : "main", startedUtc = ManagementDateTimeConverter.ToDateTime(Convert.ToString(row["CreationDate"])).ToUniversalTime().ToString("o"), executable = path, version = version, userDataDirectory = UserDataArgument(command) });
+                    launches.Add(new ClientLaunch { pid = Convert.ToInt32(row["ProcessId"]), parentPid = Convert.ToInt32(row["ParentProcessId"]), role = type.Success ? type.Groups["role"].Value : command.IndexOf("dsh-desktop-host", StringComparison.OrdinalIgnoreCase) >= 0 ? "host" : command.IndexOf("company-bootstrap.mjs", StringComparison.OrdinalIgnoreCase) >= 0 ? "bootstrap" : "main", startedUtc = ManagementDateTimeConverter.ToDateTime(Convert.ToString(row["CreationDate"])).ToUniversalTime().ToString("o"), executable = path, version = version, userDataDirectory = UserDataArgument(command) });
                 }
             }
             return launches;

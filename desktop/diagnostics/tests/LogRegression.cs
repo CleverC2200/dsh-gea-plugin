@@ -106,6 +106,13 @@ internal static class LogRegression {
             string output = Privacy.TechnicalText("Error: dsh desktop host exited with 3221225786: private-body-canary token=private-token-canary\n    at ChildProcess.<anonymous> (C:\\Users\\fixture-user\\app\\lib\\main.js:4012:64)");
             return output.Contains("3221225786") && output.Contains("host-exit") && !output.Contains("private-body-canary") && !output.Contains("private-token-canary") && !output.Contains("fixture-user");
         });
+        Check(failures, "startup-load", delegate {
+            var probe = new StartupLoad();
+            var first = Privacy.Json.Serialize(probe.Sample());
+            System.Threading.Thread.Sleep(250);
+            var second = Privacy.Json.Serialize(probe.Sample());
+            return first.Contains("systemCpuPercent") && second.Contains("busiest") && second.Contains("threadCount") && !second.Contains("CommandLine") && !second.Contains("ExecutablePath");
+        });
         Check(failures, "durable-update-state-outside-log-window", delegate {
             string run = Path.Combine(args[0], "durable-state"), profile = Path.Combine(run, "profile"), updates = Path.Combine(profile, "gea", "plugin-updates");
             Directory.CreateDirectory(updates);
