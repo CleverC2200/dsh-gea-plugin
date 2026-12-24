@@ -10,7 +10,7 @@ import { companyPackageNames } from "./company-archives.mjs";
 
 async function trial(t) {
   const profile = await mkdtemp(join(tmpdir(), "gea company desktop "));
-  t.after(() => rm(profile, { recursive: true, force: true }));
+  const desktops = [];
   const coreHead = "b".repeat(40);
   await writeFile(
     join(profile, "package.json"),
@@ -66,7 +66,11 @@ async function trial(t) {
     whenReady: async () => {},
     getPath: () => profile,
   });
-  t.after(() => app.emit("before-quit"));
+  t.after(async () => {
+    app.emit("before-quit");
+    for (const desktop of desktops) await desktop.flushDiagnostics?.();
+    await rm(profile, { recursive: true, force: true });
+  });
   const options = {
     app,
     dialog: { showMessageBox: async () => ({ response: 1 }) },
@@ -83,12 +87,17 @@ async function trial(t) {
     trialTimeoutMs: 500,
     hostTimeoutMs: 500,
   };
-  return { profile, installation, app, options };
+  async function start(input) {
+    const desktop = await startCompanyDesktop(input);
+    desktops.push(desktop);
+    return desktop;
+  }
+  return { profile, installation, app, options, start };
 }
 
 test("the actual company desktop coordinator restores the verified selection when trial loading throws", async (t) => {
   const f = await trial(t);
-  const result = await startCompanyDesktop({
+  const result = await f.start({
     ...f.options,
     loadOfficial() {
       throw Error("HOST_START_FAILED");
@@ -105,7 +114,7 @@ test("a confirmed Host and client prevent rollback, while a missing startup conf
   for (const confirmed of [true, false])
     await t.test(String(confirmed), async (t) => {
       const f = await trial(t);
-      await startCompanyDesktop(f.options);
+      await f.start(f.options);
       if (confirmed) await f.installation.store.confirmBoot("candidate");
       if (confirmed) await new Promise((resolve) => setTimeout(resolve, 850));
       else {
@@ -126,7 +135,7 @@ test("bootstrap failure starts a verified graph through the recovery entry witho
   const calls = [];
   await f.installation.rollback("BOOTSTRAP_FAILED");
   await f.installation.beginBoot();
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     runBootstrap: (recover) => {
       calls.push(recover);
@@ -154,7 +163,7 @@ test("a verified fallback returned on the first bootstrap skips desktop maintena
     async () => {},
   );
   for (const recovered of [true, false]) {
-    const desktop = await startCompanyDesktop({
+    await f.start({
       ...f.options,
       root: join(f.options.resources, "app.asar"),
       runBootstrap: () => ({
@@ -167,7 +176,6 @@ test("a verified fallback returned on the first bootstrap skips desktop maintena
     assert.equal(maintenance.mock.callCount(), 0);
     f.app.emit("gea-host-ready", 123);
     assert.equal(maintenance.mock.callCount(), recovered ? 0 : 1);
-    await desktop.flushDiagnostics();
   }
 });
 
@@ -177,13 +185,12 @@ test("official pre-ready registration runs before the first asynchronous turn", 
   queueMicrotask(() => {
     yielded = true;
   });
-  const desktop = await startCompanyDesktop({
+  await f.start({
     ...f.options,
     loadOfficial() {
       assert.equal(yielded, false);
     },
   });
-  await desktop.flushDiagnostics();
 });
 
 function desktopWindow(primary) {
@@ -211,7 +218,7 @@ test("auxiliary window failures do not roll back a trial and a main window failu
   const f = await trial(t);
   const primary = desktopWindow(true),
     auxiliary = desktopWindow(false);
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     trialTimeoutMs: 15_000,
     loadOfficial() {
@@ -243,7 +250,7 @@ test("auxiliary window failures do not roll back a trial and a main window failu
 test("a confirmed trial rejects a late main window failure before the coordinator polls", async (t) => {
   const f = await trial(t);
   const primary = desktopWindow(true);
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     loadOfficial() {
       f.app.emit("browser-window-created", {}, primary);
@@ -263,7 +270,7 @@ test("an unconfirmed baseline without an alternate graph opens startup recovery"
   await installation.initialize();
   await installation.beginBoot();
   const dialogs = [];
-  await startCompanyDesktop({
+  await f.start({
     ...f.options,
     dialog: {
       showMessageBox: async (options) => {
@@ -319,7 +326,7 @@ test("a slow Host has a separate bounded window for client proof", async (t) => 
 
 test("late Host startup still requires the mounted packages and page observations", async (t) => {
   const f = await trial(t);
-  await startCompanyDesktop({ ...f.options, hostTimeoutMs: 5000 });
+  await f.start({ ...f.options, hostTimeoutMs: 5000 });
   await new Promise((resolve) => setTimeout(resolve, 750));
   assert.equal(f.app.relaunches, 0);
   f.app.emit("gea-host-ready", 321);
