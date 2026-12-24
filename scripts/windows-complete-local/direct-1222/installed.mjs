@@ -84,6 +84,7 @@ assert.equal(plan.target.version,"0.2.0-rc.2.20261224.901");
 assert.equal(plan.target.signed,true);
 assert.equal(initial.signed,true);
 const root = environment.TEMP;
+environment.DSH_DESKTOP_UPDATE_JOURNAL_DIR=join(root,"test-update-records");
 const companyHome = join(environment.APPDATA, "Synear GEA", "DSH");
 const session = "session-" + randomUUID();
 const draftKey = "dsh.conversation." + session;
@@ -317,7 +318,7 @@ async function ready(row, updated = false) {
   return until(
     "ready",
     async () => {
-      if(updated && moments.length && Date.now()-start>=moments[0]){moments.shift();await observe()}
+      if(row.version===plan.target.version && moments.length && Date.now()-start>=moments[0]){moments.shift();await observe()}
       const pair = JSON.parse(probe(updated ? "successor" : "ready", row.version));
       if(updated && pair && !pair.updated)console.log("unexpected-successor",pair.client,pair.backend);
       if (!pair || (updated && !pair.updated)) return;
@@ -329,7 +330,7 @@ async function ready(row, updated = false) {
           {
             await sleep(10000);
             assert.equal(probe("responsive", pair.client), "1");
-            mark("responsive", pair.client);
+            mark("responsive", pair.client,pair.recognizedTitle?"product-title":"workspace-controls");
           }
           mark(updated ? "successor" : "window-host", pair.client, pair.backend, res.status);
           return pair.client;
@@ -341,6 +342,7 @@ async function ready(row, updated = false) {
 }
 async function close(pid) {
   mark("quit", pid);
+  await observe();
   const method = probe("exit", pid, 150000);
   mark("exit-method", method);
   assert.match(method, /^(application-menu-(click|control|uia)|tray-menu)$/);
@@ -611,6 +613,14 @@ try {
   if (reason) console.log("data-error", reason);
   console.log("error", stage, line, error.name.replace(/[^a-zA-Z]/g, ""), error.status ?? -1);
   if(executable) await observe();
+  if (stage==="desktop-shortcut" || stage==="same-path"){
+    mark("failed-before-second-activation");
+    try{
+      probe("launch",plan.target.version);
+      await sleep(18000);
+      await observe();
+    }catch{}
+  }
   process.exitCode = 1;
 } finally {
   server.closeAllConnections();

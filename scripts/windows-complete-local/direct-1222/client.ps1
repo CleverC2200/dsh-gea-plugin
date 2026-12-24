@@ -59,7 +59,12 @@ $parents=@($rows | Where-Object {$_.ExecutablePath -ieq $exe -and $_.CommandLine
 if($Action -eq 'closed'){return [int]($parents.Count -eq 0)}
 foreach($app in $parents){
     $window=Get-Process -Id $app.ProcessId -ErrorAction SilentlyContinue
-    if(!$window -or !$window.MainWindowHandle -or $window.MainWindowTitle -notmatch 'GEA|DeepSeek'){continue}
+    if(!$window -or !$window.MainWindowHandle){continue}
+    $recognizedTitle=$window.MainWindowTitle -match 'GEA|DeepSeek'
+    if(!$recognizedTitle){
+        $snapshot=Invoke-Gea360UiAction 'snapshot'
+        if($snapshot.state -ne 'workspace' -or $snapshot.pid -ne $app.ProcessId){continue}
+    }
     $backend=$rows | Where-Object {$_.ParentProcessId -eq $app.ProcessId -and $_.CommandLine -match 'dsh-desktop-host[\\/]lib[\\/]index.js'} | Select-Object -First 1
     if(!$backend){continue}
     foreach($id in $app.ProcessId,$backend.ProcessId){
@@ -69,6 +74,6 @@ foreach($app in $parents){
     $ports=@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {$_.OwningProcess -eq $backend.ProcessId} | Select-Object -ExpandProperty LocalPort)
     if($ports.Count -eq 0){continue}
     if($Kind -eq 'msi' -and $Action -eq 'successor' -and ![GeaStandardToken]::Ready((Split-Path $exe),$Version,$app.ProcessId)){continue}
-    return (@{client=$app.ProcessId;backend=$backend.ProcessId;ports=$ports;updated=($app.CommandLine -match '(?:^|\s)--updated(?:\s|$)')}|ConvertTo-Json -Compress)
+    return (@{recognizedTitle=$recognizedTitle;client=$app.ProcessId;backend=$backend.ProcessId;ports=$ports;updated=($app.CommandLine -match '(?:^|\s)--updated(?:\s|$)')}|ConvertTo-Json -Compress)
 }
 return 'null'
