@@ -1,78 +1,69 @@
-name: Isolated Windows 1222 signed pair
+name: Isolated Windows writer verification
 on:
   push:
     branches: [codex/gea-direct-1222-qa-0e9b]
 permissions:
   contents: read
-  actions: read
 jobs:
-  verify:
+  repeat:
     if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
     strategy:
       fail-fast: false
       matrix:
         trial: [1, 2]
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
+          ref: 1ac64bdad5181e9572d2e2e05ce1bf588619b9f3
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24.14.1
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51083069665
-          name: Synear-GEA-0.2.0-rc.2.20261222.1-win-x64-complete
-          path: ${{ runner.temp }}/baseline
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51516977262
-          name: Synear-GEA-0.2.0-rc.2.20261224.901-win-x64-complete
-          path: ${{ runner.temp }}/target
-      - name: Verify exact artifacts and signer on hosted Windows
-        working-directory: scripts/windows-complete-local/direct-1222
+          node-version: "24.22.0"
+      - name: Prepare isolated acceptance tools
         shell: pwsh
         run: |
-          $ErrorActionPreference='Stop'
-          if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){throw 'wrong runner'}
-          $pair=Get-Content pair.json -Raw|ConvertFrom-Json -AsHashtable
-          $os=Get-CimInstance Win32_OperatingSystem
-          Write-Host $os.Caption $os.BuildNumber
-          foreach($key in 'baseline','target'){
-            $row=$pair[$key]
-            $path=Join-Path $env:RUNNER_TEMP $key
-            $files=@(Get-ChildItem -LiteralPath $path -Recurse -Filter $row.artifact -File)
-            if($files.Count -ne 1){throw "unexpected $key count"}
-            $exe=$files[0].FullName
-            if((Get-FileHash $exe).Hash -ine $row.sha256){throw 'wrong installer'}
-            $signature=Get-AuthenticodeSignature -FilePath $exe
-            if($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ine 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD'){throw 'installer signature'}
-            Write-Host "checked $key $($row.version) Valid $($row.sha256)"
-            if($key -eq 'baseline'){Copy-Item $exe ./recent.exe; continue}
-            Copy-Item $exe ./next.exe
-            $feed=Join-Path $files[0].Directory.FullName nightly.yml
-            if((Get-FileHash $feed).Hash -ine $row.feed -or (Get-FileHash "$exe.blockmap").Hash -ine $row.blockmap){throw 'wrong feed'}
-            Copy-Item $feed ./nightly.yml
-            Copy-Item "$exe.blockmap" ./next.blockmap
-          }
-          foreach($file in $pair.fixtures.Keys){
-            $sha=$pair.fixtures[$file]
-            if($sha -notmatch '^[a-f0-9]{64}$' -or $file -notmatch '^[a-z0-9.-]+\.tgz$'){throw 'fixture identity'}
-            $dest="fixture-$($sha.Substring(0,16)).tgz"
-            curl.exe -fsS --max-time 120 --retry 3 "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/$sha/$file" -o $dest
-            if($LASTEXITCODE -ne 0 -or (Get-FileHash $dest).Hash -ine $sha){throw 'wrong fixture'}
-          }
-      - name: Install original 1222 and update through the desktop
-        working-directory: scripts/windows-complete-local/direct-1222
+          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 @electron/asar@3.4.1 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2 zod@4.6.6 react@18.3.1 react-dom@18.3.1 typescript@5.9.3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/tools/node_modules" | Out-Null
+          $tarDirectory = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (!(Test-Path -LiteralPath (Join-Path $tarDirectory 'tar.exe'))) { throw 'DELIVERY_GNU_TAR_REQUIRED' }
+          "GEA_WINDOWS_PUBLISHED_TAR_DIR=$tarDirectory" | Out-File -Append -FilePath $env:GITHUB_ENV
+      - name: Repeat the existing native success fixture with fresh data and failure-only observations
         shell: pwsh
         run: |
-          $ErrorActionPreference='Stop'
-          . ..\360-standard-user.ps1
-          $token=Get-GeaStandardToken
-          Write-Host "hosted runner integrity $($token.integrity) elevated $($token.isElevated)"
-          node installed.mjs Recent recent (Get-Command pwsh).Source
-          if($LASTEXITCODE -ne 0){throw 'desktop acceptance failed'}
+          @'
+          from pathlib import Path
+          run=Path('scripts/check-windows-plugin-update.mjs')
+          s=run.read_text()
+          block=s[s.index('  execFileSync(',s.index('let exitCode = 0;')):s.index('  if (companyDesktop) {',s.index('let exitCode = 0;'))]
+          assert block.count('windowsNativeEntrypoints.fixture')==1
+          block=block.replace('windowsNativeEntrypoints.fixture','"--test-name-pattern=^Windows official installer with native Job: success$", "tests/qa-repeat.native.mjs"')
+          s=s[:s.index('let exitCode = 0;')]+"""
+          let failures=0;
+          for(let index=1;index<=10;index++){
+           console.log("WRITER_ATTEMPT", index);
+           try{
+          """+block+"""
+           }catch(error){failures++;console.log("WRITER_FAILURE",index,error.status)}
+          }
+          console.log("WRITER_SUMMARY",10,failures);
+          if(failures)process.exitCode=1;
+          """
+          Path('scripts/qa-repeat.mjs').write_text(s)
+          fixture=Path('tests/plugin-update-windows.native.mjs').read_text()
+          assert fixture.count('if (result.stage !== expected) {')==1
+          fixture=fixture.replace('if (result.stage !== expected) {','''if (result.stage !== expected) {
+                const observation=result.processes[0];
+                let proof={};
+                try{
+                  const p=JSON.parse(await readFile(join(result.directory,"windows-job.json"),"utf8"));
+                  proof={stage:p.stage,exitCode:p.exitCode,sameNonce:p.nonce===observation?.startIdentity,samePid:p.pid===observation?.pid};
+                }catch(e){proof={error:e.code || "UNREADABLE"}}
+                console.log("WRITER_EVIDENCE",JSON.stringify({diagnostic:result.diagnostic,proof,files:(await import("node:fs")).readdirSync(result.directory).filter(x=>x.startsWith("windows-job"))}));''')
+          Path('tests/qa-repeat.native.mjs').write_text(fixture)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/qa-repeat.mjs --company-desktop
+          exit $LASTEXITCODE
