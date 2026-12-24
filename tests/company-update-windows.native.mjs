@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdir, readFile, writeFile, mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile, mkdtemp, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -68,7 +68,7 @@ if (process.argv[2] === "initialize-worker") {
   });
 } else
   test(
-    "released Windows desktop entry survives killed preparation, killed trial and automatic boot rollback without changing user data",
+    "released Windows desktop entry survives killed preparation, killed trial and user-selected boot rollback without changing user data",
     { timeout: 330000 },
     async (t) => {
       const fixture = await mkdtemp(join(await realpath(tmpdir()), "gh-"));
@@ -249,7 +249,10 @@ if (process.argv[2] === "initialize-worker") {
               .contexts()
               .flatMap((context) => context.pages())
               .filter(
-                (page) => !page.url().startsWith("devtools:") && page.url() !== "about:blank",
+                (page) =>
+                  !page.url().startsWith("devtools:") &&
+                  !page.url().startsWith("data:") &&
+                  page.url() !== "about:blank",
               );
             for (const page of pages) {
               const text = await page.locator("body").innerText({ timeout: 1000 });
@@ -329,13 +332,81 @@ if (process.argv[2] === "initialize-worker") {
         await installation.prepare("failed-startup", broken);
         start();
         await until(async () => (await installation.store.status()).active === "failed-startup");
-        await until(async () => (await installation.store.status()).active === "baseline", 130000);
+        const updates = join(profile, "gea/plugin-updates");
+        const readTrace = async () =>
+          JSON.parse(await readFile(join(updates, "startup-trial.json"), "utf8"));
+        await until(async () => {
+          const trace = await readTrace();
+          return (
+            trace.operationId === "failed-startup" &&
+            trace.processes.some((row) => row.stage === "confirmation-slow")
+          );
+        }, 130000);
+        assert.equal((await installation.store.status()).active, "failed-startup");
+        const browser = await chromium.connectOverCDP("http://127.0.0.1:" + port);
+        try {
+          const panel = await until(() =>
+            browser
+              .contexts()
+              .flatMap((context) => context.pages())
+              .find(
+                (page) =>
+                  page.url().startsWith("data:text/html") && page.url().includes("rollback"),
+              ),
+          );
+          await panel.getByText(/不会因为等待时间长/).waitFor({ timeout: 5000 });
+          await panel.screenshot({ path: join(evidence, "slow-trial.png") });
+          assert.equal((await installation.store.status()).active, "failed-startup");
+          await panel.getByRole("button", { name: "退回上一版插件" }).click({ noWaitAfter: true });
+        } finally {
+          await browser.close().catch(() => {});
+        }
+        await until(async () => (await installation.store.status()).active === "baseline");
         await until(async () => (await installation.verifiedMounted())?.id === "baseline");
         assert.notEqual(
           await realpath(join(profile, "node_modules")),
           await realpath(join(installation.store.baseline, "node_modules")),
         );
-        results.push({ stage: "automatic-rollback", window: await window("automatic-rollback") });
+        const trace = JSON.parse(
+          await readFile(join(profile, "gea/plugin-updates/startup-trial.json"), "utf8"),
+        );
+        assert.equal(trace.operationId, "failed-startup");
+        const stages = trace.processes.map((row) => row.stage);
+        assert.deepEqual(
+          stages.filter((stage) => stage !== "page-loaded"),
+          [
+            "bootstrap-complete",
+            "host-started",
+            "host-ready",
+            "confirmation-slow",
+            "GEA_TRIAL_USER_ROLLBACK",
+          ],
+        );
+        const hostReady = trace.processes.find((row) => row.stage === "host-ready");
+        assert.ok(
+          trace.processes.find((row) => row.stage === "confirmation-slow").elapsedMs -
+            hostReady.elapsedMs >=
+            90000,
+        );
+        const folder = join(updates, "startup-failures");
+        const archived = await Promise.all(
+          (await readdir(folder))
+            .filter((file) => file.endsWith(".json"))
+            .map(async (file) => JSON.parse(await readFile(join(folder, file)))),
+        );
+        assert.ok(
+          archived.some(
+            (row) =>
+              row.operationId === "failed-startup" &&
+              row.id === trace.id &&
+              row.code === "GEA_TRIAL_USER_ROLLBACK",
+          ),
+        );
+        results.push({
+          stage: "user-rollback",
+          stages,
+          window: await window("user-rollback"),
+        });
         assert.deepEqual(
           await readFile(join(profile, "node_modules", gea, "lib/host.js")),
           baseline,
