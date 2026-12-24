@@ -117,3 +117,34 @@ test("business validation follows the renderer's next step without changing its 
   assert.match(display.description, /emit_repaired_fence.*repaired_json/);
   assert.match(display.description, /fix_and_revalidate.*重验/);
 });
+
+test("only the Native view projects the shared reader with a single read action", () => {
+  const original = {
+    name: "gea_page",
+    description: "page",
+    parameters: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["snapshot", "context", "refresh", "filter", "draft"] },
+        parameters: { type: "string" },
+        focus: { type: "string" },
+      },
+    },
+  };
+  const read = businessToolDisplay(original, true);
+  assert.deepEqual(read.parameters.properties.action.enum, ["snapshot"]);
+  assert.deepEqual(read.parameters.required, ["action"]);
+  assert.deepEqual(
+    read.parameters.properties.parameters,
+    original.parameters.properties.parameters,
+  );
+  assert.equal("focus" in read.parameters.properties, false);
+  assert.deepEqual(businessToolDisplay(original).parameters.properties.action.enum, [
+    "snapshot",
+    "context",
+    "refresh",
+    "filter",
+    "draft",
+  ]);
+});
