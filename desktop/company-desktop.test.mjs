@@ -288,14 +288,8 @@ test("official pre-ready registration runs before the first asynchronous turn", 
   });
 });
 
-function desktopWindow(primary) {
-  return {
-    webContents: Object.assign(new EventEmitter(), {
-      getLastWebPreferences: () => ({
-        additionalArguments: primary ? ["--dsh-company-desktop"] : [],
-      }),
-    }),
-  };
+function desktopWindow() {
+  return { webContents: new EventEmitter() };
 }
 
 async function confirmTrial(f) {
@@ -311,15 +305,15 @@ async function confirmTrial(f) {
 
 test("auxiliary window failures do not roll back a trial and a main window failure asks for recovery", async (t) => {
   const f = await trial(t);
-  const primary = desktopWindow(true),
-    auxiliary = desktopWindow(false);
+  const primary = desktopWindow(),
+    auxiliary = desktopWindow();
   await f.start({
     ...f.options,
     confirmationReminderMs: 15_000,
     loadOfficial() {},
   });
   f.app.emit("browser-window-created", {}, auxiliary);
-  f.app.emit("browser-window-created", {}, primary);
+  f.app.emit("gea-primary-window", primary);
   auxiliary.webContents.emit(
     "did-fail-load",
     {},
@@ -343,12 +337,12 @@ test("auxiliary window failures do not roll back a trial and a main window failu
 
 test("a confirmed trial rejects a late main window failure before the coordinator polls", async (t) => {
   const f = await trial(t);
-  const primary = desktopWindow(true);
+  const primary = desktopWindow();
   await f.start({
     ...f.options,
     loadOfficial() {},
   });
-  f.app.emit("browser-window-created", {}, primary);
+  f.app.emit("gea-primary-window", primary);
   assert.equal(await confirmTrial(f), true);
   const confirmed = await f.installation.store.status();
   primary.webContents.emit("did-fail-load", {}, -105, "NAME_NOT_RESOLVED", "dsh://app/", true);

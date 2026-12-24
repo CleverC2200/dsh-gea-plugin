@@ -66,5 +66,9 @@ export function companyStartupIntegration(source) {
     "app.whenReady().then(main).catch(",
     "app.whenReady().then(async () => { if (await app.geaCompanyStartup) return main(); }).catch(",
   );
+  replace(
+    "const window = createWindow(appPreload, false, true);",
+    'const window = createWindow(appPreload, false, true);\n\t\tapp.emit("gea-primary-window",window);',
+  );
   return source;
 }

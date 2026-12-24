@@ -69,6 +69,7 @@ test("company packaging brands native copy without changing the Core build or ru
 \t\tchild.stderr?.setEncoding("utf8");
       if (message.type === "ready") this.readyResolve({});
       app.whenReady().then(main).catch(() => {});
+      const window = createWindow(appPreload, false, true);
       let restartRequest;
 \tipcMain.handle(DESKTOP_IPC.restart, () => {});
       const failure = updateStopFailure;
@@ -96,6 +97,7 @@ test("company packaging brands native copy without changing the Core build or ru
   const runtime = { app: { setAsDefaultProtocolClient: (value) => (protocol = value) } };
   const prepared = await readFile(brandedMain, "utf8");
   assert.match(prepared, /gea-host-ready/);
+  assert.match(prepared, /gea-primary-window/);
   assert.match(prepared, /安全退出/);
   assert.match(prepared, /pluginRecovery \? -1 : 1/);
   runInNewContext(prepared.replaceAll("import.meta.url", "testUrl"), runtime);

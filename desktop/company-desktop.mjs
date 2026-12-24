@@ -179,12 +179,9 @@ export async function startCompanyDesktop({
     primary?.off("did-fail-load", loadFailed);
     primary?.off("render-process-gone", gone);
   };
-  const created = (_event, window) => {
-    const contents = window.webContents;
-    if (!contents.getLastWebPreferences().additionalArguments?.includes("--dsh-company-desktop"))
-      return;
+  const created = (window) => {
     detach();
-    primary = contents;
+    primary = window.webContents;
     primary.once("did-finish-load", loaded);
     primary.on("did-fail-load", loadFailed);
     primary.on("render-process-gone", gone);
@@ -196,7 +193,7 @@ export async function startCompanyDesktop({
     clearTimeout(timerFallback);
     app.off("gea-host-started", hostStarted);
     app.off("gea-host-ready", hostReady);
-    app.off("browser-window-created", created);
+    app.off("gea-primary-window", created);
     app.off("will-quit", finish);
     detach();
     panel?.close();
@@ -337,7 +334,7 @@ export async function startCompanyDesktop({
   if (boot.trial) {
     process.env.GEA_TRIAL_GRAPH = boot.graphId;
     process.env.GEA_TRIAL_ATTEMPT = stages.id;
-    app.on("browser-window-created", created);
+    app.on("gea-primary-window", created);
     timer = setInterval(() => void poll(), 250);
     void poll();
     void app.whenReady().then(() => {
