@@ -1,3 +1,4 @@
+import { baseCategoryShortage } from "./current-shortage-categories.ts";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { HtmlPackage } from "@cleverc2200/dsh-agent-workbench";
@@ -129,9 +130,9 @@ export function registerCurrentShortageTool(
           },
           view: {
             type: "string",
-            enum: ["summary", "locations", "detail", "sku-ranking"],
+            enum: ["summary", "locations", "detail", "sku-ranking", "base-categories"],
             description:
-              "默认summary为完整范围汇总；locations为地点排行；detail为地点+SKU分页；基地SKU缺货排行必须用sku-ranking，先跨基地合并同一SKU，再按缺口件数降序，每页10个。",
+              "产销协同按品类和基地检测缺口用base-categories，传locationType为基地，不带其他筛选。默认summary为完整范围汇总；locations为地点排行；detail为地点+SKU分页；基地SKU缺货排行必须用sku-ranking，先跨基地合并同一SKU，再按缺口件数降序，每页10个。",
           },
           base: {
             type: "string",
@@ -207,24 +208,52 @@ export function registerCurrentShortageTool(
               ...(detail || skuRanking ? { page_size: 10, offset: (page - 1) * 10 } : {}),
               ...(locations && id !== "inventory-apsplan" ? { page_size: 50, offset: 0 } : {}),
             };
-            const result = await readConfiguredHtmlQuery(
-              resource,
-              {
-                queryId: skuRanking
-                  ? "current-shortage.sku-ranking"
-                  : detail
-                    ? "current-shortage.detail"
-                    : locations
-                      ? "current-shortage.locations"
-                      : "current-shortage.summary",
-                parameters,
-              },
-              business,
-              signal,
-              consumer,
-              false,
-              locations,
-            );
+            const byCategory = args.view === "base-categories";
+            if (
+              byCategory &&
+              (id !== "inventory-apsplan" ||
+                consumer !== "aps" ||
+                access ||
+                args.locationType !== "基地" ||
+                args.base != null ||
+                args.category != null ||
+                args.sku != null ||
+                args.warehouseCode != null ||
+                args.page != null)
+            )
+              throw Error("CURRENT_SHORTAGE_APS_SCOPE_REQUIRED");
+            const result = byCategory
+              ? await baseCategoryShortage(async (queryId, base) => {
+                  signal.throwIfAborted();
+                  await assertSessionResourceAvailable(ctx, session, signal);
+                  if (sessionConsumer(ctx, business, session) !== consumer)
+                    throw Error("GEA_BUSINESS_IDENTITY_CHANGED");
+                  return readConfiguredHtmlQuery(
+                    resource,
+                    { queryId, parameters: { ...parameters, base } },
+                    business,
+                    signal,
+                    consumer,
+                  );
+                })
+              : await readConfiguredHtmlQuery(
+                  resource,
+                  {
+                    queryId: skuRanking
+                      ? "current-shortage.sku-ranking"
+                      : detail
+                        ? "current-shortage.detail"
+                        : locations
+                          ? "current-shortage.locations"
+                          : "current-shortage.summary",
+                    parameters,
+                  },
+                  business,
+                  signal,
+                  consumer,
+                  false,
+                  locations,
+                );
             signal.throwIfAborted();
             await assertSessionResourceAvailable(ctx, session, signal);
             if (sessionConsumer(ctx, business, session) !== consumer)
@@ -234,6 +263,7 @@ export function registerCurrentShortageTool(
               if (!current || !sameCubeAccess(access, current))
                 throw Error("GEA_INVENTORY_SOURCE_CHANGED");
             }
+            if (byCategory) return JSON.stringify(result);
             return JSON.stringify(
               skuRanking
                 ? currentShortageRankingResult(result, page)

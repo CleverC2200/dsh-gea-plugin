@@ -335,3 +335,82 @@ test("partial or rejected fields never replace task state with an empty list", a
     );
   }
 });
+
+test("多接收人大回执完整回读，状态回写按原始载荷核对版本", async () => {
+  const tables = new Map([["detection_tasks", JSON.stringify(task("a"))]]);
+  const call = (input) =>
+    warningStorage(owner, input, async (sql, parameters) => {
+      const table = sql.match(/(?:FROM|INTO|UPDATE) (\w+)/)[1];
+      const original = tables.get(table);
+      if (sql.startsWith("SELECT")) {
+        const records = original ? [{ id: JSON.parse(original).id, payload: original }] : [];
+        return { success: true, result: { records } };
+      }
+      if (sql.startsWith("UPDATE"))
+        assert.deepEqual(JSON.parse(parameters.gea_p199), JSON.parse(original));
+      assert.ok(Buffer.byteLength(JSON.stringify(parameters)) < 65536);
+      const data = Object.entries(parameters).find(
+        ([k, v]) => k !== "gea_p199" && String(v).startsWith("{"),
+      )[1];
+      tables.set(table, data);
+      return { success: true, result: { affectedRows: 1 } };
+    });
+  const initial = await call({ operation: "load" });
+  const messages = Array.from({ length: 12 }, (_, i) => ({
+    id: "j" + i,
+    receiveId: String(i),
+    status: "待发送",
+    uuid: "uniq" + i,
+    card: { body: "真实取数依据".repeat(400) },
+  }));
+  const state = {
+    tasks: initial.tasks,
+    runs: [
+      {
+        id: "r",
+        taskId: "a",
+        runKey: "xxl-2",
+        at: "2026-12-24",
+        status: "部分成功",
+        response: { results: messages.map((m) => ({ objectKey: m.id, evidence: m.card.body })) },
+      },
+    ],
+    events: [
+      {
+        id: "e",
+        monitorId: "a",
+        monitorKey: "k",
+        objectKey: "华东",
+        level: "预警",
+        eventStatus: "活跃",
+        first: "2026-12-24",
+        history: [],
+        notifications: messages,
+      },
+    ],
+  };
+  const saved = await call({ operation: "save", expectedRevision: initial.revision, state });
+  const loaded = await call({ operation: "load" });
+  assert.deepEqual(loaded, { ...state, revision: saved.revision });
+  state.events[0].notifications[0].status = "已发送";
+  state.events[0].notifications[0].messageId = "om_ack";
+  const next = await call({ operation: "save", expectedRevision: loaded.revision, state });
+  assert.deepEqual(await call({ operation: "load" }), { ...state, revision: next.revision });
+});
+
+test("历史普通载荷无需转换，压缩明细不能覆盖任务归属和回执状态", async () => {
+  const { encodeWarningRecord, decodeWarningRecord } = await import(
+    "../src/host/warning-record.ts"
+  );
+  const { gzipSync } = await import("node:zlib");
+  const old = { id: "r", status: "完成", response: { results: [] } };
+  assert.equal(decodeWarningRecord("detection_runs", old), old);
+  assert.equal(encodeWarningRecord("detection_runs", old, JSON.stringify), JSON.stringify(old));
+  const conflict = {
+    warningDetailsGzipV1: gzipSync(JSON.stringify({ taskId: "other", status: "失败" })).toString(
+      "base64",
+    ),
+  };
+  assert.throws(() => decodeWarningRecord("detection_runs", conflict), /INVALID/);
+  assert.throws(() => encodeWarningRecord("warning_events", conflict, JSON.stringify), /RESERVED/);
+});
