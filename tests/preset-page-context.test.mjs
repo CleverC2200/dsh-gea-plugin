@@ -29,10 +29,12 @@ test("ordinary statistics do not mandate a Skill and generic sessions have no bu
   assert.equal(profileFor("auto-negotiation"), undefined);
 });
 
-test("a Native page grants its declared action tool without claiming an HTML lease", () => {
+test("a Native page shares the snapshot reader but not the HTML action bridge", () => {
   const native = allowedTools(profileFor("gea-readonly"), "gea_workbench_apply");
   assert.ok(native.has("gea_workbench_apply"));
   assert.ok(native.has("gea_visible_workbench_context"));
-  assert.ok(!native.has("gea_page"));
+  assert.ok(native.has("gea_page"));
+  assert.match(TOOL_DESCRIPTIONS.gea_page, /action=snapshot/);
+  assert.match(TOOL_DESCRIPTIONS.gea_page, /当前行数和分页总数.*按名称选表号/);
   assert.ok(!native.has("gea_plugin_page_apply"));
 });

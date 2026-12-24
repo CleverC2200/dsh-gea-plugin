@@ -160,3 +160,17 @@ test("forgotten executions never consult or recreate a retired Agent when comple
   f.retire();
   assert.deepEqual(await f.publish(lease), { kind: "accept" });
 });
+
+test("page snapshots keep their Workbench revision and continuation without secondary evidence", async (t) => {
+  const f = await fixture(t);
+  const result = JSON.stringify({
+    source: "CURRENT_PAGE",
+    revision: "v1",
+    readRows: { tool: "gea_page" },
+  });
+  for (let i = 0; i < 2; i++) {
+    const decision = await f.publish(f.begin("gea_page", { action: "snapshot" }), result);
+    assert.deepEqual(decision, { kind: "accept" });
+  }
+  assert.equal(f.owner.snapshot(f.agent).evidence.length, 0);
+});
