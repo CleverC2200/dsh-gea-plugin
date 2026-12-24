@@ -8,7 +8,21 @@ const DISPLAY_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "输出 dsh-ui 围栏前校验复杂 spec（≥3 节点或含表格）。传 JSON 字符串或对象。按 next 执行：emit_fence 原样复制 native_fence_json 或 validated_json，emit_repaired_fence 原样复制 repaired_json，fix_and_revalidate 按诊断修正后重验。校验不核实业务数据和公式。",
 };
 
-export function businessToolDisplay(tool: ToolSchema): ToolSchema {
+export function businessToolDisplay(tool: ToolSchema, nativePage = false): ToolSchema {
+  if (nativePage && tool.name === "gea_page") {
+    const parameters = structuredClone(tool.parameters);
+    const properties = parameters.properties as Record<string, unknown>;
+    parameters.properties = {
+      action: { type: "string", enum: ["snapshot"] },
+      parameters: properties.parameters,
+    };
+    return {
+      ...tool,
+      description:
+        "只读当前 Native 页面。action=snapshot 主动采集，先读摘要的行数和分页总数，按表名选择明细。历史引用用 page_reference_read。",
+      parameters,
+    };
+  }
   if (tool.name !== "forecast_compute" && !DISPLAY_DESCRIPTIONS[tool.name]) return tool;
   const parameters = structuredClone(tool.parameters);
   if (tool.name === "forecast_compute") {

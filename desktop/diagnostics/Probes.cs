@@ -105,6 +105,7 @@ namespace GeaDiagnostics {
         }
         static string SourceLabel(string file) {
             string name = Path.GetFileName(file);
+            if (Path.GetFileName(Path.GetDirectoryName(file)) == "startup-failures") return "plugin-startup-failure";
             if (name == "requests.jsonl") return "request-metadata";
             if (name.StartsWith("crash-")) return "crash-log";
             if (name.StartsWith("stages-")) return "installer-stages";
@@ -179,6 +180,11 @@ namespace GeaDiagnostics {
             foreach (string profile in plan.Profiles) {
                 var stateFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string updateRoot = Path.Combine(profile, "gea", "plugin-updates");
+                string attempts = Path.Combine(updateRoot, "startup-failures");
+                foreach (string file in Files(attempts, 0, 10, p => Path.GetExtension(p).Equals(".json", StringComparison.OrdinalIgnoreCase), false)) {
+                    stateFiles.Add(file);
+                    Source(file, true);
+                }
                 foreach (string file in Files(Path.Combine(profile, "gea"), 1, 2, p => String.Equals(Path.GetDirectoryName(p), updateRoot, StringComparison.OrdinalIgnoreCase) && (Path.GetFileName(p) == "company-update.json" || Path.GetFileName(p) == "latest.json"), false)) {
                     stateFiles.Add(file);
                     Source(file, true);
@@ -195,7 +201,7 @@ namespace GeaDiagnostics {
                     } catch (Exception error) { coverage.Add(new { source = "update-operation-pointer", state = "unavailable", code = ErrorCode(error) }); }
                 }
                 foreach (string relative in new [] { "gea/plugin-updates", "gea/bootstrap", "gea/bundled-refresh" })
-                    foreach (string file in Files(Path.Combine(profile, relative.Replace('/', Path.DirectorySeparatorChar)), 3, 60, p => !stateFiles.Contains(p) && Path.GetExtension(p).Equals(".json", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(p).StartsWith("before-") && !Path.GetFileName(p).Equals("package.json", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(p) != "windows-job-ack.json")) {
+                    foreach (string file in Files(Path.Combine(profile, relative.Replace('/', Path.DirectorySeparatorChar)), 3, 60, p => !stateFiles.Contains(p) && !String.Equals(Path.GetDirectoryName(p), attempts, StringComparison.OrdinalIgnoreCase) && Path.GetExtension(p).Equals(".json", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(p).StartsWith("before-") && !Path.GetFileName(p).Equals("package.json", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(p) != "windows-job-ack.json")) {
                         Source(file, true);
                     }
                 foreach (string file in Files(Path.Combine(profile, ".plugin-manager/logs"), 2, 12, p => Path.GetExtension(p).Equals(".log", StringComparison.OrdinalIgnoreCase))) Source(file, false);

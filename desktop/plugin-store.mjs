@@ -349,8 +349,28 @@ export class PluginStore {
       await writePluginStoreJson(join(this.root, "selection.json"), {
         ...state,
         booting: state.active,
+        retrySelection: undefined,
       });
       return this.selected();
+    });
+  }
+  async retryBoot(expectedId) {
+    return this.withSelectionLock(async () => {
+      const state = await this.status();
+      if (
+        !expectedId ||
+        state.active !== expectedId ||
+        state.booting !== expectedId ||
+        state.verified === expectedId ||
+        state.pending
+      )
+        return false;
+      await writePluginStoreJson(join(this.root, "selection.json"), {
+        ...state,
+        booting: null,
+        retrySelection: expectedId,
+      });
+      return true;
     });
   }
   async confirmBoot(expectedId) {
@@ -376,7 +396,8 @@ export class PluginStore {
         expectedId !== undefined &&
         (state.active !== expectedId ||
           state.booting !== expectedId ||
-          state.verified === expectedId)
+          state.verified === expectedId ||
+          state.pending)
       )
         return null;
       const fallback =
