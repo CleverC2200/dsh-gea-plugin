@@ -399,9 +399,8 @@ test("多接收人大回执完整回读，状态回写按原始载荷核对版�
 });
 
 test("历史普通载荷无需转换，压缩明细不能覆盖任务归属和回执状态", async () => {
-  const { encodeWarningRecord, decodeWarningRecord } = await import(
-    "../src/host/warning-record.ts"
-  );
+  const { encodeWarningRecord, decodeWarningRecord } =
+    await import("../src/host/warning-record.ts");
   const { gzipSync } = await import("node:zlib");
   const old = { id: "r", status: "完成", response: { results: [] } };
   assert.equal(decodeWarningRecord("detection_runs", old), old);
