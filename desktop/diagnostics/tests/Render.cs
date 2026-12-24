@@ -14,7 +14,7 @@ internal static class RenderValidation {
         var assembly = Assembly.LoadFrom(executable);
         var type = assembly.GetType("GeaDiagnostics.DiagnosticWindow");
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var form = (Form)type.GetConstructor(flags, null, new [] { typeof(string) }, null).Invoke(new object[] { run });
+        var form = (Form)type.GetConstructor(flags, null, new [] { typeof(string), typeof(bool) }, null).Invoke(new object[] { run, false });
         if (mode == "small") form.Size = form.MinimumSize;
         var status = (Label)type.GetField("status", flags).GetValue(form);
         var primary = (Button)type.GetField("primary", flags).GetValue(form);
