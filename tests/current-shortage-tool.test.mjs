@@ -651,3 +651,97 @@ test("missing fields, invalid rows and partial pages cannot become zero shortage
     0,
   );
 });
+
+const categoriesArgs = { locationType: "基地", view: "base-categories" };
+const locationPage = (rows) => ({
+  rows,
+  returnedColumns: [...columns, "base", "location_code"],
+  rejectedColumns: [],
+});
+const categoryPage = (rows) => ({
+  rows,
+  returnedColumns: [...columns, "base", "category"],
+  rejectedColumns: [],
+});
+
+test("APS 只隔离异常品类，保留同品类待映射上限并按授权基地分开核实", async () => {
+  const ok = { ...row, base: "华东", category: "汤圆" };
+  const unknown = { ...ok, location_type: "待映射", invalid: 1, available: null, shortage: null };
+  const bad = { ...ok, category: "饺子", invalid: 1, shortage: null };
+  const other = { ...ok, base: "华南" };
+  const all = [ok, unknown, bad, other];
+  const f = fixture("apsplan", async (request) => {
+    if (!request.parameters.gea_p1) return locationPage(all);
+    return categoryPage(all.filter((r) => r.base === request.parameters.gea_p1));
+  });
+  const result = JSON.parse(await f.call(categoriesArgs));
+  assert.equal(result.unit, "件");
+  assert.equal(result.partial, true);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.skipped[0].category, "饺子");
+  assert.deepEqual(result.rows, [
+    { base: "华东", category: "汤圆", shortage: 5, unmappedRemaining: 8 },
+    { base: "华南", category: "汤圆", shortage: 5, unmappedRemaining: 0 },
+  ]);
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((c) => c.request.consumerCode === "aps" && c.configured));
+});
+
+test("跨快照、汇总冲突只隔离对应基地，拒绝权限变化、列裁剪及分页不完整", async () => {
+  const ok = { ...row, base: "华东", category: "汤圆" };
+  const other = { ...ok, base: "华南" };
+  for (const change of [{ snapshot_date: "2026-10-23" }, { remaining: 9 }]) {
+    const f = fixture("apsplan", async ({ parameters: { gea_p1 } }) =>
+      gea_p1
+        ? categoryPage([gea_p1 === ok.base ? ok : { ...other, ...change }])
+        : locationPage([ok, other]),
+    );
+    const result = JSON.parse(await f.call(categoriesArgs));
+    assert.deepEqual(
+      result.rows.map((r) => r.base),
+      ["华东"],
+    );
+    assert.equal(result.skipped[0].base, "华南");
+  }
+  for (const change of [
+    { hasMore: true },
+    { rejectedColumns: ["shortage"] },
+    { truncated: true },
+    { totalRowCount: 3 },
+  ]) {
+    const f = fixture("apsplan", async () => ({ ...locationPage([ok]), ...change }));
+    await assert.rejects(f.call(categoriesArgs), /CURRENT_SHORTAGE_INCOMPLETE/);
+  }
+  const denied = fixture("apsplan", async () => ({ success: false, errorCode: "DENIED" }));
+  assert.equal(JSON.parse(await denied.call(categoriesArgs)).errorCode, "DENIED");
+  const f = fixture("apsplan", async () => {
+    f.switchTo("gea-readonly");
+    return locationPage([ok]);
+  });
+  await assert.rejects(f.call(categoriesArgs));
+  assert.equal(f.calls.length, 1);
+  for (const agent of ["aqkc", "fc", "qll"]) {
+    const wrong = fixture(agent);
+    await assert.rejects(wrong.call(categoriesArgs), /CURRENT_SHORTAGE_APS_SCOPE_REQUIRED/);
+    assert.equal(wrong.calls.length, 0);
+  }
+  await assert.rejects(
+    fixture("apsplan").call({ ...categoriesArgs, sku: "1" }),
+    /CURRENT_SHORTAGE_APS_SCOPE_REQUIRED/,
+  );
+});
+
+test("已核实范围内单个基地分页不完整不影响其他基地", async () => {
+  const ok = { ...row, base: "华东", category: "汤圆" };
+  const f = fixture("apsplan", async ({ parameters: { gea_p1: base } }) => {
+    if (!base) return locationPage([ok, { ...ok, base: "华南" }]);
+    return { ...categoryPage([{ ...ok, base }]), hasMore: base === "华南" };
+  });
+  const result = JSON.parse(await f.call(categoriesArgs));
+  assert.deepEqual(
+    result.rows.map((r) => r.base),
+    ["华东"],
+  );
+  assert.equal(result.skipped[0].base, "华南");
+  assert.equal(result.partial, true);
+});
