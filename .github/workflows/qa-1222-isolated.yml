@@ -1,0 +1,80 @@
+name: Windows 1222 to formal 519 and 305
+on:
+  push:
+    branches: [codex/gea-formal-519-1222-qa]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200'
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [shipped, site]
+    env:
+      STARTING_SUITE: ${{ matrix.trial }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51083069665
+          name: Synear-GEA-0.2.0-rc.2.20261222.1-win-x64-complete
+          path: ${{ runner.temp }}/baseline
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51544932778
+          name: Synear-GEA-0.2.0-rc.2.20261224.1-win-x64-complete
+          path: ${{ runner.temp }}/target
+      - name: Verify exact artifacts and signer on hosted Windows
+        working-directory: scripts/windows-complete-local/direct-1222
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){throw 'wrong runner'}
+          $pair=Get-Content pair.json -Raw|ConvertFrom-Json -AsHashtable
+          $os=Get-CimInstance Win32_OperatingSystem
+          Write-Host $os.Caption $os.BuildNumber
+          foreach($key in 'baseline','target'){
+            $row=$pair[$key]
+            $path=Join-Path $env:RUNNER_TEMP $key
+            $files=@(Get-ChildItem -LiteralPath $path -Recurse -Filter $row.artifact -File)
+            if($files.Count -ne 1){throw "unexpected $key count"}
+            $exe=$files[0].FullName
+            if((Get-FileHash $exe).Hash -ine $row.sha256){throw 'wrong installer'}
+            $signature=Get-AuthenticodeSignature -FilePath $exe
+            if($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ine 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD'){throw 'installer signature'}
+            Write-Host "checked $key $($row.version) Valid $($row.sha256)"
+            if($key -eq 'baseline'){Copy-Item $exe ./recent.exe; continue}
+            Copy-Item $exe ./next.exe
+            $feed=Join-Path $files[0].Directory.FullName nightly.yml
+            if((Get-FileHash $feed).Hash -ine $row.feed -or (Get-FileHash "$exe.blockmap").Hash -ine $row.blockmap){throw 'wrong feed'}
+            Copy-Item $feed ./nightly.yml
+            Copy-Item "$exe.blockmap" ./next.blockmap
+          }
+          foreach($file in $pair.fixtures.Keys){
+            $sha=$pair.fixtures[$file]
+            if($sha -notmatch '^[a-f0-9]{64}$' -or $file -notmatch '^[a-z0-9.-]+\.tgz$'){throw 'fixture identity'}
+            $dest="fixture-$($sha.Substring(0,16)).tgz"
+            curl.exe -fsS --max-time 120 --retry 3 "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/packages/$sha/$file" -o $dest
+            if($LASTEXITCODE -ne 0 -or (Get-FileHash $dest).Hash -ine $sha){throw 'wrong fixture'}
+          }
+      - name: Install original 1222 and update through the desktop
+        working-directory: scripts/windows-complete-local/direct-1222
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          . ..\360-standard-user.ps1
+          $token=Get-GeaStandardToken
+          Write-Host "hosted runner integrity $($token.integrity) elevated $($token.isElevated)"
+          node installed.mjs Recent recent (Get-Command pwsh).Source
+          if($LASTEXITCODE -ne 0){throw 'desktop acceptance failed'}
