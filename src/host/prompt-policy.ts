@@ -98,5 +98,5 @@ export const TOOL_DESCRIPTIONS: Readonly<Record<string, string>> = {
   gea_visible_workbench_context:
     "读取当前销售工作台中与 focus 相关的可见证据。只用于用户引用当前页面的任务，结果不是全量。没有页面时不要重复调用；独立范围查询直接走数据工具。",
   gea_page:
-    "用户问现在、当前页、翻页后用 action=snapshot 主动采集当前视图，不刷新业务。按 fileRead 让程序处理完整数据，按 readRows 取列。历史引用用 page_reference_read。Native 页仅允许 snapshot。HTML 的 context 仅为已上报摘要，focus 收窄范围。仅执行实际声明的 refresh/filter 动作；parameters 为 JSON 字符串。元素操作先读 apply 目录。",
+    "用户问现在、当前页、翻页后用 action=snapshot 主动采集当前视图，不刷新业务。问行数时先省略 parameters，区分当前行数和分页总数。多表按名称选表号，按 readRows 取列或 fileRead 让程序处理选定范围。历史引用用 page_reference_read。Native 页仅允许 snapshot。HTML 的 context 仅为已上报摘要，focus 收窄范围。仅执行实际声明的 refresh/filter 动作；parameters 为 JSON 字符串。元素操作先读 apply 目录。",
 };

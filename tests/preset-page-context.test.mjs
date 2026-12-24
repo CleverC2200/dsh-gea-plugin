@@ -35,5 +35,6 @@ test("a Native page shares the snapshot reader but not the HTML action bridge", 
   assert.ok(native.has("gea_visible_workbench_context"));
   assert.ok(native.has("gea_page"));
   assert.match(TOOL_DESCRIPTIONS.gea_page, /action=snapshot/);
+  assert.match(TOOL_DESCRIPTIONS.gea_page, /当前行数和分页总数.*按名称选表号/);
   assert.ok(!native.has("gea_plugin_page_apply"));
 });
