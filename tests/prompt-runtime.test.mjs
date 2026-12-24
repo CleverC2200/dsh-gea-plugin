@@ -199,6 +199,15 @@ test("repeated catalog, query and evidence calls retain business and standard to
     surfaceFor: () => undefined,
   };
   t.after(mountBusinessPrompts(ctx, business, { readModules: () => [] }, new Map()));
+  const pageGuard = (action) => guard({ name: "gea_page", agent, arguments: { action } });
+  assert.match(pageGuard("snapshot"), /PAGE_NOT_BOUND/);
+  business.surfaceFor = () => ({ menu: "sales-plan" });
+  business.currentPageIdentity = () => ({ pageTool: "gea_workbench_apply" });
+  assert.equal(pageGuard("snapshot"), undefined);
+  for (const action of ["refresh", "draft", "context", "filter"])
+    assert.match(pageGuard(action), /只允许/);
+  business.surfaceFor = () => undefined;
+  delete business.currentPageIdentity;
   const start = async (name = "mcp__gea-gateway__inspect_cube_model") => {
     const exec = {
       name,
