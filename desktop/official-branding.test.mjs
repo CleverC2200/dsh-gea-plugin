@@ -82,7 +82,8 @@ test("company packaging brands native copy without changing the Core build or ru
       });
     }
   `;
-  const source = lifecycle +
+  const source =
+    lifecycle +
     'globalThis.copy = { about: "About DeepSeek Harness", quit: "退出 DeepSeek Harness", id: "@deepseek-ai/dsh-desktop", scheme: "dsh", link: "dsh://open" }; app.setAsDefaultProtocolClient("dsh");';
   await writeFile(join(desktop, "lib/main.js"), source);
   const brandedMain = await prepareOfficialGeaMain(desktop, desktop);
@@ -95,9 +96,9 @@ test("company packaging brands native copy without changing the Core build or ru
   assert.match(prepared, /安全退出/);
   assert.match(prepared, /pluginRecovery \? -1 : 1/);
   runInNewContext(prepared.replaceAll("import.meta.url", "testUrl"), runtime);
-  await writeFile(join(desktop,"lib/main.js"),source.replace("this.readyResolve", "unexpected"));
+  await writeFile(join(desktop, "lib/main.js"), source.replace("this.readyResolve", "unexpected"));
   await assert.rejects(prepareOfficialGeaMain(desktop, desktop), /STARTUP_CONTRACT_DRIFT/);
-  await writeFile(join(desktop,"lib/main.js"),source);
+  await writeFile(join(desktop, "lib/main.js"), source);
   assert.equal(runtime.copy.about, "About Synear GEA");
   assert.equal(runtime.copy.quit, "退出 Synear GEA");
   assert.equal(runtime.copy.id, "@deepseek-ai/dsh-desktop");
