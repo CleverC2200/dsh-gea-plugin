@@ -1343,9 +1343,13 @@ test(
           "页面声明后该会话应能看到生成的工具：" +
             JSON.stringify(modelRequests[0].tools.map((tool) => tool.function.name)),
         );
-        assert.ok(
-          !modelRequests[0].tools.some((tool) => tool.function.name === "gea_page"),
-          "Native grant 不建立 HTML lease",
+        const nativeReader = modelRequests[0].tools.find(
+          (tool) => tool.function.name === "gea_page",
+        );
+        assert.deepEqual(
+          nativeReader.function.parameters.properties.action.enum,
+          ["snapshot"],
+          "Native 只声明实时采集，不开放 HTML 查询刷新或草稿动作",
         );
         assert.ok(
           !modelRequests[0].tools.some((tool) => tool.function.name === "gea_plugin_page_apply"),

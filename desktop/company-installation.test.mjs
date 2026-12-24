@@ -812,6 +812,8 @@ for (const failure of [
   "partial",
   "interrupted-initialization",
   "interrupted-preparation",
+  "new-desktop",
+  "new-suite",
 ])
   test(`the shipped bootstrap retains the previous graph across bundled preparation and trial failure (${failure})`, async (t) => {
     const home = await mkdtemp(join(tmpdir(), "gea bootstrap installation "));
@@ -944,7 +946,51 @@ for (const failure of [
       assert.ok(JSON.parse(await readFile(lock)).pid > 0);
       assert.equal(await readFile(join(home, "draft.json"), "utf8"), "keep draft");
     }
+    const successor = failure === "new-desktop" || failure === "new-suite";
+    if (successor) options.desktopVersion = "0.2.0-rc.2.20261222.1";
     const boot = await prepareCompanyBoot(options);
+    if (successor) {
+      assert.equal(boot.trial, true);
+      assert.equal(
+        (await installation.rollback("GEA_TRIAL_USER_ROLLBACK", boot.graphId)).changed,
+        true,
+      );
+      const restored = await prepareCompanyBoot(options);
+      assert.equal(restored.graphId, "baseline");
+      await installation.store.confirmBoot(restored.graphId);
+      assert.equal((await prepareCompanyBoot(options)).graphId, "baseline");
+      assert.equal(calls, 1);
+      const failures = join(profile, "gea/plugin-updates/startup-failures");
+      const [file] = await readdir(failures);
+      const evidence = await readFile(join(failures, file));
+      if (failure === "new-desktop") options.desktopVersion = "0.2.0-rc.2.20261224.1";
+      else {
+        packages[2].version = "0.0.3";
+        packages[2].sha256 = "c".repeat(64);
+      }
+      const upgraded = await prepareCompanyBoot(options);
+      assert.equal(upgraded.trial, true);
+      assert.notEqual(upgraded.graphId, boot.graphId);
+      assert.equal(calls, 2);
+      assert.equal(
+        await installation.confirmRuntime(
+          packages.map(({ name, version }) => ({
+            name,
+            resolvedDir: join(profile, "node_modules", name),
+            host: { kind: "active", stamp: { name, version } },
+            client: { kind: "observed", stamp: { name, version } },
+          })),
+        ),
+        true,
+      );
+      const cold = await prepareCompanyBoot(options);
+      assert.equal(cold.graphId, upgraded.graphId);
+      assert.equal(cold.trial, false);
+      assert.equal(calls, 2);
+      assert.deepEqual(await readFile(join(failures, file)), evidence);
+      assert.equal(await readFile(join(home, "draft.json"), "utf8"), "keep draft");
+      return;
+    }
     if (failure === "interrupted-preparation") {
       const receipt = await readCompanyUpdate(profile);
       assert.match(boot.graphId, /^bundled-/);

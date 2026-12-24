@@ -220,6 +220,12 @@ export function mountBusinessPrompts(
         return ["gea_page", "gea_workbench_apply"].includes(exec.name) && !pageBound(agent)
           ? "GEA_BUSINESS_TOOL_NOT_ALLOWED: reason=PAGE_NOT_BOUND。当前业务会话未绑定页面；打开相应业务页面并连接当前会话后再读取页面证据。独立查询结果不能代替页面确定性结果。"
           : "GEA_BUSINESS_TOOL_NOT_ALLOWED: 当前业务角色未声明此工具能力。";
+      if (
+        exec.name === "gea_page" &&
+        business.currentPageIdentity?.(agent.id)?.pageTool === "gea_workbench_apply" &&
+        (exec.arguments as { action?: string }).action !== "snapshot"
+      )
+        return "GEA_BUSINESS_TOOL_NOT_ALLOWED: 当前 Native 页面只允许 gea_page 的 snapshot 读取，页面动作请用 gea_workbench_apply。";
       if (exec.name === "gea_sales_plan_read") {
         const questions = agent.session
           .snapshotEvents()
@@ -509,13 +515,18 @@ export function mountBusinessPrompts(
       const state = executionState.snapshot(agent);
       refreshMask(agent);
       const visible = new Set(ctx.tools.schemas(agent).map((tool) => tool.name));
+      const nativePage =
+        business.currentPageIdentity?.(agent.id)?.pageTool === "gea_workbench_apply";
       const tools = toolsForTurn
         .filter((tool) => visible.has(tool.name))
         .map((tool) =>
-          businessToolDisplay({
-            ...tool,
-            description: TOOL_DESCRIPTIONS[tool.name] ?? tool.description,
-          }),
+          businessToolDisplay(
+            {
+              ...tool,
+              description: TOOL_DESCRIPTIONS[tool.name] ?? tool.description,
+            },
+            nativePage,
+          ),
         );
       const baseSections = currentShortageResource(profile.consumerCode)
         ? [

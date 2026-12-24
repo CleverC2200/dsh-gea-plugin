@@ -97,7 +97,6 @@ import { validateServiceAccounts } from "../shared/service-accounts.js";
 import { readSalesPlanWorkflowConfig } from "./workflow-config.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { brandString, type Branded } from "@deepseek-ai/dsh-brand";
-import QRCode from "qrcode";
 import { resolveEnvironments } from "../shared/environments.js";
 import { Decimal } from "decimal.js";
 import { transportSignal } from "../shared/transport-signal.ts";
@@ -2878,6 +2877,7 @@ export class Business {
       `gea-client://scan-login?feishuScanQrcodeId=${encodeURIComponent(id)}`,
     );
     url.searchParams.set("tenantId", "0");
+    const { default: QRCode } = await import("qrcode");
     const image = await QRCode.toDataURL(url.href, { width: 256, margin: 2 });
     if (epoch.aborted) throw new Error("STALE_SELECTION");
     this.qr = { id, loginId, createdAt: Date.now() };
