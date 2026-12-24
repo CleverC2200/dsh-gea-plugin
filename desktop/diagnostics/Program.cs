@@ -19,13 +19,13 @@ namespace GeaDiagnostics {
                 }
                 string acceptance = args.Length >= 2 && args[0] == "--acceptance" ? args[1] : null;
                 if (args.Contains("--headless") && acceptance != null) {
-                    Collection.Collect(Collection.Create(acceptance), delegate {}, CancellationToken.None); return 0;
+                    Collection.Collect(Collection.Create(acceptance), delegate {}, CancellationToken.None, args.Contains("--startup")); return 0;
                 }
                 Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
                 bool created; string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
                 using (var single = new Mutex(true, "Local\\GEA.Diagnostics." + sid, out created)) {
                     if (!created) { MessageBox.Show("日志采集工具已经打开，请使用原来的窗口。", "GEA日志采集", MessageBoxButtons.OK, MessageBoxIcon.Information); return 0; }
-                    Application.Run(new DiagnosticWindow(acceptance));
+                    Application.Run(new DiagnosticWindow(acceptance, args.Contains("--startup")));
                 }
                 return 0;
             } catch (Exception error) {
@@ -41,11 +41,13 @@ namespace GeaDiagnostics {
         readonly Button primary = new Button();
         readonly Button secondary = new Button();
         readonly string acceptance;
+        readonly bool startup;
         readonly CancellationTokenSource cancel = new CancellationTokenSource();
         CollectionResult result;
         bool busy = true;
         bool closeRequested;
-        internal DiagnosticWindow(string value) {
+        internal DiagnosticWindow(string value, bool trace) {
+            startup = trace;
             acceptance = value;
             Text = "GEA日志采集"; StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(650, 455); MinimumSize = new Size(610, 470);
             AutoScaleMode = AutoScaleMode.Dpi; Font = new Font("Microsoft YaHei UI", 10F); BackColor = Color.White; FormBorderStyle = FormBorderStyle.Sizable; MaximizeBox = false;
@@ -53,7 +55,7 @@ namespace GeaDiagnostics {
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 54)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 12)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36)); root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             root.Controls.Add(new Label { Text = "GEA日志采集  " + BuildInfo.Version, Font = new Font(Font.FontFamily, 20F, FontStyle.Bold), Dock = DockStyle.Fill, ForeColor = Color.FromArgb(155, 20, 33) }, 0, 0);
-            root.Controls.Add(new Label { Text = "更新卡住时请保留安装窗口，直接开始采集。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
+            root.Controls.Add(new Label { Text = startup ? "请启动 GEA，保持此窗口打开约 3 分钟。\n采集整机负载、常见高占用程序名和 GEA 线程耗时。" : "更新卡住时请保留安装窗口，直接开始采集。\n仅收集技术信息，不修改系统或应用设置。", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(65, 65, 65) }, 0, 1);
             var list = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2, Padding = new Padding(0, 9, 0, 0) };
             list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); list.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             string[] names = { "系统环境与软件版本", "客户端启动与崩溃", "安装与更新记录", "页面与接口错误", "Windows 相关事件", "进程与资源采样" };
@@ -85,7 +87,7 @@ namespace GeaDiagnostics {
                 plan = Collection.Create(acceptance);
                 result = await Task.Run(() => Collection.Collect(plan, delegate(string text, int percent) {
                     if (!IsDisposed) BeginInvoke(new Action(delegate { status.Text = text; progress.Value = Math.Max(0, Math.Min(100, percent)); }));
-                }, cancel.Token));
+                }, cancel.Token, startup));
                 status.Text = "日志包已保存"; detail.Text = result.Partial ? "部分记录未获取，已在包内列明。请将 ZIP 发给技术支持。" : "请将生成的 ZIP 发给技术支持。";
                 primary.Text = "打开文件夹"; primary.BackColor = Color.FromArgb(155, 20, 33); primary.ForeColor = Color.White; primary.FlatStyle = FlatStyle.Flat; secondary.Visible = true;
             } catch (OperationCanceledException) { if (plan != null) Privacy.Save(Path.Combine(plan.Run, "result.json"), new { status = "cancelled" }); status.Text = "已取消收集"; detail.Text = "本次没有生成日志包，应用和系统保持原状。"; primary.Text = "关闭"; }
