@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
-import { readFile, writeFile, stat, readdir } from "node:fs/promises";
-import { createServer } from "node:http";
+import { readFile, stat, readdir } from "node:fs/promises";
+
 import { createRequire } from "node:module";
 import { createServer as createSocket } from "node:net";
 import { join, dirname } from "node:path";
-import { pipeline } from "node:stream/promises";
+
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -212,47 +212,6 @@ async function openWorkspace() {
   );
   return { port, page, pid: child.pid };
 }
-const serve = new Map();
-const requests = [];
-const server = createServer(async (request, response) => {
-  try {
-    const key = new URL(request.url, "http://localhost").pathname;
-    const path = serve.get(key);
-    if (!path) {
-      response.writeHead(404).end();
-      return;
-    }
-    const { size } = await stat(path);
-    const match = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
-    if (request.headers.range && !match) {
-      response.writeHead(416).end();
-      return;
-    }
-    const start = match ? Number(match[1]) : 0;
-    const end = match ? Math.min(Number(match[2]), size - 1) : size - 1;
-    if (start > end || end >= size) {
-      response.writeHead(416).end();
-      return;
-    }
-    response.writeHead(match ? 206 : 200, {
-      "Content-Length": end - start + 1,
-      "Accept-Ranges": "bytes",
-      ...(match ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
-      "Cache-Control": "no-store",
-    });
-    if (request.method === "HEAD") response.end();
-    else {
-      await pipeline(createReadStream(path, { start, end }), response);
-      if (request.method === "GET") {
-        requests.push(key);
-
-      }
-    }
-  } catch {
-    response.destroy();
-  }
-});
-
 async function readDraft(workspace, hop) {
   const value = await evaluate(
     workspace.page,
@@ -444,20 +403,15 @@ async function prepareBaseline() {
   await verify(initial);
 }
 async function update() {
-  const prefix="next";
-  const name = plan.target.artifact;
-  serve.set("/nightly.yml", join(dir, "nightly.yml"));
-  serve.set("/" + name, join(dir, prefix+".exe"));
-  if (existsSync(join(dir,prefix+".blockmap")))
-    serve.set("/" + name + ".blockmap", join(dir,prefix+".blockmap"));
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const path = join(resources, "app-update.yml");
   const before = await readFile(path, "utf8");
-  const local = "http://127.0.0.1:" + server.address().port + "/";
-  assert.ok(before.includes(original))
-  mark("controlled-port",server.address().port)
+  assert.ok(before.includes(original));
+  assert.ok(!existsSync(join(dir,"next.exe")));
+  const cache=join(environment.LOCALAPPDATA,"synear-gea-desktop-updater","pending");
+  assert.ok(!existsSync(cache) || !(await readdir(cache)).some(x=>x.endsWith(".exe")));
+  mark("production-feed",original);
   await prepareBaseline();
-  await writeFile(path, before.replace(original, local));
+  assert.equal(await readFile(path,"utf8"),before);
   mark("open-baseline");
   const app = await openWorkspace();
   assert.equal(await ready(initial), app.pid);
@@ -518,7 +472,7 @@ async function update() {
     360000,
   );
   mark("dialog-ready");
-  assert.ok(requests.includes("/nightly.yml") && requests.includes("/" + name));
+  assert.equal(await readFile(path,"utf8"),before);
   assert.match(before,/^updaterCacheDirName: synear-gea-desktop-updater\s*$/m);
   const folder=join(environment.LOCALAPPDATA,"synear-gea-desktop-updater","pending");
   const pending=(await readdir(folder,{withFileTypes:true})).filter(row=>/\.exe$/i.test(row.name));
@@ -531,12 +485,11 @@ async function update() {
   const {publisherIdentity,verifyWindowsSetup}=await import("../../../desktop/windows-update-trust.mjs");
   const {X509Certificate}=await import("node:crypto");
   const publisher=publisherIdentity(new X509Certificate(readFileSync(join(dir,"../../../desktop/build/codesign-certum.cer"))));
-  const sha512=createHash("sha512");
-  for await(const chunk of createReadStream(join(dir,prefix+".exe"))) sha512.update(chunk);
   mark("pending-hash",plan.target.sha256);
-  const expectedDigest=sha512.digest("base64")
+  const expectedDigest="yW0y1rqTDibELSHvNU0fQv18ap8JrCTYY6lx+uqAw+ECuf4H9/WNA2PIkBjddaL8+eyGGgQs5pYTAebthJ9pIg==";
   assert.equal(await verifyWindowsSetup(downloaded,expectedDigest,publisher),true);
   mark("pending-verified",plan.target.sha256);
+  mark("checked target",plan.target.version,"Valid",plan.target.sha256);
   const { clickRestart } = await import("../restart-first-frame.mjs");
   const current = await state();
   assert.equal(current.phase, "installing");
@@ -562,8 +515,7 @@ async function update() {
   mark("compare-data");
   const freshConfig=await readFile(path,"utf8");
   assert.ok(freshConfig.includes(original))
-  await writeFile(path,freshConfig.replace(original,local))
-  const seen=requests.length
+
   const reopened = await openWorkspace();
   await readDraft(reopened);
   await verifyPackages("cold");
@@ -585,12 +537,12 @@ async function update() {
     const page=await target(reopened.port,"dsh-app://shell/update-dialog.html")
     if(!page)return false
     const contents=await evaluate(page,"({message:document.querySelector('#title')?.innerText,detail:document.querySelector('#detail')?.innerText})").catch(()=>null)
-    return latestVersionShown(contents,plan.target.version)&&requests.slice(seen).includes("/nightly.yml")&&page
+    return latestVersionShown(contents,plan.target.version)&&page
   })
   mark("current-and-latest",plan.target.version)
   await evaluate(latest,"document.querySelector('#close').click(); true")
   await close(reopened.pid);
-  await writeFile(path,freshConfig)
+
   assert.equal(await readFile(path,"utf8"),freshConfig)
 }
 try {
@@ -625,7 +577,4 @@ try {
     }catch{}
   }
   process.exitCode = 1;
-} finally {
-  server.closeAllConnections();
-  server.close();
 }

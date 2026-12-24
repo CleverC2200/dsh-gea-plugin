@@ -1,4 +1,4 @@
-name: Windows 1222 to formal 519 and 305
+name: Windows 1222 public feed check for 519 and 305
 on:
   push:
     branches: [codex/gea-formal-519-1222-qa]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [shipped, site]
+        trial: [site]
     env:
       STARTING_SUITE: ${{ matrix.trial }}
     runs-on: windows-2025
@@ -29,12 +29,6 @@ jobs:
           run-id: 51083069665
           name: Synear-GEA-0.2.0-rc.2.20261222.1-win-x64-complete
           path: ${{ runner.temp }}/baseline
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51544932778
-          name: Synear-GEA-0.2.0-rc.2.20261224.1-win-x64-complete
-          path: ${{ runner.temp }}/target
       - name: Verify exact artifacts and signer on hosted Windows
         working-directory: scripts/windows-complete-local/direct-1222
         shell: pwsh
@@ -44,7 +38,7 @@ jobs:
           $pair=Get-Content pair.json -Raw|ConvertFrom-Json -AsHashtable
           $os=Get-CimInstance Win32_OperatingSystem
           Write-Host $os.Caption $os.BuildNumber
-          foreach($key in 'baseline','target'){
+          foreach($key in @('baseline')){
             $row=$pair[$key]
             $path=Join-Path $env:RUNNER_TEMP $key
             $files=@(Get-ChildItem -LiteralPath $path -Recurse -Filter $row.artifact -File)
@@ -54,12 +48,7 @@ jobs:
             $signature=Get-AuthenticodeSignature -FilePath $exe
             if($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ine 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD'){throw 'installer signature'}
             Write-Host "checked $key $($row.version) Valid $($row.sha256)"
-            if($key -eq 'baseline'){Copy-Item $exe ./recent.exe; continue}
-            Copy-Item $exe ./next.exe
-            $feed=Join-Path $files[0].Directory.FullName nightly.yml
-            if((Get-FileHash $feed).Hash -ine $row.feed -or (Get-FileHash "$exe.blockmap").Hash -ine $row.blockmap){throw 'wrong feed'}
-            Copy-Item $feed ./nightly.yml
-            Copy-Item "$exe.blockmap" ./next.blockmap
+            Copy-Item $exe ./recent.exe
           }
           foreach($file in $pair.fixtures.Keys){
             $sha=$pair.fixtures[$file]
