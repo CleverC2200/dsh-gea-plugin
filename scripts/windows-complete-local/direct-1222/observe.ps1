@@ -12,7 +12,7 @@ $rows=@(foreach($i in $items){
     $kind=if ($i.CommandLine -match 'dsh-desktop-host'){'host'}elseif($i.CommandLine -match 'company-bootstrap'){'prepare'}elseif($i.CommandLine -match '--type=([a-z-]+)'){$Matches[1]}else{'other'}
     $updated=$i.CommandLine -match '(?:^|\s)--updated(?:\s|$)'
     $title=if ($p.MainWindowTitle -match 'GEA|DeepSeek'){'product'}elseif($p.MainWindowTitle){'other'}else{'none'}
-    [ordered]@{pid=$i.ProcessId;parent=$i.ParentProcessId;kind=$kind;updated=$updated;session=$i.SessionId;title=$title;handle=[bool]$p.MainWindowHandle;responsive=$p.Responding;listens=@($ports|Where-Object OwningProcess -eq $i.ProcessId).Count}
+    [ordered]@{pid=$i.ProcessId;parent=$i.ParentProcessId;kind=$kind;updated=$updated;session=$i.SessionId;title=$title;handle=($p.MainWindowHandle -ne 0);responsive=$p.Responding;listens=@($ports|Where-Object OwningProcess -eq $i.ProcessId).Count}
 })
 $stages=@(foreach($n in 'startup-trial','startup-regular','trial-observation'){
     $f=Join-Path $records "$n.json"

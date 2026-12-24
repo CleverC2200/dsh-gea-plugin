@@ -50,7 +50,16 @@ if($Action -eq 'exit'){
     $uiDriver=$driver.ScriptBlock
     try { $window=Wait-Gea360Ui $uiDriver @('workspace','failed','recovery') 90 } catch { return ('driver-'+$_.Exception.GetType().Name+'-'+$_.InvocationInfo.ScriptLineNumber) }
     if($window.state -ne 'workspace' -or $window.pid -ne [int]$Version){return ('window-'+$window.state)}
-    $quit=Request-Gea360NormalExit $uiDriver $window.pid
+    $attempts=0
+    do {
+        $attempts++
+        $check=Get-Process -Id ([int]$Version) -ErrorAction Stop
+        if($check.Path -ine $exe -or $check.MainWindowHandle -eq 0 -or !$check.Responding){throw 'exit-target-not-responsive'}
+        $quit=Request-Gea360NormalExit $uiDriver $window.pid
+        if($quit.requested -or $quit.reason -ne 'workspace-not-ready' -or $quit.attempts -ne 0){break}
+        $window=Wait-Gea360Ui $uiDriver @('workspace','failed','recovery') 8
+        if ($window.state -ne 'workspace' -or $window.pid -ne [int]$Version){throw 'exit-owner-changed'}
+    } while ($attempts -lt 3)
     if(!$quit.requested){return ('quit-'+$quit.reason)}
     return $quit.method
 }
