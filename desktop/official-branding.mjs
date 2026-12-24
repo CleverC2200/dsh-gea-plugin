@@ -74,6 +74,8 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "installation-readiness.cjs",
                 "company-desktop.mjs",
                 "company-startup.mjs",
+                "company-trial-window.mjs",
+                "company-trial-preload.cjs",
                 "company-restart.cjs",
                 "company-installation.mjs",
                 "company-repair.mjs",

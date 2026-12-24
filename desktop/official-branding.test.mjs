@@ -68,6 +68,9 @@ test("company packaging brands native copy without changing the Core build or ru
       this.child = child;
 \t\tchild.stderr?.setEncoding("utf8");
       if (message.type === "ready") this.readyResolve({});
+      app.whenReady().then(main).catch(() => {});
+      let restartRequest;
+\tipcMain.handle(DESKTOP_IPC.restart, () => {});
       const failure = updateStopFailure;
       const dependencies = { recoverLockedHost: async () => {} };
       const parent = mainWindow;

@@ -35,6 +35,7 @@ void resumePendingInstallation(app)
     return startCompanyDesktop({
       app,
       dialog,
+      BrowserWindow: require("electron").BrowserWindow,
       root: __dirname,
       resources: process.resourcesPath,
       workspace,

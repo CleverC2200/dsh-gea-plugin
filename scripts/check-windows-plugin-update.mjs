@@ -219,7 +219,7 @@ try {
       receipt.userDataPreserved !== true ||
       receipt.productionDataTouched !== false ||
       receipt.results?.map((row) => row.stage).join(",") !==
-        "baseline,killed-preparation,killed-trial,automatic-rollback"
+        "baseline,killed-preparation,killed-trial,user-rollback"
     )
       throw Error("WINDOWS_COMPANY_RECEIPT_REJECTED");
     execFileSync(

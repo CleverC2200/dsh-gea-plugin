@@ -15,6 +15,25 @@ internal static class LogRegression {
                 plan.Profiles.Any(p => p.EndsWith(Path.Combine("Synear GEA Test", "DSH", "profiles", "desktop"))) &&
                 plan.UpdaterCache.EndsWith("synear-gea-desktop-updater");
         });
+        Check(failures, "previous-startup-failure-survives-later-updates", delegate {
+            string run = Path.Combine(args[0], "trial");
+            var plan = CollectionPlan.Discover(run, run);
+            plan.Fixture = true;
+            plan.InstallerLogs = Path.Combine(run, "stages");
+            plan.AppRoots = new string[0];
+            plan.Profiles = new [] { Path.Combine(run, "Synear GEA", "DSH", "profiles", "desktop") };
+            plan.UpdaterCache = Path.Combine(run, "cache");
+            string root = Path.Combine(plan.Profiles[0], "gea", "plugin-updates");
+            string folder = Directory.CreateDirectory(Path.Combine(root, "startup-failures")).FullName;
+            string old = Path.Combine(folder, "attempt.json");
+            File.WriteAllText(old, "{\"code\":\"GEA_TRIAL_USER_ROLLBACK\",\"operationId\":\"previous\",\"problem\":{\"stage\":\"client-missing\",\"password\":\"canary-private\"}}");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-90));
+            for (int i = 0; i < 75; i++) File.WriteAllText(Path.Combine(root, i + ".json"), "{\"stage\":\"completed\"}");
+            string output = Path.Combine(run, "updates");
+            new Probe(plan, "updates", output).Run();
+            string data = String.Join("\n", Directory.GetFiles(output).Select(File.ReadAllText));
+            return data.Contains("GEA_TRIAL_USER_ROLLBACK") && data.Contains("client-missing") && !data.Contains("canary-private");
+        });
         Check(failures, "new-profile-and-extract-log-privacy", delegate {
             string run = Path.Combine(args[0], "installer");
             var plan = CollectionPlan.Discover(run, run);

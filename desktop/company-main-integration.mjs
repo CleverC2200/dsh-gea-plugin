@@ -48,5 +48,23 @@ export function companyStartupIntegration(source) {
     "this.child = child;\n\t\tchild.stderr?.setEncoding",
     'this.child = child;\n\t\tapp.emit("gea-host-started", child.pid);\n\t\tchild.stderr?.setEncoding',
   );
+  replace(
+    "let restartRequest;\n\tipcMain.handle(DESKTOP_IPC.restart,",
+    `app.on("gea-trial-restart", async (commit, resolve, reject) => {
+      const blocked = () => quitting || shuttingDown || shellInstallerOwnsQuit || desktopUpdating();
+      try {
+        if (blocked() || !await quitConfirmation.confirm() || blocked() || !await commit()) return resolve(false);
+        app.relaunch();
+        finishQuit();
+        resolve(true);
+      } catch(error) { reject(error); }
+    });
+    let restartRequest;
+\tipcMain.handle(DESKTOP_IPC.restart,`,
+  );
+  replace(
+    "app.whenReady().then(main).catch(",
+    "app.whenReady().then(async () => { if (await app.geaCompanyStartup) return main(); }).catch(",
+  );
   return source;
 }

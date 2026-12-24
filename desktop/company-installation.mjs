@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { PluginStore, writePluginStoreJson } from "./plugin-store.mjs";
 import { materializeGraph } from "./core-layer.mjs";
 import { copyGraphEntry, relocateVirtualStore } from "./copy-graph.mjs";
+import { saveTrialFailure } from "./company-startup.mjs";
 import { companyPackageNames } from "./company-archives.mjs";
 import { companyUpdatePath, readCompanyUpdate } from "./company-update.mjs";
 import {
@@ -594,6 +595,7 @@ export class CompanyInstallation {
             join(this.profile, "gea/plugin-updates/trial-observation.json"),
             {
               operationId: selected.id,
+              id: process.env.GEA_TRIAL_ATTEMPT,
               pid: process.pid,
               stage,
               packageName,
@@ -1004,6 +1006,9 @@ export class CompanyInstallation {
     };
   }
   async failOperation(id, diagnostic) {
+    await saveTrialFailure(this.profile, id, diagnostic, "failed").catch(() =>
+      console.error("GEA_TRIAL_ARCHIVE_FAILED"),
+    );
     const runtime = join(this.profile, "gea/plugin-updates");
     try {
       if (id !== "baseline") {
