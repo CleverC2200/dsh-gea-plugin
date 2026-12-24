@@ -1,3 +1,4 @@
+import { decodeWarningRecord, encodeWarningRecord } from "./warning-record.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -97,6 +98,7 @@ function fail(code: string, message: string): never {
 
 export async function warningStorage(owner: Owner, input: unknown, execute: Execute) {
   const request = inputSchema.parse(input);
+  const storedPayloads = new WeakMap<Record<string, unknown>, string>();
   async function sql(statement: string, parameters: Record<string, unknown> = {}) {
     const id =
       "warning-" +
@@ -150,7 +152,10 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
         ...rows.map((item) => {
           const payload = parsePayload(item.payload);
           if (payload.id !== item.id) fail("WARNING_RECORD_INVALID", "预警记录标识与正文不一致");
-          return payload;
+          const decoded = decodeWarningRecord(table, payload);
+          if (decoded !== payload || table === "warning_events")
+            storedPayloads.set(decoded, canonical(payload));
+          return decoded;
         }),
       );
     }
@@ -289,7 +294,10 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
   ) {
     const id = text.parse(item.id);
     if (prior && canonical(prior) === canonical(item)) return;
-    const values: Record<string, unknown> = { ...columns, payload: canonical(item) };
+    const values: Record<string, unknown> = {
+      ...columns,
+      payload: encodeWarningRecord(table, item, canonical),
+    };
     const names = Object.keys(values);
     const parameters = Object.fromEntries(
       names.map((name, i) => ["gea_p" + (i + 1), values[name]]),
@@ -308,7 +316,7 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
         parameters,
       );
     } else {
-      parameters.gea_p199 = canonical(prior);
+      parameters.gea_p199 = storedPayloads.get(prior) ?? canonical(prior);
       parameters.gea_p200 = id;
       const assignments = names
         .filter((name) => name !== "id")
