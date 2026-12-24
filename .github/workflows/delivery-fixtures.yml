@@ -1,109 +1,10 @@
-name: Sign verified Windows diagnostics 0.2.5
-on:
-  workflow_dispatch:
-    inputs:
-      windows_store_signing:
-        type: boolean
-        default: false
+name: Validate signed collector 0.2.5 without signing permissions
+on: workflow_dispatch
 permissions:
   contents: read
   actions: read
 jobs:
-  preflight:
-    if: github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.ref == 'refs/heads/codex/gea-collector-025-certum-1224' && github.run_attempt == 1
-    runs-on: windows-2025
-    timeout-minutes: 15
-    env:
-      GEA_WINDOWS_STORE_CERT_SHA1: 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD'
-      UNSIGNED_SHA256: 06692ca5b05a8c518c4de5612420f7a5bdb8e394c4a6529a1ddf8b0315520421
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 3
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24.14.1"
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51557263253
-          name: GEA-log-collector-51557263253
-          path: ${{ runner.temp }}/collector-input
-      - name: Check pinned CI executable and ordinary user evidence
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          if ((git rev-parse HEAD~2) -ne '46a34d24756aec9ad1be596035c48a6e3280ad53') { throw 'UNEXPECTED_SIGNING_PARENT' }
-          $inputDir=Join-Path $env:RUNNER_TEMP 'collector-input'
-          $exe=Join-Path $inputDir 'diagnostics-build/GEA日志采集.exe'
-          $report=Get-Content -Raw (Join-Path $inputDir 'diagnostics-ui/ordinary-ui-result.json') | ConvertFrom-Json
-          if (!$report.passed -or $report.elevated -or !$report.privacyCanariesAbsent -or !$report.zipReadable) { throw 'TEST_REQUIRED' }
-          if ((Get-FileHash $exe).Hash -ne $env:UNSIGNED_SHA256 -or (Get-Item $exe).VersionInfo.FileVersion -ne '0.2.5.0') { throw 'COLLECTOR_MISMATCH' }
-          if ($env:GEA_WINDOWS_STORE_CERT_SHA1 -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD') { throw 'IDENTITY_MISMATCH' }
-          $dir=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'collector-signed')
-          Copy-Item -LiteralPath $exe -Destination (Join-Path $dir.FullName 'GEA-Diagnostics.exe')
-  sign-collector:
-    needs: preflight
-    if: inputs.windows_store_signing && github.repository == 'CleverC2200/dsh-gea-plugin' && github.actor == 'CleverC2200' && github.ref == 'refs/heads/codex/gea-collector-025-certum-1224' && github.run_attempt == 1
-    runs-on: windows-2025
-    timeout-minutes: 15
-    environment: windows-certum
-    env:
-      GEA_WINDOWS_STORE_CERT_SHA1: ${{ vars.GEA_WINDOWS_STORE_CERT_SHA1 }}
-      UNSIGNED_SHA256: 06692ca5b05a8c518c4de5612420f7a5bdb8e394c4a6529a1ddf8b0315520421
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 3
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24.14.1"
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 51557263253
-          name: GEA-log-collector-51557263253
-          path: ${{ runner.temp }}/collector-input
-      - name: Check pinned CI executable and ordinary user evidence
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          if ((git rev-parse HEAD~2) -ne '46a34d24756aec9ad1be596035c48a6e3280ad53') { throw 'UNEXPECTED_SIGNING_PARENT' }
-          $inputDir=Join-Path $env:RUNNER_TEMP 'collector-input'
-          $exe=Join-Path $inputDir 'diagnostics-build/GEA日志采集.exe'
-          $report=Get-Content -Raw (Join-Path $inputDir 'diagnostics-ui/ordinary-ui-result.json') | ConvertFrom-Json
-          if (!$report.passed -or $report.elevated -or !$report.privacyCanariesAbsent -or !$report.zipReadable) { throw 'TEST_REQUIRED' }
-          if ((Get-FileHash $exe).Hash -ne $env:UNSIGNED_SHA256 -or (Get-Item $exe).VersionInfo.FileVersion -ne '0.2.5.0') { throw 'COLLECTOR_MISMATCH' }
-          if ($env:GEA_WINDOWS_STORE_CERT_SHA1 -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD') { throw 'IDENTITY_MISMATCH' }
-          $dir=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'collector-signed')
-          Copy-Item -LiteralPath $exe -Destination (Join-Path $dir.FullName 'GEA-Diagnostics.exe')
-      - uses: ./.github/actions/windows-certum
-        with:
-          account: ${{ secrets.GEA_CERTUM_ACCOUNT }}
-          seed: ${{ secrets.GEA_CERTUM_TOTP_SECRET }}
-      - name: Timestamp and verify the exact collector
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $dir=Join-Path $env:RUNNER_TEMP 'collector-signed'
-          $exe=Join-Path $dir 'GEA-Diagnostics.exe'
-          if ((Get-FileHash $exe).Hash -ne $env:UNSIGNED_SHA256) { throw 'COLLECTOR_CHANGED' }
-          & $env:GEA_WINDOWS_SIGNTOOL sign /s My /sha1 $env:GEA_WINDOWS_STORE_CERT_SHA1 /fd SHA256 /tr http://time.certum.pl /td SHA256 $exe
-          if ($LASTEXITCODE) { throw 'SIGN_FAILED' }
-          & $env:GEA_WINDOWS_SIGNTOOL verify /pa /all /tw $exe
-          if ($LASTEXITCODE) { throw 'TRUST_FAILED' }
-          $sig=Get-AuthenticodeSignature -LiteralPath $exe
-          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $env:GEA_WINDOWS_STORE_CERT_SHA1 -or !$sig.TimeStamperCertificate) { throw 'SIGNER_MISMATCH' }
-          [ordered]@{version='0.2.5'; run=$env:GITHUB_RUN_ID; workflowHead=$env:GITHUB_SHA; buildRun=51557263253; unsignedSha256=$env:UNSIGNED_SHA256; signedSha256=(Get-FileHash $exe).Hash.ToLower(); signer=$sig.SignerCertificate.Thumbprint; publisher=$sig.SignerCertificate.Subject; signature=[string]$sig.Status; timestamp=$sig.TimeStamperCertificate.Thumbprint} | ConvertTo-Json | Set-Content (Join-Path $dir 'signature.json') -Encoding utf8
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GEA-0.2.5-Authenticode
-          path: ${{ runner.temp }}/collector-signed/
-          if-no-files-found: error
   verify-collector:
-    needs: sign-collector
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -112,6 +13,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 51563277402
           name: GEA-0.2.5-Authenticode
           path: ${{ runner.temp }}/signed
       - name: Check signature and default UI without elevation
@@ -120,6 +23,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $dir=Join-Path $env:RUNNER_TEMP 'signed'
           $exe=Join-Path $dir 'GEA-Diagnostics.exe'
+          if ((Get-FileHash $exe).Hash -ne 'f9176aea7e3bbd27cbc080e2b620f4de1ec4f0214d37a02fbcffa9372aabfaf8') { throw 'UNEXPECTED_SIGNED_BYTES' }
           $sig=Get-AuthenticodeSignature -LiteralPath $exe
           $report=Get-Content -Raw (Join-Path $dir 'signature.json') | ConvertFrom-Json
           if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Thumbprint -ne 'E99B9C940D9687EE20540E0B9A5D06D7089A06AD' -or (Get-FileHash $exe).Hash -ne $report.signedSha256) { throw 'SIGNED_INPUT_MISMATCH' }
@@ -138,7 +42,9 @@ jobs:
           $proc=Start-Process -FilePath $exe -ArgumentList ('--acceptance "'+$out+'" --startup --headless') -PassThru -Wait
           if ($proc.ExitCode) { throw 'STARTUP_FAILED' }
           $result=Get-Content -Raw (Join-Path $out 'result.json') | ConvertFrom-Json
-          $zip=[IO.Compression.ZipFile]::OpenRead($result.archive)
+          $archive=@(Get-ChildItem -LiteralPath $out -Filter 'GEA日志采集-*.zip' -File)
+          if ($result.status -ne 'completed' -or $archive.Count -ne 1 -or !$result.archive.EndsWith($archive[0].Name)) { throw 'ARCHIVE_REQUIRED' }
+          $zip=[IO.Compression.ZipFile]::OpenRead($archive[0].FullName)
           try {
             $entry=$zip.GetEntry('诊断数据/performance/startup-load.json')
             $reader=[IO.StreamReader]::new($entry.Open())
