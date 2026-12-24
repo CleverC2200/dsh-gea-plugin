@@ -1,0 +1,49 @@
+{
+  "target": {
+    "source": "0e9b5bdb864a19e6c0ee14e456630c8ccec43cdb",
+    "run": "51516977262",
+    "signed": true,
+    "version": "0.2.0-rc.2.20261224.901",
+    "artifact": "Synear-GEA-0.2.0-rc.2.20261224.901-win-x64-signed.exe",
+    "sha256": "e3317073de699787155f4d2b0d55fad4fb74b706cf7c6f335f51f92a449a60c0",
+    "blockmap": "29aeb71b07f96a3acfc2b7f917b275ef695c67f8757895744e7625da84d4f077",
+    "feed": "888130d336b3d0802f208ebf18637fc79a223484bf9c27415a13b8d18347222b",
+    "inputSha256": "75c7ef3d4ab8e411ab5bb50f6898fbcecc4843b1f1daee7caf34d954d8bdac0b",
+    "exeHash": "2d1010090c7e9f97044e0a66ad850af55b25a40013006e8820f1f1f0160588b2",
+    "asarHash": "af879074be74353702efc794cdfa7d9c26d19dadecd319f0e58b4676146d7a49",
+    "phases": [
+      "reused-runtime-smoke",
+      "sign-company-runtime",
+      "prepare-company-seed",
+      "package-windows",
+      "smoke-windows",
+      "isolated-first-install"
+    ]
+  },
+  "baseline": {
+    "source": "0e2d4d3656f6bb79530d59fb705c6ed20795860b",
+    "run": "51083069665",
+    "signed": true,
+    "version": "0.2.0-rc.2.20261222.1",
+    "artifact": "Synear-GEA-0.2.0-rc.2.20261222.1-win-x64-signed.exe",
+    "sha256": "ec5634c9aeaf55c075782b62648b2e6204dcacacd138fc8eecbe788958e8c2bc",
+    "blockmap": "e16ae33280ec779fdf3f0c7267c128e18fe467c96aa6745feaef7059a8d3616a",
+    "feed": "178a38223fbcf522afab659b3aa232dc3b5c0109f549cbb1840ad1c2ec643b44",
+    "inputSha256": "2bf81864a34b2fed0ee6dc5545c921ba42b1ddd5063f652e6b3e63c32228700f",
+    "exeHash": "8da9d97ab4a04215181183d728e236481db899329c68c0befd1550a7f78a914b",
+    "asarHash": "734bfc568cd78c9a0496e3f6ba4b3e41f41f088096b79cbe0f4bd8efff65b0cd",
+    "phases": [
+      "reused-runtime-smoke",
+      "sign-company-runtime",
+      "prepare-company-seed",
+      "package-windows",
+      "smoke-windows",
+      "isolated-first-install"
+    ]
+  },
+  "fixtures": {
+    "cleverc2200-gea-dsh-prototype-0.0.510.tgz": "c39c5e921809ad2acd6488086f5d022a005822b7d1dfb90e7726569f9b65a42e",
+    "dsh-agent-manage-0.6.3-company.115.tgz": "98843bd2cb6c4345e225fceb885cfd92b4a8f1a1f287937f1adbe7a26fef1fa8",
+    "cleverc2200-dsh-agent-workbench-0.1.296.tgz": "9655961cad243511722e8df7a23fab1076a5ec7f71e8b7cabd1f02036694703e"
+  }
+}
