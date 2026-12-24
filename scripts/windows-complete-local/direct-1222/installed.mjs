@@ -307,11 +307,19 @@ async function verify(row) {
   );
   mark("verified", row.version);
 }
+async function observe(){
+ const p=spawnSync(ps,["-NoProfile","-NonInteractive","-File",join(dir,"observe.ps1"),executable],{encoding:"utf8",timeout:30000,windowsHide:true});
+ console.log("observation",p.status===0?p.stdout.trim():p.status)
+}
 async function ready(row, updated = false) {
+  const start=Date.now();
+  const moments=[0,18000,50000,97000,164000,220000];
   return until(
     "ready",
     async () => {
+      if(updated && moments.length && Date.now()-start>=moments[0]){moments.shift();await observe()}
       const pair = JSON.parse(probe(updated ? "successor" : "ready", row.version));
+      if(updated && pair && !pair.updated)console.log("unexpected-successor",pair.client,pair.backend);
       if (!pair || (updated && !pair.updated)) return;
       for (const port of pair.ports) {
         const res = await fetch("http://127.0.0.1:" + port + "/", {
@@ -602,6 +610,7 @@ try {
   )?.[0];
   if (reason) console.log("data-error", reason);
   console.log("error", stage, line, error.name.replace(/[^a-zA-Z]/g, ""), error.status ?? -1);
+  if(executable) await observe();
   process.exitCode = 1;
 } finally {
   server.closeAllConnections();
