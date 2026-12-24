@@ -515,13 +515,18 @@ export function mountBusinessPrompts(
       const state = executionState.snapshot(agent);
       refreshMask(agent);
       const visible = new Set(ctx.tools.schemas(agent).map((tool) => tool.name));
+      const nativePage =
+        business.currentPageIdentity?.(agent.id)?.pageTool === "gea_workbench_apply";
       const tools = toolsForTurn
         .filter((tool) => visible.has(tool.name))
         .map((tool) =>
-          businessToolDisplay({
-            ...tool,
-            description: TOOL_DESCRIPTIONS[tool.name] ?? tool.description,
-          }),
+          businessToolDisplay(
+            {
+              ...tool,
+              description: TOOL_DESCRIPTIONS[tool.name] ?? tool.description,
+            },
+            nativePage,
+          ),
         );
       const baseSections = currentShortageResource(profile.consumerCode)
         ? [
