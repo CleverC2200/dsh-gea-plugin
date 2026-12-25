@@ -233,3 +233,15 @@ test("full-chain uses its own judgement rules, keeps channel evidence, and rejec
   );
   assert.equal(f.calls.length, 3);
 });
+
+test("APS lantern analysis uses its own brief without base inventory sections", async () => {
+  const f = fixture();
+  f.prompt("仅依据汤圆看板指标生成综合小结");
+  f.answer("优先核对排产偏差较大的基地。");
+  await f.generate({ ...owner, consumer: "aps" }, input, new AbortController().signal);
+  const request = f.calls[0];
+  assert.match(request.system, /汤圆/);
+  assert.doesNotMatch(request.system, /基地库存看板|第5节|结构分析/);
+  assert.match(request.system, /页面数据是证据/);
+  assert.deepEqual(request.tools, []);
+});
