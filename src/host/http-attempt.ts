@@ -1,6 +1,10 @@
 export type HttpAttempt = { requestId?: string; retryOfRequestId?: string };
 export const httpAttempt = Symbol("gea-http-attempt");
-export type AttemptInit = RequestInit & { [httpAttempt]?: HttpAttempt };
+export const responseHeadersReceived = Symbol("gea-response-headers-received");
+export type AttemptInit = RequestInit & {
+  [httpAttempt]?: HttpAttempt;
+  [responseHeadersReceived]?: () => void;
+};
 export function retryingFetch(fetchImpl: typeof fetch) {
   let previous = new Map<string, string>();
   const current = new Map<string, string>();

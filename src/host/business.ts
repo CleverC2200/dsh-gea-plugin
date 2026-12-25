@@ -15,6 +15,7 @@ import { searchPeople } from "./people-search.ts";
 import { readAnnouncements } from "./announcements.ts";
 import { nativeTaskCenter, type TaskOperation } from "./native-task-center.ts";
 import { retryingFetch, httpAttempt, type HttpAttempt, type AttemptInit } from "./http-attempt.ts";
+import { mpsQueryFetch } from "./mps-query-fetch.ts";
 import { GeaRequestCapture, type CaptureConfig } from "./request-capture.ts";
 import {
   orderSalesConfirmation,
@@ -3738,6 +3739,7 @@ export class Business {
     reportWrite?: { idempotencyKey: string },
     recoverEmptySnapshot = false,
     pageRead = false,
+    configuredQueryId?: string,
   ): Promise<unknown> {
     const query =
       payload.query && typeof payload.query === "object" && !Array.isArray(payload.query)
@@ -3874,7 +3876,10 @@ export class Business {
           const transport = {
             endpoint: this.base.replace(/\/$/, "") + "/ai/gateway/sql/execute",
             token: delegation.delegationToken,
-            fetch: http.fetch,
+            fetch:
+              pageRead && configured && !reportWrite && consumerCode === "mps"
+                ? mpsQueryFetch(http.fetch, identity, configuredQueryId)
+                : http.fetch,
             signal,
             limit: this.sqlReadLimit,
           };
