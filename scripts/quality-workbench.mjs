@@ -71,6 +71,27 @@ async function mpsSqlBytes(source, head) {
   const aps = JSON.parse(inventory);
   if (!aps.queries?.["page.budget-performance"] || !aps.missingValuePolicy) return;
   mps.queries["page.budget-performance"] = aps.queries["page.budget-performance"];
+  const producer = "scripts/mps-budget-summary.mjs";
+  if (git(source, "ls-tree", head, "--", producer)) {
+    const bytes = await frozenFileBytes(source, head, producer);
+    if (!bytes) throw Error("QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED: " + producer);
+    const summary = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { readFileSync } from "node:fs";
+const { companyBudgetSummary } = await import(process.argv[1]);
+process.stdout.write(JSON.stringify(companyBudgetSummary(JSON.parse(readFileSync(0, "utf8")))));`,
+        "data:text/javascript;base64," + bytes.toString("base64"),
+      ],
+      {
+        input: JSON.stringify(aps.queries["page.budget-performance"]),
+        timeout: 10000,
+      },
+    );
+    mps.queries["budget-company.calculation.summary"] = JSON.parse(summary);
+  }
   mps.budgetMissingValuePolicy = aps.missingValuePolicy;
   return Buffer.from(JSON.stringify(mps, null, 2) + "\n");
 }
