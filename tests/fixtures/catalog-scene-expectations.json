@@ -70,10 +70,10 @@
       {
         "owner": "workbench",
         "file": "lib/business/inventory-fc/skills/fc/SKILL.md",
-        "sha256": "8c0ee665c33263d1b824e9c86dd70dd2b834785303c253368b94cd1d4cd9121a",
+        "sha256": "582aff110c1589e38607e7e796274636ca7a8ce0471da478748b98256019aa7a",
         "name": "inventory-fc",
         "sourceRepo": "dsh-agent-manage",
-        "sourceHead": "c798f1adb8f1db088122141fa7ea7c74d70a0ad0",
+        "sourceHead": "725fbf20151176a721b8a7ade6b8b322af89f79b",
         "sourceFile": "business-resources/inventory-fc/skills/fc/SKILL.md"
       },
       {
@@ -200,6 +200,15 @@
       "review": "Manage PR47 changed customer inventory from mock evidence to read-only governed SQL; only this author-source binding advances. Original capture and retired fixtures remain frozen."
     },
     "previousMetadataSources": [
+      {
+        "owner": "workbench",
+        "file": "lib/business/inventory-fc/skills/fc/SKILL.md",
+        "sha256": "8c0ee665c33263d1b824e9c86dd70dd2b834785303c253368b94cd1d4cd9121a",
+        "name": "inventory-fc",
+        "sourceRepo": "dsh-agent-manage",
+        "sourceHead": "c798f1adb8f1db088122141fa7ea7c74d70a0ad0",
+        "sourceFile": "business-resources/inventory-fc/skills/fc/SKILL.md"
+      },
       {
         "owner": "workbench",
         "file": "lib/static/mps/skills/inventory-mps/SKILL.md",
