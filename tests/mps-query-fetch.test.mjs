@@ -78,9 +78,23 @@ for (const kind of ["caller", "identity"]) {
     await assert.rejects(result, (error) => error === reason);
   });
 }
+test("single-month reports retry once with the full wait after the first header deadline", async (t) => {
+  const owner = setup(t);
+  const id = "facts.report.calculation.atomic";
+  const url = "https://unit.invalid";
+  const pending = mpsQueryFetch(hold, owner.signal, id)(url);
+  t.mock.timers.tick(6000);
+  await assert.rejects(pending, (e) => e.code === "GEA_SQL_QUERY_TIMEOUT" && e.retryable);
+  const caller = new AbortController();
+  const retry = mpsQueryFetch(hold, owner.signal, id)(url, { signal: caller.signal });
+  t.mock.timers.tick(30000);
+  caller.abort();
+  await assert.rejects(retry, /transport failed/);
+});
+
 test("other queries and explicit SQL timeouts retain the configured transport", (t) => {
   const owner = setup(t);
-  for (const id of ["facts.report.calculation.atomic", "products.detail", undefined])
+  for (const id of ["facts.history.calculation.atomic", "products.detail", undefined])
     assert.equal(mpsQueryFetch(hold, owner.signal, id), hold);
   process.env.GEA_SQL_QUERY_TIMEOUT_SECONDS = "22";
   assert.equal(mpsQueryFetch(hold, owner.signal, budget), hold);

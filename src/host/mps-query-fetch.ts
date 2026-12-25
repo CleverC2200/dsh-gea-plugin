@@ -7,6 +7,7 @@ const recoveryUntil = new WeakMap<AbortSignal, number>();
 const processReads = new Set([
   "budget-company.calculation.summary",
   "budget-skus.detail",
+  "facts.report.calculation.atomic",
   "facts.report.calculation.months",
 ]);
 
