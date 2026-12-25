@@ -1,4 +1,4 @@
-import { httpAttempt, type AttemptInit } from "./http-attempt.ts";
+import { httpAttempt, responseHeadersReceived, type AttemptInit } from "./http-attempt.ts";
 import type { GeaRequestCapture } from "./request-capture.ts";
 import type {
   ApiCatalogEntry,
@@ -828,7 +828,11 @@ export class GeaApiLogCenter {
       !(input instanceof Request) &&
       body !== false
     ) {
-      const { signal: _originalSignal, ...stableInit } = init ?? {};
+      const {
+        signal: _originalSignal,
+        [responseHeadersReceived]: _notify,
+        ...stableInit
+      } = (init ?? {}) as AttemptInit;
       const replayInit: RequestInit = {
         ...stableInit,
         headers: new Headers(requestHeaders),
@@ -863,6 +867,7 @@ export class GeaApiLogCenter {
         input,
         captured ? { ...init, headers: requestHeaders } : init,
       );
+      (init as AttemptInit | undefined)?.[responseHeadersReceived]?.();
       const response = captured
         ? (this.capture?.response(
             originalResponse,
