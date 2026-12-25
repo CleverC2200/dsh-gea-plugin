@@ -288,6 +288,63 @@ test("generated MPS SQL combines the frozen MPS config and APS budget query", as
   await assert.rejects(readPreparedWorkbench(fixture), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
 });
 
+test("MPS national summary must match the frozen Workbench producer and budget", async (t) => {
+  const f = preparedFixture(t);
+  const base = "static/mps/sql.config.json";
+  const inventory = "business/inventory-apsplan/sql.config.json";
+  const producer = "scripts/mps-budget-summary.mjs";
+  const output = join(f.prepared, "lib", base);
+  const budget = { sql: "SELECT budget" };
+  const missingValuePolicy = { amount: "unknown" };
+  mkdirSync(join(f.source, "scripts"), { recursive: true });
+  writeFileSync(join(f.source, base), JSON.stringify({ queries: {} }));
+  writeFileSync(
+    join(f.source, inventory),
+    JSON.stringify({
+      queries: { "page.budget-performance": budget },
+      missingValuePolicy,
+    }),
+  );
+  writeFileSync(
+    join(f.source, producer),
+    'export const companyBudgetSummary = ({sql}) => ({sql: sql + " GROUP BY month"});',
+  );
+  f.git("-C", f.source, "add", base, inventory, producer);
+  f.git(
+    "-C",
+    f.source,
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@invalid",
+    "commit",
+    "-qm",
+    "summary",
+  );
+  f.head = f.git("-C", f.source, "rev-parse", "HEAD");
+  f.git("-C", f.prepared, "fetch", "-q", "origin");
+  f.git("-C", f.prepared, "checkout", "--detach", f.head);
+  mkdirSync(join(output, ".."), { recursive: true });
+  const generated = (summary) =>
+    JSON.stringify(
+      {
+        queries: {
+          "page.budget-performance": budget,
+          "budget-company.calculation.summary": summary,
+        },
+        budgetMissingValuePolicy: missingValuePolicy,
+      },
+      null,
+      2,
+    ) + "\n";
+  writeFileSync(output, generated({ sql: "SELECT budget GROUP BY month" }));
+  assert.ok((await readPreparedWorkbench(f)).files["lib/" + base]);
+  for (const summary of [undefined, { sql: "SELECT changed" }]) {
+    writeFileSync(output, generated(summary));
+    await assert.rejects(readPreparedWorkbench(f), /QUALITY_WORKBENCH_PREPARED_SOURCE_CHANGED/);
+  }
+});
+
 test("derived SQL rejects staged output and redirected source or output parents", async (t) => {
   for (const change of [
     (f) => f.git("-C", f.prepared, "add", "-f", f.output),
