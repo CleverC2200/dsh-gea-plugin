@@ -217,6 +217,7 @@ export async function readConfiguredHtmlQuery(
         policyQueryId === config.overviewQuickStock ||
         policyQueryId === "current-shortage.summary",
       pageRead,
+      config.agentId === "inventory-mps" ? queryId : undefined,
     );
     signal.throwIfAborted();
     return {
