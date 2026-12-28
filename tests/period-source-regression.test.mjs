@@ -513,3 +513,33 @@ test("the connection buffer evicts whole incidents independently from request lo
   assert.equal(connections.at(-1).startedAt, at + 1);
   assert.equal(records.length, 0);
 });
+
+test("page diagnostics accept safe binding and gateway codes and preserve the outer status", (t) => {
+  const business = makeBusiness();
+  t.after(() => business.dispose());
+  const scope = business.pageSessionScope();
+  const now = Date.now();
+  for (const code of [
+    "PAGE_AGENT_PRESET_NOT_ALLOWED",
+    "PAGE_METRIC_CONTEXT_TOO_LARGE",
+    "INVALID_PAGE_CONTEXT",
+    "GEA_MCP_SESSION_REJECTED",
+    "GEA_MCP_SESSION_HTTP_403",
+  ]) {
+    const record = {
+      page: "inventory-apsplan",
+      id: crypto.randomUUID(),
+      trigger: "manual",
+      startedAt: now,
+      steps: [{ stage: "open", at: now + 15, result: "failed", code, status: 400 }],
+    };
+    const send = () => business.recordPageConnection({ scope, record }, new Set([record.page]));
+    send();
+    assert.deepEqual(
+      business.apiLogSnapshot({}).connections.find((row) => row.id === record.id),
+      record,
+    );
+    record.steps[0].code += ": private data";
+    assert.throws(send, /INVALID_CONNECTION_RECORD/);
+  }
+});
