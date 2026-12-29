@@ -69,7 +69,6 @@ export function allowedTools(profile: PromptProfile, pageTool?: string): Set<str
     "render_ui",
     "validate_dsh_ui",
     "visualize",
-    "sidebar_open",
   ])
     names.add(name);
   if (pageTool) names.add(pageTool);

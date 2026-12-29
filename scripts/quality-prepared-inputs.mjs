@@ -66,7 +66,7 @@ function safePath(file) {
 function generated(file) {
   if (desktopOutputs.includes(file) || isQualityBuildOutput(file)) return true;
   return (
-    /^(?:\.quality-system-chrome\/|official-latest-standard\/(?:packages|vendor|apps|native)\/.+\/lib\/|official-latest-standard\/apps\/web\/dist\/|quality-upstreams\/upstream-reference\/dsh-better-sidebar\/lib\/|quality-upstreams\/upstream-assets\/genui-0\.16\.0-company\.1\/|\.quality-browser\/)/.test(
+    /^(?:\.quality-system-chrome\/|official-latest-standard\/(?:packages|vendor|apps|native)\/.+\/lib\/|official-latest-standard\/apps\/web\/dist\/|quality-upstreams\/upstream-assets\/genui-0\.16\.0-company\.1\/|\.quality-browser\/)/.test(
       file,
     ) ||
     /^official-latest-standard\/\.git\/dsh-sdk-(?:artifacts|web|flock)\.json$/.test(file) ||
@@ -374,7 +374,6 @@ function enumerate(root, binding) {
     !equalMap(tree("quality-upstreams/upstream-assets/genui-0.16.0-company.1"), fixed.genui.files)
   )
     refuse("GenUI bytes changed");
-  tree("quality-upstreams/upstream-reference/dsh-better-sidebar/lib");
   if (plan.browser) {
     add("system-chrome-preparation.json");
     const chromeHashes = tree(".quality-system-chrome");

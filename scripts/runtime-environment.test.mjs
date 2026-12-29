@@ -57,7 +57,7 @@ test("source validation requires its declared companions while ordinary three-pa
     () => verifyRuntimeModules({ core, consumer: core }),
     /RUNTIME_COMPANIONS_NOT_READY:.*quality:upstreams/,
   );
-  for (const name of ["@changfenhuang/dsh-genui", "dsh-better-sidebar"]) {
+  for (const name of ["@changfenhuang/dsh-genui"]) {
     put(
       `node_modules/${name}/package.json`,
       JSON.stringify({

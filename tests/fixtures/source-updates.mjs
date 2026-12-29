@@ -14,7 +14,7 @@ export const core = await fs.realpath(
 export const gea = "@cleverc2200/gea-dsh-prototype",
   workbench = "@cleverc2200/dsh-agent-workbench",
   manage = "dsh-agent-manage";
-export const names = [gea, workbench, manage, "@changfenhuang/dsh-genui", "dsh-better-sidebar"];
+export const names = [gea, workbench, manage, "@changfenhuang/dsh-genui"];
 export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function hashes(directory, prefix = "") {
@@ -107,7 +107,7 @@ export async function sourceUpdateFixture(t) {
         composition: {
           id,
           dependencies,
-          bundles: [workbench, manage, "@changfenhuang/dsh-genui", "dsh-better-sidebar", gea],
+          bundles: [workbench, manage, "@changfenhuang/dsh-genui", gea],
           patches,
         },
         core: coreSha,

@@ -13,13 +13,11 @@ const packages = {
   workbench: "@cleverc2200/dsh-agent-workbench",
   manage: "dsh-agent-manage",
   genui: "@changfenhuang/dsh-genui",
-  sidebar: "dsh-better-sidebar",
 };
 const repos = {
   workbench: "dsh-agent-workbench",
   manage: "dsh-agent-manage",
   genui: "dsh-genui",
-  sidebar: "dsh-better-sidebar",
 };
 export const qaFixtureSkillNames = fixture.qaFixtureSkillNames;
 

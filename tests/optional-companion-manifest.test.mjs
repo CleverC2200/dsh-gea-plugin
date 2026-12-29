@@ -9,7 +9,6 @@ const versions = {
   "@cleverc2200/dsh-agent-workbench": "0.1.10",
   "dsh-agent-manage": source.peerDependencies["dsh-agent-manage"],
   "@changfenhuang/dsh-genui": "0.11.3",
-  "dsh-better-sidebar": "0.24.1",
 };
 test("ordinary three-package manifest keeps required companions and exact optional enhancement peers", () => {
   const manifest = productionManifest(source, versions);
@@ -17,14 +16,16 @@ test("ordinary three-package manifest keeps required companions and exact option
     assert.equal(manifest.peerDependencies[name], source.peerDependencies[name] ?? versions[name]);
     assert.notEqual(manifest.peerDependenciesMeta?.[name]?.optional, true);
   }
-  for (const name of ["@changfenhuang/dsh-genui", "dsh-better-sidebar"]) {
-    assert.equal(
-      manifest.peerDependencies[name],
-      source.peerDependencies?.[name] ?? versions[name],
-    );
-    assert.equal(manifest.peerDependenciesMeta?.[name]?.optional, true);
-    assert.equal(manifest.dependencies[name], undefined);
-  }
+  assert.deepEqual(
+    Object.keys(manifest.peerDependenciesMeta).filter(
+      (key) => manifest.peerDependenciesMeta[key].optional && !key.startsWith("@deepseek-ai/"),
+    ),
+    ["@changfenhuang/dsh-genui"],
+  );
+  const name = "@changfenhuang/dsh-genui";
+  assert.equal(manifest.peerDependencies[name], source.peerDependencies?.[name] ?? versions[name]);
+  assert.equal(manifest.peerDependenciesMeta?.[name]?.optional, true);
+  assert.equal(manifest.dependencies[name], undefined);
   assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], "4.0.4 || 4.0.5-alpha.1");
 });
 test("production manifest preserves an existing exact peer when another package gets an independent version", () => {

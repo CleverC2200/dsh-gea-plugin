@@ -94,7 +94,6 @@
     "@changfenhuang/dsh-genui": "link:../../upstream-inputs/genui",
     "@cleverc2200/dsh-agent-workbench": "link:../dsh-agent-workbench",
     "decimal.js": "10.6.0",
-    "dsh-better-sidebar": "link:../../upstream-inputs/sidebar",
     "esbuild": "0.25.9",
     "eventsource-parser": "3.1.1",
     "fflate": "0.8.2",

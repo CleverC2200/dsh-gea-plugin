@@ -65,7 +65,6 @@ import {
   sessionConsumer,
 } from "./host/business-identity.ts";
 import { mountBusinessPrompts } from "./host/prompt-runtime.ts";
-import { mountSidebarToolVisibility } from "./host/sidebar-tool-visibility.ts";
 import { registerHtmlPlugins } from "./html-plugins.ts";
 import { createSalesPlanDashboardRead } from "./host/sales-plan-dashboard.ts";
 import { registerGeaTools } from "./host/agent-tools.ts";
@@ -526,7 +525,6 @@ export async function apply(
     ),
   );
 
-  ctx.effect(() => mountSidebarToolVisibility(ctx, business));
   const desktopNavigation = createDesktopNavigation(business);
   ctx.effect(() => () => desktopNavigation.dispose());
   const memory = createGeaMemoryService(business, {
