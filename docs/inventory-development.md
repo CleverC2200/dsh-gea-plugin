@@ -23,7 +23,7 @@
     └── genui/                  完整源码联调使用的 GenUI 发布产物
 ```
 
-- **Core** 使用公司仓库 `CleverC2200/deepseek-harness`。按 GEA 的 [CI 版本声明](../scripts/ci-core-policy.json) 选择 `required` 提交，通过 Manage 的 [SDK 准备脚本](../../dsh-agent-manage/scripts/prepare-official-sdk.mjs) 显式传入该提交。脚本会创建 `official-latest-standard` 并编译 SDK。仅把仓库改成这个目录名，仍会缺少类型和运行文件。
+- **Core** 使用公司仓库 `CleverC2200/deepseek-harness`。按 GEA 的 [CI 版本声明](../scripts/ci-core-policy.json) 选择 `required` 提交，通过 Manage 的 [SDK 准备脚本](https://github.com/CleverC2200/dsh-agent-manage/blob/main/scripts/prepare-official-sdk.mjs) 显式传入该提交。脚本会创建 `official-latest-standard` 并编译 SDK。仅把仓库改成这个目录名，仍会缺少类型和运行文件。
 - **GenUI** 在完整联调时按 GEA 的[固定版本清单](../scripts/quality-upstreams.json)准备。已有的源码仓可以保留，`upstream-inputs/genui` 要指向校验通过的发布产物。当前源码组合只需要 Workbench、Manage、GEA 和 GenUI。
 
 ## 调页面从哪里开始
@@ -49,4 +49,4 @@ GEA 的 `pnpm dev` 只监听并编译 Host 和客户端代码。实际启动由 
 
 改完页面没生效，先确认 Workbench 已重新构建、当前窗口加载了新产物。页面能打开但数据不对，再核对登录环境、组织权限、日期和查询结果。
 
-具体命令按需查看 [Workbench 本地开发](../../dsh-agent-workbench/docs/local-development.md)、[GEA 本地开发](local-development.md)、[源码组合](plugin-split-validation.md) 和 [启动准备](window-launch-admission.md)。
+具体命令按需查看 [Workbench 本地开发](https://github.com/CleverC2200/dsh-agent-workbench/blob/main/docs/local-development.md)、[GEA 本地开发](local-development.md)、[源码组合](plugin-split-validation.md) 和 [启动准备](window-launch-admission.md)。
