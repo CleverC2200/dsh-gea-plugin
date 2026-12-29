@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { extractAll, createPackageWithOptions } from "@electron/asar";
 import {
+  runWindowsChecks,
   windowsNativeEntrypoints,
   windowsNativeInput,
   windowsCompanyInput,
@@ -194,11 +195,11 @@ try {
           }
         : {}),
     };
-    execFileSync(
-      process.execPath,
-      ["--test", "--test-concurrency=1", "tests/company-update-windows.native.mjs"],
+    await runWindowsChecks([
       {
-        stdio: "inherit",
+        name: "company-desktop",
+        executable: process.execPath,
+        args: ["--test", "--test-concurrency=1", "tests/company-update-windows.native.mjs"],
         timeout: 360000,
         env: {
           ...companyEnvironment,
@@ -208,7 +209,21 @@ try {
           GEA_WINDOWS_SOURCE_HEAD: sourceHead,
         },
       },
-    );
+      {
+        name: "legacy-bootstrap",
+        executable: executable,
+        args: [
+          "--expose-internals",
+          "scripts/windows-complete-local/legacy-bootstrap.mjs",
+          join(app, "resources/app.asar"),
+          join(app, "resources/runtime"),
+          join(app, "resources/company-seed"),
+          join(root, "legacy-bootstrap"),
+        ],
+        timeout: 180000,
+        env: { ...companyEnvironment, ELECTRON_RUN_AS_NODE: "1" },
+      },
+    ]);
     const receipt = JSON.parse(await readFile(join(root, "company-desktop-result.json"), "utf8"));
     if (
       receipt.sourceHead !== sourceHead ||
@@ -222,24 +237,9 @@ try {
         "baseline,killed-preparation,killed-trial,user-rollback"
     )
       throw Error("WINDOWS_COMPANY_RECEIPT_REJECTED");
-    execFileSync(
-      executable,
-      [
-        "--expose-internals",
-        "scripts/windows-complete-local/legacy-bootstrap.mjs",
-        join(app, "resources/app.asar"),
-        join(app, "resources/runtime"),
-        join(app, "resources/company-seed"),
-        join(root, "legacy-bootstrap"),
-      ],
-      {
-        stdio: "inherit",
-        timeout: 180000,
-        env: { ...companyEnvironment, ELECTRON_RUN_AS_NODE: "1" },
-      },
-    );
   }
 } catch (error) {
+  if (error instanceof AggregateError) console.error(error);
   exitCode = error.status ?? 1;
 }
 await writeFile(
