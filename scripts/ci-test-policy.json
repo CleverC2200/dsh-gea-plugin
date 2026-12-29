@@ -93,7 +93,9 @@
     "scripts/quality-prepared-inputs.test.mjs",
     "scripts/quality-shards.test.mjs",
     "scripts/quality-worker-control.test.mjs",
+    "scripts/quality-worker-early.test.mjs",
     "scripts/quality-worker-inputs.test.mjs",
+    "scripts/quality-worker-install.test.mjs",
     "scripts/run-quality-ci-stages.test.mjs",
     "scripts/run-quality-ci.test.mjs"
   ],
@@ -223,6 +225,12 @@
     },
     "scripts/windows-complete-local/win11-normal/answer-bootstrap.test.mjs": {
       "dependencies": false
+    },
+    "scripts/quality-worker-early.test.mjs": {
+      "dependencies": true
+    },
+    "scripts/quality-worker-install.test.mjs": {
+      "dependencies": true
     }
   },
   "rules": [
@@ -366,6 +374,22 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/quality-hosted-run\\.mjs$",
+      "tests": [
+        "scripts/source-check-summary.test.mjs",
+        "scripts/quality-hosted-budget.test.mjs",
+        "scripts/source-check-shards.test.mjs",
+        "scripts/source-formal-receipt.test.mjs"
+      ],
+      "sourceTests": [
+        "scripts/source-check-summary.test.mjs",
+        "scripts/quality-hosted-budget.test.mjs",
+        "scripts/source-check-shards.test.mjs",
+        "scripts/source-formal-receipt.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^scripts/(?:source-check-summary|quality-hosted-budget)(?:\\.test)?\\.mjs$",
       "tests": [
         "scripts/source-check-summary.test.mjs",
@@ -492,7 +516,9 @@
       "pattern": "^scripts/quality-worker-control\\.mjs$",
       "tests": [
         "scripts/quality-worker-control.test.mjs",
+        "scripts/quality-worker-early.test.mjs",
         "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
         "scripts/run-quality-ci.test.mjs"
       ]
     },
@@ -521,20 +547,29 @@
       "tests": [
         "scripts/quality-system-chrome.test.mjs",
         "scripts/quality-prepared-inputs.test.mjs",
-        "scripts/quality-worker-inputs.test.mjs"
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs"
       ]
     },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/fixtures/quality-system-chrome-commands\\.mjs$",
-      "tests": ["scripts/quality-system-chrome.test.mjs", "scripts/quality-worker-inputs.test.mjs"]
+      "tests": [
+        "scripts/quality-system-chrome.test.mjs",
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs"
+      ]
     },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/quality-runner-environment\\.mjs$",
       "tests": [
         "scripts/quality-prepared-inputs.test.mjs",
-        "scripts/quality-worker-inputs.test.mjs"
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs"
       ]
     },
     {
@@ -546,7 +581,9 @@
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/quality-worker-inputs\\.mjs$",
       "tests": [
+        "scripts/quality-worker-early.test.mjs",
         "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
         "scripts/run-quality-ci.test.mjs",
         "scripts/run-quality-ci-stages.test.mjs"
       ]
@@ -640,7 +677,12 @@
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^scripts/fixtures/quality-browser-install\\.cjs$",
-      "tests": ["scripts/quality-worker-inputs.test.mjs", "scripts/run-quality-ci-stages.test.mjs"]
+      "tests": [
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
+        "scripts/run-quality-ci-stages.test.mjs"
+      ]
     },
     {
       "repo": "dsh-gea-plugin",

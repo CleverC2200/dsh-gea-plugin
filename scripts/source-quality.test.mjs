@@ -1005,3 +1005,17 @@ test("only a main push may reduce allocation after complete execution verificati
   assert.equal(output("shards", "true"), '["single"]');
   assert.equal(output("original-shards", "true"), '["1","2"]');
 });
+
+test("full syntax checks reject invalid JavaScript beyond the first concurrent files", (t) => {
+  const files = Object.fromEntries(
+    Array.from({ length: 8 }, (_, index) => [
+      "scripts/worker-" + index + ".mjs",
+      "export const value = 1;",
+    ]),
+  );
+  const repo = fixture(t, files, { "scripts/worker-7.mjs": "export const broken = ;" });
+  const checked = repo.run("check");
+  assert.notEqual(checked.status, 0);
+  assert.match(checked.stderr, /worker-7.mjs/);
+  assert.match(checked.stderr, /SyntaxError/);
+});

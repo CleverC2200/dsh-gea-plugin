@@ -125,6 +125,8 @@ export function installCommands({ errorCode = "QUALITY_WORKER_REJECTED" } = {}) 
       {
         timeoutMs,
         label = "browser preparation",
+        environment = {},
+        failureCode = errorCode,
         forwardOutput = false,
         rootGroupCleanup = false,
       } = {},
@@ -132,15 +134,18 @@ export function installCommands({ errorCode = "QUALITY_WORKER_REJECTED" } = {}) 
       if (firstError) return Promise.reject(firstError);
       const child = spawn(file, args, {
         cwd,
-        env: process.env,
+        env: { ...process.env, ...environment },
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      const entry = { child, rootGroupCleanup: rootGroupCleanup && process.platform === "linux" };
+      const entry = {
+        child,
+        rootGroupCleanup: rootGroupCleanup && process.platform === "linux",
+      };
       let stdout = "",
         stderr = "",
         commandError;
-      const failure = (detail) => Error(errorCode + ": " + file + ": " + detail);
+      const failure = (detail) => Error(failureCode + ": " + file + ": " + detail);
       const collect = (data, output) => {
         if (forwardOutput) process[output].write(data);
         if (output === "stdout") stdout += data;

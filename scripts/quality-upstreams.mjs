@@ -108,6 +108,31 @@ export async function verifyQualityUpstreams(root) {
   };
 }
 
+async function checkoutUpstream(directory, { repository, head }) {
+  if (await exists(directory)) return;
+  if (!/^[0-9a-f]{40}$/.test(head)) throw Error("QUALITY_UPSTREAM_HEAD");
+  const start = performance.now();
+  await mkdir(dirname(directory), { recursive: true });
+  await mkdir(directory);
+  run("git", ["init", "--quiet"], directory);
+  run("git", ["remote", "add", "source", repository], directory);
+  sourceRemote(directory, repository);
+  run("git", ["fetch", "--no-tags", "--no-recurse-submodules", "source", head], directory);
+  if (
+    run("git", ["rev-parse", "FETCH_HEAD"], directory, true) !== head ||
+    run("git", ["rev-parse", "--is-shallow-repository"], directory, true) !== "false"
+  )
+    throw Error("QUALITY_UPSTREAM_HEAD");
+  run("git", ["checkout", "--detach", head], directory);
+  console.error(
+    JSON.stringify({
+      stage: "upstream-checkout",
+      head,
+      durationMs: Math.round(performance.now() - start),
+    }),
+  );
+}
+
 export async function prepareQualityUpstreamSources(root) {
   if (!root) throw Error("QUALITY_UPSTREAM_REQUIRED");
   root = resolve(root);
@@ -116,23 +141,7 @@ export async function prepareQualityUpstreamSources(root) {
     throw Error("QUALITY_UPSTREAM_PRIVATE_ROOT_REQUIRED");
   await mkdir(root, { recursive: true });
   const genuiSource = join(root, "upstream-reference/dsh-genui");
-  if (!(await exists(genuiSource))) {
-    await mkdir(dirname(genuiSource), { recursive: true });
-    run(
-      "git",
-      [
-        "clone",
-        "--no-checkout",
-        "--no-hardlinks",
-        "--origin",
-        "source",
-        fixed.genui.repository,
-        genuiSource,
-      ],
-      root,
-    );
-    run("git", ["checkout", "--detach", fixed.genui.head], genuiSource);
-  }
+  await checkoutUpstream(genuiSource, fixed.genui);
   return sourceLinks(root, true);
 }
 

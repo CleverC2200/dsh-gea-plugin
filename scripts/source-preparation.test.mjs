@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -107,6 +107,10 @@ test("source workflow keeps historical checks before dependency preparation and 
   ])
     assert.ok(preflight < worker.indexOf(later), later);
   assert.match(worker.slice(0, preflight).split("path: source/official-core")[1], /fetch-depth: 0/);
+  assert.doesNotMatch(
+    worker.split("path: source/official-core")[1].split("      - ")[0],
+    /filter:|sparse-checkout:/,
+  );
   const producer = workflow.split("  dependency-policy:\n")[1].split("\n  source-checks:")[0];
   assert.match(producer, /path: preparation\/official-core\n          fetch-depth: 1/);
   assert.doesNotMatch(producer, /source-preparation\.mjs/);
@@ -114,4 +118,48 @@ test("source workflow keeps historical checks before dependency preparation and 
     workflow.split("  dependency-policy:\n")[0],
     /scripts\/source-preparation\.test\.mjs/,
   );
+});
+
+test("source preparation waits for signed indexes and the repository check, rejecting either failure", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/source-quality.yml", import.meta.url),
+    "utf8",
+  );
+  const checks = workflow
+    .split("      - name: Check applicable repository source")[1]
+    .split("      - name:")[0];
+  const shell = checks.split("run: |")[1].replace(/^          /gm, "");
+  assert.match(shell, /apt-get .*update --error-on=any/);
+  assert.match(shell, /node scripts\/source-quality.mjs --phase check/);
+  assert.match(shell, /wait "\$indexes"/);
+  for (const [indexes, repo, apt, expected] of [
+    [true, 0, 0, 0],
+    [true, 1, 0, 1],
+    [true, 0, 11, 11],
+    [true, 1, 11, 11],
+    [false, 0, 11, 0],
+    [false, 1, 0, 1],
+  ]) {
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+      timeout() { cat >/dev/null; return "$INDEX_STATUS"; }
+      node() { return "$CHECK_STATUS"; }
+      ${shell}
+    `,
+      ],
+      {
+        env: {
+          ...process.env,
+          PREPARE_INDEXES: String(indexes),
+          CHECK_STATUS: String(repo),
+          INDEX_STATUS: String(apt),
+        },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(result.status, expected, result.stderr);
+  }
 });

@@ -41,10 +41,32 @@ const browserFixture = resolve(
   job,
   "candidate/dsh-gea-plugin/scripts/fixtures/quality-browser-install.cjs",
 );
-commands.spawn = (command, args, options = {}) =>
-  browserCommand(command, args)
+commands.spawn = (command, args, options = {}) => {
+  if (command === "npm" && args.includes("build:plugin")) {
+    log(command, args, options.cwd);
+    const probe = `
+      const {existsSync,writeFileSync} = require("node:fs");
+      const {join} = require("node:path");
+      const root = process.env.QUALITY_STAGE_FIXTURE_ROOT;
+      const {holdBuildAdmission,readBuildAdmissions} = require(join(root,"candidate/dsh-gea-plugin/scripts/build-admission.mjs"));
+      holdBuildAdmission({operation:"build"});
+      const claims = readBuildAdmissions();
+      if (claims.length !== 1 || claims[0].reserveBytes < 4 * 1024 ** 3) process.exit(14);
+      if (process.env.APS_BUILD_MODE !== "mock" || process.env.DSH_TYPECHECK_PROJECT !== "tsconfig.official.json") process.exit(11);
+      if (process.env.FIXTURE_FAIL === "workbench-plugin") process.exit(1);
+      const deadline = Date.now() + 5000;
+      while (!existsSync(join(root,"browser-grandchild-ready")) && Date.now() < deadline)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      if (!existsSync(join(root,"browser-grandchild-ready"))) process.exit(12);
+      writeFileSync(join(root, "observed-concurrent-browser"), "ready");
+      process.exit(13);
+    `;
+    return originalAsyncSpawn(process.execPath, ["-e", probe], options);
+  }
+  return browserCommand(command, args)
     ? originalAsyncSpawn(process.execPath, [browserFixture], options)
     : originalAsyncSpawn(command, args, options);
+};
 commands.spawnSync = (command, args, options = {}) => {
   if (command === "sudo") {
     log(command, args, options.cwd);
