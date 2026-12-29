@@ -260,7 +260,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         platform: "linux",
         node: process.versions.node,
         core: ciCores("required")[0].head,
-        fileConcurrency: 3,
+        fileConcurrency: 4,
       },
       timings: json("scripts/quality-test-timings.json"),
     });

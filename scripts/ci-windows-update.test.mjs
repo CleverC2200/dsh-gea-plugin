@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -262,6 +262,20 @@ test("isolated Windows checks overlap and both must finish successfully", async 
       /WINDOWS_CHECK_PAIR_REQUIRED/,
     );
     await runWindowsChecks([worker("a", "b", 0), worker("b", "a", 0)]);
+    await runWindowsChecks(
+      [worker("desktop", "controller", 0), worker("legacy", "controller.done", 0)],
+      worker("controller", "desktop", 0),
+    );
+    assert.ok(existsSync(join(root, "legacy.done")));
+    await assert.rejects(
+      runWindowsChecks(
+        [worker("other", "bad", 0), worker("skip", "bad", 0)],
+        worker("bad", "other", 1),
+      ),
+      /WINDOWS_CHECK_FAILED/,
+    );
+    assert.ok(existsSync(join(root, "other.done")));
+    assert.ok(!existsSync(join(root, "skip")));
     for (const code of [1, 2]) {
       const a = "a" + code;
       const b = "b" + code;
