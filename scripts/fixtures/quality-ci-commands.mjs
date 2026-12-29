@@ -115,8 +115,7 @@ commands.spawnSync = (command, args, options = {}) => {
   }
   if (command === "corepack" || command === "npm") {
     log(command, args, cwd);
-    if (args.includes("--version"))
-      return { ...success, stdout: cwd.includes("dsh-better-sidebar") ? "11.8.0" : "11.27.0" };
+    if (args.includes("--version")) return { ...success, stdout: "11.27.0" };
     if (args.includes("build") || args.includes("build:plugin")) {
       if (
         process.env.FIXTURE_FAIL === "workbench-plugin" &&

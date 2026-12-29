@@ -8,7 +8,7 @@ export function productionManifest(source, versions) {
   for (const field of ["devDependencies", "scripts", "workspaces", "packageManager", "pnpm"])
     delete manifest[field];
   const requiredCompanions = ["@cleverc2200/dsh-agent-workbench", "dsh-agent-manage"];
-  const optionalCompanions = ["@changfenhuang/dsh-genui", "dsh-better-sidebar"];
+  const optionalCompanions = ["@changfenhuang/dsh-genui"];
   const companionNames = [...requiredCompanions, ...optionalCompanions];
   manifest.peerDependencies = { ...source.peerDependencies };
   for (const name of companionNames) {

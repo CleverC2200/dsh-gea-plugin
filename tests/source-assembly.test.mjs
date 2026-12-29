@@ -27,7 +27,7 @@ test(
     assert.equal(preparation.status, "passed");
     const copy = records.find((row) => row.step === "resource-assembly");
     assert.equal(copy.parentId, preparation.id);
-    assert.equal(copy.componentCount, 5);
+    assert.equal(copy.componentCount, names.length);
     assert.deepEqual(Object.keys(composition.dependencies), names);
     for (const file of ["ICON-NAMES.md", "THIRD_PARTY_NOTICES.md", "assets/genui-icon.svg"])
       assert.equal(

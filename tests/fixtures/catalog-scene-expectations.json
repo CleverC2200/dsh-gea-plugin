@@ -282,8 +282,7 @@
   "requiredPeers": {
     "dsh-agent-workbench": "c5a5bc64fade154bf5b468f0d848974ac308823a",
     "dsh-agent-manage": "cdd2d6520a7790ca1a1c658d1fa71e07c651cd3f",
-    "dsh-genui": "d321a1cb268563288eefbc057f6aa0766eac7559",
-    "dsh-better-sidebar": "a2751cfbde2dd425b8150737574bc6d1d57f73b8"
+    "dsh-genui": "d321a1cb268563288eefbc057f6aa0766eac7559"
   },
   "completeNativeTools": {
     "639ed015397290b3745d163aafe02ffee4aa3f84": [

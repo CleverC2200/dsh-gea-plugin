@@ -247,7 +247,6 @@ async function requestFixture(
     destination = join(work, "delivery");
 
   versions["@changfenhuang/dsh-genui"] = "0.11.3";
-  versions["dsh-better-sidebar"] = "0.24.1";
   await writeFile(
     input,
     JSON.stringify({
@@ -721,7 +720,7 @@ test("delivery still rejects sensitive package content beyond the diagnostic lim
 });
 
 test("the real production formatter rejects missing optional version metadata before creating delivery output", async (t) => {
-  for (const name of ["@changfenhuang/dsh-genui", "dsh-better-sidebar"]) {
+  for (const name of ["@changfenhuang/dsh-genui"]) {
     const fixture = await requestFixture(t);
     const request = JSON.parse(await readFile(fixture.input, "utf8"));
     delete request.versions[name];

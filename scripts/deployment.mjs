@@ -125,27 +125,18 @@ export function resolveWorkbench(anchor = import.meta.url) {
 
 export function resolveBuiltinPlugins(anchor = import.meta.url) {
   const dependency = createRequire(anchor);
-  const entry = (specifier, id) => {
-    const manifest = JSON.parse(
-      readFileSync(dependency.resolve(`${specifier}/package.json`), "utf8"),
-    );
-    if (!/^0\.\d+\.\d+/.test(manifest.version))
-      throw new Error(`BUILTIN_PLUGIN_INCOMPATIBLE: ${manifest.name}@${manifest.version}`);
-    return { id, name: dependency.resolve(manifest.name) };
-  };
   try {
-    return [
-      {
-        ...entry("@changfenhuang/dsh-genui", "genui"),
-
-        config: { fenceFeedback: true },
-      },
-      entry("dsh-better-sidebar", "better-sidebar"),
-    ];
+    const specifier = "@changfenhuang/dsh-genui";
+    const manifest = JSON.parse(
+      readFileSync(dependency.resolve(specifier + "/package.json"), "utf8"),
+    );
+    if (manifest.name !== specifier || !/^0\.\d+\.\d+/.test(manifest.version))
+      throw new Error(`BUILTIN_PLUGIN_INCOMPATIBLE: ${manifest.name}@${manifest.version}`);
+    return [{ id: "genui", name: dependency.resolve(specifier), config: { fenceFeedback: true } }];
   } catch (error) {
     if (error.message.startsWith("BUILTIN_PLUGIN_INCOMPATIBLE")) throw error;
     throw new Error(
-      `BUILTIN_PLUGIN_MISSING: install the bundled genui and better-sidebar dependencies (${error.message})`,
+      `BUILTIN_PLUGIN_MISSING: install the bundled GenUI dependency (${error.message})`,
     );
   }
 }
@@ -301,11 +292,7 @@ export function deploymentPatch(config, root, runtime, { bundle = false } = {}) 
   ];
   if (bundle)
     return rows.flatMap((row) => {
-      if (
-        row.insert?.some((entry) =>
-          ["agent-workbench", "genui", "better-sidebar", "gea-proof"].includes(entry.id),
-        )
-      )
+      if (row.insert?.some((entry) => ["agent-workbench", "genui", "gea-proof"].includes(entry.id)))
         return row.insert.map(({ name: _name, ...entry }) => entry);
       return [row];
     });

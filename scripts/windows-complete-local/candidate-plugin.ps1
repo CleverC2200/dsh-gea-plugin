@@ -32,7 +32,7 @@ try {
   $fixed | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $inputPath -Encoding utf8
   node scripts/windows-complete-local/input.mjs --input $inputPath --source-sha $env:GITHUB_SHA
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  $versions = @{'@changfenhuang/dsh-genui'='0.11.3';'dsh-better-sidebar'='0.24.1'}
+  $versions = @{'@changfenhuang/dsh-genui'='0.11.3'}
   foreach ($pkg in $fixed.seed.packages) { $versions[$pkg.name]=$pkg.version }
   $versions['@cleverc2200/gea-dsh-prototype']=(Get-Content package.json -Raw | ConvertFrom-Json).version
   $versions | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/versions.json" -Encoding utf8

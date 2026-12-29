@@ -17,9 +17,6 @@ importers:
       decimal.js:
         specifier: 10.6.0
         version: 10.6.0
-      dsh-better-sidebar:
-        specifier: link:../../upstream-inputs/sidebar
-        version: link:../../upstream-inputs/sidebar
       esbuild:
         specifier: 0.25.9
         version: 0.25.9

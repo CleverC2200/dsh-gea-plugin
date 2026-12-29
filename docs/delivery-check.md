@@ -39,7 +39,7 @@ pnpm run test:delivery
 
 单票唯一标题编号和 Status 是原执行状态来源；目标与原依赖不靠接续摘要改写。候选保持原 clean/dirty、commit、files、checkout 合同。无 checkout 的 `recorded-snapshot` 只证明固定候选记录；完整 checkout 证明保留实际 Git/index/源码摘要与 unsupported Git 精确 unknown。离线检查保留独立集合、counts、来源摘要、原观察时间及历史/当前关系，未来记录、skip、失败、来源冲突不能复用为通过。
 
-冻结装配复用当前 `source-profile` 的唯一组合校验：纯 reader 在 `source-combination-integrity.mjs`，source-profile 继续导出同一 `readSourceCombination`，当前五源输入、资源排除与原准备/选择/恢复职责保留。交付核对不传 Core 参数触发 Git，也不执行准备、切换或恢复。完整性、授权、依赖、运行归属、选择、工具终态和业务阶段继续分别输出；记录性运行证据不证明现在仍监听、登录或装载。
+冻结装配复用当前 `source-profile` 的唯一组合校验：纯 reader 在 `source-combination-integrity.mjs`，source-profile 继续导出同一 `readSourceCombination`，当前四源输入、资源排除与原准备/选择/恢复职责保留。交付核对不传 Core 参数触发 Git，也不执行准备、切换或恢复。完整性、授权、依赖、运行归属、选择、工具终态和业务阶段继续分别输出；记录性运行证据不证明现在仍监听、登录或装载。
 
 授权仍来自已存在 `authorization-readiness` 和 `human-instruction` 格式，要求原 human/official-user-message 及作用范围。fixture 的人类来源是明确测试输入，不能充当实际授权。暂停、拒绝、冲突、原票依赖、配置、审核、运行归属和观察不足分别保留。正常 command exit、turn completed 与 UI timer 不是同一事实。
 
