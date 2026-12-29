@@ -162,6 +162,33 @@ export async function verifyQualityUpstreams(root) {
   };
 }
 
+async function checkoutUpstream(directory, { repository, head }) {
+  if (await exists(directory)) return false;
+  if (!/^[0-9a-f]{40}$/.test(head)) throw Error("QUALITY_UPSTREAM_HEAD");
+  const start = performance.now();
+  await mkdir(dirname(directory), { recursive: true });
+  await mkdir(directory);
+  run("git", ["init", "--quiet"], directory);
+  run("git", ["remote", "add", "source", repository], directory);
+  sourceRemote(directory, repository);
+  run(
+    "git",
+    ["fetch", "--no-tags", "--depth=1", "--no-recurse-submodules", "source", head],
+    directory,
+  );
+  if (run("git", ["rev-parse", "FETCH_HEAD"], directory, true) !== head)
+    throw Error("QUALITY_UPSTREAM_HEAD");
+  run("git", ["checkout", "--detach", head], directory);
+  console.error(
+    JSON.stringify({
+      stage: "upstream-checkout",
+      head,
+      durationMs: Math.round(performance.now() - start),
+    }),
+  );
+  return true;
+}
+
 export async function prepareQualityUpstreamSources(root) {
   if (!root) throw Error("QUALITY_UPSTREAM_REQUIRED");
   root = resolve(root);
@@ -171,39 +198,8 @@ export async function prepareQualityUpstreamSources(root) {
   await mkdir(root, { recursive: true });
   const sidebar = join(root, "upstream-reference/dsh-better-sidebar");
   const genuiSource = join(root, "upstream-reference/dsh-genui");
-  if (!(await exists(genuiSource))) {
-    await mkdir(dirname(genuiSource), { recursive: true });
-    run(
-      "git",
-      [
-        "clone",
-        "--no-checkout",
-        "--no-hardlinks",
-        "--origin",
-        "source",
-        fixed.genui.repository,
-        genuiSource,
-      ],
-      root,
-    );
-    run("git", ["checkout", "--detach", fixed.genui.head], genuiSource);
-  }
-  if (!(await exists(sidebar))) {
-    await mkdir(dirname(sidebar), { recursive: true });
-    run(
-      "git",
-      [
-        "clone",
-        "--no-checkout",
-        "--no-hardlinks",
-        "--origin",
-        "source",
-        fixed.sidebar.repository,
-        sidebar,
-      ],
-      root,
-    );
-    run("git", ["checkout", "--detach", fixed.sidebar.head], sidebar);
+  await checkoutUpstream(genuiSource, fixed.genui);
+  if (await checkoutUpstream(sidebar, fixed.sidebar)) {
     run("git", ["config", "--local", "dsh.qualityUpstream", "independent-fixed-sidebar"], sidebar);
   }
   return sourceLinks(root, true);
