@@ -690,6 +690,7 @@
     "src/host/sales-plan-wire.ts": "85d0d8e7198398dc87548c3998ec15a316116896bfa0d17c68dda06b7d6f7f15",
     "src/host/sales-result-contract.ts": "e4eac313b1b34073d0353a152ec195ca16228b386a90b0cd5ddc4829ee81a7a6",
     "src/host/shared-agent.ts": "ec80afc0255fdc7ad16dd4957b36d7b84cfc87c7fad0498c0c4d3f0c4bfb49b5",
+    "src/host/sidebar-tool-visibility.ts": "662345ed5a065f7a462c05d43340747ea233f7da9536c2c52dbfd9d22385a609",
     "src/host/turn-anchor.ts": "7b2b6894042fa7b777c68906bfaf95d29dac579986b2409370bfccd03f8808a4",
     "src/host/visible-context-summary.ts": "84d846be2931598a4264ea80c8e31fa5f9b283dbf2ee3e65d3cef4460565ca29",
     "src/host/warning-storage.ts": "ef916aad4219a20e12c8b62b8458dd2b4eb2220312d43c62e8877dd9ed804d83",
@@ -949,6 +950,12 @@
       "file": "tests/current-startup-web.test.mjs",
       "durationMs": 39173.287587,
       "sha256": "0ec562b8800b938b4756c885f23e8a705357ab149aa4702ad31520f618b673ef",
+      "fixtures": []
+    },
+    {
+      "file": "tests/sidebar-source-web.test.mjs",
+      "durationMs": 40008.955589,
+      "sha256": "9a095cf00944da9890fc45da0bb95b9ffc5bae318ff858e5374d769badb4fca6",
       "fixtures": []
     },
     {
