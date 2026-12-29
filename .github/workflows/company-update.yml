@@ -93,14 +93,27 @@ jobs:
       - name: Prepare isolated acceptance tools
         shell: pwsh
         run: |
-          npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 @electron/asar@3.4.1 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2 zod@4.6.6 react@18.3.1 react-dom@18.3.1 typescript@5.9.3
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $download = Start-ThreadJob -ArgumentList "$PWD" -ScriptBlock {
+            param($root)
+            Set-Location -LiteralPath $root
+            node --input-type=module -e "import {downloadWindowsInstaller, windowsCompanyInput} from './scripts/ci-windows-update.mjs'; await downloadWindowsInstaller(windowsCompanyInput)"
+            if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_FIXED_RUNTIME_DOWNLOAD_FAILED' }
+          }
+          try {
+            npm install --prefix .runtime/tools --ignore-scripts --no-package-lock --no-audit --no-fund esbuild@0.25.9 @electron/asar@3.4.1 semver@7.7.4 yaml@2.9.0 tar@7.5.22 @playwright/test@1.58.2 zod@4.6.6 react@18.3.1 react-dom@18.3.1 typescript@5.9.3
+            $installResult = $LASTEXITCODE
+            Receive-Job -Job $download -Wait -ErrorAction Stop
+            if ($download.State -ne 'Completed') { throw 'WINDOWS_FIXED_RUNTIME_DOWNLOAD_FAILED' }
+            if ($installResult -ne 0) { exit $installResult }
+          } finally {
+            Remove-Job -Job $download -Force
+          }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/tools/node_modules" | Out-Null
           $tarDirectory = Join-Path $env:ProgramFiles 'Git\usr\bin'
           if (!(Test-Path -LiteralPath (Join-Path $tarDirectory 'tar.exe'))) { throw 'DELIVERY_GNU_TAR_REQUIRED' }
           "GEA_WINDOWS_PUBLISHED_TAR_DIR=$tarDirectory" | Out-File -Append -FilePath $env:GITHUB_ENV
       - name: Verify released Windows entry with interrupted candidate and boot rollback
-        run: node scripts/check-windows-plugin-update.mjs --company-desktop ${{ inputs.update_policy_native && '--update-policy' || '' }}
+        run: node scripts/check-windows-plugin-update.mjs --company-desktop --prefetched ${{ inputs.update_policy_native && '--update-policy' || '' }}
       - name: Report isolated installer error codes and public tarball identities
         if: failure()
         shell: pwsh

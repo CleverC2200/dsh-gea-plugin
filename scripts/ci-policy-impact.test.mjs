@@ -399,7 +399,9 @@ test("engineering source, dynamic commands and configuration reselect the origin
       "scripts/quality-runner-environment.mjs",
       [
         "scripts/quality-runner-environment.test.mjs",
+        "scripts/quality-worker-early.test.mjs",
         "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
         "scripts/quality-prepared-inputs.test.mjs",
       ],
     ],
@@ -442,7 +444,12 @@ test("engineering source, dynamic commands and configuration reselect the origin
     [
       2,
       "scripts/fixtures/quality-browser-install.cjs",
-      ["scripts/quality-worker-inputs.test.mjs", "scripts/run-quality-ci-stages.test.mjs"],
+      [
+        "scripts/quality-worker-early.test.mjs",
+        "scripts/quality-worker-inputs.test.mjs",
+        "scripts/quality-worker-install.test.mjs",
+        "scripts/run-quality-ci-stages.test.mjs",
+      ],
     ],
     [
       2,
