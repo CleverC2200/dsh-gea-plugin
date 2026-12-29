@@ -4,5 +4,6 @@
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
 | CHANGE-20261229-gea-mcp-duplicate-tools | GEA MCP | 待发布 | [修复同名工具导致工作台查询中止 · 0.0.529](CHANGE-20261229-gea-mcp-duplicate-tools.md) |
+| CHANGE-20261229-mps-opening-g | GEA | 待发布 | [兼容 MPS 期初可用库存工作台 · 0.0.528](CHANGE-20261229-mps-opening-g.md) |
 | CHANGE-20261229-mps-0039-g | GEA | 待发布 | [兼容发货核对与需求修正工作台 · 0.0.527](CHANGE-20261229-mps-0039-g.md) |
 | CHANGE-20261229-business-menu-g | GEA | 待发布 | [业务菜单支持直接进入 Agent 对话 · 0.0.526](CHANGE-20261229-business-menu-g.md) |
