@@ -575,7 +575,7 @@ function resourceImpactFixture(
   }
   put(own.path, "scripts/ci-test-policy.json", JSON.stringify(policy));
   put(own.path, "scripts/quality-peer-baseline.json", JSON.stringify({ repositories }));
-  for (const file of [
+  for (const file of new Set([
     ...policy.required,
     ...Object.keys(policy.sourceFixtures ?? {}),
     ...(policy.versionTests ?? []),
@@ -592,7 +592,7 @@ function resourceImpactFixture(
     "tests/unrelated.contract.mjs",
     "tests/plugin-update-detail.browser.mjs",
     ...authoredFiles,
-  ])
+  ]))
     put(
       own.path,
       file,

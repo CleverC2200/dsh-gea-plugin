@@ -912,6 +912,70 @@ try {
       ...(plan.files.some((file) => file.endsWith(".contract.mjs")) ? ["--expose-internals"] : []),
       ...(!fullWorkbench ? ["--import", "./tests/fixtures/workbench-source.mjs"] : []),
     ];
+    process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
+      dirname(dirname(process.cwd())),
+      ".quality-browser",
+    );
+    const browserCli =
+      plan.browser && process.platform !== "win32"
+        ? createRequire(import.meta.url).resolve("@playwright/test/cli")
+        : undefined;
+    const workbenchEnvironment = {
+      DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
+      APS_BUILD_MODE: "mock",
+    };
+    const parallelBrowser = process.platform === "linux" && fullWorkbench && plan.browser;
+    const installBrowser = async (withWorkbench = false) => {
+      const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
+      const args = [
+        "pnpm",
+        "exec",
+        "playwright",
+        "install",
+        ...(process.platform === "linux" ? ["--with-deps"] : []),
+        "chromium",
+      ];
+      if (process.platform === "win32") {
+        const execute = () => run("corepack", args);
+        if (stages)
+          await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
+        else execute();
+      } else {
+        const browserInstall = installCommands({
+          errorCode: "QUALITY_BROWSER_PREPARATION_FAILED",
+        });
+        const command = [process.execPath, browserCli, ...args.slice(3)];
+        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
+          operation: "prepare",
+          cwd: process.cwd(),
+        });
+        try {
+          finalGroup?.verifyUnchanged();
+          const execute = () =>
+            browserInstall.run(command[0], command.slice(1), process.cwd(), {
+              timeoutMs: budgetMs,
+              forwardOutput: true,
+              rootGroupCleanup: process.platform === "linux",
+            });
+          const installed = stages
+            ? stages.step("browser-install", { command, budgetMs }, execute)
+            : execute();
+          if (withWorkbench) {
+            const compiled = browserInstall.run("npm", ["run", "build:plugin"], preparedWorkbench, {
+              label: "Workbench build",
+              failureCode: "QUALITY_COMMAND_FAILED",
+              environment: workbenchEnvironment,
+              forwardOutput: true,
+            });
+            await Promise.all([installed, compiled]);
+          } else await installed;
+          finalGroup?.verifyUnchanged();
+        } finally {
+          await browserInstall.close();
+          release();
+        }
+      }
+    };
     if (building && values["prepare-inputs"]) {
       if (executionPlan.shards.some((shard) => shard.beforeBuild)) {
         finalGroup.verifyUnchanged();
@@ -924,11 +988,9 @@ try {
           nodeArgs: testNodeArgs,
         });
       }
-      if (fullWorkbench)
-        run("npm", ["run", "build:plugin"], preparedWorkbench, {
-          DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
-          APS_BUILD_MODE: "mock",
-        });
+      if (parallelBrowser) await installBrowser(true);
+      else if (fullWorkbench)
+        run("npm", ["run", "build:plugin"], preparedWorkbench, workbenchEnvironment);
       else {
         run(
           process.execPath,
@@ -1027,53 +1089,8 @@ try {
       core,
       resolve(dirname(dirname(process.cwd())), "source-window-inputs.json"),
     );
-    process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
-      dirname(dirname(process.cwd())),
-      ".quality-browser",
-    );
-    const browserCli =
-      plan.browser && process.platform !== "win32"
-        ? createRequire(import.meta.url).resolve("@playwright/test/cli")
-        : undefined;
-    if (building && plan.browser && values["prepare-inputs"]) {
-      const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
-      const args = [
-        "pnpm",
-        "exec",
-        "playwright",
-        "install",
-        ...(process.platform === "linux" ? ["--with-deps"] : []),
-        "chromium",
-      ];
-      if (process.platform === "win32") {
-        const execute = () => run("corepack", args);
-        if (stages)
-          await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
-        else execute();
-      } else {
-        const browserInstall = installCommands({ errorCode: "QUALITY_BROWSER_PREPARATION_FAILED" });
-        const command = [process.execPath, browserCli, ...args.slice(3)];
-        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
-          operation: "prepare",
-          cwd: process.cwd(),
-        });
-        try {
-          finalGroup?.verifyUnchanged();
-          const execute = () =>
-            browserInstall.run(command[0], command.slice(1), process.cwd(), {
-              timeoutMs: budgetMs,
-              forwardOutput: true,
-              rootGroupCleanup: process.platform === "linux",
-            });
-          if (stages) await stages.step("browser-install", { command, budgetMs }, execute);
-          else await execute();
-          finalGroup?.verifyUnchanged();
-        } finally {
-          await browserInstall.close();
-          release();
-        }
-      }
-    }
+    if (building && plan.browser && values["prepare-inputs"] && !parallelBrowser)
+      await installBrowser();
     if (plan.browser) {
       const { chromium } = await import("@playwright/test");
       const browserRoot = process.env.PLAYWRIGHT_BROWSERS_PATH;

@@ -371,6 +371,22 @@
     },
     {
       "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/quality-hosted-run\\.mjs$",
+      "tests": [
+        "scripts/source-check-summary.test.mjs",
+        "scripts/quality-hosted-budget.test.mjs",
+        "scripts/source-check-shards.test.mjs",
+        "scripts/source-formal-receipt.test.mjs"
+      ],
+      "sourceTests": [
+        "scripts/source-check-summary.test.mjs",
+        "scripts/quality-hosted-budget.test.mjs",
+        "scripts/source-check-shards.test.mjs",
+        "scripts/source-formal-receipt.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
       "pattern": "^scripts/(?:source-check-summary|quality-hosted-budget)(?:\\.test)?\\.mjs$",
       "tests": [
         "scripts/source-check-summary.test.mjs",
