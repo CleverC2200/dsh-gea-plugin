@@ -198,7 +198,7 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
   }
 });
 
-test("cold upstream preparation fetches exactly the pinned trees, not branch tips or history", async (t) => {
+test("cold upstream preparation keeps all ancestors of the pin without following a newer branch tip", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "fixed-upstreams-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (cwd, ...args) => {
@@ -239,7 +239,12 @@ test("cold upstream preparation fetches exactly the pinned trees, not branch tip
   for (const [name, definition] of repos) {
     const dir = join(output, "upstream-reference", name);
     assert.equal(git(dir, "rev-parse", "HEAD"), definition.head);
-    assert.equal(git(dir, "rev-list", "--count", "HEAD"), "1");
+    assert.equal(git(dir, "rev-list", "--count", "HEAD"), "2");
+    assert.equal(git(dir, "rev-parse", "--is-shallow-repository"), "false");
+    assert.equal(
+      git(dir, "rev-parse", "HEAD^"),
+      git(join(root, name), "rev-parse", definition.head + "^"),
+    );
     assert.equal(
       git(dir, "rev-parse", "HEAD^{tree}"),
       git(join(root, name), "rev-parse", definition.head + "^{tree}"),

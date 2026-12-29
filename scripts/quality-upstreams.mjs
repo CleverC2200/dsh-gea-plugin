@@ -109,7 +109,7 @@ export async function verifyQualityUpstreams(root) {
 }
 
 async function checkoutUpstream(directory, { repository, head }) {
-  if (await exists(directory)) return false;
+  if (await exists(directory)) return;
   if (!/^[0-9a-f]{40}$/.test(head)) throw Error("QUALITY_UPSTREAM_HEAD");
   const start = performance.now();
   await mkdir(dirname(directory), { recursive: true });
@@ -117,12 +117,11 @@ async function checkoutUpstream(directory, { repository, head }) {
   run("git", ["init", "--quiet"], directory);
   run("git", ["remote", "add", "source", repository], directory);
   sourceRemote(directory, repository);
-  run(
-    "git",
-    ["fetch", "--no-tags", "--depth=1", "--no-recurse-submodules", "source", head],
-    directory,
-  );
-  if (run("git", ["rev-parse", "FETCH_HEAD"], directory, true) !== head)
+  run("git", ["fetch", "--no-tags", "--no-recurse-submodules", "source", head], directory);
+  if (
+    run("git", ["rev-parse", "FETCH_HEAD"], directory, true) !== head ||
+    run("git", ["rev-parse", "--is-shallow-repository"], directory, true) !== "false"
+  )
     throw Error("QUALITY_UPSTREAM_HEAD");
   run("git", ["checkout", "--detach", head], directory);
   console.error(
@@ -132,7 +131,6 @@ async function checkoutUpstream(directory, { repository, head }) {
       durationMs: Math.round(performance.now() - start),
     }),
   );
-  return true;
 }
 
 export async function prepareQualityUpstreamSources(root) {
