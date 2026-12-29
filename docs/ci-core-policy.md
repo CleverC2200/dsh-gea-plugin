@@ -2,7 +2,9 @@
 
 日常源码分片由 `scripts/source-check-shards.mjs` 按完整 Linux 选中集合分配。小集合在一个 worker 内完成准备、构建、检查及测试；达到分片条件时，普通文件与 Profile 文件共用同组 worker，分片不截断覆盖。最终门禁核 HEAD、输入、构建摘要及每个原始执行计划，拒绝缺片、取消、跳过、重复和输入变化。
 
-PR 与 main push 由 `.github/workflows/source-quality.yml` 按实际 Git 差异选择检查。纯说明文档只完成适用性判断与必需状态汇总；包内 Prompt、Skill、资源声明及其资产走资源检查；代码与未知输入保留工程检查。`candidate-quality` 拒绝失败、取消、缺失或非预期跳过的适用检查。工程检查读取固定配套源码，按影响计划准备所需依赖与构建。分类、CLI 和资源检查边界见[共享日常 CI 规则](../../dsh-agent-workbench/docs/ci-required-and-affected.md)。
+原 PR 投向 `review`，`review-fast` 核对提交、按共同祖先计算影响，检查差分空白、JS 与 TS 语法及独立 TS 模块类型。只执行选测中明确无需依赖的独立 Node 用例，日志分别列出执行和推迟的用例。选测器使用目标基线登记的 Workbench 版本。只有全部路径属于明确隔离的说明、业务查询或测试范围才跳过企业更新作业。未知路径、混合变更、分类失败、安装更新及工作流改动保留 Windows、启动和旧客户端检查。手动入口保留原条件。最终集成重新计算影响、执行全部适用门禁，不使用快检作为候选凭证。
+
+主线 PR 与 main push 由 `.github/workflows/source-quality.yml` 按实际 Git 差异选择检查。纯说明文档只完成适用性判断与必需状态汇总；包内 Prompt、Skill、资源声明及其资产走资源检查；代码与未知输入保留工程检查。`candidate-quality` 拒绝失败、取消、缺失或非预期跳过的适用检查。工程检查读取固定配套源码，按影响计划准备所需依赖与构建。分类、CLI 和资源检查边界见[共享日常 CI 规则](../../dsh-agent-workbench/docs/ci-required-and-affected.md)。
 
 独立三仓联合验收由 `.github/workflows/quality.yml` 的手动 `workflow_dispatch` 执行，最终检查名为 `joint-quality`，不再作为日常合并条件。手动 alpha compatibility 入口保留。日常绿灯只证明实际选中的源码集合，不能表示完整三仓或客户端验收通过。
 
