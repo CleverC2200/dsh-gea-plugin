@@ -157,10 +157,7 @@ function fixture(
     },
   ]);
   const fixed = JSON.parse(readFileSync(join(gea, "scripts/quality-upstreams.json")));
-  for (const [name, definition] of [
-    ["dsh-genui", fixed.genui],
-    ["dsh-better-sidebar", fixed.sidebar],
-  ]) {
+  for (const [name, definition] of [["dsh-genui", fixed.genui]]) {
     const root = join(job, "quality-upstreams/upstream-reference", name);
     json(join(root, "package.json"), {
       name: name === "dsh-genui" ? "@changfenhuang/dsh-genui" : name,
@@ -172,23 +169,6 @@ function fixture(
     write(join(root, ".gitignore"), "lib/\nnode_modules/\n");
     definition.head = commit(root);
     definition.repository = "https://example.invalid/" + name;
-    if (name === "dsh-better-sidebar") {
-      definition.lockSha256 = hash(readFileSync(join(root, "pnpm-lock.yaml")));
-      definition.packageManager = "pnpm@11.8.0";
-      git(root, "config", "--local", "dsh.qualityUpstream", "independent-fixed-sidebar");
-      for (const file of [
-        "host.js",
-        "client.js",
-        "invariant.js",
-        "client-registry.js",
-        "client-editor.js",
-        "client-locale.js",
-        "client-mermaid.js",
-        "types/host.d.ts",
-        "types/client/service.d.ts",
-      ])
-        write(join(root, "lib", file), "fixture output\n");
-    }
   }
   const upstreamPackage = join(
     job,

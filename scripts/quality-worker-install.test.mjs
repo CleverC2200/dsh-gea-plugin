@@ -34,7 +34,7 @@ test("worker CLI overlaps two real installs while keeping nested Workbench inven
   }
   assert.equal(peak, 2, "two actual install processes must overlap");
   assert.equal(active, 0);
-  assert.equal(events.filter((e) => e.event === "end").length, 6);
+  assert.equal(events.filter((e) => e.event === "end").length, 5);
   const wbEnd = events.findIndex(
     (e) => e.event === "end" && e.cwd === join(f.root, "candidate/dsh-agent-workbench"),
   );
@@ -45,7 +45,7 @@ test("worker CLI overlaps two real installs while keeping nested Workbench inven
   const receipt = f.read("quality-worker-inputs.json");
   assert.equal(receipt.status, "worker-inputs-ready");
   const paths = receipt.steps.find((step) => step.name === "package-manager-paths");
-  assert.equal(paths.result.queryCount, 18);
+  assert.equal(paths.result.queryCount, 14);
   assert.ok(
     f
       .commands()
@@ -53,7 +53,7 @@ test("worker CLI overlaps two real installs while keeping nested Workbench inven
       .every((command) => command.args.includes("--config.enable-global-virtual-store=false")),
     "pnpm installs must explicitly keep their virtual stores local after effective configuration admission",
   );
-  assert.equal(paths.result.facts.length, 6);
+  assert.equal(paths.result.facts.length, 5);
   assert.ok(paths.durationMs >= 0);
 });
 
@@ -450,7 +450,7 @@ test("worker CLI records real safe pnpm path facts without exposing its global c
   const receipt = f.read("quality-worker-inputs.json");
   assert.equal(receipt.status, "worker-inputs-ready");
   const paths = receipt.steps.find((step) => step.name === "package-manager-paths");
-  assert.equal(paths.result.queryCount, 18);
+  assert.equal(paths.result.queryCount, 14);
   const core = paths.result.facts.find((fact) => fact.name === "official-core");
   assert.equal(core.modulesDir, join(f.root, "official-latest-standard/node_modules"));
   assert.equal(core.virtualStoreDir, join(core.modulesDir, ".pnpm"));

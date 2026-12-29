@@ -287,3 +287,63 @@ test("catalog expires login on HTTP or business 401 and cannot bypass restricted
     /INVALID_PAYLOAD/,
   );
 });
+
+test("conversation routes use the trusted profile and reject ambiguous presets and stale lookups", async (t) => {
+  const { installPromptProfile } = await import("../src/host/prompt-policy.ts");
+  const { withConversationPresets } = await import("../src/host/navigation-catalog.ts");
+  const profile = { consumerCode: "future-service", label: "Future", skills: [] };
+  const id = "new-plugin-preset";
+  t.after(installPromptProfile(id, profile));
+  const catalog = {
+    domains: { kind: "available", items: [] },
+    agents: [
+      {
+        id: "market-entry",
+        agentCode: profile.consumerCode,
+        agentName: "Example",
+        businessDomain: null,
+      },
+    ],
+  };
+  const registry = {
+    byConsumer: (code) =>
+      code === profile.consumerCode ? { data: { consumerCode: code } } : undefined,
+  };
+  const ctx = {
+    agentResources: {
+      list: async () =>
+        [id, "second-preset"].map((id) => ({ id, kind: "prompt", enabled: true, installed: true })),
+    },
+    get: () => ({ resolve: async (id) => ({ id }) }),
+  };
+  const resolve = (signal = new AbortController().signal) =>
+    withConversationPresets(ctx, registry, catalog, signal);
+  assert.equal((await resolve()).agents[0].conversationPreset, id);
+  assert.deepEqual(
+    await withConversationPresets(ctx, { byConsumer: () => ({ view: {} }) }, catalog, signal()),
+    catalog,
+  );
+  assert.deepEqual(
+    await withConversationPresets(
+      ctx,
+      { byConsumer: () => ({ data: { mock: true } }) },
+      catalog,
+      signal(),
+    ),
+    catalog,
+  );
+  assert.deepEqual(
+    await withConversationPresets(ctx, { byConsumer: () => undefined }, catalog, signal()),
+    catalog,
+  );
+  t.after(installPromptProfile("second-preset", profile));
+  assert.deepEqual(await resolve(), catalog);
+  const controller = new AbortController();
+  ctx.get = () => ({
+    resolve: async (id) => {
+      controller.abort();
+      return { id };
+    },
+  });
+  await assert.rejects(resolve(controller.signal), { name: "AbortError" });
+});

@@ -4,7 +4,14 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { applySourceUpdate, readSourceUpdateBaseline } from "../scripts/source-update.mjs";
-import { sourceUpdateFixture, core, gea, workbench, manage } from "./fixtures/source-updates.mjs";
+import {
+  sourceUpdateFixture,
+  core,
+  gea,
+  workbench,
+  manage,
+  names,
+} from "./fixtures/source-updates.mjs";
 
 test("one prepared candidate serves separate updates and rejects corruption without changing the active profile", async (t) => {
   const f = await sourceUpdateFixture(t);
@@ -32,7 +39,7 @@ test("one prepared candidate serves separate updates and rejects corruption with
   assert.equal(merge?.status, "passed");
   const assembly = records.find((row) => row.step === "resource-assembly");
   assert.equal(assembly?.parentId, merge.id);
-  assert.equal(assembly.componentCount, 5);
+  assert.equal(assembly.componentCount, names.length);
   const partial = await readSourceUpdateBaseline(f.runtime, core);
   assert.equal(partial.components[gea].version, "1.1.0");
   assert.equal(partial.components[workbench].version, "1.0.0");

@@ -142,27 +142,26 @@ test("设置扩展保持顺序且插件管理位于末尾", { timeout: 90000 }, 
   const relevant = new Set(["通用设置", "模型", "侧边卡片", "临时测试导航", "软件更新"]);
   const order = async () =>
     (await labels()).map((label) => label.trim()).filter((label) => relevant.has(label));
-  const unchanged = ["通用设置", "模型", "侧边卡片", "软件更新"];
+  const unchanged = ["通用设置", "模型", "软件更新"];
   await expect.poll(order).toEqual(unchanged);
-  assert.deepEqual((await labels()).map((label) => label.trim()).slice(-4), [
-    "侧边卡片",
-    "软件更新",
-    "GEA 接口日志",
-    "插件管理",
-  ]);
+  const expectedTail = ["软件更新", "GEA 接口日志", "插件管理"];
+  const assertTail = async () => {
+    assert.deepEqual(
+      (await labels()).map((label) => label.trim()).slice(-expectedTail.length),
+      expectedTail,
+      "注册与移除扩展后保留原顺序及插件管理末位",
+    );
+  };
+  await assertTail();
   await navigation.getByRole("button", { name: "软件更新", exact: true }).click();
   const fixture = dialog.getByRole("region", { name: "软件更新夹具", exact: true });
   await expect(fixture).toBeVisible();
   for (let iteration = 0; iteration < 2; iteration++) {
     await fixture.getByRole("button", { name: "注册测试导航", exact: true }).click();
-    await expect.poll(order).toEqual(["通用设置", "模型", "侧边卡片", "临时测试导航", "软件更新"]);
+    await expect.poll(order).toEqual(["通用设置", "模型", "临时测试导航", "软件更新"]);
     await fixture.getByRole("button", { name: "移除测试导航", exact: true }).click();
     await expect.poll(order).toEqual(unchanged);
-    assert.deepEqual(
-      (await labels()).map((label) => label.trim()).slice(-4),
-      ["侧边卡片", "软件更新", "GEA 接口日志", "插件管理"],
-      "注册与移除扩展后保留原顺序及插件管理末位",
-    );
+    await assertTail();
   }
   for (const file of fixtureFiles)
     assert.equal(digest(await readFile(file.path)), file.sha256, file.path);

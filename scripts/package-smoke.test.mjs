@@ -22,7 +22,6 @@ test(
       "@cleverc2200/dsh-agent-workbench": "0.1.10",
       "dsh-agent-manage": "0.6.3-company.6",
       "@changfenhuang/dsh-genui": "0.11.3",
-      "dsh-better-sidebar": "0.24.1",
     };
     const input = join(work, "input"),
       output = join(work, "packages"),

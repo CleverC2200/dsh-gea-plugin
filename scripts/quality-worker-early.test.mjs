@@ -105,7 +105,7 @@ async function earlyWorkerFixture(
     `#!/usr/bin/env node
 import {readFileSync,writeFileSync,mkdirSync,copyFileSync,existsSync} from 'node:fs';import {join} from 'node:path';
 const root=${JSON.stringify(f.root)},args=process.argv.slice(2),name=args[args.indexOf('--name')+1],out=args[args.indexOf('--dir')+1];
-for(const path of ['official-latest-standard','quality-upstreams/upstream-reference/dsh-better-sidebar','candidate/dsh-agent-workbench','candidate/dsh-agent-workbench/business/inventory-apsplan/source','candidate/dsh-agent-manage'])if(!existsSync(join(root,path,'node_modules/fixture')))throw Error('five locks not prepared before receive');
+for(const path of ['official-latest-standard','candidate/dsh-agent-workbench','candidate/dsh-agent-workbench/business/inventory-apsplan/source','candidate/dsh-agent-manage'])if(!existsSync(join(root,path,'node_modules/fixture')))throw Error('four locks not prepared before receive');
 if(existsSync(join(root,'candidate/dsh-gea-plugin/node_modules')))throw Error('GEA installed before GenUI transport');
 mkdirSync(out,{recursive:true});if(name.includes('-index-'))copyFileSync(join(root,'producer-index.json'),join(out,'quality-index.json'));else{copyFileSync(join(root,'transport.json'),join(out,'manifest.json'));copyFileSync(join(root,'transport.tar'),join(out,'prepared.tar'))}
 writeFileSync(join(root,'download-'+(name.includes('-index-')?'index':'bundle')),'actual fixture gh command');
@@ -165,7 +165,7 @@ test("early worker browser installation times out before producer wait and leave
   }
 });
 
-test("one live three-file worker prepares five independent locks before receiving this run then reaches the original tests CLI", async (t) => {
+test("one live three-file worker prepares four independent locks before receiving this run then reaches the original tests CLI", async (t) => {
   const { f, apiBase } = await earlyWorkerFixture(t, { concurrency: 3 });
   assert.equal(f.read("early.json").plan.concurrency, 3);
   assert.equal(f.read("producer-index.json").plan.concurrency, 3);
@@ -181,7 +181,7 @@ test("one live three-file worker prepares five independent locks before receivin
   assert.equal(record.status, "worker-inputs-ready");
   assert.equal(record.quality, "not-observed");
   assert.equal(record.tests, "not-run");
-  assert.equal(record.steps.filter((x) => x.name.startsWith("install:")).length, 6);
+  assert.equal(record.steps.filter((x) => x.name.startsWith("install:")).length, 5);
   assert.ok(
     record.steps.findIndex((x) => x.name === "early-browser-system-libraries") <
       record.steps.findIndex((x) => x.name === "producer-wait"),

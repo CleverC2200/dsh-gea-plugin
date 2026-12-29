@@ -1006,22 +1006,14 @@ try {
           dependencies: resolve(preparedWorkbench, "node_modules"),
         },
       );
-      records.push(
-        {
-          repo: "dsh-genui",
-          source: resolve(upstream, "upstream-reference/dsh-genui"),
-          commit: upstreamRecord.genui.head,
-          assets: resolve(upstream, "upstream-assets/genui-0.16.0-company.1"),
-          files: upstreamRecord.genui.files,
-          dependencies: resolve(process.cwd(), "node_modules"),
-        },
-        {
-          repo: "dsh-better-sidebar",
-          source: resolve(upstream, "upstream-reference/dsh-better-sidebar"),
-          commit: upstreamRecord.sidebar.head,
-          dependencies: resolve(upstream, "upstream-reference/dsh-better-sidebar/node_modules"),
-        },
-      );
+      records.push({
+        repo: "dsh-genui",
+        source: resolve(upstream, "upstream-reference/dsh-genui"),
+        commit: upstreamRecord.genui.head,
+        assets: resolve(upstream, "upstream-assets/genui-0.16.0-company.1"),
+        files: upstreamRecord.genui.files,
+        dependencies: resolve(process.cwd(), "node_modules"),
+      });
       await resolveSourceInputs(records, { requireEntries: true });
       finalGroup?.verifyUnchanged();
       writeFileSync(sourcesFile, JSON.stringify(records, null, 2) + "\n");

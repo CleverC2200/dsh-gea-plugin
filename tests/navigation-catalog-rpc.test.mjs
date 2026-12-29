@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apply, Config } from "../lib/host.js";
 
-async function host(t, readonlyValidation) {
+async function host(t, readonlyValidation, presets = new Map()) {
   const runtimeDir = await mkdtemp(join(tmpdir(), "gea-catalog-rpc-"));
   const base = "https://catalog.fixture.invalid/gea";
   await writeFile(
@@ -33,7 +33,15 @@ async function host(t, readonlyValidation) {
   const ctx = {
     sessionFeedback: { registerSubmit: () => () => {} },
     profileContext: { dir: runtimeDir },
-    get: () => undefined,
+    get: (name) =>
+      name === "agentPresets"
+        ? {
+            resolve: async (id) => {
+              if (!presets.has(id)) throw Error("not published");
+              return presets.get(id);
+            },
+          }
+        : undefined,
     effect(fn) {
       const stop = fn();
       if (typeof stop === "function") disposers.push(stop);
@@ -42,7 +50,17 @@ async function host(t, readonlyValidation) {
     inject: () => dispose,
     provide: () => {},
     workbenchPages: { packages: () => [], registerBusinessPage: () => dispose },
-    agentResources: { register: async () => dispose, watch: () => dispose },
+    agentResources: {
+      register: async () => dispose,
+      watch: () => dispose,
+      list: async () =>
+        [...presets.values()].map((item) => ({
+          kind: "prompt",
+          installed: true,
+          enabled: true,
+          ...item,
+        })),
+    },
     tools: { register: () => dispose, guard: () => dispose },
     agents: { list: () => [], get: () => undefined, currentInitiator: () => undefined },
     llm: { registerAdapter: () => Object.assign(() => {}, { replace: () => {} }) },
@@ -130,4 +148,50 @@ test("restricted Host denies catalog before parsing an invalid body or making ex
     (await rpc("navigation/catalog", "{invalid")).error.code,
     "GEA_SALES_READONLY_OPERATION",
   );
+});
+
+test("the market can select only installed, enabled, healthy conversation presets owned by the Consumer", async (t) => {
+  const id = "aged-inventory";
+  const market = [
+    {
+      id: "portal-id",
+      agentCode: id,
+      agentName: "大日期分析",
+      businessDomain: "supply_chain",
+      conversationPreset: "spoofed",
+    },
+    { id: "unknown", agentCode: "unrelated", agentName: "大日期分析", conversationPreset: id },
+    { id: "page", agentCode: "sales_forecast", conversationPreset: id },
+  ];
+  t.mock.method(globalThis, "fetch", async (url) =>
+    Response.json({
+      success: true,
+      code: 200,
+      result: url.endsWith("/market") ? market : [],
+    }),
+  );
+  const presets = new Map([
+    [id, { id }],
+    ["unrelated", { id: "unrelated" }],
+  ]);
+  const rpc = await host(t, undefined, presets);
+  const read = async () => {
+    const result = await rpc("navigation/catalog");
+    assert.equal(result.ok, true);
+    return result.value.agents.map((agent) => agent.conversationPreset);
+  };
+  assert.deepEqual(await read(), [id, undefined, undefined]);
+  for (const fields of [
+    { installed: false },
+    { enabled: false },
+    { error: "unavailable" },
+    { broken: "invalid" },
+    { kind: "skill" },
+  ]) {
+    presets.set(id, { id, ...fields });
+    assert.deepEqual(await read(), [undefined, undefined, undefined]);
+  }
+  presets.set(id, { id });
+  market.shift();
+  assert.deepEqual(await read(), [undefined, undefined]);
 });

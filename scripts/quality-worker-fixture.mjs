@@ -121,7 +121,7 @@ function fixture(
       );
     put(
       "candidate/dsh-gea-plugin/scripts/fixture.test.mjs",
-      `${runtime ? "import '../tests/profile.mjs';" : ""}import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';test('original CLI admitted all five public entries',()=>{const records=JSON.parse(readFileSync(process.env.GEA_TEST_SOURCE_INPUTS));assert.equal(records.length,5);const manage=records.find(x=>x.repo==='dsh-agent-manage');assert.equal(readFileSync(manage.source+'/client/client.js','utf8'),'fixed public client');writeFileSync(${JSON.stringify(join(root, "tests-executed"))},'actual Node test');});`,
+      `${runtime ? "import '../tests/profile.mjs';" : ""}import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';test('original CLI admitted all four public entries',()=>{const records=JSON.parse(readFileSync(process.env.GEA_TEST_SOURCE_INPUTS));assert.equal(records.length,4);const manage=records.find(x=>x.repo==='dsh-agent-manage');assert.equal(readFileSync(manage.source+'/client/client.js','utf8'),'fixed public client');writeFileSync(${JSON.stringify(join(root, "tests-executed"))},'actual Node test');});`,
     );
     json("candidate/dsh-gea-plugin/scripts/ci-test-policy.json", {
       schemaVersion: 1,
@@ -252,11 +252,11 @@ function fixture(
     },
   ];
   json("candidate/dsh-gea-plugin/scripts/supported-cores.json", registry);
-  const fixed = { genui: { files: { "package.json": hash("{}\n") } }, sidebar: {} };
-  for (const name of ["dsh-genui", "dsh-better-sidebar"]) {
+  const fixed = { genui: { files: { "package.json": hash("{}\n") } } };
+  for (const name of ["dsh-genui"]) {
     const original = "original/" + name;
     json(original + "/package.json", {
-      name: name === "dsh-genui" ? "@changfenhuang/dsh-genui" : name,
+      name: "@changfenhuang/dsh-genui",
       version: "0.16.0-company.1",
       packageManager: "pnpm@11.8.0",
       main: "lib/index.js",
@@ -269,21 +269,13 @@ function fixture(
       "ICON-NAMES.md",
       "THIRD_PARTY_NOTICES.md",
       "assets/genui-icon.svg",
-      "locale/en.json",
-      "locale/zh.json",
-      "icon.svg",
     ])
       put(original + "/" + file, "fixed tracked resource");
-    put(original + "/pnpm-lock.yaml", "fixed sidebar lock");
+    put(original + "/pnpm-lock.yaml", "fixed genui lock");
     put(original + "/.gitignore", "lib/\nnode_modules/\n");
     const head = commit(join(root, original));
-    const entry = name === "dsh-genui" ? fixed.genui : fixed.sidebar;
+    const entry = fixed.genui;
     Object.assign(entry, { repository: join(root, original), head });
-    if (name === "dsh-better-sidebar")
-      Object.assign(entry, {
-        lockSha256: hash(readFileSync(join(root, original, "pnpm-lock.yaml"))),
-        packageManager: "pnpm@11.8.0",
-      });
     mkdirSync(join(root, "quality-upstreams/upstream-reference"), { recursive: true });
     git(
       join(root, "quality-upstreams/upstream-reference"),
@@ -293,14 +285,6 @@ function fixture(
       join(root, original),
       join(root, "quality-upstreams/upstream-reference", name),
     );
-    if (name === "dsh-better-sidebar")
-      git(
-        join(root, "quality-upstreams/upstream-reference", name),
-        "config",
-        "--local",
-        "dsh.qualityUpstream",
-        "independent-fixed-sidebar",
-      );
   }
   json("candidate/dsh-gea-plugin/scripts/quality-upstreams.json", fixed);
   if (publicQuality)
@@ -312,17 +296,6 @@ function fixture(
       ],
     });
   if (publicQuality) {
-    for (const file of [
-      "client.js",
-      "invariant.js",
-      "client-registry.js",
-      "client-editor.js",
-      "client-locale.js",
-      "client-mermaid.js",
-      "types/index.d.ts",
-      "types/client/service.d.ts",
-    ])
-      put("quality-upstreams/upstream-reference/dsh-better-sidebar/lib/" + file, "fixed sidebar");
     const sourceManifest = JSON.parse(readFileSync(join(root, "original/dsh-genui/package.json")));
     const genui = {
       "package.json": JSON.stringify(sourceManifest) + "\n",
@@ -460,7 +433,6 @@ function fixture(
   }
   if (!publicQuality)
     put("quality-upstreams/upstream-assets/genui-0.16.0-company.1/package.json", "{}\n");
-  put("quality-upstreams/upstream-reference/dsh-better-sidebar/lib/index.js", "fixed sidebar");
   if (browser) {
     const directories = ["chromium", "headless", "ffmpeg"].map((name) =>
       join(root, ".quality-browser", name),
@@ -537,8 +509,8 @@ const trace = event => appendFileSync(join(root,'install-processes.jsonl'),JSON.
 if ((install || (process.env.INSTALL_SCENARIO==='cancel-path'&&args.includes('root'))) && process.env.PROCESS_INSTALLS === '1') {
   trace('start');
   writeFileSync(join(root,'started-'+basename(cwd)),String(process.pid));
-  if (process.env.FIXTURE_ASYNC_INSTALL === '1' && process.env.PAIR_BARRIER === '1' && ['official-latest-standard','dsh-better-sidebar'].includes(basename(cwd))) {
-    const other = basename(cwd)==='official-latest-standard'?'dsh-better-sidebar':'official-latest-standard';
+  if (process.env.FIXTURE_ASYNC_INSTALL === '1' && process.env.PAIR_BARRIER === '1' && ['official-latest-standard','dsh-agent-workbench'].includes(basename(cwd))) {
+    const other = basename(cwd)==='official-latest-standard'?'dsh-agent-workbench':'official-latest-standard';
     const file=join(root,'started-'+other);
     if (!existsSync(file)) await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{watcher.close();reject(Error('fixture pair never started'));},5000);
@@ -558,8 +530,8 @@ if ((install || (process.env.INSTALL_SCENARIO==='cancel-path'&&args.includes('ro
   }
   await new Promise(()=>{});
 }
-if (install && ['cancel','leader-exit'].includes(process.env.INSTALL_SCENARIO) && basename(cwd)==='dsh-better-sidebar') {writeFileSync(join(root,'second-install-ready'),'ready');watch(root,()=>{});await new Promise(()=>{});}
-if (install && process.env.INSTALL_SCENARIO==='fail-second' && basename(cwd)==='dsh-better-sidebar') {
+if (install && ['cancel','leader-exit'].includes(process.env.INSTALL_SCENARIO) && basename(cwd)==='dsh-agent-workbench') {writeFileSync(join(root,'second-install-ready'),'ready');watch(root,()=>{});await new Promise(()=>{});}
+if (install && process.env.INSTALL_SCENARIO==='fail-second' && basename(cwd)==='dsh-agent-workbench') {
   const file=join(root,'grandchild-ready');
   if(!existsSync(file))await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{watcher.close();reject(Error('grandchild not ready'))},5000);const done=()=>{if(existsSync(file)){clearTimeout(timer);watcher.close();resolve()}};const watcher=watch(root,done);done()});
   writeFileSync(join(root,'second-install-ready'),'ready');

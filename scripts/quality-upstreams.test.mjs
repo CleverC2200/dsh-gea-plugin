@@ -74,10 +74,8 @@ test("the public verifier rejects missing material and a changed original asset"
       });
     assert.match(run().stderr, /QUALITY_UPSTREAM_MATERIAL_REQUIRED/);
     mkdirSync(join(directory, "upstream-assets/genui-0.16.0-company.1"), { recursive: true });
-    mkdirSync(join(directory, "upstream-reference/dsh-better-sidebar"), { recursive: true });
     writeFileSync(join(directory, "upstream-assets/genui-0.16.0-company.1/package.json"), "{}");
     assert.match(run().stderr, /QUALITY_UPSTREAM_HASH/);
-    assert.deepEqual(readdirSync(join(directory, "upstream-reference/dsh-better-sidebar")), []);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -111,10 +109,7 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
   try {
     const reference = join(directory, "upstream-reference");
     mkdirSync(reference);
-    for (const [name, declaration] of [
-      ["dsh-genui", fixed.genui],
-      ["dsh-better-sidebar", fixed.sidebar],
-    ]) {
+    for (const [name, declaration] of [["dsh-genui", fixed.genui]]) {
       const source = join(reference, name);
       mkdirSync(source);
       writeFileSync(
@@ -139,8 +134,6 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
         "fixed upstream fixture",
       );
       declaration.head = git(source, "rev-parse", "HEAD");
-      if (name === "dsh-better-sidebar")
-        declaration.lockSha256 = hash(readFileSync(join(source, "pnpm-lock.yaml")));
     }
     const asset = join(directory, "upstream-assets/genui-0.16.0-company.1/package.json");
     mkdirSync(dirname(asset), { recursive: true });
@@ -170,36 +163,6 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
     });
     assert.equal(source.stdout.trim(), "https://example.invalid/substituted.git");
     git(genui, "remote", "set-url", "source", fixed.genui.repository);
-    const sidebar = join(reference, "dsh-better-sidebar");
-    git(sidebar, "remote", "add", "source", fixed.sidebar.repository);
-    for (const file of [
-      "lib/host.js",
-      "lib/types/host.d.ts",
-      "lib/client.js",
-      "lib/invariant.js",
-      "lib/client-registry.js",
-      "lib/client-editor.js",
-      "lib/client-locale.js",
-      "lib/client-mermaid.js",
-      "lib/types/client/service.d.ts",
-    ]) {
-      mkdirSync(dirname(join(sidebar, file)), { recursive: true });
-      writeFileSync(join(sidebar, file), "fixed built fixture\n");
-    }
-    writeFileSync(join(sidebar, ".gitignore"), "lib/\n");
-    git(sidebar, "add", ".gitignore");
-    git(
-      sidebar,
-      "-c",
-      "user.name=fixture",
-      "-c",
-      "user.email=fixture@invalid",
-      "commit",
-      "-qm",
-      "ignore prepared fixture output",
-    );
-    fixed.sidebar.head = git(sidebar, "rev-parse", "HEAD");
-    writeFileSync(join(scripts, "quality-upstreams.json"), JSON.stringify(fixed));
     const { bindQualityUpstreamInputs } = await import(
       pathToFileURL(join(scripts, "quality-upstreams.mjs"))
     );
@@ -210,7 +173,7 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
     );
     await bindQualityUpstreamInputs(directory, inputs, { prepare: true });
     assert.equal(realpathSync(join(inputs, "genui")), realpathSync(dirname(asset)));
-    assert.equal(realpathSync(join(inputs, "sidebar")), realpathSync(sidebar));
+    assert.deepEqual(readdirSync(inputs), ["genui"]);
     await bindQualityUpstreamInputs(directory, inputs);
     const borrowed = join(directory, "borrowed-inputs");
     symlinkSync(inputs, borrowed, "dir");
@@ -218,13 +181,13 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
       bindQualityUpstreamInputs(directory, borrowed, { prepare: true }),
       /QUALITY_UPSTREAM_INPUT_PRIVATE_ROOT_REQUIRED/,
     );
-    rmSync(join(inputs, "sidebar"));
-    symlinkSync(genui, join(inputs, "sidebar"), "dir");
+    rmSync(join(inputs, "genui"));
+    symlinkSync(genui, join(inputs, "genui"), "dir");
     await assert.rejects(
       bindQualityUpstreamInputs(directory, inputs, { prepare: true }),
       /QUALITY_UPSTREAM_INPUT_MISMATCH/,
     );
-    assert.equal(realpathSync(join(inputs, "sidebar")), genui);
+    assert.equal(realpathSync(join(inputs, "genui")), genui);
     writeFileSync(asset, "changed original asset\n");
     await assert.rejects(
       bindQualityUpstreamInputs(directory, inputs, { prepare: true }),
@@ -248,10 +211,7 @@ test("cold upstream preparation fetches exactly the pinned trees, not branch tip
     return result.stdout.trim();
   };
   const fixed = JSON.parse(readFileSync("scripts/quality-upstreams.json", "utf8"));
-  const repos = [
-    ["dsh-genui", fixed.genui, "@changfenhuang/dsh-genui"],
-    ["dsh-better-sidebar", fixed.sidebar, "dsh-better-sidebar"],
-  ];
+  const repos = [["dsh-genui", fixed.genui, "@changfenhuang/dsh-genui"]];
   for (const [name, definition, pkg] of repos) {
     const directory = join(root, name);
     mkdirSync(directory);
@@ -287,8 +247,11 @@ test("cold upstream preparation fetches exactly the pinned trees, not branch tip
     assert.equal(git(dir, "remote", "get-url", "source"), definition.repository);
   }
   await api.verifyQualityUpstreamSources(output);
-  const lock = join(output, "upstream-reference", "dsh-better-sidebar", "pnpm-lock.yaml");
+  const lock = join(output, "upstream-reference", "dsh-genui", "pnpm-lock.yaml");
   writeFileSync(lock, "dirty");
-  await assert.rejects(api.prepareQualityUpstreamSources(output), /QUALITY_UPSTREAM_DIRTY/);
+  await assert.rejects(
+    api.prepareQualityUpstreamSources(output),
+    /QUALITY_UPSTREAM_GENUI_SOURCE_REQUIRED/,
+  );
   assert.equal(readFileSync(lock, "utf8"), "dirty");
 });

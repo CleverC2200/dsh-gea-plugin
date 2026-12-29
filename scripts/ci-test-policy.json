@@ -993,8 +993,17 @@
     },
     {
       "repo": "dsh-gea-plugin",
-      "pattern": "^tests/e2e/sidebar\\.spec\\.ts$",
-      "tests": ["tests/sidebar-source-web.test.mjs"]
+      "pattern": "^(?:src/host/sidebar-tool-visibility\\.ts|tests/sidebar-tool-policy-scoped\\.test\\.mjs)$",
+      "tests": [
+        "tests/prompt-runtime.test.mjs",
+        "tests/business-page-grant.test.mjs",
+        "tests/source-composition.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^tests/(?:e2e/sidebar\\.spec\\.ts|sidebar-source-web\\.test\\.mjs)$",
+      "tests": ["tests/client-shell-feedback.test.mjs", "tests/source-composition.test.mjs"]
     },
     {
       "repo": "dsh-gea-plugin",

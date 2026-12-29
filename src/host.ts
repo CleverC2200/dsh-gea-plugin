@@ -54,6 +54,7 @@ import { Business, object, type Deployment } from "./host/business.ts";
 import { errorEnvelope } from "./host/error-envelope.ts";
 import { salesPlanListResponse } from "./host/sales-plan-list-response.ts";
 import { lastUserQuestion } from "./host/turn-anchor.ts";
+import { withConversationPresets } from "./host/navigation-catalog.ts";
 import { profileFor } from "./host/prompt-policy.ts";
 import { mountAgedInventoryAgent } from "./host/aged-inventory-agent.ts";
 import {
@@ -64,7 +65,6 @@ import {
   sessionConsumer,
 } from "./host/business-identity.ts";
 import { mountBusinessPrompts } from "./host/prompt-runtime.ts";
-import { mountSidebarToolVisibility } from "./host/sidebar-tool-visibility.ts";
 import { registerHtmlPlugins } from "./html-plugins.ts";
 import { createSalesPlanDashboardRead } from "./host/sales-plan-dashboard.ts";
 import { registerGeaTools } from "./host/agent-tools.ts";
@@ -525,7 +525,6 @@ export async function apply(
     ),
   );
 
-  ctx.effect(() => mountSidebarToolVisibility(ctx, business));
   const desktopNavigation = createDesktopNavigation(business);
   ctx.effect(() => () => desktopNavigation.dispose());
   const memory = createGeaMemoryService(business, {
@@ -931,9 +930,14 @@ export async function apply(
                       throw Error("MEMORY_INVALID_REQUEST");
                     value = await business.memory.operation(payload.operationId, request.signal);
                     break;
-                  case "navigation/catalog":
-                    value = await business.navigationCatalog(payload, request.signal);
+                  case "navigation/catalog": {
+                    const signal = AbortSignal.any([request.signal, business.identitySignal()]);
+                    const catalog = await business.navigationCatalog(payload, signal);
+                    value = pagesReady
+                      ? await withConversationPresets(ctx, capability, catalog, signal)
+                      : catalog;
                     break;
+                  }
                   case "navigation/poll":
                   case "navigation/retry":
                     if (Object.keys(payload).length) throw Error("NAVIGATION_REQUEST_INVALID");

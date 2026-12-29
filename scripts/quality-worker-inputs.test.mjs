@@ -109,8 +109,8 @@ test("the five-parameter worker CLI restores original bytes and installs every l
     readFileSync(join(f.root, "candidate/dsh-agent-workbench/.git"), "utf8").includes(f.root),
   );
   const installs = f.commands().filter((x) => x.args.includes("ci") || x.args.includes("install"));
-  assert.equal(installs.length, 5);
-  assert.equal(new Set(installs.map((x) => realpathSync(join(x.cwd, "node_modules")))).size, 5);
+  assert.equal(installs.length, 4);
+  assert.equal(new Set(installs.map((x) => realpathSync(join(x.cwd, "node_modules")))).size, 4);
   assert.ok(installs.every((x) => x.args.includes("--ignore-scripts")));
   assert.ok(installs.some((x) => x.cwd === f.manage && x.command === "corepack"));
   assert.ok(
@@ -213,7 +213,7 @@ test("runtime workers install the inherited npm inventory lock separately and as
   assert.equal(record.status, "worker-inputs-ready");
   assert.equal(
     f.commands().filter((x) => x.args.includes("ci") || x.args.includes("install")).length,
-    6,
+    5,
   );
   assert.ok(existsSync(join(f.root, "prepared-workbench-assets/lib/host.js")));
   assert.ok(!existsSync(join(f.root, "prepared-workbench-assets/.git")));
