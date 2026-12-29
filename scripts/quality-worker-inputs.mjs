@@ -326,23 +326,8 @@ function baseMetadata(p, manifest) {
 }
 function additionalSources(p, runtime) {
   const fixed = json(join(p.gea, "scripts/quality-upstreams.json"));
-  for (const [name, e] of [
-    ["dsh-genui", fixed.genui],
-    ["dsh-better-sidebar", fixed.sidebar],
-  ])
-    original(join(p.upstream, "upstream-reference", name), e.head);
-  const result = [
-    material(
-      "dsh-better-sidebar",
-      join(p.upstream, "upstream-reference/dsh-better-sidebar"),
-      fixed.sidebar.head,
-    ),
-  ];
-  if (
-    result[0].lockSha256 !== fixed.sidebar.lockSha256 ||
-    result[0].packageManager !== fixed.sidebar.packageManager
-  )
-    reject("fixed Sidebar lock/toolchain changed");
+  original(join(p.upstream, "upstream-reference/dsh-genui"), fixed.genui.head);
+  const result = [];
   if (runtime)
     result.push(
       material(
@@ -848,21 +833,16 @@ export async function prepareWorkerInputs(values) {
       const inputs = join(p.root, "upstream-inputs");
       mkdirSync(inputs, { recursive: true });
       if (realpathSync(inputs) !== inputs) reject("upstream inputs redirected");
-      for (const [name, target] of [
-        ["genui", join(p.upstream, "upstream-assets/genui-0.16.0-company.1")],
-        ["sidebar", join(p.upstream, "upstream-reference/dsh-better-sidebar")],
-      ]) {
-        const link = join(inputs, name);
-        if (existsSync(link)) {
-          if (!lstatSync(link).isSymbolicLink() || realpathSync(link) !== target)
-            reject("upstream link changed");
-        } else symlinkSync(target, link, "dir");
-      }
+      const target = join(p.upstream, "upstream-assets/genui-0.16.0-company.1");
+      const link = join(inputs, "genui");
+      if (existsSync(link)) {
+        if (!lstatSync(link).isSymbolicLink() || realpathSync(link) !== target)
+          reject("upstream link changed");
+      } else symlinkSync(target, link, "dir");
     });
     const roots = new Set();
     const tasks = [
       "official-core",
-      "dsh-better-sidebar",
       "dsh-agent-workbench",
       ...(binding.worker.runtime ? ["inventory-apsplan"] : []),
       "dsh-agent-manage",

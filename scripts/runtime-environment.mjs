@@ -57,7 +57,7 @@ export function verifyRuntimeModules({ core, consumer }) {
       resolveBuiltinPlugins(pathToFileURL(join(consumer, "package.json")));
     } catch {
       throw Error(
-        "RUNTIME_COMPANIONS_NOT_READY: prepare the declared GenUI and Sidebar inputs with quality:upstreams and the frozen consumer install, then rerun check:environment --purpose source",
+        "RUNTIME_COMPANIONS_NOT_READY: prepare the declared GenUI input with quality:upstreams and the frozen consumer install, then rerun check:environment --purpose source",
       );
     }
   }

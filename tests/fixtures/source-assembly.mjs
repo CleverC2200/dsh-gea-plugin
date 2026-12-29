@@ -20,7 +20,6 @@ export const names = [
   "dsh-agent-manage",
   "@cleverc2200/gea-dsh-prototype",
   "@changfenhuang/dsh-genui",
-  "dsh-better-sidebar",
 ];
 export async function sourceAssemblyFixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "source-assembly-")));

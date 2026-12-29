@@ -486,7 +486,7 @@ test("the public runSourceProfile function also enforces correct freeze and proc
   assert.deepEqual(effects.credentialReads, []);
   assert.deepEqual(effects.network, []);
 });
-test("an isolated source window rejects frozen five-source tampering before delegated process launch", async (t) => {
+test("an isolated source window rejects frozen four-source tampering before delegated process launch", async (t) => {
   const fixture = await sourceWindow(t, "isolated-source-host");
   await writeFile(fixture.sourcesFile, "[]");
   await assertNoEffects(

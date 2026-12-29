@@ -16,7 +16,6 @@ const ownersFor = (workbench, manage) => ({
   "@cleverc2200/dsh-agent-workbench": { commit: workbench },
   "dsh-agent-manage": { commit: manage },
   "@changfenhuang/dsh-genui": { commit: fixture.requiredPeers["dsh-genui"] },
-  "dsh-better-sidebar": { commit: fixture.requiredPeers["dsh-better-sidebar"] },
 });
 test("catalog owners follow the admitted source-event, joint and post-merge tuples exactly", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "gea-catalog-peer-"));
@@ -111,7 +110,7 @@ test("a changed installed Skill body remains rejected before catalog metadata is
   );
 });
 
-test("catalog owners follow all five explicitly admitted source records and reject another optional source", async (t) => {
+test("catalog owners follow all four explicitly admitted source records and reject another optional source", async (t) => {
   const { root, sources } = await sourceAssemblyFixture(t);
   const sourcesFile = join(root, "sources.json");
   await writeFile(sourcesFile, JSON.stringify(sources));
@@ -130,11 +129,7 @@ test("catalog owners follow all five explicitly admitted source records and reje
     ]),
   );
   await assertCatalogSceneOwners(owners, options);
-  for (const name of [
-    "@changfenhuang/dsh-genui",
-    "dsh-better-sidebar",
-    "@cleverc2200/gea-dsh-prototype",
-  ]) {
+  for (const name of ["@changfenhuang/dsh-genui", "@cleverc2200/gea-dsh-prototype"]) {
     const foreign = structuredClone(owners);
     foreign[name].commit = "0".repeat(40);
     await assert.rejects(assertCatalogSceneOwners(foreign, options), /scene input/);

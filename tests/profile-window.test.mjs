@@ -64,7 +64,7 @@ test("the real profile freeze and launcher reuse the selected source-host combin
     commit: metadata[plugin.name].commit,
     dependencies: join(combinationDirectory, "node_modules", plugin.name, "node_modules"),
   }));
-  const sourcesFile = join(fixture.temporary, "prepared-five-sources.json");
+  const sourcesFile = join(fixture.temporary, "prepared-four-sources.json");
   await writeFile(sourcesFile, JSON.stringify(sources));
   const deployment = await readDeployment(fixture.configFile, {
     resolveCredentials: false,

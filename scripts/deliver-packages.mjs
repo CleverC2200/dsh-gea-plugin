@@ -34,7 +34,7 @@ import {
   verifyHtmlCapabilities,
 } from "./package-source-integrity.mjs";
 
-const auxiliary = ["@changfenhuang/dsh-genui", "dsh-better-sidebar"];
+const auxiliary = ["@changfenhuang/dsh-genui"];
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 let diagnosticDirectory;
 let commandNumber = 0;
@@ -437,7 +437,7 @@ async function deliver(input, destination) {
   );
 }
 function installInstructions(packages) {
-  return `# 三插件安装\n\n同一组三包支持以下固定官方 DSH：${supportedCores.map((core) => `${core.version} / Core ${core.head}`).join("；")}。SDK peer 仅接受这两版的精确版本 OR，由当前宿主提供同一安装实例。\n\n安装需要联网获取普通 npm 运行依赖。先核 SHA256SUMS，再打开客户端侧栏“插件”，选择“添加插件”，在包名输入框填写下面 tgz 的本地绝对路径。逐个安装，每次安装完成后选择“立即启用”。\n\n${packages.map((row, index) => `${index + 1}. packages/${row.filename}`).join("\n")}\n\n已安装同名包时沿官方升级提示操作，保留 Session、草稿与用户数据。三个主插件不强制安装 GenUI/Sidebar；未安装或未启用辅助插件时，不具备其专用工具。安装不自动登录，不发起业务或模型任务。\n\n本清单只证明打包与静态合同通过。官方 PluginManager 安装、Loader 装载、设置/预设公开结果和 Native 验收由接收回执另行记录。不要将 manifest 的 source/build 来源当成用户安装依赖。\n\n可选命令行入口为官方 dsh plugin --profile <profile> add <tgz绝对路径>，仍按上述顺序逐包操作。实际可写普通 profile 安装后捕获完整 npm 图，再沿现有 freeze-package-profile 的官方 import/frozen-install 协议验证；包自身 shrinkwrap 不代替实际 profile 锁。该开发核对不要求用户引用源码 SDK link，也不修改当前测试 profile。\n`;
+  return `# 三插件安装\n\n同一组三包支持以下固定官方 DSH：${supportedCores.map((core) => `${core.version} / Core ${core.head}`).join("；")}。SDK peer 仅接受这两版的精确版本 OR，由当前宿主提供同一安装实例。\n\n安装需要联网获取普通 npm 运行依赖。先核 SHA256SUMS，再打开客户端侧栏“插件”，选择“添加插件”，在包名输入框填写下面 tgz 的本地绝对路径。逐个安装，每次安装完成后选择“立即启用”。\n\n${packages.map((row, index) => `${index + 1}. packages/${row.filename}`).join("\n")}\n\n已安装同名包时沿官方升级提示操作，保留 Session、草稿与用户数据。三个主插件不强制安装 GenUI；未安装或未启用辅助插件时，不具备其专用工具。安装不自动登录，不发起业务或模型任务。\n\n本清单只证明打包与静态合同通过。官方 PluginManager 安装、Loader 装载、设置/预设公开结果和 Native 验收由接收回执另行记录。不要将 manifest 的 source/build 来源当成用户安装依赖。\n\n可选命令行入口为官方 dsh plugin --profile <profile> add <tgz绝对路径>，仍按上述顺序逐包操作。实际可写普通 profile 安装后捕获完整 npm 图，再沿现有 freeze-package-profile 的官方 import/frozen-install 协议验证；包自身 shrinkwrap 不代替实际 profile 锁。该开发核对不要求用户引用源码 SDK link，也不修改当前测试 profile。\n`;
 }
 
 try {
