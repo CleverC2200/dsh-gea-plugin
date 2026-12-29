@@ -71,6 +71,14 @@ if (process.argv[2] === "initialize-worker") {
     "released Windows desktop entry survives killed preparation, killed trial and user-selected boot rollback without changing user data",
     { timeout: 330000 },
     async (t) => {
+      let previous = performance.now();
+      const timings = {};
+      const mark = (name) => {
+        const now = performance.now();
+        timings[name] = Math.round(now - previous);
+        previous = now;
+        console.log(JSON.stringify({ stage: name, elapsedMs: timings[name] }));
+      };
       const fixture = await mkdtemp(join(await realpath(tmpdir()), "gh-"));
       const appData = join(fixture, "appData");
       const osHome = join(fixture, "osHome");
@@ -190,6 +198,8 @@ if (process.argv[2] === "initialize-worker") {
         1,
       );
       await persistence(false);
+      mark("initialization");
+      await writeFile(join(evidence, "initialization-ready"), "ready", { flag: "wx" });
       const retained = {
         "user-draft.json": '{"text":"未完成的工作"}',
         "test-credentials.encrypted": "encrypted-test-value",
@@ -295,6 +305,7 @@ if (process.argv[2] === "initialize-worker") {
         results.push({ stage: "baseline", window: await window("baseline") });
         stop();
         await installation.store.confirmBoot("baseline");
+        mark("baseline");
         const ready = join(home, "preparation-started");
         const worker = spawn(executable, [ownFile, "prepare-worker", profile, ready], {
           env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
@@ -315,6 +326,7 @@ if (process.argv[2] === "initialize-worker") {
         assert.equal((await installation.store.status()).active, "baseline");
         await preserved();
         stop();
+        mark("killed-preparation");
         const broken = async (stage) =>
           writeFile(
             join(stage, "node_modules", gea, "lib/host.js"),
@@ -329,6 +341,7 @@ if (process.argv[2] === "initialize-worker") {
         assert.equal((await installation.store.status()).active, "baseline");
         await preserved();
         stop();
+        mark("killed-trial");
         await installation.prepare("failed-startup", broken);
         start();
         await until(async () => (await installation.store.status()).active === "failed-startup");
@@ -342,6 +355,7 @@ if (process.argv[2] === "initialize-worker") {
             trace.processes.some((row) => row.stage === "confirmation-slow")
           );
         }, 130000);
+        mark("confirmation-slow");
         assert.equal((await installation.store.status()).active, "failed-startup");
         const browser = await chromium.connectOverCDP("http://127.0.0.1:" + port);
         try {
@@ -412,10 +426,12 @@ if (process.argv[2] === "initialize-worker") {
           baseline,
         );
         await preserved();
+        mark("user-rollback");
         await writeFile(
           join(evidence, "company-desktop-result.json"),
           JSON.stringify(
             {
+              timings,
               input: windowsCompanyInput,
               sourceHead: process.env.GEA_WINDOWS_SOURCE_HEAD,
               results,

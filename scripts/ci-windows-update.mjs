@@ -1,6 +1,18 @@
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import {
+  appendFileSync,
+  constants,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as wait } from "node:timers/promises";
+import { copyFile, mkdir } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -40,6 +52,72 @@ const affected = [
   /^src\/(?:host\/update-policy(?:-source)?\.ts|shared\/update-policy\.ts|update-policy-client\.tsx)$/,
   /^(?:package\.json|pnpm-lock\.yaml|\.github\/workflows\/(?:quality|delivery-fixtures)\.yml)$/,
 ];
+
+export const installerFile = resolve(".runtime/windows-update-native/gea157.exe");
+
+export async function downloadWindowsInstaller(input) {
+  await mkdir(dirname(installerFile), { recursive: true });
+  const response = await fetch(input.installerUrl, { redirect: "error" });
+  if (!response.ok || !response.body) throw Error("WINDOWS_FIXED_RUNTIME_DOWNLOAD_FAILED");
+  await pipeline(response.body, createWriteStream(installerFile, { flags: "wx" }));
+}
+
+export async function verifyWindowsInstaller(file, expected) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  if (hash.digest("hex") !== expected) throw Error("WINDOWS_FIXED_RUNTIME_HASH_MISMATCH");
+}
+
+export async function legacyExecutable(desktop) {
+  const legacy = join(dirname(desktop), "GEA Legacy Bootstrap.exe");
+  await copyFile(desktop, legacy, constants.COPYFILE_EXCL);
+  return legacy;
+}
+
+export async function runWindowsChecks(checks, controller, readyFile) {
+  const tasks = controller ? [...checks, controller] : checks;
+  if (
+    checks.length !== 2 ||
+    new Set(tasks.map((check) => check.name)).size !== tasks.length ||
+    tasks.some((check) => !check.name || !Number.isSafeInteger(check.timeout) || check.timeout <= 0)
+  )
+    throw Error("WINDOWS_CHECK_PAIR_REQUIRED");
+  const run = async ({ name, executable, args, env, timeout }) => {
+    const start = performance.now();
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(executable, args, { stdio: "inherit", env, timeout });
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+          if (code === 0 && !signal && !child.killed) resolve();
+          else reject(new Error(name + ": " + (child.killed ? "timeout" : (signal ?? code))));
+        });
+      });
+    } finally {
+      console.log(
+        JSON.stringify({ check: name, elapsedMs: Math.round(performance.now() - start) }),
+      );
+    }
+  };
+  const [desktop, legacy] = checks;
+  let finished = false;
+  const results = await Promise.allSettled([
+    run(desktop).finally(() => {
+      finished = true;
+    }),
+    (async () => {
+      while (readyFile && !finished && !existsSync(readyFile)) await wait(200);
+      if (controller) await run(controller);
+      await run(legacy);
+    })(),
+  ]);
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length)
+    throw new AggregateError(
+      failures.map((result) => result.reason),
+      "WINDOWS_CHECK_FAILED",
+    );
+}
 
 export function windowsUpdateImpact(files) {
   if (

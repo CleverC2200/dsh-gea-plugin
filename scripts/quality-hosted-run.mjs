@@ -57,12 +57,11 @@ export async function readHostedRun({
       throw Error("HOSTED_API_RESPONSE_REQUIRED");
     }
   };
-  const run = await get(prefix);
   const jobsPrefix =
     jobFilter === "latest"
       ? `/repos/${repository}/actions/runs/${expected.runId}/jobs?filter=latest`
       : prefix + "/jobs";
-  const inventory = await readJobPages(get, jobsPrefix, perPage);
+  const [run, inventory] = await Promise.all([get(prefix), readJobPages(get, jobsPrefix, perPage)]);
   const producerJobs =
     jobFilter === "latest" && expected.runAttempt > 1
       ? await readHostedProducerJobs(get, expected, perPage)
