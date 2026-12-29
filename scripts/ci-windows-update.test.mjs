@@ -228,3 +228,60 @@ test("Windows applicability and native receipts cannot borrow a different frozen
       );
   }
 });
+
+test("isolated Windows checks overlap and both must finish successfully", async () => {
+  const { runWindowsChecks } = await import("./ci-windows-update.mjs");
+  const root = mkdtempSync(join(tmpdir(), "win-checks-"));
+  try {
+    const worker = (name, peer, code) => ({
+      name,
+      executable: process.execPath,
+      args: [
+        "-e",
+        `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const signal = name => path.join(process.env.TEST_ROOT, name);
+        fs.writeFileSync(signal('${name}'), 'started');
+        const timer = setInterval(() => {
+          if (!fs.existsSync(signal('${peer}'))) return;
+          clearInterval(timer);
+          setTimeout(() => {
+            fs.writeFileSync(signal('${name}.done'), 'ok');
+            process.exitCode = ${code};
+          }, ${code ? 0 : 100});
+        }, 10);
+      `,
+      ],
+      env: { ...process.env, TEST_ROOT: root },
+      timeout: 5000,
+    });
+    await assert.rejects(runWindowsChecks([]), /WINDOWS_CHECK_PAIR_REQUIRED/);
+    await assert.rejects(
+      runWindowsChecks([worker("a", "a", 0), worker("a", "a", 0)]),
+      /WINDOWS_CHECK_PAIR_REQUIRED/,
+    );
+    await runWindowsChecks([worker("a", "b", 0), worker("b", "a", 0)]);
+    for (const code of [1, 2]) {
+      const a = "a" + code;
+      const b = "b" + code;
+      await assert.rejects(
+        runWindowsChecks([worker(a, b, code === 1 ? 1 : 0), worker(b, a, code === 2 ? 2 : 0)]),
+        /WINDOWS_CHECK_FAILED/,
+      );
+      for (const name of [a, b])
+        assert.equal(readFileSync(join(root, name + ".done"), "utf8"), "ok");
+    }
+    await assert.rejects(
+      runWindowsChecks(
+        [worker("slow", "absent", 0), worker("ok", "a", 0)].map((check) => ({
+          ...check,
+          timeout: check.name === "slow" ? 150 : 5000,
+        })),
+      ),
+      /WINDOWS_CHECK_FAILED/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
