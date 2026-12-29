@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
+  mkdirSync,
   realpathSync,
   writeFileSync,
   readFileSync,
@@ -946,4 +947,109 @@ test("actual failing, skipped, todo, cancelled and signalled Node children retai
       if (name === "todo") assert.equal(receipt.results[0].report.files[0].counts.todo, 1);
       if (name === "skipped") assert.equal(receipt.results[0].report.files[0].counts.skipped, 1);
     });
+});
+
+test("source and build executions overlap but only complete matching evidence can pass", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "source-overlap-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const early = "scripts/ci-policy-impact.test.mjs";
+  const late = "client.test.mjs";
+  mkdirSync(join(root, "scripts"));
+  const files = [early, late];
+  const selection = {
+    mode: "source-affected",
+    files,
+    required: files,
+    buildIndependentFiles: [early],
+    runtimeFiles: [late],
+  };
+  const options = {
+    selection,
+    platformPlan: selection,
+    concurrency: 4,
+    overlapBuild: true,
+    binding: { platform: "linux", inputSha256: "b".repeat(64) },
+  };
+  const plan = createExecutionPlan(options);
+  const base = {
+    plan,
+    root,
+    resultFile: join(root, "quality-test-execution.json"),
+    reporter: resolve("scripts/quality-test-reporter.mjs"),
+    environment: { NODE_TEST_CONTEXT: undefined },
+  };
+  assert.deepEqual(
+    plan.shards.map((s) => s.files),
+    [[early], [late]],
+  );
+  for (const change of [
+    { overlapBuild: false },
+    { concurrency: 3 },
+    { shardCount: 2 },
+    { selection: { ...selection, mode: "full-regression" } },
+    ...["browserFiles", "runtimeFiles", "sourceWindowFiles"].map((k) => ({
+      selection: { ...selection, [k]: [early] },
+    })),
+  ]) {
+    const other = createExecutionPlan({ ...options, ...change });
+    assert.equal(execution.startIndependentTests({ ...base, plan: other }), undefined);
+  }
+  writeFileSync(
+    join(root, early),
+    `
+ import {writeFileSync,existsSync} from "node:fs";
+ import test from "node:test";
+ test("started without output",{timeout:8000},async()=>{
+  if(existsSync("built")) throw Error("already built");
+  writeFileSync("started","ok");
+  while(!existsSync("built"))await new Promise(r=>setTimeout(r,15));
+ });
+ `,
+  );
+  writeFileSync(
+    join(root, late),
+    `
+ import {readFileSync} from "node:fs";
+ import test from "node:test";
+ test("sees output",()=>readFileSync("built"));
+ `,
+  );
+  const work = execution.startIndependentTests(base);
+  t.after(() => work.stop());
+  const deadline = Date.now() + 6000;
+  while (!existsSync(join(root, "started")) && Date.now() < deadline)
+    await new Promise((r) => setTimeout(r, 20));
+  assert.ok(existsSync(join(root, "started")));
+  writeFileSync(join(root, "built"), "ok");
+  const earlyResult = await work.done;
+  const buildSha256 = "a".repeat(64);
+  const { receipt } = runExecutionPlan({ ...base, buildSha256, earlyResult });
+  assert.equal(receipt.results.length, 2);
+  assert.equal(receipt.results[0].report.context.sourceSha256, options.binding.inputSha256);
+  assert.equal(receipt.results[1].report.context.buildSha256, buildSha256);
+  for (const corrupt of [
+    (r) => r.results.shift(),
+    (r) => r.results.push(r.results[0]),
+    (r) => (r.results[0].exitCode = 1),
+    (r) => (r.results[0].report.context.sourceSha256 = "c".repeat(64)),
+    (r) => (r.results[1].report.context.buildSha256 = "d".repeat(64)),
+    (r) => r.results[0].report.files[0].startCount++,
+    (r) => r.results[0].report.files[0].counts.skipped++,
+  ]) {
+    const bad = structuredClone(receipt);
+    corrupt(bad);
+    assert.throws(
+      () => verifyExecutionResults({ plan, buildSha256, receipt: bad }),
+      /QUALITY_TEST_EXECUTION_REJECTED/,
+    );
+  }
+  assert.throws(() => runExecutionPlan({ ...base, buildSha256 }), /missing independent/);
+  writeFileSync(join(root, early), 'throw Error("early failure");');
+  const failed = await execution.startIndependentTests(base).done;
+  assert.notEqual(failed.exitCode, 0);
+  assert.throws(
+    () => runExecutionPlan({ ...base, buildSha256, earlyResult: failed }),
+    /child exit/,
+  );
+  assert.equal(JSON.parse(readFileSync(base.resultFile)).status, "failed");
 });
