@@ -24,6 +24,43 @@ concurrency:
   group: company-update-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  review-fast:
+    if: github.event_name == 'pull_request' && github.base_ref == 'review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      company: ${{ steps.review.outputs.company }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: candidate
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.22.0
+      - id: peer
+        working-directory: candidate
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          sha=$(git show "$BASE:scripts/quality-peer-baseline.json" | jq -er '.repositories[] | select(.repo=="dsh-agent-workbench") | .head')
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: CleverC2200/dsh-agent-workbench
+          ref: ${{ steps.peer.outputs.sha }}
+          path: source/dsh-agent-workbench
+          persist-credentials: false
+      - id: review
+        working-directory: candidate
+        env:
+          REVIEW_TOOLS: ${{ runner.temp }}/review-tools
+        run: |
+          npm install --prefix "$REVIEW_TOOLS" --ignore-scripts --no-package-lock --no-audit --no-fund typescript@5.9.3
+          node scripts/review-check.mjs
   windows-certum-migration:
     if: github.event_name == 'workflow_dispatch' && inputs.certum_run_pair != ''
     runs-on: windows-2025
@@ -79,7 +116,10 @@ jobs:
           path: ${{ runner.temp }}/certum-migration-result/*.json
           if-no-files-found: warn
   windows-company-entry:
-    if: inputs.certum_run_pair == ''
+    needs: review-fast
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'review' || needs.review-fast.result != 'success' || needs.review-fast.outputs.company != 'false') &&
+      inputs.certum_run_pair == ''
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -141,7 +181,10 @@ jobs:
             .runtime/windows-update-native/legacy-bootstrap/*.log
           if-no-files-found: warn
   startup:
-    if: inputs.certum_run_pair == '' && !inputs.update_policy_native
+    needs: review-fast
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'review' || needs.review-fast.result != 'success' || needs.review-fast.outputs.company != 'false') &&
+      inputs.certum_run_pair == '' && !inputs.update_policy_native
     strategy:
       fail-fast: false
       matrix:
@@ -170,7 +213,10 @@ jobs:
       - name: Verify coordinated startup and completion
         run: node --test desktop/company-update.test.mjs desktop/company-gea-refresh.test.mjs desktop/company-installation.test.mjs desktop/company-desktop.test.mjs
   legacy-client:
-    if: inputs.certum_run_pair == '' && !inputs.update_policy_native
+    needs: review-fast
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' || github.base_ref != 'review' || needs.review-fast.result != 'success' || needs.review-fast.outputs.company != 'false') &&
+      inputs.certum_run_pair == '' && !inputs.update_policy_native
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
