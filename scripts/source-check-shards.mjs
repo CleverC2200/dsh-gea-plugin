@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { execFileSync } from "node:child_process";
 import {
   executionDigest,
+  packedSourceWorkers,
   verifyExecutionResults,
   createExecutionPlan,
 } from "./quality-test-execution.mjs";
@@ -43,12 +44,20 @@ export function sourceCheckMatrix(plan) {
   const runtime = files.filter((file) => plan.runtimeFiles?.includes(file)).length;
   const count = Math.min(
     sourceCheckWorkerLimit,
-    sourceCheckWorkerTarget,
+    packedSourceWorkers(files.length, runtime, sourceCheckWorkerTarget),
     files.length,
     Math.max(1, Math.ceil(runtime / 3), Math.ceil((files.length - runtime) / 40)),
   );
   const parallel = plan.joint && count > 1;
   return { parallel, shards: parallel ? shardIds(count) : ["single"] };
+}
+
+export function packedSourceSelection(selection) {
+  const files = selectPlatformTests(selection, "linux").files;
+  const runtime = files.filter((file) => selection.runtimeFiles?.includes(file)).length;
+  return (
+    packedSourceWorkers(files.length, runtime, sourceCheckWorkerTarget) < sourceCheckWorkerTarget
+  );
 }
 
 export function sourceCheckCost({ selection, root, environment, timings }) {
@@ -58,6 +67,8 @@ export function sourceCheckCost({ selection, root, environment, timings }) {
     binding: { kind: "estimate-only", environment },
     shardCount: sourceCheckMatrix(selection).shards.length,
     concurrency: environment.fileConcurrency,
+    packSource:
+      selection.joint && environment.fileConcurrency === 4 && packedSourceSelection(selection),
     timings: timings ? currentTestTimings({ timings, root, environment }) : undefined,
   });
 }
@@ -260,7 +271,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         platform: "linux",
         node: process.versions.node,
         core: ciCores("required")[0].head,
-        fileConcurrency: 3,
+        fileConcurrency: 4,
       },
       timings: json("scripts/quality-test-timings.json"),
     });

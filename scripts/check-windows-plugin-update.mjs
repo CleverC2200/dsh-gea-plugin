@@ -1,8 +1,5 @@
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { readFile, mkdir, readdir, writeFile, cp, rename } from "node:fs/promises";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { readFile, readdir, writeFile, cp, rename } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { delimiter, join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -10,6 +7,11 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { extractAll, createPackageWithOptions } from "@electron/asar";
 import {
+  legacyExecutable,
+  installerFile as installer,
+  downloadWindowsInstaller,
+  verifyWindowsInstaller,
+  runWindowsChecks,
   windowsNativeEntrypoints,
   windowsNativeInput,
   windowsCompanyInput,
@@ -20,24 +22,11 @@ if (process.platform !== "win32") throw Error("WINDOWS_NATIVE_REQUIRED");
 const companyDesktop = process.argv.includes("--company-desktop");
 const input = companyDesktop ? windowsCompanyInput : windowsNativeInput;
 const sourceHead = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const root = resolve(".runtime/windows-update-native"),
-  installer = join(root, "gea157.exe");
-await mkdir(root, { recursive: true });
+const root = resolve(".runtime/windows-update-native");
 const expected = input.installerSha256;
-const response = await fetch(input.installerUrl, { redirect: "error" });
-if (!response.ok) throw Error("WINDOWS_FIXED_RUNTIME_DOWNLOAD_FAILED");
-const hash = createHash("sha256");
-await pipeline(
-  Readable.fromWeb(response.body),
-  new Transform({
-    transform(chunk, encoding, callback) {
-      hash.update(chunk);
-      callback(null, chunk);
-    },
-  }),
-  createWriteStream(installer, { flags: "wx" }),
-);
-if (hash.digest("hex") !== expected) throw Error("WINDOWS_FIXED_RUNTIME_HASH_MISMATCH");
+if (!companyDesktop || !process.argv.includes("--prefetched"))
+  await downloadWindowsInstaller(input);
+await verifyWindowsInstaller(installer, expected);
 const seven = "C:/Program Files/7-Zip/7z.exe";
 execFileSync(seven, ["x", installer, "-o" + join(root, "outer"), "-y"], { stdio: "ignore" });
 async function find(directory, name) {
@@ -167,23 +156,32 @@ if (process.argv.includes("--update-policy")) {
 }
 let exitCode = 0;
 try {
-  execFileSync(
-    executable,
-    ["--expose-internals", "--test", "--test-concurrency=1", windowsNativeEntrypoints.fixture],
-    {
-      stdio: "inherit",
-      timeout: 180000,
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: "1",
-        GEA_WINDOWS_RUNTIME: runtime,
-        GEA_WINDOWS_CONTROLLER: controller,
-        GEA_PLUGIN_UPDATE_PNPM: join(app, "resources/runtime/pnpm/bin/pnpm.mjs"),
-        ...(companyDesktop ? { GEA_WINDOWS_RESTART_UPDATE: restartUpdate } : {}),
-      },
+  const control = {
+    name: "plugin-update-controller",
+    executable: companyDesktop ? await legacyExecutable(executable) : executable,
+    args: [
+      "--expose-internals",
+      "--test",
+      "--test-concurrency=1",
+      windowsNativeEntrypoints.fixture,
+    ],
+    timeout: 180000,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      GEA_WINDOWS_RUNTIME: runtime,
+      GEA_WINDOWS_CONTROLLER: controller,
+      GEA_PLUGIN_UPDATE_PNPM: join(app, "resources/runtime/pnpm/bin/pnpm.mjs"),
+      ...(companyDesktop ? { GEA_WINDOWS_RESTART_UPDATE: restartUpdate } : {}),
     },
-  );
-  if (companyDesktop) {
+  };
+  if (!companyDesktop) {
+    execFileSync(control.executable, control.args, {
+      stdio: "inherit",
+      timeout: control.timeout,
+      env: control.env,
+    });
+  } else {
     const publishedTar = process.env.GEA_WINDOWS_PUBLISHED_TAR_DIR;
     const companyEnvironment = {
       ...process.env,
@@ -194,20 +192,38 @@ try {
           }
         : {}),
     };
-    execFileSync(
-      process.execPath,
-      ["--test", "--test-concurrency=1", "tests/company-update-windows.native.mjs"],
-      {
-        stdio: "inherit",
-        timeout: 360000,
-        env: {
-          ...companyEnvironment,
-          GEA_WINDOWS_APP: app,
-          GEA_WINDOWS_RUNTIME: runtime,
-          GEA_WINDOWS_EVIDENCE: root,
-          GEA_WINDOWS_SOURCE_HEAD: sourceHead,
+    await runWindowsChecks(
+      [
+        {
+          name: "company-desktop",
+          executable: process.execPath,
+          args: ["--test", "--test-concurrency=1", "tests/company-update-windows.native.mjs"],
+          timeout: 360000,
+          env: {
+            ...companyEnvironment,
+            GEA_WINDOWS_APP: app,
+            GEA_WINDOWS_RUNTIME: runtime,
+            GEA_WINDOWS_EVIDENCE: root,
+            GEA_WINDOWS_SOURCE_HEAD: sourceHead,
+          },
         },
-      },
+        {
+          name: "legacy-bootstrap",
+          executable: control.executable,
+          args: [
+            "--expose-internals",
+            "scripts/windows-complete-local/legacy-bootstrap.mjs",
+            join(app, "resources/app.asar"),
+            join(app, "resources/runtime"),
+            join(app, "resources/company-seed"),
+            join(root, "legacy-bootstrap"),
+          ],
+          timeout: 180000,
+          env: { ...companyEnvironment, ELECTRON_RUN_AS_NODE: "1" },
+        },
+      ],
+      control,
+      join(root, "initialization-ready"),
     );
     const receipt = JSON.parse(await readFile(join(root, "company-desktop-result.json"), "utf8"));
     if (
@@ -222,24 +238,9 @@ try {
         "baseline,killed-preparation,killed-trial,user-rollback"
     )
       throw Error("WINDOWS_COMPANY_RECEIPT_REJECTED");
-    execFileSync(
-      executable,
-      [
-        "--expose-internals",
-        "scripts/windows-complete-local/legacy-bootstrap.mjs",
-        join(app, "resources/app.asar"),
-        join(app, "resources/runtime"),
-        join(app, "resources/company-seed"),
-        join(root, "legacy-bootstrap"),
-      ],
-      {
-        stdio: "inherit",
-        timeout: 180000,
-        env: { ...companyEnvironment, ELECTRON_RUN_AS_NODE: "1" },
-      },
-    );
   }
 } catch (error) {
+  if (error instanceof AggregateError) console.error(error);
   exitCode = error.status ?? 1;
 }
 await writeFile(

@@ -711,3 +711,35 @@ test("actual GitHub cloned job metadata resolves the original execution instead 
   current.jobs[0].runner_id++;
   assert.equal(hostedProducerAttempt(current, "source-plan"), 2);
 });
+
+test("summary reads the run and its job inventory concurrently without changing attempts", async (t) => {
+  const data = snapshot();
+  const pending = new Map();
+  const server = createServer((request, response) => {
+    const path = new URL(request.url, "http://localhost").pathname;
+    pending.set(path, response);
+    if (pending.size === 2) {
+      for (const [key, target] of pending)
+        target.end(
+          JSON.stringify(
+            key.endsWith("/jobs") ? { total_count: data.jobs.length, jobs: data.jobs } : data.run,
+          ),
+        );
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const timer = setTimeout(() => server.closeAllConnections(), 5000);
+  t.after(() => {
+    clearTimeout(timer);
+    server.closeAllConnections();
+    server.close();
+  });
+  const result = await readHostedRun({
+    ...expected,
+    apiBase: "http://127.0.0.1:" + server.address().port,
+  });
+  assert.deepEqual(result.jobs, data.jobs);
+  assert.equal(result.run.id, data.run.id);
+  assert.equal(result.run.run_attempt, data.run.run_attempt);
+});
