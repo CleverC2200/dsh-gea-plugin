@@ -3,6 +3,7 @@
 
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
+| CHANGE-20261229-mps-display-16-20-g | GEA | 待发布 | [兼容 MPS 明细检索工作台 · 0.0.531](CHANGE-20261229-mps-display-16-20-g.md) |
 | CHANGE-20261229-mps-order-plan-g | GEA | 待发布 | [兼容 MPS 订单取数调整 · 0.0.530](CHANGE-20261229-mps-order-plan-g.md) |
 | CHANGE-20261229-gea-mcp-duplicate-tools | GEA MCP | 待发布 | [修复同名工具导致工作台查询中止 · 0.0.529](CHANGE-20261229-gea-mcp-duplicate-tools.md) |
 | CHANGE-20261229-mps-opening-g | GEA | 待发布 | [兼容 MPS 期初可用库存工作台 · 0.0.528](CHANGE-20261229-mps-opening-g.md) |
