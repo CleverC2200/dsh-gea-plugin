@@ -149,13 +149,11 @@ try {
       expected.every((name) => manifest.dsh?.profile?.bundles?.includes(name)),
       "THREE_BUNDLES_NOT_RECONCILED",
     );
-    for (const name of ["@changfenhuang/dsh-genui", "dsh-better-sidebar"]) {
-      try {
-        await lstat(join(v.profile, "node_modules", name));
-        assert.fail("UNEXPECTED_PREINSTALLED_AUXILIARY");
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
+    try {
+      await lstat(join(v.profile, "node_modules", "@changfenhuang/dsh-genui"));
+      assert.fail("UNEXPECTED_PREINSTALLED_AUXILIARY");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
     }
     const comparison = [];
     const inspectionRoot = v.receipt + ".artifact-inspection";

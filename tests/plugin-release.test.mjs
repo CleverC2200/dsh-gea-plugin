@@ -137,7 +137,6 @@ test("the production declaration accepts published Workbench versions and retain
     [W]: "0.1.73",
     [M]: "0.6.3-company.54",
     "@changfenhuang/dsh-genui": "0.11.3",
-    "dsh-better-sidebar": "0.24.1",
   });
   const issues = (version) =>
     validatePluginCombination({
@@ -481,7 +480,6 @@ test("historical companion upgrades require an explicit declaration and preserve
           [W]: "0.1.10",
           [M]: "0.6.3-company.19",
           "@changfenhuang/dsh-genui": "0.11.3",
-          "dsh-better-sidebar": "0.24.1",
         },
       );
       assert.equal(manifest.peerDependencies[name], range);
@@ -521,7 +519,6 @@ test("company-peer update plans allow GEA first to bridge Workbench .9 to .10 an
       [W]: "0.1.10",
       [M]: "0.6.3-company.19",
       "@changfenhuang/dsh-genui": "0.11.3",
-      "dsh-better-sidebar": "0.24.1",
     },
   );
   const nextGea = {

@@ -110,7 +110,6 @@ function fixture(t) {
     artifacts: { "packages/core/test/lib/index.js": hash("fixed sdk\n") },
   });
   put("quality-upstreams/upstream-assets/genui-0.16.0-company.1/lib/index.js", "fixed genui");
-  put("quality-upstreams/upstream-reference/dsh-better-sidebar/lib/index.js", "fixed sidebar");
   json("candidate/dsh-gea-plugin/scripts/quality-upstreams.json", {
     genui: { files: { "lib/index.js": hash("fixed genui") } },
   });
@@ -166,7 +165,6 @@ function fixture(t) {
         "official-latest-standard/packages/core/test/lib",
         "official-latest-standard/.git/dsh-sdk-artifacts.json",
         "quality-upstreams/upstream-assets/genui-0.16.0-company.1",
-        "quality-upstreams/upstream-reference/dsh-better-sidebar/lib",
       ])
         rmSync(join(root, file), { recursive: true });
     },
@@ -257,7 +255,6 @@ test("runtime exports cover generated Workbench, upstream, native and browser by
     files: workbenchFiles,
   });
   f.put("quality-upstreams/upstream-assets/genui-0.16.0-company.1/lib/index.js", "fixed genui");
-  f.put("quality-upstreams/upstream-reference/dsh-better-sidebar/lib/index.js", "fixed sidebar");
   f.json("candidate/dsh-gea-plugin/scripts/quality-upstreams.json", {
     genui: { files: { "lib/index.js": hash("fixed genui") } },
   });
@@ -565,11 +562,11 @@ test("the upstream CLI can prepare fixed source checkouts without downloading as
   for (const file of ["quality-upstreams.mjs", "source-combination-integrity.mjs"])
     writeFileSync(join(tools, file), readFileSync(join(import.meta.dirname, file)));
   const heads = {};
-  for (const repo of ["genui", "sidebar"]) {
+  for (const repo of ["genui"]) {
     const source = join(f.root, "origins", repo);
     mkdirSync(source, { recursive: true });
     f.json("origins/" + repo + "/package.json", {
-      name: repo === "genui" ? "@changfenhuang/dsh-genui" : "dsh-better-sidebar",
+      name: "@changfenhuang/dsh-genui",
       packageManager: "pnpm@11.8.0",
       scripts: { build: "touch forbidden-build" },
     });
@@ -596,12 +593,6 @@ test("the upstream CLI can prepare fixed source checkouts without downloading as
   }
   f.json("tools/quality-upstreams.json", {
     genui: { repository: join(f.root, "origins/genui"), head: heads.genui },
-    sidebar: {
-      repository: join(f.root, "origins/sidebar"),
-      head: heads.sidebar,
-      lockSha256: hash("fixed fixture lock\n"),
-      packageManager: "pnpm@11.8.0",
-    },
   });
   const output = join(f.root, "owned-upstreams");
   const result = spawnSync(
@@ -611,7 +602,7 @@ test("the upstream CLI can prepare fixed source checkouts without downloading as
   );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout.trim().split("\n").at(-1)).status, "source-only");
-  for (const repo of ["dsh-genui", "dsh-better-sidebar"]) {
+  for (const repo of ["dsh-genui"]) {
     assert.throws(() => statSync(join(output, "upstream-reference", repo, "node_modules")), {
       code: "ENOENT",
     });
@@ -630,10 +621,6 @@ test("the upstream CLI can prepare fixed source checkouts without downloading as
   });
   assert.equal(bound.status, "source-only");
   assert.equal(realpathSync(join(inputs, "genui")), join(output, "upstream-reference/dsh-genui"));
-  assert.equal(
-    realpathSync(join(inputs, "sidebar")),
-    join(output, "upstream-reference/dsh-better-sidebar"),
-  );
   await assert.rejects(
     bindQualityUpstreamInputs(output, inputs),
     /QUALITY_UPSTREAM_MATERIAL_REQUIRED/,
@@ -644,19 +631,15 @@ test("the upstream CLI can prepare fixed source checkouts without downloading as
     bindQualityUpstreamInputs(output, redirected, { prepare: true, sourceOnly: true }),
     /QUALITY_UPSTREAM_INPUT_PRIVATE_ROOT_REQUIRED/,
   );
-  rmSync(join(inputs, "sidebar"));
-  symlinkSync(join(output, "upstream-reference/dsh-genui"), join(inputs, "sidebar"), "dir");
+  rmSync(join(inputs, "genui"));
+  symlinkSync(join(f.root, "origins/genui"), join(inputs, "genui"), "dir");
   await assert.rejects(
     bindQualityUpstreamInputs(output, inputs, { prepare: true, sourceOnly: true }),
     /QUALITY_UPSTREAM_INPUT_MISMATCH/,
   );
-  assert.equal(realpathSync(join(inputs, "sidebar")), join(output, "upstream-reference/dsh-genui"));
-  rmSync(join(inputs, "sidebar"));
-  symlinkSync(
-    join(output, "upstream-reference/dsh-better-sidebar"),
-    join(inputs, "sidebar"),
-    "dir",
-  );
+  assert.equal(realpathSync(join(inputs, "genui")), join(f.root, "origins/genui"));
+  rmSync(join(inputs, "genui"));
+  symlinkSync(join(output, "upstream-reference/dsh-genui"), join(inputs, "genui"), "dir");
   writeFileSync(join(output, "upstream-reference/dsh-genui/package.json"), "changed source");
   await assert.rejects(
     bindQualityUpstreamInputs(output, inputs, { sourceOnly: true }),

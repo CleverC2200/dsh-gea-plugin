@@ -128,7 +128,7 @@ function fixture(
       );
     put(
       "candidate/dsh-gea-plugin/scripts/fixture.test.mjs",
-      `${runtime ? "import '../tests/profile.mjs';" : ""}import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';test('original CLI admitted all five public entries',()=>{const records=JSON.parse(readFileSync(process.env.GEA_TEST_SOURCE_INPUTS));assert.equal(records.length,5);const manage=records.find(x=>x.repo==='dsh-agent-manage');assert.equal(readFileSync(manage.source+'/client/client.js','utf8'),'fixed public client');writeFileSync(${JSON.stringify(join(root, "tests-executed"))},'actual Node test');});`,
+      `${runtime ? "import '../tests/profile.mjs';" : ""}import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,writeFileSync} from 'node:fs';test('original CLI admitted all four public entries',()=>{const records=JSON.parse(readFileSync(process.env.GEA_TEST_SOURCE_INPUTS));assert.equal(records.length,4);const manage=records.find(x=>x.repo==='dsh-agent-manage');assert.equal(readFileSync(manage.source+'/client/client.js','utf8'),'fixed public client');writeFileSync(${JSON.stringify(join(root, "tests-executed"))},'actual Node test');});`,
     );
     json("candidate/dsh-gea-plugin/scripts/ci-test-policy.json", {
       schemaVersion: 1,
@@ -259,11 +259,11 @@ function fixture(
     },
   ];
   json("candidate/dsh-gea-plugin/scripts/supported-cores.json", registry);
-  const fixed = { genui: { files: { "package.json": hash("{}\n") } }, sidebar: {} };
-  for (const name of ["dsh-genui", "dsh-better-sidebar"]) {
+  const fixed = { genui: { files: { "package.json": hash("{}\n") } } };
+  for (const name of ["dsh-genui"]) {
     const original = "original/" + name;
     json(original + "/package.json", {
-      name: name === "dsh-genui" ? "@changfenhuang/dsh-genui" : name,
+      name: "@changfenhuang/dsh-genui",
       version: "0.16.0-company.1",
       packageManager: "pnpm@11.8.0",
       main: "lib/index.js",
@@ -276,21 +276,13 @@ function fixture(
       "ICON-NAMES.md",
       "THIRD_PARTY_NOTICES.md",
       "assets/genui-icon.svg",
-      "locale/en.json",
-      "locale/zh.json",
-      "icon.svg",
     ])
       put(original + "/" + file, "fixed tracked resource");
-    put(original + "/pnpm-lock.yaml", "fixed sidebar lock");
+    put(original + "/pnpm-lock.yaml", "fixed genui lock");
     put(original + "/.gitignore", "lib/\nnode_modules/\n");
     const head = commit(join(root, original));
-    const entry = name === "dsh-genui" ? fixed.genui : fixed.sidebar;
+    const entry = fixed.genui;
     Object.assign(entry, { repository: join(root, original), head });
-    if (name === "dsh-better-sidebar")
-      Object.assign(entry, {
-        lockSha256: hash(readFileSync(join(root, original, "pnpm-lock.yaml"))),
-        packageManager: "pnpm@11.8.0",
-      });
     mkdirSync(join(root, "quality-upstreams/upstream-reference"), { recursive: true });
     git(
       join(root, "quality-upstreams/upstream-reference"),
@@ -300,14 +292,6 @@ function fixture(
       join(root, original),
       join(root, "quality-upstreams/upstream-reference", name),
     );
-    if (name === "dsh-better-sidebar")
-      git(
-        join(root, "quality-upstreams/upstream-reference", name),
-        "config",
-        "--local",
-        "dsh.qualityUpstream",
-        "independent-fixed-sidebar",
-      );
   }
   json("candidate/dsh-gea-plugin/scripts/quality-upstreams.json", fixed);
   if (publicQuality)
@@ -319,17 +303,6 @@ function fixture(
       ],
     });
   if (publicQuality) {
-    for (const file of [
-      "client.js",
-      "invariant.js",
-      "client-registry.js",
-      "client-editor.js",
-      "client-locale.js",
-      "client-mermaid.js",
-      "types/index.d.ts",
-      "types/client/service.d.ts",
-    ])
-      put("quality-upstreams/upstream-reference/dsh-better-sidebar/lib/" + file, "fixed sidebar");
     const sourceManifest = JSON.parse(readFileSync(join(root, "original/dsh-genui/package.json")));
     const genui = {
       "package.json": JSON.stringify(sourceManifest) + "\n",
@@ -467,7 +440,6 @@ function fixture(
   }
   if (!publicQuality)
     put("quality-upstreams/upstream-assets/genui-0.16.0-company.1/package.json", "{}\n");
-  put("quality-upstreams/upstream-reference/dsh-better-sidebar/lib/index.js", "fixed sidebar");
   if (browser) {
     const directories = ["chromium", "headless", "ffmpeg"].map((name) =>
       join(root, ".quality-browser", name),
@@ -544,8 +516,8 @@ const trace = event => appendFileSync(join(root,'install-processes.jsonl'),JSON.
 if ((install || (process.env.INSTALL_SCENARIO==='cancel-path'&&args.includes('root'))) && process.env.PROCESS_INSTALLS === '1') {
   trace('start');
   writeFileSync(join(root,'started-'+basename(cwd)),String(process.pid));
-  if (process.env.FIXTURE_ASYNC_INSTALL === '1' && process.env.PAIR_BARRIER === '1' && ['official-latest-standard','dsh-better-sidebar'].includes(basename(cwd))) {
-    const other = basename(cwd)==='official-latest-standard'?'dsh-better-sidebar':'official-latest-standard';
+  if (process.env.FIXTURE_ASYNC_INSTALL === '1' && process.env.PAIR_BARRIER === '1' && ['official-latest-standard','dsh-agent-workbench'].includes(basename(cwd))) {
+    const other = basename(cwd)==='official-latest-standard'?'dsh-agent-workbench':'official-latest-standard';
     const file=join(root,'started-'+other);
     if (!existsSync(file)) await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{watcher.close();reject(Error('fixture pair never started'));},5000);
@@ -565,8 +537,8 @@ if ((install || (process.env.INSTALL_SCENARIO==='cancel-path'&&args.includes('ro
   }
   await new Promise(()=>{});
 }
-if (install && ['cancel','leader-exit'].includes(process.env.INSTALL_SCENARIO) && basename(cwd)==='dsh-better-sidebar') {writeFileSync(join(root,'second-install-ready'),'ready');watch(root,()=>{});await new Promise(()=>{});}
-if (install && process.env.INSTALL_SCENARIO==='fail-second' && basename(cwd)==='dsh-better-sidebar') {
+if (install && ['cancel','leader-exit'].includes(process.env.INSTALL_SCENARIO) && basename(cwd)==='dsh-agent-workbench') {writeFileSync(join(root,'second-install-ready'),'ready');watch(root,()=>{});await new Promise(()=>{});}
+if (install && process.env.INSTALL_SCENARIO==='fail-second' && basename(cwd)==='dsh-agent-workbench') {
   const file=join(root,'grandchild-ready');
   if(!existsSync(file))await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{watcher.close();reject(Error('grandchild not ready'))},5000);const done=()=>{if(existsSync(file)){clearTimeout(timer);watcher.close();resolve()}};const watcher=watch(root,done);done()});
   writeFileSync(join(root,'second-install-ready'),'ready');
@@ -968,7 +940,7 @@ async function earlyWorkerFixture(
     `#!/usr/bin/env node
 import {readFileSync,writeFileSync,mkdirSync,copyFileSync,existsSync} from 'node:fs';import {join} from 'node:path';
 const root=${JSON.stringify(f.root)},args=process.argv.slice(2),name=args[args.indexOf('--name')+1],out=args[args.indexOf('--dir')+1];
-for(const path of ['official-latest-standard','quality-upstreams/upstream-reference/dsh-better-sidebar','candidate/dsh-agent-workbench','candidate/dsh-agent-workbench/business/inventory-apsplan/source','candidate/dsh-agent-manage'])if(!existsSync(join(root,path,'node_modules/fixture')))throw Error('five locks not prepared before receive');
+for(const path of ['official-latest-standard','candidate/dsh-agent-workbench','candidate/dsh-agent-workbench/business/inventory-apsplan/source','candidate/dsh-agent-manage'])if(!existsSync(join(root,path,'node_modules/fixture')))throw Error('four locks not prepared before receive');
 if(existsSync(join(root,'candidate/dsh-gea-plugin/node_modules')))throw Error('GEA installed before GenUI transport');
 mkdirSync(out,{recursive:true});if(name.includes('-index-'))copyFileSync(join(root,'producer-index.json'),join(out,'quality-index.json'));else{copyFileSync(join(root,'transport.json'),join(out,'manifest.json'));copyFileSync(join(root,'transport.tar'),join(out,'prepared.tar'))}
 writeFileSync(join(root,'download-'+(name.includes('-index-')?'index':'bundle')),'actual fixture gh command');
@@ -1028,7 +1000,7 @@ test("early worker browser installation times out before producer wait and leave
   }
 });
 
-test("one live three-file worker prepares five independent locks before receiving this run then reaches the original tests CLI", async (t) => {
+test("one live three-file worker prepares four independent locks before receiving this run then reaches the original tests CLI", async (t) => {
   const { f, apiBase } = await earlyWorkerFixture(t, { concurrency: 3 });
   assert.equal(f.read("early.json").plan.concurrency, 3);
   assert.equal(f.read("producer-index.json").plan.concurrency, 3);
@@ -1044,7 +1016,7 @@ test("one live three-file worker prepares five independent locks before receivin
   assert.equal(record.status, "worker-inputs-ready");
   assert.equal(record.quality, "not-observed");
   assert.equal(record.tests, "not-run");
-  assert.equal(record.steps.filter((x) => x.name.startsWith("install:")).length, 6);
+  assert.equal(record.steps.filter((x) => x.name.startsWith("install:")).length, 5);
   assert.ok(
     record.steps.findIndex((x) => x.name === "early-browser-system-libraries") <
       record.steps.findIndex((x) => x.name === "producer-wait"),
@@ -1386,8 +1358,8 @@ test("the five-parameter worker CLI restores original bytes and installs every l
     readFileSync(join(f.root, "candidate/dsh-agent-workbench/.git"), "utf8").includes(f.root),
   );
   const installs = f.commands().filter((x) => x.args.includes("ci") || x.args.includes("install"));
-  assert.equal(installs.length, 5);
-  assert.equal(new Set(installs.map((x) => realpathSync(join(x.cwd, "node_modules")))).size, 5);
+  assert.equal(installs.length, 4);
+  assert.equal(new Set(installs.map((x) => realpathSync(join(x.cwd, "node_modules")))).size, 4);
   assert.ok(installs.every((x) => x.args.includes("--ignore-scripts")));
   assert.ok(installs.some((x) => x.cwd === f.manage && x.command === "corepack"));
   assert.ok(
@@ -1490,7 +1462,7 @@ test("runtime workers install the inherited npm inventory lock separately and as
   assert.equal(record.status, "worker-inputs-ready");
   assert.equal(
     f.commands().filter((x) => x.args.includes("ci") || x.args.includes("install")).length,
-    6,
+    5,
   );
   assert.ok(existsSync(join(f.root, "prepared-workbench-assets/lib/host.js")));
   assert.ok(!existsSync(join(f.root, "prepared-workbench-assets/.git")));
@@ -1897,7 +1869,7 @@ test("worker CLI overlaps two real installs while keeping nested Workbench inven
   }
   assert.equal(peak, 2, "two actual install processes must overlap");
   assert.equal(active, 0);
-  assert.equal(events.filter((e) => e.event === "end").length, 6);
+  assert.equal(events.filter((e) => e.event === "end").length, 5);
   const wbEnd = events.findIndex(
     (e) => e.event === "end" && e.cwd === join(f.root, "candidate/dsh-agent-workbench"),
   );
@@ -1908,7 +1880,7 @@ test("worker CLI overlaps two real installs while keeping nested Workbench inven
   const receipt = f.read("quality-worker-inputs.json");
   assert.equal(receipt.status, "worker-inputs-ready");
   const paths = receipt.steps.find((step) => step.name === "package-manager-paths");
-  assert.equal(paths.result.queryCount, 18);
+  assert.equal(paths.result.queryCount, 14);
   assert.ok(
     f
       .commands()
@@ -1916,7 +1888,7 @@ test("worker CLI overlaps two real installs while keeping nested Workbench inven
       .every((command) => command.args.includes("--config.enable-global-virtual-store=false")),
     "pnpm installs must explicitly keep their virtual stores local after effective configuration admission",
   );
-  assert.equal(paths.result.facts.length, 6);
+  assert.equal(paths.result.facts.length, 5);
   assert.ok(paths.durationMs >= 0);
 });
 
@@ -2383,7 +2355,7 @@ test("worker CLI records real safe pnpm path facts without exposing its global c
   const receipt = f.read("quality-worker-inputs.json");
   assert.equal(receipt.status, "worker-inputs-ready");
   const paths = receipt.steps.find((step) => step.name === "package-manager-paths");
-  assert.equal(paths.result.queryCount, 18);
+  assert.equal(paths.result.queryCount, 14);
   const core = paths.result.facts.find((fact) => fact.name === "official-core");
   assert.equal(core.modulesDir, join(f.root, "official-latest-standard/node_modules"));
   assert.equal(core.virtualStoreDir, join(core.modulesDir, ".pnpm"));

@@ -320,11 +320,5 @@
     },
     "repository": "https://github.com/CleverC2200/dsh-genui.git",
     "head": "d321a1cb268563288eefbc057f6aa0766eac7559"
-  },
-  "sidebar": {
-    "repository": "https://github.com/omdsh-dev/DSH-better-sidebar",
-    "head": "e35120f1d9b3773062b68decb4f53a526d6c8baa",
-    "packageManager": "pnpm@11.8.0",
-    "lockSha256": "1e9b0bab1c7c581ef5be4d5321746955908c8e79a26fe3f326e04efde4922393"
   }
 }

@@ -4,7 +4,7 @@
 
 `delivery:packages` 为 [支持的官方 Core](../scripts/supported-cores.json) 生成同一组三个普通插件包、SHA256SUMS、manifest.json 和面向用户的 INSTALL.md。两版固定 Core 与各自 exact SDK peers 由该声明统一登记，不能据旧单版说明排除其中一版。用户安装与升级步骤见 [安装说明](install.md)；同次生成的 INSTALL.md 绑定具体包集合。
 
-此入口只做当前明确的三包交付。它不构建 owner 源码，不安装 profile、不启动客户端、不登录、不访问模型或业务，也不发布到远端。GenUI/Sidebar 是可选增强，三核心正常安装不得强制要求它们。未安装或未启用辅助插件时不具备其专用工具。三个 tgz 仍需要联网获取普通 npm 运行依赖，不能称为离线自包含。
+此入口只做当前明确的三包交付。它不构建 owner 源码，不安装 profile、不启动客户端、不登录、不访问模型或业务，也不发布到远端。GenUI 是可选增强，三个核心插件可单独安装。未安装或未启用辅助插件时不具备其专用工具。三个 tgz 仍需要联网获取普通 npm 运行依赖，不能称为离线自包含。
 
 ## 准备输入
 
@@ -26,8 +26,7 @@ request.json 的所有输入路径须为绝对路径，destination 必须是不�
     "@cleverc2200/dsh-agent-workbench": "REQUESTED_WORKBENCH_VERSION",
     "dsh-agent-manage": "REQUESTED_MANAGE_VERSION",
     "@cleverc2200/gea-dsh-prototype": "REQUESTED_GEA_VERSION",
-    "@changfenhuang/dsh-genui": "0.16.0-company.1",
-    "dsh-better-sidebar": "0.24.1"
+    "@changfenhuang/dsh-genui": "0.16.0-company.1"
   },
   "repositories": [
     {
@@ -54,7 +53,7 @@ request.json 的所有输入路径须为绝对路径，destination 必须是不�
 }
 ```
 
-[productionManifest](../scripts/production-manifest.mjs) 从源码 manifest 生成发行图：移除开发脚本/工作区及源码入口，SDK 按双版支持声明核 exact OR；Workbench/Manage 保留源码已声明的必需 peer 约束，源码未声明时才使用明确输入的 exact peer，GenUI/Sidebar 保留源码明确声明的 optional peer 兼容版本；未声明时使用固定输入的 exact 版本，MCP SDK保留实际运行依赖。它不复制另一套宿主SDK。
+[productionManifest](../scripts/production-manifest.mjs) 从源码 manifest 生成发行图：移除开发脚本/工作区及源码入口，SDK 按双版支持声明核 exact OR；Workbench/Manage 保留源码已声明的必需 peer 约束，源码未声明时才使用明确输入的 exact peer，GenUI 保留源码明确声明的 optional peer 兼容版本；未声明时使用固定输入的 exact 版本，MCP SDK保留实际运行依赖。它不复制另一套宿主SDK。
 
 三主包的 versions 必须等于对应 owner 当前 manifest 的真实 version。版本改变须先在 owner 修改 manifest 并重新构建；交付不再重贴已编译 JS 的版本。各 owner 构建生成 Host/client 共用的不可变 pluginPackageVersion，交付在创建输出前执行可信 owner 的本地 generator --check，最终 raw/final TGZ 继续按既有输出摘要核字节。不会为证明版本执行来源不明的归档 JS。
 
