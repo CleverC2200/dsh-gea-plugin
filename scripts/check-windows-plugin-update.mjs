@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { extractAll, createPackageWithOptions } from "@electron/asar";
 import {
+  legacyExecutable,
   runWindowsChecks,
   windowsNativeEntrypoints,
   windowsNativeInput,
@@ -211,7 +212,7 @@ try {
       },
       {
         name: "legacy-bootstrap",
-        executable: executable,
+        executable: await legacyExecutable(executable),
         args: [
           "--expose-internals",
           "scripts/windows-complete-local/legacy-bootstrap.mjs",

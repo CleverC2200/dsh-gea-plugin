@@ -1,6 +1,7 @@
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, readFileSync, writeFileSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { execFileSync, spawn } from "node:child_process";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
@@ -41,6 +42,12 @@ const affected = [
   /^(?:package\.json|pnpm-lock\.yaml|\.github\/workflows\/(?:quality|delivery-fixtures)\.yml)$/,
 ];
 
+export async function legacyExecutable(desktop) {
+  const legacy = join(dirname(desktop), "GEA Legacy Bootstrap.exe");
+  await copyFile(desktop, legacy, constants.COPYFILE_EXCL);
+  return legacy;
+}
+
 export async function runWindowsChecks(checks) {
   if (
     checks.length !== 2 ||
@@ -58,7 +65,7 @@ export async function runWindowsChecks(checks) {
           child.once("error", reject);
           child.once("close", (code, signal) => {
             if (code === 0 && !signal && !child.killed) resolve();
-            else reject(new Error(name + ": " + (signal ?? code)));
+            else reject(new Error(name + ": " + (child.killed ? "timeout" : (signal ?? code))));
           });
         }),
     ),

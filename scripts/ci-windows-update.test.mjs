@@ -285,3 +285,17 @@ test("isolated Windows checks overlap and both must finish successfully", async 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("desktop cleanup by executable path cannot target the parallel legacy restarts", async (t) => {
+  const { legacyExecutable } = await import("./ci-windows-update.mjs");
+  const app = mkdtempSync(join(tmpdir(), "win-legacy-"));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const desktop = join(app, "GEA Desktop.exe");
+  writeFileSync(desktop, "fixed executable");
+  const legacy = await legacyExecutable(desktop);
+  assert.notEqual(legacy.toLowerCase(), desktop.toLowerCase());
+  assert.deepEqual(readFileSync(legacy), readFileSync(desktop));
+  await assert.rejects(legacyExecutable(desktop), { code: "EEXIST" });
+  writeFileSync(legacy, "independent");
+  assert.equal(readFileSync(desktop, "utf8"), "fixed executable");
+});
