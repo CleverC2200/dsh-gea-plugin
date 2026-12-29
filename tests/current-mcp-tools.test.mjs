@@ -34,6 +34,43 @@ test("current registered MCP tools retain server schemas and exact direct result
   assert.ok(f.ctx.tools.get(inspectTool));
 });
 
+test("three Cube sources expose the configured schema and route for existing and future tools", async (t) => {
+  const configured = "mcp.cube";
+  const names = ["inspect_cube_model", "inspect_cube_views", "query_business_data", "new_report"];
+  const sources = ["mcp.cube-finance-qa", configured, "mcp.cube-sales-qa"];
+  const tools = sources.flatMap((sourceCode) =>
+    names.map((name) => ({
+      name,
+      description: sourceCode,
+      inputSchema:
+        sourceCode === configured && name === "query_business_data"
+          ? serverSchema
+          : { type: "object", title: sourceCode },
+      _meta: { sourceType: "MCP", sourceCode },
+    })),
+  );
+  const f = await currentMcp(t, {
+    cubeMcpCodes: { production: configured },
+    toolsHandler: (_wire, _init, reply) => reply({ tools }),
+  });
+  const published = f.ctx.tools.schemas(f.agents.get("sales"));
+  for (const name of names) {
+    const key = "mcp__gea-gateway__" + name;
+    const matches = published.filter((tool) => tool.name === key);
+    assert.equal(matches.length, 1);
+    assert.deepEqual(
+      matches[0].parameters,
+      key === queryTool ? serverSchema : { type: "object", title: configured },
+    );
+    assert.equal((await f.execute(key, key === queryTool ? query : {})).isError, false);
+  }
+  const calls = f.calls.filter(({ wire }) => wire.method === "tools/call");
+  assert.deepEqual(
+    calls.map(({ wire }) => [wire.params.name, wire.params._meta.mcpCode]),
+    names.map((name) => [name, configured]),
+  );
+});
+
 test("registered direct pages preserve partial, unknown and zero facts and read the next page with unchanged filters", async (t) => {
   const f = await currentMcp(t);
   const first = await f.execute();
