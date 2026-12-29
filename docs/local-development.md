@@ -1,5 +1,7 @@
 # 本地依赖与按需检查
 
+新机器先按[库存开发指南](inventory-development.md)准备同组三仓、SDK 和 GenUI。
+
 本地轻预检、影响计划与原生 Actions 见[开发构建入口](development-builds.md)。该入口区分冷检查、待执行计划和完整验收。
 
 工具链与精确版本从 `package.json` 的 engines、packageManager 和 devDependencies 读取，固定依赖由 `pnpm-lock.yaml` 提供。Core 与 peer 来自本任务冻结输入；Node 兼容范围不代表每个补丁版已验。
@@ -28,7 +30,7 @@ corepack pnpm install --frozen-lockfile --prefer-offline
 
 只读交付一致性检查使用 `pnpm run delivery:check --input request.json`，failed/unknown 返回非零；人工浏览报告使用 `pnpm run delivery:report --input request.json`，短接续增加 `--continuation`。预算、阶段、原依赖与授权从同次固定回执读取派生，详见 [交付核对 interface](delivery-check.md)。`pnpm run test:delivery` 只运行本地 fixture 回归。报告命令退出0只表示生成成功，检查命令退出0只证明一致性；两者都不授予业务验收、不启动应用或恢复自动化。
 
-按授权启动与切换时复用 [源码组合说明](plugin-split-validation.md) 的明确五源和自有 runtime。可构建不等于窗口已获授权。旧 desktop:dev 使用已安装公司壳，属于历史入口，不作为当前官方客户端协议。
+按授权启动与切换时复用 [源码组合说明](plugin-split-validation.md) 的明确四源和自有 runtime。可构建不等于窗口已获授权。旧 desktop:dev 使用已安装公司壳，属于历史入口，不作为当前官方客户端协议。
 
 销售计划性能验收使用 [真实点击脚本](../scripts/benchmark-sales-plan.mjs)。启动载入候选 Host 和 Workbench 的隔离桌面客户端，确认已登录且有销售计划读取权限。脚本通过 Playwright Chromium 打开该客户端提供的工作台，默认每个场景执行五次。重启脚本只操作该隔离实例，等待新启动地址写入日志后退出。
 
@@ -94,7 +96,7 @@ GEA 的 [公开 Config schema](../src/host.ts) 为空配置提供 [公司产品�
 
 未设置 `runtimeDir` 时，Host 从官方 `profileContext.dir` 派生 `gea/` 专用持久目录。显式目录必须是可创建的绝对目录。普通插件登录由 GEA Host 在此目录写入权限为 0600 的 `web-login.json`，默认不依赖旧启动器变量；`GEA_WEB_LOGIN_PERSIST=0` 仍可明确关闭，旧公司桌面的私有凭据通道保留其原归属。
 
-发行 manifest 保留 Workbench/Manage 已有 peer 约束；未声明的源码 companion link 才从明确输入投影 exact peer。完整组合与独立 release 见 [插件来源](plugin-release-source.md)。GenUI/Sidebar 维持明确版本的 optional peers，不随三主插件自动启用。未安装或停用辅助插件时，只报告其真实缺席状态；官方 standard 和已配置业务授权保护保持原接口。
+发行 manifest 保留 Workbench/Manage 已有 peer 约束；未声明的源码 companion link 才从明确输入投影 exact peer。完整组合与独立 release 见 [插件来源](plugin-release-source.md)。GenUI 维持明确版本的 optional peers，不随三主插件自动启用。未安装或停用辅助插件时，只报告其真实缺席状态；官方 standard 和已配置业务授权保护保持原接口。
 
 `node --run test:fixture-inputs` 是无 SDK 的输入拒绝回归，也由现有 delivery fixture CI 执行。它不代替需要固定官方输入的 `test:window`；远端 workflow 的配置与实际执行结果分别记录。
 
@@ -106,7 +108,7 @@ Linux [quality workflow](../.github/workflows/quality.yml) 在 scope 后由 sour
 
 每个 required Core 的 producer 只执行一次 `prepare`、`build`、`checks`，用原输入哈希、lane、完整三仓和执行计划形成 `quality-stages.json`。准备安装声明的原锁、SDK及私有 Workbench worktree；构建生成候选包、资产和必要浏览器/桌面输出。GEA/Manage 输出按字节摘要冻结。producer 复用 source-plan 的正式计划，在候选构建前用 --source-only --checks-only 执行 lint、format、knowledge、prompt-execution 四项静态检查，并以 `--source-receipt-out .runtime/quality-source-checks.json --input-sha256 <原候选哈希>` 保存完整结果。`checks --source-check-receipt FILE` 继续核 final-group，fast 只在原输入 SHA、实际 HEAD、全部源码字节、Node 与平台相同且四项均通过时复用回执，然后执行官方类型检查；失败、缺项、部分文件检查或源码漂移均拒绝。环境与发行兼容合同的三个实际文件纳入 required 池，由构建后的严格执行器各执行一次，失败仍拒绝，真实运行窗口与环境准入没有退场。普通本地 source-only 不带 checks-only 时仍执行六项检查。checks 失败阻断 Chrome 快照与准备物导出，worker 不会收到可执行输入，最终结果保留原失败。准备或构建失败也不能发布可执行输入。
 
-producer 将原 candidate、阶段/执行计划、来源回执、binding 原字节及准备物摘要发布为小 index；大 bundle 每 Core 只导出、上传一次，保留1天。worker 等 producer gates 成功后，再以一次活调用准备固定源码和独立的五组锁，保留最多双安装及 Workbench→inventory 顺序。GEA 依赖所需 GenUI 产物留到接收后；没有可重放的 source-ready token 或第二次调用接受旧 modules。source-plan 的四仓 checkout 与小 control 传输都计入真实成本。
+producer 将原 candidate、阶段/执行计划、来源回执、binding 原字节及准备物摘要发布为小 index；大 bundle 每 Core 只导出、上传一次，保留1天。worker 等 producer gates 成功后，再以一次活调用准备固定源码和独立的四组锁，保留最多双安装及 Workbench→inventory 顺序。GEA 依赖所需 GenUI 产物留到接收后；没有可重放的 source-ready token 或第二次调用接受旧 modules。source-plan 的四仓 checkout 与小 control 传输都计入真实成本。
 
 [小控制入口](../scripts/quality-worker-control.mjs) 用原 plan、control 原字节 SHA 和实际源码校验早期 matrix。worker 仅有界等待同 repo/run/attempt/head/Core 的唯一成功 producer，核 API artifact 唯一 ID 后用 runner 既有 gh 下载到空私有 inbox，并再次核身份；失败、取消、超时、API 错误、缺失/重复/漂移均拒绝。请求和下载受同一单调时限及原 owned cancellation/drain 约束。接收仍完整核原 manifest/binding/tar，final 收齐原 producer indexes，复核早期 control/allocation 与原 catalog 精确一致，source-plan 也列入 required jobs。产物名包含 run_attempt，拒绝旧 attempt；大产物压缩等级1不变。
 
@@ -114,7 +116,7 @@ producer 的 SDK 产物缓存供全部已准入 lane 使用，业务 lane 只决
 
 包下载缓存仅保留 producer 的 `~/.npm`、`~/.cache/node/corepack` 和固定 Manage pnpm store 恢复/保存，沿原四仓锁 key、恢复前缀和成功 prepare 后的原 `cache-primary-key`。C3i 的 v8 worker restore 加安装未证明净收益，本轮回撤 worker locator/restore；历史观测保留。各 worker 仍按原 manager/锁独立 fresh 安装，缓存不含 `node_modules` 或构建物，也不替代源码/锁/integrity 检查。producer save、所有独立安装和 post 尾部均计入600秒。
 
-[worker 输入入口](../scripts/quality-worker-inputs.mjs) 在同一次活调用中完成提前五锁、有界接收和 GEA 锁安装，保留原配置/源码/锁前后检查。Manage 与 GEA 声明兼容时，可提前用 Manage 自身解析的 `@playwright/test → playwright → playwright-core` 精确 Node bin 运行 Linux `install-deps chromium`；三包完整相对文件字节、模式、内链、bin 在执行前后及 GEA 安装后须相同。只支持当前 Linux 闭包及 Darwin 专用的已知 optional fsevents 声明；版本或已知形状执行前不兼容才明确 deferred 到原晚段，IO/损坏/权限/命令非零/取消或执行后漂移均失败。不会把任意 optional 依赖忽略为通过。
+[worker 输入入口](../scripts/quality-worker-inputs.mjs) 在同一次活调用中完成提前四锁、有界接收和 GEA 锁安装，保留原配置/源码/锁前后检查。Manage 与 GEA 声明兼容时，可提前用 Manage 自身解析的 `@playwright/test → playwright → playwright-core` 精确 Node bin 运行 Linux `install-deps chromium`；三包完整相对文件字节、模式、内链、bin 在执行前后及 GEA 安装后须相同。只支持当前 Linux 闭包及 Darwin 专用的已知 optional fsevents 声明；版本或已知形状执行前不兼容才明确 deferred 到原晚段，IO/损坏/权限/命令非零/取消或执行后漂移均失败。不会把任意 optional 依赖忽略为通过。
 
 随后仍核 SDK inventory、Workbench 资产和原浏览器门禁。缺物或环境漂移直接拒绝，不回退到编译。原 quality CLI 再走来源、SDK consumer/Web/flock、Workbench/upstream/browser及阶段产物校验，从冻结源码重建 `GEA_TEST_*`；`--stage tests --execution-plan FILE --test-shard ID` 只执行分配的非空片。inputs-ready 不代表质量或测试通过；提前安装与 APT 的净收益仍待 fresh hosted completed。
 

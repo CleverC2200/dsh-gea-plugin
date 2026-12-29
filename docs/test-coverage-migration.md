@@ -99,7 +99,7 @@ source-quality 的联合检查按 Profile 与其他文件数量动态分片，�
 | `tests/web.test.mjs`                                |            1 | 保留原场景及断言；尚未迁移                                                                                    |
 | `tests/html-shared-theme-web.test.mjs`              |            1 | 保留原场景及断言；尚未迁移                                                                                    |
 | `tests/approval-visibility-web.test.mjs`            |            1 | 保留原场景及断言；尚未迁移                                                                                    |
-| `tests/sidebar-source-web.test.mjs`                 |            1 | 保留原场景及断言；尚未迁移                                                                                    |
+| `tests/sidebar-source-web.test.mjs`                 |            1 | 第三方侧栏已移出源码组合，原插件专属用例退场。公司菜单开合与草稿保留见 Workbench 的 sidebar-reopen.browser.mjs                                                                                    |
 | `tests/batch-province-outcome-web.test.mjs`         |            1 | 保留原场景及断言；尚未迁移                                                                                    |
 | `tests/shared-theme-source-web.test.mjs`            |            1 | 保留原场景及断言；尚未迁移                                                                                    |
 | `tests/split-declarations-web.test.mjs`             |            1 | 保留原场景及断言；尚未迁移                                                                                    |
