@@ -234,3 +234,61 @@ test("the public verifier rejects substituted sources and binds only fixed upstr
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("cold upstream preparation fetches exactly the pinned trees, not branch tips or history", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "fixed-upstreams-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => {
+    const result = spawnSync(
+      "git",
+      ["-c", "user.name=fixture", "-c", "user.email=fixture@invalid", ...args],
+      { cwd, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const fixed = JSON.parse(readFileSync("scripts/quality-upstreams.json", "utf8"));
+  const repos = [
+    ["dsh-genui", fixed.genui, "@changfenhuang/dsh-genui"],
+    ["dsh-better-sidebar", fixed.sidebar, "dsh-better-sidebar"],
+  ];
+  for (const [name, definition, pkg] of repos) {
+    const directory = join(root, name);
+    mkdirSync(directory);
+    git(directory, "init", "-q");
+    git(directory, "commit", "--allow-empty", "-qm", "ancestor");
+    writeFileSync(
+      join(directory, "package.json"),
+      JSON.stringify({ name: pkg, packageManager: definition.packageManager }),
+    );
+    writeFileSync(join(directory, "pnpm-lock.yaml"), "input");
+    git(directory, "add", ".");
+    git(directory, "commit", "-qm", "fixed");
+    definition.head = git(directory, "rev-parse", "HEAD");
+    definition.repository = pathToFileURL(directory).href;
+    definition.lockSha256 = createHash("sha256").update("input").digest("hex");
+    writeFileSync(join(directory, "pnpm-lock.yaml"), "moved");
+    git(directory, "commit", "-am", "newer");
+  }
+  for (const name of ["quality-upstreams.mjs", "source-combination-integrity.mjs"])
+    copyFileSync(join("scripts", name), join(root, name));
+  writeFileSync(join(root, "quality-upstreams.json"), JSON.stringify(fixed));
+  const api = await import(pathToFileURL(join(root, "quality-upstreams.mjs")));
+  const output = join(root, "job");
+  await api.prepareQualityUpstreamSources(output);
+  for (const [name, definition] of repos) {
+    const dir = join(output, "upstream-reference", name);
+    assert.equal(git(dir, "rev-parse", "HEAD"), definition.head);
+    assert.equal(git(dir, "rev-list", "--count", "HEAD"), "1");
+    assert.equal(
+      git(dir, "rev-parse", "HEAD^{tree}"),
+      git(join(root, name), "rev-parse", definition.head + "^{tree}"),
+    );
+    assert.equal(git(dir, "remote", "get-url", "source"), definition.repository);
+  }
+  await api.verifyQualityUpstreamSources(output);
+  const lock = join(output, "upstream-reference", "dsh-better-sidebar", "pnpm-lock.yaml");
+  writeFileSync(lock, "dirty");
+  await assert.rejects(api.prepareQualityUpstreamSources(output), /QUALITY_UPSTREAM_DIRTY/);
+  assert.equal(readFileSync(lock, "utf8"), "dirty");
+});
