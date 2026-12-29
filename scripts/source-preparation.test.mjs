@@ -107,6 +107,10 @@ test("source workflow keeps historical checks before dependency preparation and 
   ])
     assert.ok(preflight < worker.indexOf(later), later);
   assert.match(worker.slice(0, preflight).split("path: source/official-core")[1], /fetch-depth: 0/);
+  assert.doesNotMatch(
+    worker.split("path: source/official-core")[1].split("      - ")[0],
+    /filter:|sparse-checkout:/,
+  );
   const producer = workflow.split("  dependency-policy:\n")[1].split("\n  source-checks:")[0];
   assert.match(producer, /path: preparation\/official-core\n          fetch-depth: 1/);
   assert.doesNotMatch(producer, /source-preparation\.mjs/);

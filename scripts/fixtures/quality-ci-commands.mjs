@@ -48,6 +48,10 @@ commands.spawn = (command, args, options = {}) => {
       const {existsSync,writeFileSync} = require("node:fs");
       const {join} = require("node:path");
       const root = process.env.QUALITY_STAGE_FIXTURE_ROOT;
+      const {holdBuildAdmission,readBuildAdmissions} = require(join(root,"candidate/dsh-gea-plugin/scripts/build-admission.mjs"));
+      holdBuildAdmission({operation:"build"});
+      const claims = readBuildAdmissions();
+      if (claims.length !== 1 || claims[0].reserveBytes < 4 * 1024 ** 3) process.exit(14);
       if (process.env.APS_BUILD_MODE !== "mock" || process.env.DSH_TYPECHECK_PROJECT !== "tsconfig.official.json") process.exit(11);
       if (process.env.FIXTURE_FAIL === "workbench-plugin") process.exit(1);
       const deadline = Date.now() + 5000;

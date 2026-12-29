@@ -30,6 +30,7 @@ for (const [operation, requiredGiB] of [
   ["package", 3],
   ["watch", 3],
   ["prepare", 5],
+  ["prepareAndBuild", 6],
   ["desktop", 28],
   ["sdk", 28],
 ]) {
@@ -132,4 +133,20 @@ test("capacity diagnostics survive CLI error.message logging and identify the re
       return true;
     },
   );
+});
+
+test("combined browser and build claim only covers its own workspace and named outputs", (t) => {
+  const { root, a, b } = fixture(t);
+  const release = acquireBuild({ operation: "prepareAndBuild", cwd: a, scopes: [a, b] });
+  try {
+    assert.equal(
+      readBuildAdmissions(a)[0].reserveBytes,
+      buildPolicy.reserveBytes.prepare + buildPolicy.reserveBytes.build,
+    );
+    acquireBuild({ operation: "build", cwd: b })();
+    assert.throws(() => acquireBuild({ operation: "build", cwd: root }), /BUILD_ADMISSION_EXPIRED/);
+  } finally {
+    release();
+  }
+  assert.deepEqual(readBuildAdmissions(a), []);
 });

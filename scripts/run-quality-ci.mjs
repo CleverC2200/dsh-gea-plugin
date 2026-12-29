@@ -946,8 +946,13 @@ try {
         });
         const command = [process.execPath, browserCli, ...args.slice(3)];
         const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
-          operation: "prepare",
+          operation: withWorkbench ? "prepareAndBuild" : "prepare",
           cwd: process.cwd(),
+          scopes: [
+            process.cwd(),
+            process.env.PLAYWRIGHT_BROWSERS_PATH,
+            ...(withWorkbench ? [preparedWorkbench] : []),
+          ],
         });
         try {
           finalGroup?.verifyUnchanged();

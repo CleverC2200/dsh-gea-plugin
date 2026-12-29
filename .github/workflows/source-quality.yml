@@ -305,7 +305,6 @@ jobs:
           ref: ${{ steps.core.outputs.head }}
           path: source/official-core
           fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
       - name: Verify selected Core source before dependency preparation
         if: steps.affected.outputs.core == 'true' && steps.reuse.outputs.hit != 'true'
