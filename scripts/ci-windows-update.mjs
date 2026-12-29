@@ -1,5 +1,16 @@
-import { appendFileSync, constants, readFileSync, writeFileSync } from "node:fs";
-import { copyFile } from "node:fs/promises";
+import {
+  appendFileSync,
+  constants,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { setTimeout as wait } from "node:timers/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { execFileSync, spawn } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,13 +53,28 @@ const affected = [
   /^(?:package\.json|pnpm-lock\.yaml|\.github\/workflows\/(?:quality|delivery-fixtures)\.yml)$/,
 ];
 
+export const installerFile = resolve(".runtime/windows-update-native/gea157.exe");
+
+export async function downloadWindowsInstaller(input) {
+  await mkdir(dirname(installerFile), { recursive: true });
+  const response = await fetch(input.installerUrl, { redirect: "error" });
+  if (!response.ok || !response.body) throw Error("WINDOWS_FIXED_RUNTIME_DOWNLOAD_FAILED");
+  await pipeline(response.body, createWriteStream(installerFile, { flags: "wx" }));
+}
+
+export async function verifyWindowsInstaller(file, expected) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  if (hash.digest("hex") !== expected) throw Error("WINDOWS_FIXED_RUNTIME_HASH_MISMATCH");
+}
+
 export async function legacyExecutable(desktop) {
   const legacy = join(dirname(desktop), "GEA Legacy Bootstrap.exe");
   await copyFile(desktop, legacy, constants.COPYFILE_EXCL);
   return legacy;
 }
 
-export async function runWindowsChecks(checks, controller) {
+export async function runWindowsChecks(checks, controller, readyFile) {
   const tasks = controller ? [...checks, controller] : checks;
   if (
     checks.length !== 2 ||
@@ -74,9 +100,13 @@ export async function runWindowsChecks(checks, controller) {
     }
   };
   const [desktop, legacy] = checks;
+  let finished = false;
   const results = await Promise.allSettled([
-    run(desktop),
+    run(desktop).finally(() => {
+      finished = true;
+    }),
     (async () => {
+      while (readyFile && !finished && !existsSync(readyFile)) await wait(200);
       if (controller) await run(controller);
       await run(legacy);
     })(),

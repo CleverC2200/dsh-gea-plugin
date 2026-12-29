@@ -199,6 +199,7 @@ if (process.argv[2] === "initialize-worker") {
       );
       await persistence(false);
       mark("initialization");
+      await writeFile(join(evidence, "initialization-ready"), "ready", { flag: "wx" });
       const retained = {
         "user-draft.json": '{"text":"未完成的工作"}',
         "test-credentials.encrypted": "encrypted-test-value",

@@ -276,6 +276,23 @@ test("isolated Windows checks overlap and both must finish successfully", async 
     );
     assert.ok(existsSync(join(root, "other.done")));
     assert.ok(!existsSync(join(root, "skip")));
+    const marker = join(root, "phase.done");
+    const phase = worker("phase", "phase", 0);
+    const dependent = worker("deferred", "phase.done", 0);
+    dependent.args[1] = dependent.args[1].replace(
+      "const timer",
+      "if (!fs.existsSync(signal('phase.done'))) process.exit(17); const timer",
+    );
+    await runWindowsChecks([phase, worker("restored", "deferred.done", 0)], dependent, marker);
+    await assert.rejects(
+      runWindowsChecks(
+        [worker("early-failure", "a", 1), worker("still-runs", "a", 0)],
+        worker("diagnostics", "a", 0),
+        join(root, "missing"),
+      ),
+      /WINDOWS_CHECK_FAILED/,
+    );
+    assert.ok(existsSync(join(root, "still-runs.done")));
     for (const code of [1, 2]) {
       const a = "a" + code;
       const b = "b" + code;
@@ -312,4 +329,26 @@ test("desktop cleanup by executable path cannot target the parallel legacy resta
   await assert.rejects(legacyExecutable(desktop), { code: "EEXIST" });
   writeFileSync(legacy, "independent");
   assert.equal(readFileSync(desktop, "utf8"), "fixed executable");
+});
+
+test("prefetched Windows runtime must exist and match its frozen digest before extraction", async (t) => {
+  const { verifyWindowsInstaller } = await import("./ci-windows-update.mjs");
+  const { createHash } = await import("node:crypto");
+  const root = mkdtempSync(join(tmpdir(), "win-hash-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const installer = join(root, "installer.exe");
+  const digest = createHash("sha256").update("pinned").digest("hex");
+  await assert.rejects(verifyWindowsInstaller(installer, digest), { code: "ENOENT" });
+  writeFileSync(installer, "pinned");
+  await verifyWindowsInstaller(installer, digest);
+  writeFileSync(installer, "different");
+  await assert.rejects(verifyWindowsInstaller(installer, digest), /HASH_MISMATCH/);
+  const workflow = parse(
+    readFileSync(new URL("../.github/workflows/company-update.yml", import.meta.url), "utf8"),
+  );
+  const commands = workflow.jobs["windows-company-entry"].steps.map((s) => s.run).join("\n");
+  assert.match(
+    commands,
+    /Start-ThreadJob[\s\S]+downloadWindowsInstaller\(windowsCompanyInput\)[\s\S]+npm install[\s\S]+Receive-Job[\s\S]+--company-desktop --prefetched/,
+  );
 });
