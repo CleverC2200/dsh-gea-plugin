@@ -504,7 +504,7 @@ test("routes discovered gateway and remote tools without trusting caller metadat
     });
 });
 
-test("SSE discovery preserves response, pagination accumulates routes and refresh removes stale tools", async () => {
+test("SSE discovery preserves unchanged responses and withdraws conflicting routes on refresh", async () => {
   let tools = [{ name: "first", _meta: { sourceCode: "one" } }];
   const sent = [];
   let body;
@@ -539,13 +539,14 @@ test("SSE discovery preserves response, pagination accumulates routes and refres
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
     });
   assert.equal(await (await send("tools/list")).text(), body);
-  tools = [{ name: "second", _meta: { sourceCode: "two" } }];
-  await send("tools/list", { cursor: "next" });
+  tools = [...tools, { name: "second", _meta: { sourceCode: "two" } }];
+  await send("tools/list");
   for (const name of ["first", "second"]) await send("tools/call", { name, arguments: {} });
   assert.deepEqual(
     sent.slice(-2).map((x) => x.params._meta.mcpCode),
     ["one", "two"],
   );
+  tools = tools.slice(1);
   await send("tools/list");
   await assert.rejects(
     () => send("tools/call", { name: "first", _meta: { mcpCode: "one" } }),
@@ -554,10 +555,143 @@ test("SSE discovery preserves response, pagination accumulates routes and refres
   tools = [
     { name: "second", _meta: { sourceCode: "two" } },
     { name: "second", _meta: { sourceCode: "other" } },
+    { name: "safe", _meta: { sourceCode: "other" } },
   ];
-  await assert.rejects(() => send("tools/list"), /ROUTE_AMBIGUOUS/);
+  const filtered = await (await send("tools/list")).text();
+  assert.doesNotMatch(filtered, /"second"/);
+  assert.match(filtered, /"safe"/);
+  const before = sent.length;
+  await assert.rejects(() => send("tools/call", { name: "second" }), /ROUTE_AMBIGUOUS/);
+  await assert.rejects(
+    connection.authorizedResources("second", new AbortController().signal),
+    /ROUTE_AMBIGUOUS/,
+  );
+  assert.equal(sent.length, before);
+  await send("tools/call", { name: "safe" });
+  assert.equal(sent.at(-1).params._meta.mcpCode, "other");
   tools = [{ name: "invalid" }];
   await assert.rejects(() => send("tools/list"), /ROUTE_INVALID/);
+});
+
+test("paginated discovery resolves names across pages, regardless of order, and replaces old grants", async () => {
+  const tool = (name, sourceCode, title = sourceCode) => ({
+    name,
+    inputSchema: { type: "object", title },
+    _meta: { sourceType: "MCP", sourceCode },
+  });
+  const signal = new AbortController().signal;
+  const sent = [];
+  let pages = [
+    [tool("later", "a"), tool("shared", "first"), tool("exact", "a"), tool("changed", "a")],
+    [
+      tool("later", "cube"),
+      tool("shared", "second"),
+      tool("exact", "a"),
+      tool("changed", "a", "new"),
+    ],
+    [tool("later", "b"), tool("shared", "first"), tool("unique", "b")],
+  ];
+  const transport = await prepareGatewayMcp(
+    "https://gea.test",
+    auth,
+    consumer,
+    signal,
+    1000,
+    async (url, init) => {
+      if (url.endsWith("/session")) return Response.json(session());
+      const { method, params, id } = JSON.parse(init.body);
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      const reply = (result) => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "initialize") return reply({ protocolVersion: "2025-11-25" });
+      if (method === "tools/list") {
+        const page = Number(params.cursor ?? 0);
+        return reply({
+          tools: pages[page],
+          nextCursor: pages[page + 1] ? String(page + 1) : undefined,
+        });
+      }
+      sent.push([params.name, params._meta.mcpCode]);
+      return reply({ content: [] });
+    },
+    { cubeMcpCode: "cube" },
+  );
+  const client = await openGatewayMcp(transport, signal);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      client
+        .tools()
+        .map((t) => t.name)
+        .sort(),
+      ["exact", "later", "unique"],
+    );
+    assert.equal(client.tools().find((t) => t.name === "later").inputSchema.title, "cube");
+    await client.call("later", {}, signal);
+    await assert.rejects(client.call("shared", {}, signal), /TOOL_UNAVAILABLE/);
+    await assert.rejects(client.call("changed", {}, signal), /TOOL_UNAVAILABLE/);
+    pages.reverse();
+    await client.refresh(signal);
+  }
+  pages = [[tool("shared", "second"), tool("inspect_cube_views", "other")]];
+  await client.refresh(signal);
+  assert.deepEqual(
+    client.tools().map((t) => t.name),
+    ["shared"],
+  );
+  await assert.rejects(client.call("later", {}, signal), /TOOL_UNAVAILABLE/);
+  await client.call("shared", {}, signal);
+  assert.deepEqual(sent, [
+    ["later", "cube"],
+    ["later", "cube"],
+    ["shared", "second"],
+  ]);
+});
+
+test("incomplete and superseded tool lists never supply a route to the next discovery", async () => {
+  const pending = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const calls = [];
+  const transport = await prepareGatewayMcp(
+    "https://gea.test",
+    auth,
+    consumer,
+    new AbortController().signal,
+    1000,
+    async (url, init) => {
+      if (url.endsWith("/session")) return Response.json(session());
+      const { method, id, params } = JSON.parse(init.body);
+      if (method === "tools/call") calls.push(params._meta.mcpCode);
+      if (id === "slow") {
+        entered.resolve();
+        await pending.promise;
+      }
+      const result = {
+        tools: [{ name: "read", _meta: { sourceType: "MCP", sourceCode: id } }],
+        nextCursor: { start: "one", middle: "two", cycle: "one" }[id],
+      };
+      return Response.json({ jsonrpc: "2.0", id, result });
+    },
+  );
+  const send = (id, cursor) =>
+    transport.fetch(transport.url, {
+      method: "POST",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: id === "call" ? "tools/call" : "tools/list",
+        params: { cursor, name: "read" },
+      }),
+    });
+  await send("start");
+  await assert.rejects(send("call"), /ROUTE_REQUIRED/);
+  await send("middle", "one");
+  await assert.rejects(send("cycle", "two"), /CURSOR_INVALID/);
+  const late = send("slow");
+  await entered.promise;
+  await send("latest");
+  pending.resolve();
+  await assert.rejects(late, /SUPERSEDED/);
+  await send("call");
+  assert.deepEqual(calls, ["latest"]);
 });
 
 test("local Skill file URI is rejected before gateway IO with the correct reader guidance", async () => {

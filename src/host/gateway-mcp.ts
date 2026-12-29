@@ -1,6 +1,8 @@
 import { readMcpTrace, withMcpTrace } from "./mcp-trace.ts";
 import { retryingFetch } from "./http-attempt.ts";
 import { KNOWLEDGE_METHODS, KNOWLEDGE_SOURCE } from "./knowledge-mcp.ts";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
 import { prepareGatewaySession } from "./gateway-session.ts";
 import { createParser } from "eventsource-parser";
 import { readMcpResponseText, readMcpHttpFailure } from "./mcp-response.ts";
@@ -21,6 +23,83 @@ type GatewayMcpRouting = {
 
 const nonempty = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
+
+const routeKey = z.string().refine(nonempty);
+const toolPage = z.array(
+  z.looseObject({
+    name: routeKey,
+    _meta: z.looseObject({ sourceCode: routeKey, sourceType: z.string().optional() }),
+  }),
+);
+type DiscoveredTool = z.infer<typeof toolPage>[number];
+
+const cubeTools = new Set(["query_business_data", "inspect_cube_model", "inspect_cube_views"]);
+
+function candidatesFor(name: string, tools: DiscoveredTool[], sources: GatewayMcpRouting) {
+  const from = (code: string | undefined) =>
+    tools.filter(({ _meta }) => _meta.sourceType === "MCP" && _meta.sourceCode === code);
+  if (sources.dedicatedMcpCode) return from(sources.dedicatedMcpCode);
+  if (KNOWLEDGE_METHODS.some((method) => method === name)) return from(KNOWLEDGE_SOURCE);
+  if (cubeTools.has(name)) return from(sources.cubeMcpCode);
+  if (tools.length > 1) {
+    const configured = from(sources.cubeMcpCode);
+    if (configured.length) return configured;
+  }
+  return tools;
+}
+
+function gatewayToolCatalog(sources: GatewayMcpRouting) {
+  const routes = new Map<string, string | null>();
+  let pending: { cursor: string; tools: DiscoveredTool[]; seen: Set<string> } | undefined;
+  let revision = 0;
+
+  function beginPage(cursor: unknown) {
+    if (cursor && cursor !== pending?.cursor) throw Error("GEA_MCP_TOOL_CURSOR_INVALID");
+    const previous = cursor ? pending : undefined;
+    const tools: DiscoveredTool[] = previous?.tools ?? [];
+    const seen = previous?.seen ?? new Set<string>();
+    const current = ++revision;
+    pending = undefined;
+    routes.clear();
+
+    return (raw: unknown[], nextCursor: unknown) => {
+      if (current !== revision) throw Error("GEA_MCP_DISCOVERY_SUPERSEDED");
+      const page = toolPage.safeParse(raw);
+      if (!page.success) throw Error("GEA_MCP_TOOL_ROUTE_INVALID");
+      for (const tool of page.data) tools.push(tool);
+      if (nextCursor) {
+        if (typeof nextCursor !== "string" || seen.has(nextCursor))
+          throw Error("GEA_MCP_TOOL_CURSOR_INVALID");
+        seen.add(nextCursor);
+        pending = { cursor: nextCursor, tools, seen };
+        return [];
+      }
+      const selected = new Set<DiscoveredTool>();
+      for (const [name, group] of Map.groupBy(tools, (tool) => tool.name)) {
+        const [tool, ...others] = candidatesFor(name, group, sources);
+        if (!tool) continue;
+        if (others.some((other) => !isDeepStrictEqual(tool, other))) {
+          routes.set(name, null);
+          continue;
+        }
+        routes.set(name, tool._meta.sourceCode);
+        selected.add(tool);
+      }
+      return !cursor && selected.size === raw.length
+        ? raw
+        : tools.filter((tool) => selected.has(tool));
+    };
+  }
+
+  return {
+    beginPage,
+    sourceFor(name: string) {
+      const code = routes.get(name);
+      if (code === null) throw Error("GEA_MCP_TOOL_ROUTE_AMBIGUOUS");
+      return code;
+    },
+  };
+}
 
 export class GatewayMcpToolUnavailable extends Error {
   readonly code = "GEA_MCP_TOOL_UNAVAILABLE";
@@ -73,16 +152,12 @@ export function gatewayMcpTransport(
   if (routing.cubeMcpCode !== undefined && !nonempty(routing.cubeMcpCode))
     throw Error("GEA_MCP_CUBE_SOURCE_INVALID");
   const url = base + "/ai/gateway/mcp/proxy/mcp";
-  const routes = new Map<string, string>();
+  const catalog = gatewayToolCatalog(routing);
   let discovered = false;
   const routeFor = (toolName: string): string => {
-    const code = routes.get(toolName);
+    const code = catalog.sourceFor(toolName);
     if (code) return code;
-    if (
-      discovered &&
-      routing.cubeMcpCode &&
-      ["query_business_data", "inspect_cube_model"].includes(toolName)
-    )
+    if (discovered && routing.cubeMcpCode && cubeTools.has(toolName))
       throw new GatewayMcpToolUnavailable(toolName, routing.cubeMcpCode);
     throw Error("GEA_MCP_TOOL_ROUTE_REQUIRED");
   };
@@ -148,7 +223,7 @@ export function gatewayMcpTransport(
     if (target !== url) throw new Error("GEA_MCP_ENDPOINT_REJECTED");
     let body = init?.body;
     let method: string | undefined;
-    let discovery: { id: unknown; firstPage: boolean } | undefined;
+    let discovery: { id: unknown; select: ReturnType<typeof catalog.beginPage> } | undefined;
     let invocation: { id: unknown; code: string; name: string } | undefined;
     if (body !== undefined && body !== null) {
       if (typeof body !== "string") throw new Error("GEA_MCP_BODY_INVALID");
@@ -157,7 +232,7 @@ export function gatewayMcpTransport(
         throw new Error("GEA_MCP_BODY_INVALID");
       method = message.method;
       if (message.method === "tools/list")
-        discovery = { id: message.id, firstPage: !message.params?.cursor };
+        discovery = { id: message.id, select: catalog.beginPage(message.params?.cursor) };
       if (
         message.method === "resources/read" &&
         typeof message.params?.uri === "string" &&
@@ -293,8 +368,8 @@ export function gatewayMcpTransport(
       let discoveryFiltered = false;
       for (const value of messages) {
         if (!value || typeof value !== "object") continue;
-        const reply = value as { id?: unknown; result?: { tools?: unknown } };
-        if (invocation && reply.id === invocation.id) {
+        if (!("id" in value)) continue;
+        if (invocation && value.id === invocation.id) {
           const result = value as {
             result?: {
               isError?: boolean;
@@ -310,44 +385,27 @@ export function gatewayMcpTransport(
                 artifactRoutes.set(item.uri, invocation.code);
               }
         }
-        if (!discovery || reply.id !== discovery.id || !Array.isArray(reply.result?.tools))
+        if (!discovery || value.id !== discovery.id || !("result" in value)) continue;
+        const result = value.result;
+        if (
+          !result ||
+          typeof result !== "object" ||
+          !("tools" in result) ||
+          !Array.isArray(result.tools)
+        )
           continue;
-        const selectedTools = reply.result.tools.filter((tool) => {
-          if (routing.dedicatedMcpCode)
-            return (
-              tool?._meta?.sourceType === "MCP" &&
-              tool?._meta?.sourceCode === routing.dedicatedMcpCode
-            );
-          if (["query_business_data", "inspect_cube_model"].includes(tool?.name))
-            return (
-              !!routing.cubeMcpCode &&
-              tool?._meta?.sourceType === "MCP" &&
-              tool?._meta?.sourceCode === routing.cubeMcpCode
-            );
-          if (KNOWLEDGE_METHODS.some((name) => name === tool?.name))
-            return (
-              tool?._meta?.sourceType === "MCP" && tool?._meta?.sourceCode === KNOWLEDGE_SOURCE
-            );
-          return true;
-        });
-        discoveryFiltered ||= selectedTools.length !== reply.result.tools.length;
-        reply.result.tools = selectedTools;
-        const next = discovery.firstPage ? new Map<string, string>() : new Map(routes);
-        for (const tool of selectedTools) {
-          const code = tool?._meta?.sourceCode;
-          if (!nonempty(tool?.name) || !nonempty(code))
-            throw new Error("GEA_MCP_TOOL_ROUTE_INVALID");
-          if (next.has(tool.name) && next.get(tool.name) !== code)
-            throw new Error("GEA_MCP_TOOL_ROUTE_AMBIGUOUS");
-          next.set(tool.name, code);
-        }
-        routes.clear();
-        for (const [name, code] of next) routes.set(name, code);
+        const selectedTools = discovery.select(
+          result.tools,
+          "nextCursor" in result ? result.nextCursor : undefined,
+        );
+        discoveryFiltered ||= selectedTools !== result.tools;
+        result.tools = selectedTools;
         discovered = true;
       }
       if (discovery && discoveryFiltered) {
         const headers = new Headers(res.headers);
         headers.delete("content-length");
+        headers.delete("content-encoding");
         return new Response(
           headers.get("content-type")?.includes("text/event-stream")
             ? messages

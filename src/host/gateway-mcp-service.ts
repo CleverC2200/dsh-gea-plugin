@@ -59,6 +59,7 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
       const next = new Map<string, Grant>();
       let failure: unknown;
       const discovered = new Map<string, GatewayMcpTool>();
+      const conflicts = new Set<string>();
       for (const agent of ctx.agents.list()) {
         if (!cubeAllowed(ctx, business, agent.id)) continue;
         try {
@@ -77,22 +78,23 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
             throw Error("GEA_MCP_EXECUTION_OWNER_CHANGED");
           const tools = module.tools();
           for (const tool of tools) {
+            if (conflicts.has(tool.name)) continue;
             const previous = discovered.get(tool.name);
-            if (previous && !isDeepStrictEqual(previous.inputSchema, tool.inputSchema))
-              throw Error("GEA_MCP_SCHEMA_CONFLICT");
             if (!previous) discovered.set(tool.name, tool);
+            else if (!isDeepStrictEqual(previous.inputSchema, tool.inputSchema)) {
+              conflicts.add(tool.name);
+              discovered.delete(tool.name);
+            }
           }
           next.set(agent.id, { access, names: new Set(tools.map((tool) => tool.name)) });
         } catch (error) {
           throwIfAborted(signal);
-          if (error instanceof Error && error.message === "GEA_MCP_SCHEMA_CONFLICT") {
-            grants = new Map();
-            throw error;
-          }
           failure ??= error;
         }
       }
+      for (const grant of next.values()) for (const name of conflicts) grant.names.delete(name);
       grants = next;
+      if (conflicts.size && !discovered.size) throw Error("GEA_MCP_SCHEMA_CONFLICT");
       if (!grants.size && failure) throw failure;
       return [...discovered.values()];
     },

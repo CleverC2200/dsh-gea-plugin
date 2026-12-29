@@ -101,6 +101,38 @@ test("a new question refreshes only the caller's grants and revokes old schemas 
   );
 });
 
+test("conflicting Consumer schemas revoke only the shared name until the next compatible discovery", async (t) => {
+  let conflict = false;
+  const safe = "mcp__gea-gateway__other_lookup";
+  const f = await currentMcp(t, {
+    dealer: true,
+    prompts: true,
+    readyTool: name,
+    toolsHandler: (wire, _init, reply) => {
+      const regional = tool("regional_lookup");
+      if (conflict && wire.params._meta.agentCode === "sales_forecast")
+        regional.inputSchema = { type: "object", required: ["customer"] };
+      return reply({ tools: [regional, tool("other_lookup")] });
+    },
+    handler: (_wire, _init, reply) => reply({ content: [] }),
+  });
+  const agent = f.agents.get("sales");
+  const original = f.ctx.tools.get(name);
+  for (conflict of [true, false]) {
+    f.ctx.emit("agent/inbox/inserted", { agent });
+    await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+    for (const id of ["sales", "dealer"]) {
+      assert.equal(visible(f, id, name), !conflict);
+      assert.equal(visible(f, id, safe), true);
+      assert.equal((await f.execute(safe, args, id)).isError, false);
+    }
+    if (conflict)
+      await assert.rejects(original.execute(args, { agent, signal: new AbortController().signal }));
+  }
+  assert.ok(sent(f).every(({ wire }) => wire.params.name === "other_lookup"));
+  assert.equal((await f.execute(name, args)).isError, false);
+});
+
 test("a dynamic tool error stays an error without a Cube parser or replay", async (t) => {
   const f = await currentMcp(t, {
     extraTools: [tool("regional_lookup")],

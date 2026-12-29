@@ -28,6 +28,12 @@ test(
     const requests = [],
       queries = [],
       sessions = [];
+    const catalog = ["finance", "cube", "sales"].flatMap((sourceCode) =>
+      [...fixtureCubeTools, { ...fixtureCubeTools[0], name: "inspect_cube_views" }].map((tool) => ({
+        ...tool,
+        _meta: { sourceType: "MCP", sourceCode },
+      })),
+    );
     let phase = "read",
       step = 0;
     const query = (name) => ({
@@ -72,7 +78,7 @@ test(
         }
         let result = {};
         if (wire.method === "initialize") result = { protocolVersion: wire.params.protocolVersion };
-        else if (wire.method === "tools/list") result = { tools: fixtureCubeTools };
+        else if (wire.method === "tools/list") result = { tools: catalog };
         else if (wire.method === "tools/call") {
           queries.push(wire.params);
           const name = wire.params.arguments.queries[0].name;
@@ -241,5 +247,11 @@ test(
         JSON.stringify(requests[0].body.tools.map((tool) => tool.function.name)),
     );
     assert.deepEqual(firstSchema.function.parameters, querySchema);
+    for (const name of ["inspect_cube_model", "inspect_cube_views", "query_business_data"])
+      assert.equal(
+        requests[0].body.tools.filter((tool) => tool.function.name === "mcp__gea-gateway__" + name)
+          .length,
+        1,
+      );
   },
 );
