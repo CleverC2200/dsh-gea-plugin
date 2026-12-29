@@ -906,7 +906,7 @@ test("a wrong existing GEA sibling directory or link is rejected without replace
   assert.equal(realpathSync(fixture.authority), realpathSync(fixture.workbench));
 });
 
-test("a real prepared worktree asset receipt admits the same five-source caller without Git metadata", async (t) => {
+test("a real prepared worktree asset receipt admits the same four-source caller without Git metadata", async (t) => {
   const fixture = preparedFixture(t, true);
   assert.equal(lstatSync(join(fixture.prepared, ".git")).isFile(), true);
   mkdirSync(join(fixture.prepared, "node_modules"));

@@ -45,7 +45,7 @@ export const sourcePlugins = [
     build: "build:plugin",
     resources,
     digests: [],
-    bundleOrder: 4,
+    bundleOrder: 3,
   },
   {
     repo: "dsh-genui",
@@ -63,15 +63,6 @@ export const sourcePlugins = [
     ],
     digests: ["SKILL.md", "ICON-NAMES.md", "THIRD_PARTY_NOTICES.md", "assets/genui-icon.svg"],
     bundleOrder: 2,
-  },
-  {
-    repo: "dsh-better-sidebar",
-    name: "dsh-better-sidebar",
-    configs: ["tsconfig.json"],
-    build: "build",
-    resources: [...resources, "locale", "icon.svg", "src"],
-    digests: ["locale/en.json", "locale/zh.json", "icon.svg"],
-    bundleOrder: 3,
   },
 ];
 

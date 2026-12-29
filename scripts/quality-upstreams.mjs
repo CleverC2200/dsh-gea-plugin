@@ -20,12 +20,10 @@ async function exists(path) {
   }
 }
 function run(command, args, cwd, capture = false) {
-  const windows = process.platform === "win32" && command === "corepack";
-  const result = spawnSync(windows ? "corepack.cmd" : command, args, {
+  const result = spawnSync(command, args, {
     cwd,
     encoding: "utf8",
     stdio: capture ? "pipe" : "inherit",
-    shell: windows,
   });
   if (result.error || result.status !== 0)
     throw Error(
@@ -51,20 +49,8 @@ function sourceRemote(directory, repository, prepare = false) {
     throw Error("QUALITY_UPSTREAM_SOURCE_REMOTE_MISMATCH: " + directory);
   }
 }
-async function sidebarSource(directory) {
-  if (run("git", ["rev-parse", "HEAD"], directory, true) !== fixed.sidebar.head)
-    throw Error("QUALITY_UPSTREAM_HEAD");
-  if (run("git", ["status", "--porcelain", "--untracked-files=normal"], directory, true))
-    throw Error("QUALITY_UPSTREAM_DIRTY");
-  if (hash(await readFile(join(directory, "pnpm-lock.yaml"))) !== fixed.sidebar.lockSha256)
-    throw Error("QUALITY_UPSTREAM_LOCK");
-  if ((await json(join(directory, "package.json"))).packageManager !== fixed.sidebar.packageManager)
-    throw Error("QUALITY_UPSTREAM_TOOLCHAIN");
-}
 async function upstreamSources(root, prepare = false) {
-  const sidebar = join(root, "upstream-reference/dsh-better-sidebar"),
-    genui = join(root, "upstream-reference/dsh-genui");
-  await sidebarSource(sidebar);
+  const genui = join(root, "upstream-reference/dsh-genui");
   if (
     !(await exists(genui)) ||
     run("git", ["rev-parse", "HEAD"], genui, true) !== fixed.genui.head ||
@@ -72,34 +58,20 @@ async function upstreamSources(root, prepare = false) {
   )
     throw Error("QUALITY_UPSTREAM_GENUI_SOURCE_REQUIRED");
   sourceRemote(genui, fixed.genui.repository, prepare);
-  sourceRemote(sidebar, fixed.sidebar.repository, prepare);
   return {
     status: "source-only",
     root: await realpath(root),
     genui: { source: genui, head: fixed.genui.head },
-    sidebar: { source: sidebar, head: fixed.sidebar.head },
     dependencies: "not-prepared",
     runtime: "not-observed",
   };
 }
 async function sourceLinks(root, prepare = false) {
-  const sidebar = join(root, "upstream-reference/dsh-better-sidebar"),
-    genui = join(root, "upstream-reference/dsh-genui");
-  if (
-    (await realpath(sidebar)) !== sidebar ||
-    run("git", ["config", "--local", "--get", "dsh.qualityUpstream"], sidebar, true) !==
-      "independent-fixed-sidebar"
-  )
-    throw Error("QUALITY_UPSTREAM_PRIVATE_ROOT_REQUIRED");
+  const genui = join(root, "upstream-reference/dsh-genui");
   if ((await realpath(genui)) !== genui) throw Error("QUALITY_UPSTREAM_GENUI_SOURCE_REQUIRED");
   const sources = await upstreamSources(root, prepare);
-  for (const [name, entry] of [
-    ["@changfenhuang/dsh-genui", sources.genui],
-    ["dsh-better-sidebar", sources.sidebar],
-  ]) {
-    if ((await json(join(entry.source, "package.json"))).name !== name)
-      throw Error("QUALITY_UPSTREAM_SOURCE_PACKAGE_MISMATCH: " + name);
-  }
+  if ((await json(join(genui, "package.json"))).name !== "@changfenhuang/dsh-genui")
+    throw Error("QUALITY_UPSTREAM_SOURCE_PACKAGE_MISMATCH: @changfenhuang/dsh-genui");
   return sources;
 }
 export async function verifyQualityUpstreamSources(root) {
@@ -112,10 +84,8 @@ export async function verifyQualityUpstreamSources(root) {
 export async function verifyQualityUpstreams(root) {
   if (!root) throw Error("QUALITY_UPSTREAM_REQUIRED");
   root = resolve(root);
-  const genui = join(root, "upstream-assets/genui-0.16.0-company.1"),
-    sidebar = join(root, "upstream-reference/dsh-better-sidebar");
-  if (!(await exists(genui)) || !(await exists(sidebar)))
-    throw Error("QUALITY_UPSTREAM_MATERIAL_REQUIRED");
+  const genui = join(root, "upstream-assets/genui-0.16.0-company.1");
+  if (!(await exists(genui))) throw Error("QUALITY_UPSTREAM_MATERIAL_REQUIRED");
   const files = await resourceDigests(genui);
   if (
     JSON.stringify(Object.keys(files).sort()) !==
@@ -124,24 +94,6 @@ export async function verifyQualityUpstreams(root) {
   )
     throw Error("QUALITY_UPSTREAM_HASH");
   await upstreamSources(root);
-  const manifest = await json(join(sidebar, "package.json"));
-  const required = new Set([
-    manifest.main,
-    manifest.types,
-    "lib/client.js",
-    "lib/invariant.js",
-    "lib/client-registry.js",
-    "lib/client-editor.js",
-    "lib/client-locale.js",
-    "lib/client-mermaid.js",
-    "lib/types/client/service.d.ts",
-  ]);
-  const sidebarFiles = {};
-  for (const file of required) {
-    if (!file || !(await exists(join(sidebar, file))))
-      throw Error("QUALITY_UPSTREAM_MATERIAL_REQUIRED: " + file);
-    sidebarFiles[file] = hash(await readFile(join(sidebar, file)));
-  }
   return {
     status: "prepared",
     root: await realpath(root),
@@ -151,12 +103,6 @@ export async function verifyQualityUpstreams(root) {
       head: fixed.genui.head,
       archiveSha256: fixed.genui.sha256,
       files,
-    },
-    sidebar: {
-      source: fixed.sidebar.repository,
-      head: fixed.sidebar.head,
-      lockSha256: fixed.sidebar.lockSha256,
-      files: sidebarFiles,
     },
     runtime: "not-observed",
   };
@@ -169,7 +115,6 @@ export async function prepareQualityUpstreamSources(root) {
   if ((await exists(root)) && (await realpath(root)) !== root)
     throw Error("QUALITY_UPSTREAM_PRIVATE_ROOT_REQUIRED");
   await mkdir(root, { recursive: true });
-  const sidebar = join(root, "upstream-reference/dsh-better-sidebar");
   const genuiSource = join(root, "upstream-reference/dsh-genui");
   if (!(await exists(genuiSource))) {
     await mkdir(dirname(genuiSource), { recursive: true });
@@ -188,24 +133,6 @@ export async function prepareQualityUpstreamSources(root) {
     );
     run("git", ["checkout", "--detach", fixed.genui.head], genuiSource);
   }
-  if (!(await exists(sidebar))) {
-    await mkdir(dirname(sidebar), { recursive: true });
-    run(
-      "git",
-      [
-        "clone",
-        "--no-checkout",
-        "--no-hardlinks",
-        "--origin",
-        "source",
-        fixed.sidebar.repository,
-        sidebar,
-      ],
-      root,
-    );
-    run("git", ["checkout", "--detach", fixed.sidebar.head], sidebar);
-    run("git", ["config", "--local", "dsh.qualityUpstream", "independent-fixed-sidebar"], sidebar);
-  }
   return sourceLinks(root, true);
 }
 
@@ -223,8 +150,7 @@ export async function downloadQualityUpstreamArchive(url, fetchArchive = fetch) 
 
 export async function prepareQualityUpstreams(root) {
   ({ root } = await prepareQualityUpstreamSources(root));
-  const genui = join(root, "upstream-assets/genui-0.16.0-company.1"),
-    sidebar = join(root, "upstream-reference/dsh-better-sidebar");
+  const genui = join(root, "upstream-assets/genui-0.16.0-company.1");
   if (!(await exists(genui))) {
     const bytes = await downloadQualityUpstreamArchive(fixed.genui.url);
     if (hash(bytes) !== fixed.genui.sha256) throw Error("QUALITY_UPSTREAM_ARCHIVE_HASH");
@@ -239,14 +165,6 @@ export async function prepareQualityUpstreams(root) {
     await mkdir(dirname(genui), { recursive: true });
     await rename(join(staging, "package"), genui);
   }
-  if (run("corepack", ["pnpm", "--version"], sidebar, true) !== "11.8.0")
-    throw Error("QUALITY_UPSTREAM_TOOLCHAIN");
-  run(
-    "corepack",
-    ["pnpm", "install", "--frozen-lockfile", "--ignore-scripts", "--prefer-offline"],
-    sidebar,
-  );
-  run("corepack", ["pnpm", "build"], sidebar);
   return verifyQualityUpstreams(root);
 }
 
@@ -263,22 +181,17 @@ export async function bindQualityUpstreamInputs(
   }
   if ((await realpath(inputs)) !== inputs || !(await lstat(inputs)).isDirectory())
     throw Error("QUALITY_UPSTREAM_INPUT_PRIVATE_ROOT_REQUIRED: " + inputs);
-  for (const [name, material] of [
-    [
-      "genui",
-      sourceOnly ? "upstream-reference/dsh-genui" : "upstream-assets/genui-0.16.0-company.1",
-    ],
-    ["sidebar", "upstream-reference/dsh-better-sidebar"],
-  ]) {
-    const input = join(inputs, name),
-      target = await realpath(join(upstream.root, material));
-    if (!(await exists(input))) {
-      if (!prepare) throw Error("QUALITY_UPSTREAM_INPUT_REQUIRED: " + input);
-      await symlink(target, input, process.platform === "win32" ? "junction" : "dir");
-    }
-    if (!(await lstat(input)).isSymbolicLink() || (await realpath(input)) !== target)
-      throw Error("QUALITY_UPSTREAM_INPUT_MISMATCH: " + input);
+  const input = join(inputs, "genui");
+  const material = sourceOnly
+    ? "upstream-reference/dsh-genui"
+    : "upstream-assets/genui-0.16.0-company.1";
+  const target = await realpath(join(upstream.root, material));
+  if (!(await exists(input))) {
+    if (!prepare) throw Error("QUALITY_UPSTREAM_INPUT_REQUIRED: " + input);
+    await symlink(target, input, process.platform === "win32" ? "junction" : "dir");
   }
+  if (!(await lstat(input)).isSymbolicLink() || (await realpath(input)) !== target)
+    throw Error("QUALITY_UPSTREAM_INPUT_MISMATCH: " + input);
   return upstream;
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

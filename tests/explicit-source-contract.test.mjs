@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, access } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { prepareSourcePlugins } from "../scripts/source-profile.mjs";
 await mkdir(".scratch", { recursive: true });
-test("a new composition without explicit five-source records refuses before reading SDK paths or creating runtime state", async (t) => {
+test("a new composition without explicit four-source records refuses before reading SDK paths or creating runtime state", async (t) => {
   const dir = await mkdtemp(resolve(".scratch/explicit-source-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const runtime = join(dir, "runtime");
@@ -42,7 +42,6 @@ async function fixture(t, firstProjectPaths) {
     "dsh-agent-manage",
     "@cleverc2200/gea-dsh-prototype",
     "@changfenhuang/dsh-genui",
-    "dsh-better-sidebar",
   ];
   for (const [index, plugin] of sourcePlugins.entries()) {
     const source = join(dir, plugin.repo),
@@ -129,7 +128,7 @@ async function fixture(t, firstProjectPaths) {
   }
   return { dir, records, core };
 }
-test("frozen five-source assets are verified and reused for both check and build; corrupted bytes fail before output/compiler writes", async (t) => {
+test("frozen four-source assets are verified and reused for both check and build; corrupted bytes fail before output/compiler writes", async (t) => {
   const { dir, records, core } = await fixture(t);
   await checkSourcePlugins({
     sources: records,
