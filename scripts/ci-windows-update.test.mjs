@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -227,4 +227,89 @@ test("Windows applicability and native receipts cannot borrow a different frozen
         /WINDOWS_UPDATE_RECEIPT_REJECTED/,
       );
   }
+});
+
+test("isolated Windows checks overlap and both must finish successfully", async () => {
+  const { runWindowsChecks } = await import("./ci-windows-update.mjs");
+  const root = mkdtempSync(join(tmpdir(), "win-checks-"));
+  try {
+    const worker = (name, peer, code) => ({
+      name,
+      executable: process.execPath,
+      args: [
+        "-e",
+        `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const signal = name => path.join(process.env.TEST_ROOT, name);
+        fs.writeFileSync(signal('${name}'), 'started');
+        const timer = setInterval(() => {
+          if (!fs.existsSync(signal('${peer}'))) return;
+          clearInterval(timer);
+          setTimeout(() => {
+            fs.writeFileSync(signal('${name}.done'), 'ok');
+            process.exitCode = ${code};
+          }, ${code ? 0 : 100});
+        }, 10);
+      `,
+      ],
+      env: { ...process.env, TEST_ROOT: root },
+      timeout: 5000,
+    });
+    await assert.rejects(runWindowsChecks([]), /WINDOWS_CHECK_PAIR_REQUIRED/);
+    await assert.rejects(
+      runWindowsChecks([worker("a", "a", 0), worker("a", "a", 0)]),
+      /WINDOWS_CHECK_PAIR_REQUIRED/,
+    );
+    await runWindowsChecks([worker("a", "b", 0), worker("b", "a", 0)]);
+    await runWindowsChecks(
+      [worker("desktop", "controller", 0), worker("legacy", "controller.done", 0)],
+      worker("controller", "desktop", 0),
+    );
+    assert.ok(existsSync(join(root, "legacy.done")));
+    await assert.rejects(
+      runWindowsChecks(
+        [worker("other", "bad", 0), worker("skip", "bad", 0)],
+        worker("bad", "other", 1),
+      ),
+      /WINDOWS_CHECK_FAILED/,
+    );
+    assert.ok(existsSync(join(root, "other.done")));
+    assert.ok(!existsSync(join(root, "skip")));
+    for (const code of [1, 2]) {
+      const a = "a" + code;
+      const b = "b" + code;
+      await assert.rejects(
+        runWindowsChecks([worker(a, b, code === 1 ? 1 : 0), worker(b, a, code === 2 ? 2 : 0)]),
+        /WINDOWS_CHECK_FAILED/,
+      );
+      for (const name of [a, b])
+        assert.equal(readFileSync(join(root, name + ".done"), "utf8"), "ok");
+    }
+    await assert.rejects(
+      runWindowsChecks(
+        [worker("slow", "absent", 0), worker("ok", "a", 0)].map((check) => ({
+          ...check,
+          timeout: check.name === "slow" ? 150 : 5000,
+        })),
+      ),
+      /WINDOWS_CHECK_FAILED/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("desktop cleanup by executable path cannot target the parallel legacy restarts", async (t) => {
+  const { legacyExecutable } = await import("./ci-windows-update.mjs");
+  const app = mkdtempSync(join(tmpdir(), "win-legacy-"));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const desktop = join(app, "GEA Desktop.exe");
+  writeFileSync(desktop, "fixed executable");
+  const legacy = await legacyExecutable(desktop);
+  assert.notEqual(legacy.toLowerCase(), desktop.toLowerCase());
+  assert.deepEqual(readFileSync(legacy), readFileSync(desktop));
+  await assert.rejects(legacyExecutable(desktop), { code: "EEXIST" });
+  writeFileSync(legacy, "independent");
+  assert.equal(readFileSync(desktop, "utf8"), "fixed executable");
 });

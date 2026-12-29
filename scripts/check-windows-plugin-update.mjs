@@ -10,6 +10,8 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { extractAll, createPackageWithOptions } from "@electron/asar";
 import {
+  legacyExecutable,
+  runWindowsChecks,
   windowsNativeEntrypoints,
   windowsNativeInput,
   windowsCompanyInput,
@@ -167,23 +169,32 @@ if (process.argv.includes("--update-policy")) {
 }
 let exitCode = 0;
 try {
-  execFileSync(
-    executable,
-    ["--expose-internals", "--test", "--test-concurrency=1", windowsNativeEntrypoints.fixture],
-    {
-      stdio: "inherit",
-      timeout: 180000,
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: "1",
-        GEA_WINDOWS_RUNTIME: runtime,
-        GEA_WINDOWS_CONTROLLER: controller,
-        GEA_PLUGIN_UPDATE_PNPM: join(app, "resources/runtime/pnpm/bin/pnpm.mjs"),
-        ...(companyDesktop ? { GEA_WINDOWS_RESTART_UPDATE: restartUpdate } : {}),
-      },
+  const control = {
+    name: "plugin-update-controller",
+    executable: companyDesktop ? await legacyExecutable(executable) : executable,
+    args: [
+      "--expose-internals",
+      "--test",
+      "--test-concurrency=1",
+      windowsNativeEntrypoints.fixture,
+    ],
+    timeout: 180000,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      GEA_WINDOWS_RUNTIME: runtime,
+      GEA_WINDOWS_CONTROLLER: controller,
+      GEA_PLUGIN_UPDATE_PNPM: join(app, "resources/runtime/pnpm/bin/pnpm.mjs"),
+      ...(companyDesktop ? { GEA_WINDOWS_RESTART_UPDATE: restartUpdate } : {}),
     },
-  );
-  if (companyDesktop) {
+  };
+  if (!companyDesktop) {
+    execFileSync(control.executable, control.args, {
+      stdio: "inherit",
+      timeout: control.timeout,
+      env: control.env,
+    });
+  } else {
     const publishedTar = process.env.GEA_WINDOWS_PUBLISHED_TAR_DIR;
     const companyEnvironment = {
       ...process.env,
@@ -194,20 +205,37 @@ try {
           }
         : {}),
     };
-    execFileSync(
-      process.execPath,
-      ["--test", "--test-concurrency=1", "tests/company-update-windows.native.mjs"],
-      {
-        stdio: "inherit",
-        timeout: 360000,
-        env: {
-          ...companyEnvironment,
-          GEA_WINDOWS_APP: app,
-          GEA_WINDOWS_RUNTIME: runtime,
-          GEA_WINDOWS_EVIDENCE: root,
-          GEA_WINDOWS_SOURCE_HEAD: sourceHead,
+    await runWindowsChecks(
+      [
+        {
+          name: "company-desktop",
+          executable: process.execPath,
+          args: ["--test", "--test-concurrency=1", "tests/company-update-windows.native.mjs"],
+          timeout: 360000,
+          env: {
+            ...companyEnvironment,
+            GEA_WINDOWS_APP: app,
+            GEA_WINDOWS_RUNTIME: runtime,
+            GEA_WINDOWS_EVIDENCE: root,
+            GEA_WINDOWS_SOURCE_HEAD: sourceHead,
+          },
         },
-      },
+        {
+          name: "legacy-bootstrap",
+          executable: control.executable,
+          args: [
+            "--expose-internals",
+            "scripts/windows-complete-local/legacy-bootstrap.mjs",
+            join(app, "resources/app.asar"),
+            join(app, "resources/runtime"),
+            join(app, "resources/company-seed"),
+            join(root, "legacy-bootstrap"),
+          ],
+          timeout: 180000,
+          env: { ...companyEnvironment, ELECTRON_RUN_AS_NODE: "1" },
+        },
+      ],
+      control,
     );
     const receipt = JSON.parse(await readFile(join(root, "company-desktop-result.json"), "utf8"));
     if (
@@ -222,24 +250,9 @@ try {
         "baseline,killed-preparation,killed-trial,user-rollback"
     )
       throw Error("WINDOWS_COMPANY_RECEIPT_REJECTED");
-    execFileSync(
-      executable,
-      [
-        "--expose-internals",
-        "scripts/windows-complete-local/legacy-bootstrap.mjs",
-        join(app, "resources/app.asar"),
-        join(app, "resources/runtime"),
-        join(app, "resources/company-seed"),
-        join(root, "legacy-bootstrap"),
-      ],
-      {
-        stdio: "inherit",
-        timeout: 180000,
-        env: { ...companyEnvironment, ELECTRON_RUN_AS_NODE: "1" },
-      },
-    );
   }
 } catch (error) {
+  if (error instanceof AggregateError) console.error(error);
   exitCode = error.status ?? 1;
 }
 await writeFile(
