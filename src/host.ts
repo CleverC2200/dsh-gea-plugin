@@ -54,6 +54,7 @@ import { Business, object, type Deployment } from "./host/business.ts";
 import { errorEnvelope } from "./host/error-envelope.ts";
 import { salesPlanListResponse } from "./host/sales-plan-list-response.ts";
 import { lastUserQuestion } from "./host/turn-anchor.ts";
+import { withConversationPresets } from "./host/navigation-catalog.ts";
 import { profileFor } from "./host/prompt-policy.ts";
 import { mountAgedInventoryAgent } from "./host/aged-inventory-agent.ts";
 import {
@@ -929,9 +930,14 @@ export async function apply(
                       throw Error("MEMORY_INVALID_REQUEST");
                     value = await business.memory.operation(payload.operationId, request.signal);
                     break;
-                  case "navigation/catalog":
-                    value = await business.navigationCatalog(payload, request.signal);
+                  case "navigation/catalog": {
+                    const signal = AbortSignal.any([request.signal, business.identitySignal()]);
+                    const catalog = await business.navigationCatalog(payload, signal);
+                    value = pagesReady
+                      ? await withConversationPresets(ctx, capability, catalog, signal)
+                      : catalog;
                     break;
+                  }
                   case "navigation/poll":
                   case "navigation/retry":
                     if (Object.keys(payload).length) throw Error("NAVIGATION_REQUEST_INVALID");
