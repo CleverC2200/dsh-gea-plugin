@@ -968,7 +968,7 @@
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^tests/e2e/sidebar\\.spec\\.ts$",
-      "tests": ["tests/sidebar-source-web.test.mjs"]
+      "tests": ["tests/client-shell-feedback.test.mjs"]
     },
     {
       "repo": "dsh-gea-plugin",

@@ -3,18 +3,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { sourcePlugins } from "../scripts/source-composition.mjs";
 
-test("the registered source composition contains the five current owners and the fixed private security candidate", async () => {
+test("the registered source composition contains the four current owners and the fixed private security candidate", async () => {
   assert.deepEqual(
     sourcePlugins.map((plugin) => plugin.repo),
-    [
-      "dsh-agent-workbench",
-      "dsh-agent-manage",
-      "dsh-gea-plugin",
-      "dsh-genui",
-      "dsh-better-sidebar",
-    ],
+    ["dsh-agent-workbench", "dsh-agent-manage", "dsh-gea-plugin", "dsh-genui"],
   );
-  assert.ok(sourcePlugins.every((plugin) => plugin.bundleOrder !== undefined));
+  assert.deepEqual(
+    sourcePlugins.toSorted((a, b) => a.bundleOrder - b.bundleOrder).map((plugin) => plugin.repo),
+    ["dsh-agent-workbench", "dsh-agent-manage", "dsh-genui", "dsh-gea-plugin"],
+  );
   assert.ok(sourcePlugins.every((plugin) => plugin.example === undefined));
   const input = JSON.parse(
     await readFile(new URL("../scripts/current-core.json", import.meta.url), "utf8"),
@@ -116,9 +113,7 @@ test("current source configuration uses actual business declarations without res
   assert.equal(business.config.analysisMode, "receipt");
   assert.ok(
     !rows.some(
-      (row) =>
-        row.id === "agent-presets" ||
-        ["agent-workbench", "genui", "better-sidebar"].includes(row.id),
+      (row) => row.id === "agent-presets" || ["agent-workbench", "genui"].includes(row.id),
     ),
   );
   assert.ok(!rows.some((row) => row.insert));
