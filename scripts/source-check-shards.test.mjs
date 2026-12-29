@@ -651,3 +651,30 @@ test("a collapsed main matrix rechecks the original scope in its worker before s
     assert.equal(job.permissions.contents, "read");
   }
 });
+
+test("four slots absorb runtime consumers in the first wave without deferring whole jobs", () => {
+  for (const [count, live, expected] of [
+    [264, 124, 33],
+    [270, 124, 34],
+    [258, 124, 33],
+    [160, 124, 31],
+    [320, 124, 40],
+    [264, 120, 40],
+    [280, 161, 40],
+  ]) {
+    const files = Array.from({ length: count }, (_, i) => "tests/" + i + ".test.mjs");
+    const selection = { joint: true, files, runtimeFiles: files.slice(-live) };
+    const plan = sourceCheckCost({
+      selection,
+      environment: { platform: "linux", fileConcurrency: 4 },
+    });
+    assert.equal(plan.shards.length, expected);
+    assert.deepEqual(plan.shards.flatMap((x) => x.files).sort(), files.toSorted());
+    if (expected < 40)
+      for (const shard of plan.shards) {
+        assert.ok(shard.files.length <= 8);
+        assert.ok(shard.runtimeFiles.length <= 4);
+        assert.deepEqual(shard.runtimeFiles, shard.files.slice(0, shard.runtimeFiles.length));
+      }
+  }
+});

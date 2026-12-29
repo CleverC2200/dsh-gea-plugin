@@ -7,12 +7,13 @@ import {
 } from "./quality-ci-stages.mjs";
 import {
   createExecutionPlan,
+  startIndependentTests,
   executionDigest,
   runExecutionPlan,
   verifyExecutionResults,
 } from "./quality-test-execution.mjs";
 import { runQualityChecks } from "./run-quality-checks.mjs";
-import { sourceCheckShard } from "./source-check-shards.mjs";
+import { sourceCheckShard, packedSourceSelection } from "./source-check-shards.mjs";
 import { installCommands, browserPreparationBudget } from "./quality-worker-inputs.mjs";
 
 import { parseArgs, isDeepStrictEqual } from "node:util";
@@ -52,6 +53,7 @@ const candidatePhases = new Set(["quality", "prepare", "verify-input", "macos-is
 let finalGroup;
 let stages;
 let profileTestsSelected = false;
+let independentTests;
 function refuse(code, detail = "") {
   throw Error(code + (detail ? ": " + detail : ""));
 }
@@ -487,6 +489,16 @@ try {
           })
         : Number(values["test-shards"]);
     const computedExecutionPlan = createExecutionPlan({
+      packSource: Boolean(sourceShard && packedSourceSelection(selectedPlan)),
+      overlapBuild:
+        process.platform === "linux" &&
+        values["source-only"] &&
+        values.stage === "full" &&
+        values.phase === "quality" &&
+        values["prepare-inputs"] &&
+        !sourceShard &&
+        !values["execution-plan"] &&
+        (plan.runtime || plan.build),
       selection: selectedPlan,
       platformPlan: plan,
       shardCount,
@@ -896,12 +908,94 @@ try {
       if (values.stage === "prepare") process.exit(0);
       if (values.stage === "full") stages.start("build");
     }
-    if (building && values["prepare-inputs"]) {
-      if (fullWorkbench)
-        run("npm", ["run", "build:plugin"], preparedWorkbench, {
-          DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
-          APS_BUILD_MODE: "mock",
+    const testNodeArgs = [
+      ...(plan.files.some((file) => file.endsWith(".contract.mjs")) ? ["--expose-internals"] : []),
+      ...(!fullWorkbench ? ["--import", "./tests/fixtures/workbench-source.mjs"] : []),
+    ];
+    process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
+      dirname(dirname(process.cwd())),
+      ".quality-browser",
+    );
+    const browserCli =
+      plan.browser && process.platform !== "win32"
+        ? createRequire(import.meta.url).resolve("@playwright/test/cli")
+        : undefined;
+    const workbenchEnvironment = {
+      DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
+      APS_BUILD_MODE: "mock",
+    };
+    const parallelBrowser = process.platform === "linux" && fullWorkbench && plan.browser;
+    const installBrowser = async (withWorkbench = false) => {
+      const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
+      const args = [
+        "pnpm",
+        "exec",
+        "playwright",
+        "install",
+        ...(process.platform === "linux" ? ["--with-deps"] : []),
+        "chromium",
+      ];
+      if (process.platform === "win32") {
+        const execute = () => run("corepack", args);
+        if (stages)
+          await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
+        else execute();
+      } else {
+        const browserInstall = installCommands({
+          errorCode: "QUALITY_BROWSER_PREPARATION_FAILED",
         });
+        const command = [process.execPath, browserCli, ...args.slice(3)];
+        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
+          operation: withWorkbench ? "prepareAndBuild" : "prepare",
+          cwd: process.cwd(),
+          scopes: [
+            process.cwd(),
+            process.env.PLAYWRIGHT_BROWSERS_PATH,
+            ...(withWorkbench ? [preparedWorkbench] : []),
+          ],
+        });
+        try {
+          finalGroup?.verifyUnchanged();
+          const execute = () =>
+            browserInstall.run(command[0], command.slice(1), process.cwd(), {
+              timeoutMs: budgetMs,
+              forwardOutput: true,
+              rootGroupCleanup: process.platform === "linux",
+            });
+          const installed = stages
+            ? stages.step("browser-install", { command, budgetMs }, execute)
+            : execute();
+          if (withWorkbench) {
+            const compiled = browserInstall.run("npm", ["run", "build:plugin"], preparedWorkbench, {
+              label: "Workbench build",
+              failureCode: "QUALITY_COMMAND_FAILED",
+              environment: workbenchEnvironment,
+              forwardOutput: true,
+            });
+            await Promise.all([installed, compiled]);
+          } else await installed;
+          finalGroup?.verifyUnchanged();
+        } finally {
+          await browserInstall.close();
+          release();
+        }
+      }
+    };
+    if (building && values["prepare-inputs"]) {
+      if (executionPlan.shards.some((shard) => shard.beforeBuild)) {
+        finalGroup.verifyUnchanged();
+        independentTests = startIndependentTests({
+          plan: executionPlan,
+          root: process.cwd(),
+          resultFile: executionResultFile,
+          reporter: resolve("scripts/quality-test-reporter.mjs"),
+          verifyUnchanged: () => finalGroup.verifyUnchanged(),
+          nodeArgs: testNodeArgs,
+        });
+      }
+      if (parallelBrowser) await installBrowser(true);
+      else if (fullWorkbench)
+        run("npm", ["run", "build:plugin"], preparedWorkbench, workbenchEnvironment);
       else {
         run(
           process.execPath,
@@ -1000,53 +1094,8 @@ try {
       core,
       resolve(dirname(dirname(process.cwd())), "source-window-inputs.json"),
     );
-    process.env.PLAYWRIGHT_BROWSERS_PATH = resolve(
-      dirname(dirname(process.cwd())),
-      ".quality-browser",
-    );
-    const browserCli =
-      plan.browser && process.platform !== "win32"
-        ? createRequire(import.meta.url).resolve("@playwright/test/cli")
-        : undefined;
-    if (building && plan.browser && values["prepare-inputs"]) {
-      const budgetMs = browserPreparationBudget(values["browser-preparation-timeout-ms"]);
-      const args = [
-        "pnpm",
-        "exec",
-        "playwright",
-        "install",
-        ...(process.platform === "linux" ? ["--with-deps"] : []),
-        "chromium",
-      ];
-      if (process.platform === "win32") {
-        const execute = () => run("corepack", args);
-        if (stages)
-          await stages.step("browser-install", { command: ["corepack", ...args] }, execute);
-        else execute();
-      } else {
-        const browserInstall = installCommands({ errorCode: "QUALITY_BROWSER_PREPARATION_FAILED" });
-        const command = [process.execPath, browserCli, ...args.slice(3)];
-        const release = createRequire(import.meta.url)("./build-admission.mjs").acquireBuild({
-          operation: "prepare",
-          cwd: process.cwd(),
-        });
-        try {
-          finalGroup?.verifyUnchanged();
-          const execute = () =>
-            browserInstall.run(command[0], command.slice(1), process.cwd(), {
-              timeoutMs: budgetMs,
-              forwardOutput: true,
-              rootGroupCleanup: process.platform === "linux",
-            });
-          if (stages) await stages.step("browser-install", { command, budgetMs }, execute);
-          else await execute();
-          finalGroup?.verifyUnchanged();
-        } finally {
-          await browserInstall.close();
-          release();
-        }
-      }
-    }
+    if (building && plan.browser && values["prepare-inputs"] && !parallelBrowser)
+      await installBrowser();
     if (plan.browser) {
       const { chromium } = await import("@playwright/test");
       const browserRoot = process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -1161,11 +1210,14 @@ try {
       }
       if (["full", "tests"].includes(values.stage)) {
         if (values.stage === "full") stages.start("tests");
+        const earlyResult = await independentTests?.done;
+        finalGroup.verifyUnchanged();
         const checks = runQualityChecks([
           {
             name: "required-and-affected",
             execute: () =>
               runExecutionPlan({
+                earlyResult,
                 plan: executionPlan,
                 shardId: values["test-shard"],
                 root: process.cwd(),
@@ -1173,12 +1225,7 @@ try {
                 reporter: resolve("scripts/quality-test-reporter.mjs"),
                 buildSha256: executionDigest(stages.record.artifacts),
                 verifyUnchanged: () => finalGroup.verifyUnchanged(),
-                nodeArgs: [
-                  ...(plan.files.some((file) => file.endsWith(".contract.mjs"))
-                    ? ["--expose-internals"]
-                    : []),
-                  ...(!fullWorkbench ? ["--import", "./tests/fixtures/workbench-source.mjs"] : []),
-                ],
+                nodeArgs: testNodeArgs,
               }),
           },
         ]);
@@ -1208,6 +1255,7 @@ try {
     }),
   );
 } catch (error) {
+  await independentTests?.stop();
   stages?.finish(error);
   console.error(error.message);
   process.exitCode = 1;
