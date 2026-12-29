@@ -8,7 +8,7 @@ import {
   statSync,
 } from "node:fs";
 import { resolve, relative, isAbsolute, sep, dirname } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { availableParallelism, totalmem } from "node:os";
 
 export const executionDigest = (value) =>
@@ -56,11 +56,51 @@ export function writeExecutionReceipt(file, value) {
   renameSync(file + ".tmp", file);
 }
 
+export function packedSourceWorkers(files, runtime, limit) {
+  const slots = 4;
+  const previousRuntimeLimit = Math.ceil(runtime / limit);
+  if (previousRuntimeLimit !== slots || files > limit * slots * 2) return limit;
+  return Math.max(Math.ceil(runtime / slots), Math.ceil(files / (slots * 2)));
+}
+
+const independentTests = [
+  "scripts/ci-policy-impact.test.mjs",
+  "scripts/run-quality-ci-stages.test.mjs",
+  "scripts/quality-worker-early.test.mjs",
+  "scripts/quality-worker-install.test.mjs",
+  "scripts/run-quality-ci.test.mjs",
+  "scripts/source-quality.test.mjs",
+];
+
+function sourceGroups(selection, files) {
+  const needsBuild = new Set([
+    ...(selection.runtimeFiles ?? []),
+    ...(selection.sourceWindowFiles ?? []),
+    ...(selection.browserFiles ?? []),
+  ]);
+  const early = independentTests.filter(
+    (file) =>
+      files.includes(file) &&
+      selection.buildIndependentFiles?.includes(file) &&
+      !needsBuild.has(file),
+  );
+  if (!early.length || early.length === files.length) return;
+  const remaining = files
+    .filter((file) => !early.includes(file))
+    .sort((a, b) => Number(needsBuild.has(b)) - Number(needsBuild.has(a)));
+  return [
+    { id: "1", files: early, beforeBuild: true },
+    { id: "2", files: remaining },
+  ];
+}
+
 export function createExecutionPlan({
   selection,
   platformPlan,
   binding,
   timings,
+  packSource = false,
+  overlapBuild = false,
   shardCount = 1,
   concurrency = 2,
 }) {
@@ -105,33 +145,55 @@ export function createExecutionPlan({
   }));
   const runtimeFiles = new Set(files.filter((file) => selection.runtimeFiles?.includes(file)));
   const runtimeLimit = Math.ceil(runtimeFiles.size / groups.length);
-  for (const file of [...files].sort(
-    (left, right) =>
-      Number(ordering.has(left)) - Number(ordering.has(right)) ||
-      (ordering.get(right) ?? 0) - (ordering.get(left) ?? 0) ||
-      left.localeCompare(right),
-  )) {
-    const eligible = runtimeFiles.has(file)
-      ? groups.filter(
-          (entry) =>
-            entry.files.filter((assigned) => runtimeFiles.has(assigned)).length < runtimeLimit,
-        )
-      : groups;
-    const group =
-      eligible.find((entry) => !entry.files.length) ??
-      [...eligible].sort(
-        (left, right) =>
-          dispatchCost([...left.files, file]) - dispatchCost([...right.files, file]) ||
-          Number(left.id) - Number(right.id),
-      )[0];
-    group.files.push(file);
+  if (packSource) {
+    if (concurrency !== 4 || runtimeLimit > 4 || files.length > groups.length * 8)
+      throw Error("QUALITY_SOURCE_PACKING_CAPACITY");
+    const ordered = [...files].sort(
+      (a, b) =>
+        Number(runtimeFiles.has(b)) - Number(runtimeFiles.has(a)) ||
+        Number(ordering.has(a)) - Number(ordering.has(b)) ||
+        (ordering.get(b) ?? 0) - (ordering.get(a) ?? 0) ||
+        a.localeCompare(b),
+    );
+    ordered.forEach((file, i) => groups[i % groups.length].files.push(file));
+  } else {
+    for (const file of [...files].sort(
+      (left, right) =>
+        Number(ordering.has(left)) - Number(ordering.has(right)) ||
+        (ordering.get(right) ?? 0) - (ordering.get(left) ?? 0) ||
+        left.localeCompare(right),
+    )) {
+      const eligible = runtimeFiles.has(file)
+        ? groups.filter(
+            (entry) =>
+              entry.files.filter((assigned) => runtimeFiles.has(assigned)).length < runtimeLimit,
+          )
+        : groups;
+      const group =
+        eligible.find((entry) => !entry.files.length) ??
+        [...eligible].sort(
+          (left, right) =>
+            dispatchCost([...left.files, file]) - dispatchCost([...right.files, file]) ||
+            Number(left.id) - Number(right.id),
+        )[0];
+      group.files.push(file);
+    }
   }
-  const shards = groups.map((group) => ({
+  const split =
+    overlapBuild &&
+    shardCount === 1 &&
+    concurrency === 4 &&
+    selection.mode === "source-affected" &&
+    binding.inputSha256
+      ? sourceGroups(selection, groups[0]?.files ?? [])
+      : undefined;
+  const shards = (split ?? groups).map((group) => ({
     ...group,
     runtimeFiles: group.files.filter((file) => selection.runtimeFiles?.includes(file)),
-    estimatedMs: group.files.every((file) => measured.has(file))
-      ? dispatchCost(group.files, measured)
-      : null,
+    estimatedMs:
+      !split && group.files.every((file) => measured.has(file))
+        ? dispatchCost(group.files, measured)
+        : null,
   }));
   const plan = {
     schemaVersion: 1,
@@ -153,7 +215,7 @@ export function createExecutionPlan({
       unknownFiles: files.length - known.length,
       knownSumMs: known.reduce((sum, file) => sum + measured.get(file), 0),
       estimatedMs:
-        files.length === known.length
+        !split && files.length === known.length
           ? Math.max(0, ...shards.map((shard) => shard.estimatedMs))
           : null,
     },
@@ -194,6 +256,21 @@ export function verifyExecutionPlan(plan) {
     plan.shards.every((shard) => shard.files.length > 0 && /^\d+$/.test(shard.id)),
     "empty or invalid shard",
   );
+  if (plan.shards.some((shard) => shard.beforeBuild)) {
+    const [early, late] = plan.shards;
+    requireExecution(
+      plan.concurrency === 4 &&
+        plan.shards.length === 2 &&
+        early.beforeBuild === true &&
+        !late.beforeBuild &&
+        early.id === "1" &&
+        late.id === "2" &&
+        /^[0-9a-f]{64}$/.test(plan.binding.inputSha256) &&
+        !early.runtimeFiles.length &&
+        early.files.every((file) => independentTests.includes(file)),
+      "independent source tests",
+    );
+  }
   const delegated = plan.platformTasks.flatMap((task) => task.files);
   requireExecution(
     plan.selected.every((file) => plan.files.includes(file) || delegated.includes(file)) &&
@@ -204,7 +281,9 @@ export function verifyExecutionPlan(plan) {
 const contextFor = (plan, shardId, buildSha256, executionId) => ({
   planSha256: plan.planSha256,
   shardId,
-  buildSha256,
+  ...(plan.shards.find((s) => s.id === shardId)?.beforeBuild
+    ? { sourceSha256: plan.binding.inputSha256, phase: "before-build" }
+    : { buildSha256 }),
   executionId,
 });
 function libuvPoolDeclaration(plan, shard, capacity) {
@@ -311,6 +390,11 @@ export function verifyExecutionResults({ plan, receipt, buildSha256, shardId }) 
       receipt.buildSha256 === buildSha256,
     "receipt input or terminal state",
   );
+  if (plan.shards.some((shard) => shard.beforeBuild))
+    requireExecution(
+      shardId === undefined && /^[a-f0-9]{64}$/.test(buildSha256),
+      "joint build receipt",
+    );
   const shards =
     shardId === undefined ? plan.shards : plan.shards.filter((shard) => shard.id === shardId);
   requireExecution(shardId === undefined || shards.length === 1, "shard assignment");
@@ -335,7 +419,117 @@ export function verifyExecutionResults({ plan, receipt, buildSha256, shardId }) 
   };
 }
 
+function shardCommand(
+  {
+    plan,
+    root,
+    resultFile,
+    reporter,
+    buildSha256,
+    environment = {},
+    nodeArgs = [],
+    verifyUnchanged = () => {},
+  },
+  shard,
+  capacity,
+  executionId,
+) {
+  for (const file of shard.files)
+    requireExecution(
+      executionFile(root, file) === file && statSync(resolve(root, file)).isFile(),
+      "file path " + file,
+    );
+  verifyUnchanged();
+  const libuvPool = libuvPoolDeclaration(plan, shard, capacity);
+  const reportFile = resolve(
+    dirname(resultFile),
+    "quality-test-results",
+    executionId,
+    shard.id + ".json",
+  );
+  mkdirSync(dirname(reportFile), { recursive: true });
+  const args = [
+    process.execPath,
+    [
+      ...nodeArgs,
+      resolve(import.meta.dirname, "quality-test-node-runner.mjs"),
+      reporter,
+      String(shard.beforeBuild ? plan.concurrency - 1 : plan.concurrency),
+      JSON.stringify(nodeArgs),
+      ...shard.files,
+    ],
+    {
+      cwd: root,
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        ...environment,
+        ...(libuvPool ? { UV_THREADPOOL_SIZE: String(libuvPool.size) } : {}),
+        QUALITY_TEST_ROOT: root,
+        QUALITY_TEST_FILES: JSON.stringify(shard.files),
+        QUALITY_TEST_RECEIPT: reportFile,
+        QUALITY_TEST_CONTEXT: JSON.stringify(contextFor(plan, shard.id, buildSha256, executionId)),
+      },
+    },
+  ];
+  return {
+    args,
+    collect(result) {
+      let report;
+      try {
+        report = JSON.parse(readFileSync(reportFile));
+      } catch {}
+      return {
+        shardId: shard.id,
+        executionId,
+        exitCode: result.status,
+        signal: result.signal,
+        error: result.error?.message ?? null,
+        report,
+        ...(libuvPool ? { capacity, libuvPool } : {}),
+      };
+    },
+  };
+}
+
+export function startIndependentTests(options) {
+  const { plan } = options;
+  verifyExecutionPlan(plan);
+  const shard = plan.shards.find((s) => s.beforeBuild);
+  if (!shard) return;
+  const capacity = verifyExecutionCapacity({ concurrency: plan.concurrency });
+  const task = shardCommand(options, shard, capacity, randomUUID());
+  const child = spawn(...task.args);
+  const started = performance.now();
+  const done = new Promise((resolve) => {
+    let error;
+    child.once("error", (cause) => {
+      error = cause;
+    });
+    child.once("close", (status, signal) => {
+      console.log(
+        JSON.stringify({
+          phase: "independent-tests",
+          files: shard.files.length,
+          status,
+          signal,
+          durationMs: Math.round(performance.now() - started),
+        }),
+      );
+      resolve(task.collect({ status, signal, error }));
+    });
+  });
+  return {
+    done,
+    stop: async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      await done;
+    },
+  };
+}
+
 export function runExecutionPlan({
+  earlyResult,
   plan,
   root,
   resultFile,
@@ -367,59 +561,18 @@ export function runExecutionPlan({
   persist();
   try {
     for (const shard of assigned) {
-      for (const file of shard.files)
-        requireExecution(
-          executionFile(root, file) === file && statSync(resolve(root, file)).isFile(),
-          "file path " + file,
+      if (shard.beforeBuild) {
+        requireExecution(earlyResult?.shardId === shard.id, "missing independent execution");
+        receipt.results.push(earlyResult);
+      } else {
+        const task = shardCommand(
+          { plan, root, resultFile, reporter, buildSha256, environment, nodeArgs, verifyUnchanged },
+          shard,
+          capacity,
+          receipt.executionId,
         );
-      verifyUnchanged();
-      const libuvPool = libuvPoolDeclaration(plan, shard, capacity);
-      const reportFile = resolve(
-        dirname(resultFile),
-        "quality-test-results",
-        receipt.executionId,
-        shard.id + ".json",
-      );
-      mkdirSync(dirname(reportFile), { recursive: true });
-      const result = spawnSync(
-        process.execPath,
-        [
-          ...nodeArgs,
-          resolve(import.meta.dirname, "quality-test-node-runner.mjs"),
-          reporter,
-          String(plan.concurrency),
-          JSON.stringify(nodeArgs),
-          ...shard.files,
-        ],
-        {
-          cwd: root,
-          stdio: "inherit",
-          env: {
-            ...process.env,
-            ...environment,
-            ...(libuvPool ? { UV_THREADPOOL_SIZE: String(libuvPool.size) } : {}),
-            QUALITY_TEST_ROOT: root,
-            QUALITY_TEST_FILES: JSON.stringify(shard.files),
-            QUALITY_TEST_RECEIPT: reportFile,
-            QUALITY_TEST_CONTEXT: JSON.stringify(
-              contextFor(plan, shard.id, buildSha256, receipt.executionId),
-            ),
-          },
-        },
-      );
-      let report;
-      try {
-        report = JSON.parse(readFileSync(reportFile));
-      } catch {}
-      receipt.results.push({
-        shardId: shard.id,
-        executionId: receipt.executionId,
-        exitCode: result.status,
-        signal: result.signal,
-        error: result.error?.message ?? null,
-        report,
-        ...(libuvPool ? { capacity, libuvPool } : {}),
-      });
+        receipt.results.push(task.collect(spawnSync(...task.args)));
+      }
       persist();
       verifyUnchanged();
     }

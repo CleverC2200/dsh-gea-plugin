@@ -7,12 +7,13 @@ import {
 } from "./quality-ci-stages.mjs";
 import {
   createExecutionPlan,
+  startIndependentTests,
   executionDigest,
   runExecutionPlan,
   verifyExecutionResults,
 } from "./quality-test-execution.mjs";
 import { runQualityChecks } from "./run-quality-checks.mjs";
-import { sourceCheckShard } from "./source-check-shards.mjs";
+import { sourceCheckShard, packedSourceSelection } from "./source-check-shards.mjs";
 import { installCommands, browserPreparationBudget } from "./quality-worker-inputs.mjs";
 
 import { parseArgs, isDeepStrictEqual } from "node:util";
@@ -52,6 +53,7 @@ const candidatePhases = new Set(["quality", "prepare", "verify-input", "macos-is
 let finalGroup;
 let stages;
 let profileTestsSelected = false;
+let independentTests;
 function refuse(code, detail = "") {
   throw Error(code + (detail ? ": " + detail : ""));
 }
@@ -487,6 +489,16 @@ try {
           })
         : Number(values["test-shards"]);
     const computedExecutionPlan = createExecutionPlan({
+      packSource: Boolean(sourceShard && packedSourceSelection(selectedPlan)),
+      overlapBuild:
+        process.platform === "linux" &&
+        values["source-only"] &&
+        values.stage === "full" &&
+        values.phase === "quality" &&
+        values["prepare-inputs"] &&
+        !sourceShard &&
+        !values["execution-plan"] &&
+        (plan.runtime || plan.build),
       selection: selectedPlan,
       platformPlan: plan,
       shardCount,
@@ -896,7 +908,22 @@ try {
       if (values.stage === "prepare") process.exit(0);
       if (values.stage === "full") stages.start("build");
     }
+    const testNodeArgs = [
+      ...(plan.files.some((file) => file.endsWith(".contract.mjs")) ? ["--expose-internals"] : []),
+      ...(!fullWorkbench ? ["--import", "./tests/fixtures/workbench-source.mjs"] : []),
+    ];
     if (building && values["prepare-inputs"]) {
+      if (executionPlan.shards.some((shard) => shard.beforeBuild)) {
+        finalGroup.verifyUnchanged();
+        independentTests = startIndependentTests({
+          plan: executionPlan,
+          root: process.cwd(),
+          resultFile: executionResultFile,
+          reporter: resolve("scripts/quality-test-reporter.mjs"),
+          verifyUnchanged: () => finalGroup.verifyUnchanged(),
+          nodeArgs: testNodeArgs,
+        });
+      }
       if (fullWorkbench)
         run("npm", ["run", "build:plugin"], preparedWorkbench, {
           DSH_TYPECHECK_PROJECT: "tsconfig.official.json",
@@ -1161,11 +1188,14 @@ try {
       }
       if (["full", "tests"].includes(values.stage)) {
         if (values.stage === "full") stages.start("tests");
+        const earlyResult = await independentTests?.done;
+        finalGroup.verifyUnchanged();
         const checks = runQualityChecks([
           {
             name: "required-and-affected",
             execute: () =>
               runExecutionPlan({
+                earlyResult,
                 plan: executionPlan,
                 shardId: values["test-shard"],
                 root: process.cwd(),
@@ -1173,12 +1203,7 @@ try {
                 reporter: resolve("scripts/quality-test-reporter.mjs"),
                 buildSha256: executionDigest(stages.record.artifacts),
                 verifyUnchanged: () => finalGroup.verifyUnchanged(),
-                nodeArgs: [
-                  ...(plan.files.some((file) => file.endsWith(".contract.mjs"))
-                    ? ["--expose-internals"]
-                    : []),
-                  ...(!fullWorkbench ? ["--import", "./tests/fixtures/workbench-source.mjs"] : []),
-                ],
+                nodeArgs: testNodeArgs,
               }),
           },
         ]);
@@ -1208,6 +1233,7 @@ try {
     }),
   );
 } catch (error) {
+  await independentTests?.stop();
   stages?.finish(error);
   console.error(error.message);
   process.exitCode = 1;
