@@ -624,7 +624,7 @@ test("static quality builds current Workbench types and pure model, rejecting ei
 });
 
 test("runtime consumers request the Workbench plugin target and stop before downstream builds on failure", (t) => {
-  const f = fixture(t, { runtime: true });
+  const f = fixture(t, { runtime: true, browser: true });
   const prepared = f.run("prepare");
   assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
   const result = f.run("build", { FIXTURE_FAIL: "workbench-plugin" });
@@ -1272,4 +1272,25 @@ test("source workers prepare the full public input and execute only their own fr
       plan.shards.find((shard) => shard.id === id).files.sort(),
     );
   }
+});
+
+test("Linux Workbench failure cancels the concurrent browser group before downstream builds", (t) => {
+  if (process.platform === "win32") return t.skip("Linux process groups");
+  const f = fixture(t, { browser: true, runtime: true, platform: "linux" });
+  const prepared = f.run("prepare");
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const result = f.run("build", { BROWSER_SCENARIO: "hang", FIXTURE_REQUIRE_SUDO: "1" }, [
+    "--browser-preparation-timeout-ms",
+    "9000",
+  ]);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /QUALITY_COMMAND_FAILED: npm: exit 13/);
+  assert.equal(readFileSync(join(f.job, "observed-concurrent-browser"), "utf8"), "ready");
+  for (const name of ["browser-leader-ready", "browser-grandchild-ready"]) {
+    const pid = Number(readFileSync(join(f.job, name), "utf8"));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  }
+  assert.equal(f.read().stages.build.status, "failed");
+  assert.equal(existsSync(join(f.job, "candidate/dsh-agent-manage/lib")), false);
+  assert.equal(existsSync(join(f.job, "tests-executed")), false);
 });

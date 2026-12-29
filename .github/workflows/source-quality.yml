@@ -269,7 +269,28 @@ jobs:
         run: node ../../source/dsh-agent-workbench/scripts/source-result.mjs --phase lookup
       - name: Check applicable repository source
         if: steps.reuse.outputs.hit != 'true'
-        run: node scripts/source-quality.mjs --phase check
+        shell: bash
+        env:
+          PREPARE_INDEXES: ${{ needs.source-plan.outputs.engineering }}
+        run: |
+          set -euo pipefail
+          if [[ "$PREPARE_INDEXES" == true ]]; then
+            timeout 300 bash -euo pipefail <<'INDEXES' &
+          sudo install -d /etc/apt/ubuntu-ci-sources.list.d
+          sudo install -m 644 /etc/apt/sources.list.d/ubuntu.sources /etc/apt/ubuntu-ci-sources.list.d/ubuntu.sources
+          printf 'Dir::Etc::sourceparts "/etc/apt/ubuntu-ci-sources.list.d";\n' | sudo tee /etc/apt/apt.conf.d/99-gea-ubuntu-ci-sources
+          getent ahostsv4 archive.ubuntu.com
+          printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttps://mirrors.mit.edu/ubuntu/\tpriority:3\n' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update --error-on=any
+          INDEXES
+            indexes=$!
+          fi
+          checked=0
+          node scripts/source-quality.mjs --phase check || checked=$?
+          if [[ "$PREPARE_INDEXES" == true ]]; then
+            wait "$indexes"
+          fi
+          exit "$checked"
       - name: Check committed package version
         if: needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'
         run: node scripts/generate-plugin-package-version.mjs --check
@@ -284,6 +305,7 @@ jobs:
           ref: ${{ steps.core.outputs.head }}
           path: source/official-core
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Verify selected Core source before dependency preparation
         if: steps.affected.outputs.core == 'true' && steps.reuse.outputs.hit != 'true'
@@ -378,16 +400,6 @@ jobs:
         with:
           path: ${{ steps.affected.outputs.tools-downloads }}
           key: ${{ steps.tool-download-cache.outputs.cache-primary-key }}
-      - name: Prepare signed Ubuntu indexes from HTTPS archive mirrors
-        if: needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'
-        timeout-minutes: 5
-        run: |
-          sudo install -d /etc/apt/ubuntu-ci-sources.list.d
-          sudo install -m 644 /etc/apt/sources.list.d/ubuntu.sources /etc/apt/ubuntu-ci-sources.list.d/ubuntu.sources
-          printf 'Dir::Etc::sourceparts "/etc/apt/ubuntu-ci-sources.list.d";\n' | sudo tee /etc/apt/apt.conf.d/99-gea-ubuntu-ci-sources
-          getent ahostsv4 archive.ubuntu.com
-          printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\nhttps://mirrors.mit.edu/ubuntu/\tpriority:3\n' | sudo tee /etc/apt/apt-mirrors.txt
-          sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update --error-on=any
       - name: Run affected behavior and real TypeScript checks
         if: needs.source-plan.outputs.engineering == 'true' && steps.reuse.outputs.hit != 'true'
         run: node scripts/source-quality.mjs --phase affected-check
@@ -493,6 +505,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Prepare source receipt verification
         uses: actions/setup-node@v7
