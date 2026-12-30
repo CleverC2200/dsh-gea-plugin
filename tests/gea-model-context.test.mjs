@@ -320,7 +320,7 @@ test("GEA sends image-only and mixed history as ordered image_url blocks on ever
   assert.equal(reads.length, 4);
 });
 
-function autoFixture(t, respond, priority = ["removed", "b", "b", "c"]) {
+function autoFixture(t, respond, priority = ["removed", "b", "b", "c", "a"]) {
   t.mock.method(console, "info", () => {});
   const identity = new AbortController();
   const owner = new AbortController();
@@ -335,7 +335,11 @@ function autoFixture(t, respond, priority = ["removed", "b", "b", "c"]) {
     secret: "fixture-only",
   };
   const business = {
-    config: { analysisModel: "c", analysisModelPriority: priority, modelRequestTimeoutMs: 1000 },
+    config: {
+      analysisModel: "c",
+      ...(priority === null ? {} : { analysisModelPriority: priority }),
+      modelRequestTimeoutMs: 1000,
+    },
     capture: new GeaRequestCapture(
       "",
       () => undefined,
@@ -415,10 +419,50 @@ test("explicit selection never falls through, including a model outside the cons
   assert.deepEqual(f.calls, ["a"]);
 });
 
-test("automatic exhaustion follows deployment then gateway order without restarting the queue", async (t) => {
-  const f = autoFixture(t, () => unavailable(502), []);
+test("auto stops after its configured candidates and keeps other models available manually", async (t) => {
+  const f = autoFixture(t, (body) => (body.model === "a" ? success() : unavailable(502)), [
+    "b",
+    "c",
+  ]);
+  f.route.contextWindows.a = 1024;
+  const listed = await f.adapter.listModels("gea-analysis");
+  assert.deepEqual(
+    listed.map((row) => row.id),
+    ["gea-auto", "a", "b", "c"],
+  );
+  assert.equal(
+    (await f.adapter.resolveModel("gea-analysis", "gea-auto")).context.contextWindow,
+    32768,
+  );
   await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_EXHAUSTED" });
-  assert.deepEqual(f.calls, ["c", "a", "b"]);
+  assert.deepEqual(f.calls, ["b", "c"]);
+  await f.run("a");
+  assert.deepEqual(f.calls, ["b", "c", "a"]);
+});
+
+test("an empty or entirely unauthorized automatic list never falls back to a manual model", async (t) => {
+  for (const priority of [[], ["not-granted", "gea-auto"]]) {
+    const f = autoFixture(t, success, priority);
+    assert.equal((await f.adapter.resolveModel("gea-analysis", "gea-auto")).context, undefined);
+    await assert.rejects(f.run(), { code: "MODEL_NOT_FOUND", message: /手动/ });
+    assert.deepEqual(f.calls, []);
+    await f.run("c");
+    assert.deepEqual(f.calls, ["c"]);
+  }
+});
+
+test("auto follows the company list across every authorization subset and skips an unavailable model", async (t) => {
+  const order = ["2102773062849409026", "2117565766976290817", "2120482523584040961"];
+  const manual = "2085162185715609601";
+  for (let mask = 0; mask < 8; mask++) {
+    const eligible = order.filter((_, index) => mask & (1 << index));
+    const f = autoFixture(t, () => unavailable(404), null);
+    f.route.models = [manual, ...eligible.toReversed(), "2108520072118464514"];
+    await assert.rejects(f.run(), {
+      code: eligible.length ? "GEA_AUTO_MODELS_EXHAUSTED" : "MODEL_NOT_FOUND",
+    });
+    assert.deepEqual(f.calls, eligible);
+  }
 });
 
 test("automatic requests never continue under a different identity or after cancellation", async (t) => {
@@ -452,11 +496,15 @@ test("auto does not splice another model into a partial response", async (t) => 
 });
 
 test("auto skips a candidate withdrawn during a failed request and ignores new additions until the next request", async (t) => {
-  const f = autoFixture(t, (body, { route }) => {
-    if (body.model !== "b") return success();
-    route.models = ["new", "a"];
-    return unavailable(503);
-  });
+  const f = autoFixture(
+    t,
+    (body, { route }) => {
+      if (body.model !== "b") return success();
+      route.models = ["new", "a"];
+      return unavailable(503);
+    },
+    ["b", "c", "new", "a"],
+  );
   await f.run();
   assert.deepEqual(f.calls, ["b", "a"]);
   await f.run();

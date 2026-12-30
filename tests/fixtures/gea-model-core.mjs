@@ -21,6 +21,7 @@ async function model(treatment, capacity = 1000000, htmlAccess, metadata, altern
   const business = new Business({
     geaBaseUrl: "https://fixture.invalid/gea-boot",
     analysisAgentCode: "sales_forecast",
+    analysisModelPriority: ["test", ...alternatives],
     workbenchCapability: { enabled: true },
     requestTimeoutMs: 1e3,
     modelRequestTimeoutMs: 1e3,

@@ -170,7 +170,7 @@ export const Config = z.object({
   testPluginDistribution: z.any<unknown>(),
   analysisMode: z.union(["receipt", "model"]).default("model"),
   analysisModel: z.string().default(companyDefaults.analysis.model),
-  analysisModelPriority: z.array(z.string()).default([]),
+  analysisModelPriority: z.array(z.string()).default(companyDefaults.analysis.modelPriority),
   analysisSource: z.union(["gea", "direct", "receipt"]).default("gea"),
   analysisAgentCode: z.string().default(companyDefaults.analysis.agentCode),
   inputByteBudget: z

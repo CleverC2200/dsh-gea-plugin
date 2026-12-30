@@ -46,6 +46,8 @@ test(
       update(value);
       await writeFile(path, JSON.stringify(value));
     }
+    const qwen = "2117565766976290817";
+    const glm = "2120482523584040961";
     const app = await profile(t, {
       beforeStart: fixtureWorkbench([apsFixture]),
       config: () => ({
@@ -56,7 +58,6 @@ test(
           source: "gea",
           agentCode: "sales_forecast",
           model: "obsolete-configured-model",
-          modelPriority: ["backup", "fixture-gea-model"],
           contextWindow: 32768,
           maxTokens: 2048,
         },
@@ -129,14 +130,15 @@ test(
         reply({
           data: [
             { id: "fixture-gea-model" },
-            { id: "backup", name: "备用模型", contextWindow: 32768 },
+            { id: glm, name: "glm-5.3-flash", contextWindow: 32768 },
+            { id: qwen, name: "qwen3.8-flash", contextWindow: 32768 },
           ],
         });
         return true;
       }
       if (path !== "/personal/chat/completions") return false;
       modelRequests.push(request);
-      if (mode === "failover" && JSON.parse(request.body).model === "backup") {
+      if (mode === "failover" && JSON.parse(request.body).model === qwen) {
         reply({ error: { code: "MODEL_UPSTREAM_UNAVAILABLE" } }, 503);
         return true;
       }
@@ -177,9 +179,14 @@ test(
     const discovered = await app.rpc("model/discover");
     assert.equal(discovered.ok, true, JSON.stringify(discovered));
     assert.deepEqual(discovered.value, {
-      models: ["gea-auto", "fixture-gea-model", "backup"],
+      models: ["gea-auto", "fixture-gea-model", glm, qwen],
       selected: "fixture-gea-model",
-      names: { "gea-auto": "自动", "fixture-gea-model": "GEA 测试模型", backup: "备用模型" },
+      names: {
+        "gea-auto": "自动",
+        "fixture-gea-model": "GEA 测试模型",
+        [glm]: "glm-5.3-flash",
+        [qwen]: "qwen3.8-flash",
+      },
       selectedName: "GEA 测试模型",
     });
     assert.ok(!JSON.stringify(discovered).includes("fixture-personal-model-secret"));
@@ -311,7 +318,7 @@ test(
       },
     );
     await t.test(
-      "selecting automatic in a Session survives discovery and routes real model IDs in order",
+      "automatic selection survives discovery, skips ungranted DeepSeek and routes Qwen before GLM",
       async () => {
         const created = await app.remote("session/create", {
           cwd: app.runtime + "/workspace",
@@ -348,7 +355,7 @@ test(
           assert.equal(rows.find((row) => row.type === "turn/end").data.reason.kind, "completed");
           assert.deepEqual(
             modelRequests.slice(before).map((request) => JSON.parse(request.body).model),
-            ["backup", "fixture-gea-model"],
+            [qwen, glm],
           );
           assert.equal((await app.rpc("model/discover")).value.selected, "gea-auto");
         } finally {

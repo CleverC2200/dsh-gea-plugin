@@ -1,3 +1,4 @@
+import companyDefaults from "../../desktop/company.config.json" with { type: "json" };
 import { LlmError } from "@deepseek-ai/dsh-llm";
 import type { Deployment, GeaModelRoute } from "./business.ts";
 
@@ -13,19 +14,21 @@ export function modelMenu(route: ModelMenu): ModelMenu {
   };
 }
 
-export function automaticContextWindow(route: GeaModelRoute) {
-  const windows = route.models.map((id) => route.contextWindows?.[id]);
-  if (!windows.length || windows.some((size) => size === undefined)) return undefined;
-  return Math.min(...windows.filter((size) => size !== undefined));
-}
-
 function localPriority(config: Deployment, route: GeaModelRoute) {
-  const preferred = config.analysisModelPriority?.length
-    ? config.analysisModelPriority
-    : [config.analysisModel];
+  const priority = config.analysisModelPriority ?? companyDefaults.analysis.modelPriority;
   const available = new Set(route.models);
   available.delete(AUTO_MODEL);
-  return [...new Set([...preferred, ...available])].filter((id) => available.has(id));
+  return [...new Set(priority)].filter((id) => available.has(id));
+}
+
+export function automaticContextWindow(config: Deployment, route: GeaModelRoute) {
+  let minimum: number | undefined;
+  for (const id of localPriority(config, route)) {
+    const size = route.contextWindows?.[id];
+    if (size === undefined) return undefined;
+    minimum = minimum === undefined ? size : Math.min(minimum, size);
+  }
+  return minimum;
 }
 
 export class AutomaticModels {
@@ -43,7 +46,11 @@ export class AutomaticModels {
     this.remaining ??= localPriority(this.config, route);
     this.remaining = this.remaining.filter((id) => route.models.includes(id));
     this.current = this.remaining.shift();
-    if (!this.current) throw new LlmError("当前业务没有可用的 GEA 模型。", "MODEL_NOT_FOUND");
+    if (!this.current)
+      throw new LlmError(
+        "当前业务没有可用的自动候选模型，请手动选择已授权的模型。",
+        "MODEL_NOT_FOUND",
+      );
     return this.current;
   }
 

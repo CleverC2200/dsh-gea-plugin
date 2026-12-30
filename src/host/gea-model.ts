@@ -270,7 +270,9 @@ export class GeaModelAdapter extends LlmAdapter {
       WORKBENCH_AGENT_CODE,
     );
     const automatic = model === AUTO_MODEL;
-    const contextWindow = automatic ? automaticContextWindow(route) : route.contextWindows?.[model];
+    const contextWindow = automatic
+      ? automaticContextWindow(this.business.config, route)
+      : route.contextWindows?.[model];
     return {
       provider,
       id: model,
