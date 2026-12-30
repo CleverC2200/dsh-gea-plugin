@@ -1,3 +1,4 @@
+import { mountAnswerVisibility } from "./ai-answer-visibility-client.tsx";
 import { mountPluginUpdatesClient } from "./plugin-detail-updates.tsx";
 import { mountAnswerFeedbackStatus } from "./ai-answer-feedback-client.tsx";
 import type { BusinessNavigationCatalog } from "@cleverc2200/dsh-agent-workbench/client";
@@ -30,6 +31,7 @@ export function apply(ctx: Context): void {
   });
   ctx.effect(() => identity.start());
   ctx.effect(() => mountAnswerFeedbackStatus(ctx));
+  ctx.effect(() => mountAnswerVisibility(ctx));
   ctx.provide("businessNavigation", {
     read: async (signal) => {
       try {
