@@ -192,8 +192,7 @@ test(
     await t.test(
       "the authoritative assistant message retains every streamed text fragment",
       async () => {
-        const sessionId = await submit();
-        const rows = await ended(sessionId);
+        const rows = await ended(await submit());
         const message = rows.find((row) => row.type === "assistant/message");
         assert.ok(message, JSON.stringify(rows));
         assert.ok(JSON.stringify(message).includes(parts.join("")), JSON.stringify(message));
@@ -215,6 +214,40 @@ test(
           "the managed preset must mount the official Skill tool",
         );
         assert.equal(JSON.stringify(rows).includes("fixture-personal-model-secret"), false);
+        assert.equal(request.gea_context, undefined);
+      },
+    );
+    await t.test(
+      "a direct user prompt correlates model, terminal event and late visible receipt",
+      async () => {
+        const created = await app.remote("session/create", {
+          cwd: app.runtime + "/workspace",
+          agentPreset: "gea-readonly",
+        });
+        const sessionId = created.value.sessionId;
+        const selection = await app.remote("session/selectModel", {
+          sessionId,
+          provider: "gea-analysis",
+          model: "fixture-gea-model",
+        });
+        assert.ok(selection.ok);
+        const submitted = await app.remote("session/prompt", {
+          sessionId,
+          requestId: crypto.randomUUID(),
+          mode: "queue",
+          content: [{ type: "text", text: "fixture" }],
+        });
+        assert.ok(submitted.ok);
+        const rows = await ended(sessionId);
+        const message = rows.find((row) => row.type === "assistant/message");
+        const request = JSON.parse(modelRequests.at(-1).body);
+        assert.ok(
+          request.gea_context,
+          JSON.stringify({
+            capture: capture.map((r) => r.url.pathname),
+            events: rows.map((row) => row.type),
+          }),
+        );
         const start = rows.find((row) => row.type === "turn/start");
         const end = rows.find((row) => row.type === "turn/end");
         const sent = () =>
