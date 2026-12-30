@@ -30,7 +30,8 @@ RecallRestriction = namedtuple('RecallRestriction', 'topic application_only', de
 RecallRecheck = namedtuple('RecallRecheck', 'query stage')
 RecallReviewGroup = namedtuple('RecallReviewGroup', 'group query disputed')
 MAX_BODY = 262144
-VISIBLE_DOCUMENTS = "deleted=0 AND id NOT IN (SELECT json_extract(metadata,'$.id') FROM pending_edits WHERE scope=documents.scope AND json_extract(metadata,'$.generation')=documents.generation AND json_extract(metadata,'$.previousBackendDocumentId') IS NULL)"
+PROFILE_ID = 'gea_manual_profile'
+VISIBLE_DOCUMENTS = f"deleted=0 AND id<>'{PROFILE_ID}' AND id NOT IN (SELECT json_extract(metadata,'$.id') FROM pending_edits WHERE scope=documents.scope AND json_extract(metadata,'$.generation')=documents.generation AND json_extract(metadata,'$.previousBackendDocumentId') IS NULL)"
 
 
 class MemoryError(Exception):
@@ -3330,6 +3331,45 @@ def recall_related(query, candidates, ranking_source='rrf', diagnostics=None, al
     return selected
 
 
+PROFILE_FIELDS = {
+    'region': '大区', 'province': '省区', 'base': '基地', 'branch': '分仓', 'category': '品类',
+    'metrics': '关注指标', 'workNotes': '工作说明', 'style': '回答详略', 'format': '呈现方式',
+    'styleNotes': '表达说明', 'order': '分析顺序', 'steps': '常用步骤', 'habitNotes': '习惯说明'
+}
+PROFILE_SINGLE = {'style': ('简洁概括', '适中说明', '详细展开'),
+                  'order': ('先看整体再看明细', '先看异常再看原因', '先看进度再看差距')}
+
+
+def validate_profile(values):
+    exact_fields(values, PROFILE_FIELDS)
+    for name, items in values.items():
+        if not isinstance(items, list) or not 1 <= len(items) <= 64:
+            raise MemoryError('MEMORY_INVALID_REQUEST')
+        if any(not isinstance(item, str) or not 1 <= len(item) <= (200 if name.endswith('Notes') else 60)
+               or item != item.strip() or SENSITIVE_TEXT.search(item) or re.search(r'[\x00-\x08\x0b-\x1f]', item)
+               for item in items):
+            raise MemoryError('MEMORY_INVALID_REQUEST')
+        if len(set(items)) != len(items) or name in PROFILE_SINGLE and (len(items) != 1 or items[0] not in PROFILE_SINGLE[name]):
+            raise MemoryError('MEMORY_INVALID_REQUEST')
+    content = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    if len(content) > 4800:
+        raise MemoryError('MEMORY_INVALID_REQUEST')
+    return content
+
+
+def current_profile(db, scope, generation):
+    return db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND id=? AND deleted=0',
+                      (scope_key(scope), generation, PROFILE_ID)).fetchone()
+
+
+def matches_edit(document, details):
+    if details['version'] == 1 and details['id'] == PROFILE_ID:
+        return document is None
+    return (document is not None and document['version'] == details['version'] - 1 and
+            (not details.get('previousBackendDocumentId') or
+             (document['backend_id'] or details['id']) == details['previousBackendDocumentId']))
+
+
 class Metadata:
     def __init__(self, path):
         self.path = path
@@ -3364,6 +3404,8 @@ class Metadata:
               request TEXT NOT NULL, result TEXT NOT NULL,
               PRIMARY KEY(scope,id));
             ''')
+            if 'onboarding' not in {row['name'] for row in db.execute('PRAGMA table_info(scopes)')}:
+                db.execute('ALTER TABLE scopes ADD COLUMN onboarding TEXT')
             if 'topic_key' not in {row['name'] for row in db.execute('PRAGMA table_info(documents)')}:
                 db.execute('ALTER TABLE documents ADD COLUMN topic_key TEXT')
             if 'backend_id' not in {row['name'] for row in db.execute('PRAGMA table_info(documents)')}:
@@ -4307,7 +4349,7 @@ class Gateway:
             return ready
         with self.metadata.transaction() as db:
             state = self.metadata.state(db, scope)
-            rows = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND deleted=0', (key, state['bankGeneration'])).fetchall()
+            rows = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND ' + VISIBLE_DOCUMENTS, (key, state['bankGeneration'])).fetchall()
         submitted = False
         stage, started = 'read_existing', time.monotonic()
         created = updated_count = unchanged = rejected = 0
@@ -4836,21 +4878,26 @@ class Gateway:
                         return latest
                     doc = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND id=? AND deleted=0',
                                      (key, details['generation'], details['id'])).fetchone()
-                    valid = (current['bankGeneration'] == details['generation'] and doc and doc['version'] == details['version'] - 1
+                    valid = (current['bankGeneration'] == details['generation'] and matches_edit(doc, details)
                              and current['revision'] == details.get('revision', current['revision']))
                     if not valid:
                         result['status'], result['errorCode'] = 'failed', 'MEMORY_VERSION_CONFLICT'
                     elif status == 'failed':
                         result['status'], result['errorCode'] = 'failed', 'MEMORY_BACKEND_UNAVAILABLE'
                     else:
-                        db.execute('UPDATE documents SET category=?,version=?,manually_edited=1,topic_proof=NULL,updated_at=?,backend_id=? WHERE scope=? AND generation=? AND id=?',
+                        if details['id'] == PROFILE_ID:
+                            db.execute("UPDATE scopes SET onboarding='done', revision=revision+1 WHERE scope=?", (key,))
+                            db.execute('INSERT OR REPLACE INTO documents(scope,generation,id,category,title,version,manually_edited,source,updated_at,backend_id) VALUES (?,?,?,?,?,?,1,?,?,?)',
+                                       (key, details['generation'], PROFILE_ID, 'background', details['title'], details['version'], json.dumps(details['source']), details['updatedAt'], details['backendDocumentId']))
+                        else:
+                            db.execute('UPDATE documents SET category=?,version=?,manually_edited=1,topic_proof=NULL,updated_at=?,backend_id=? WHERE scope=? AND generation=? AND id=?',
                                    (details['category'], details['version'], details['updatedAt'], details['backendDocumentId'], key, details['generation'], details['id']))
                         result['status'] = 'completed'
                         result.pop('errorCode', None)
                     owned_elsewhere = any(any(target['generation'] == details['generation'] and target['id'] in (None, details['backendDocumentId'])
                                               for target in json.loads(job['targets']))
                                           for job in db.execute('SELECT targets FROM cleanups WHERE scope=? AND operation_id<>?', (key, op)))
-                    if details.get('previousBackendDocumentId') and not owned_elsewhere:
+                    if (details.get('previousBackendDocumentId') or result['status'] == 'failed') and not owned_elsewhere:
                         physical_id = details['previousBackendDocumentId'] if result['status'] == 'completed' else details['backendDocumentId']
                         targets = [{'generation': details['generation'], 'id': physical_id}]
                         if result['status'] == 'failed':
@@ -4872,7 +4919,65 @@ class Gateway:
             db.execute('UPDATE operations SET result=? WHERE scope=? AND id=?', (json.dumps(result), key, op))
         return result
 
-    def update(self, scope, body):
+    def profile(self, scope):
+        key = scope_key(scope)
+        with self.metadata.transaction() as db:
+            state = self.metadata.state(db, scope)
+            row = current_profile(db, scope, state['bankGeneration'])
+            flow = db.execute('SELECT onboarding FROM scopes WHERE scope=?', (key,)).fetchone()[0]
+            pending = db.execute("SELECT operation_id FROM pending_edits WHERE scope=? AND json_extract(metadata,'$.id')=?", (key, PROFILE_ID)).fetchone()
+        result = {'scope': scope, 'state': state, 'binding': fingerprint(scope), 'version': 0,
+                  'status': flow or ('skipped' if state['count'] or state['bankGeneration'] else 'new'), 'values': {}}
+        if pending:
+            result['pendingId'] = pending[0]
+        if row:
+            content = self.document(scope, state['bankGeneration'], row)['content']
+            values = json.loads(content)
+            validate_profile(values)
+            result.update(version=row['version'], values=values, status='done')
+        with self.metadata.transaction() as db:
+            current = self.metadata.state(db, scope)
+            if current['revision'] != state['revision'] or current['bankGeneration'] != state['bankGeneration']:
+                raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+        return result
+
+    def save_profile(self, scope, body):
+        exact_fields(body, ('operationId', 'expectedRevision', 'expectedVersion', 'bankGeneration', 'mode', 'values', 'binding'))
+        if body.get('binding') != fingerprint(scope):
+            raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+        mode = body.get('mode')
+        op = operation_id(body)
+        if (mode not in ('saved', 'later', 'skipped', 'clear') or
+            any(type(body.get(k)) is not int or body[k] < 0 for k in ('expectedRevision', 'bankGeneration', 'expectedVersion'))):
+            raise MemoryError('MEMORY_INVALID_REQUEST')
+        content = validate_profile(body.get('values'))
+        if bool(body['values']) != (mode == 'saved'):
+            raise MemoryError('MEMORY_INVALID_REQUEST')
+        versioned = {k: body[k] for k in ('operationId', 'expectedRevision', 'expectedVersion', 'bankGeneration')}
+        if mode == 'saved':
+            return self.update(scope, dict(versioned, id=PROFILE_ID, category='background', content=content), profile=True)
+        if mode == 'clear':
+            return self.remove(scope, dict(versioned, id=PROFILE_ID), 'delete')
+        key, encoded = scope_key(scope), fingerprint(body)
+        with self.metadata.scope_lock(scope), self.metadata.transaction() as db:
+            state = self.metadata.state(db, scope)
+            old = db.execute('SELECT * FROM operations WHERE scope=? AND id=?', (key, op)).fetchone()
+            if old:
+                if old['kind'] != 'onboarding' or old['request'] != encoded:
+                    raise MemoryError('MEMORY_OPERATION_CONFLICT', 409)
+                return json.loads(old['result'])
+            if (body['expectedRevision'] != state['revision'] or body['bankGeneration'] != state['bankGeneration']
+                or body['expectedVersion'] or self.cleanup_pending(db, key) or current_profile(db, scope, state['bankGeneration'])
+                or db.execute('SELECT 1 FROM pending_edits WHERE scope=?', (key,)).fetchone()):
+                raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+            db.execute('UPDATE scopes SET onboarding=?,revision=revision+1 WHERE scope=?', (mode, key))
+            result = {'scope': scope, 'operationId': op, 'status': 'completed', 'state': self.metadata.state(db, scope)}
+            db.execute('INSERT INTO operations VALUES (?,?,?,?,?)', (key, op, 'onboarding', encoded, json.dumps(result)))
+            return result
+
+    def update(self, scope, body, profile=False):
+        if not isinstance(body, dict) or (not profile and body.get('id') == PROFILE_ID):
+            raise MemoryError('MEMORY_INVALID_REQUEST')
         exact_fields(body, ('operationId', 'id', 'expectedVersion', 'expectedRevision', 'bankGeneration', 'category', 'content'))
         op = operation_id(body)
         if (not isinstance(body.get('id'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', body['id']) or
@@ -4902,16 +5007,21 @@ class Gateway:
             else:
                 row = db.execute('SELECT * FROM documents WHERE scope=? AND generation=? AND id=? AND deleted=0',
                                  (key, state['bankGeneration'], body['id'])).fetchone()
-                if self.cleanup_pending(db, key) or state['revision'] != body['expectedRevision'] or state['bankGeneration'] != body['bankGeneration'] or not row or row['version'] != body['expectedVersion']:
+                version = row['version'] if row else 0
+                if (not row and not profile or self.cleanup_pending(db, key)
+                    or state['revision'] != body['expectedRevision'] or state['bankGeneration'] != body['bankGeneration']
+                    or version != body['expectedVersion']):
                     raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
                 pending = db.execute("SELECT result FROM operations WHERE scope=? AND kind='update'", (key,)).fetchall()
                 if any(json.loads(item['result'])['status'] in ('unknown', 'processing') for item in pending):
                     raise MemoryError('MEMORY_OPERATION_PENDING', 409)
                 backend_op = str(uuid.uuid5(uuid.NAMESPACE_URL, key + ':edit:' + op))
-                details = {'id': row['id'], 'previousBackendDocumentId': row['backend_id'] or row['id'],
+                if not row:
+                    row = {'id': PROFILE_ID, 'title': '本人设置', 'version': 0, 'source': '{}'}
+                details = {'id': row['id'], 'previousBackendDocumentId': (row['backend_id'] or row['id']) if row['version'] else None,
                            'backendDocumentId': row['id'] + '_' + backend_op, 'revision': state['revision'] + 1,
                            'generation': state['bankGeneration'], 'category': body['category'], 'title': row['title'],
-                           'version': row['version'] + 1, 'source': json.loads(row['source']), 'updatedAt': now(),
+                           'version': row['version'] + 1, 'source': {'kind': 'manual', 'time': now()} if profile else json.loads(row['source']), 'updatedAt': now(),
                            'backendOperationId': backend_op}
                 db.execute('UPDATE scopes SET revision=revision+1 WHERE scope=?', (key,))
                 result = {'scope': scope, 'operationId': op, 'status': 'unknown', 'state': self.metadata.state(db, scope)}
@@ -4920,8 +5030,7 @@ class Gateway:
             current = self.metadata.state(db, scope)
             document = db.execute('SELECT version,backend_id FROM documents WHERE scope=? AND generation=? AND id=? AND deleted=0', (key, details['generation'], details['id'])).fetchone()
             if (current['bankGeneration'] != details['generation'] or current['revision'] != details.get('revision', current['revision'])
-                or not document or document['version'] != details['version'] - 1
-                or (details.get('previousBackendDocumentId') and (document['backend_id'] or details['id']) != details['previousBackendDocumentId'])):
+                or not matches_edit(document, details)):
                 result = {'scope': scope, 'operationId': op, 'status': 'failed', 'state': current, 'errorCode': 'MEMORY_VERSION_CONFLICT'}
                 db.execute('UPDATE operations SET result=? WHERE scope=? AND id=?', (json.dumps(result), key, op))
                 return result
@@ -4930,9 +5039,12 @@ class Gateway:
                 return result
             self.retaining.add(retaining)
         source = details['source']
-        metadata = {'category': details['category'], 'title': details['title'], 'version': str(details['version']), 'manuallyEdited': 'true',
-                    'sourceSessionId': source['sessionId'], 'sourceMessageId': source['messageId'], 'sourceTime': source['time']}
+        metadata = {'category': details['category'], 'title': details['title'], 'version': str(details['version']), 'manuallyEdited': 'true', 'sourceTime': source['time']}
+        if not profile:
+            metadata.update(sourceSessionId=source['sessionId'], sourceMessageId=source['messageId'])
         try:
+            if profile and details['version'] == 1:
+                self.backend(scope, details['generation'], '', {'retain_extraction_mode': 'chunks', 'retain_chunk_size': 4000, 'enable_observations': False}, 'PUT')
             ack = self.backend(scope, details['generation'], '/memories', {'async': True, 'operation_id': details['backendOperationId'],
                 'items': [{'document_id': details.get('backendDocumentId', details['id']), 'content': body['content'].strip(), 'timestamp': source['time'], 'metadata': metadata,
                            'tags': ['category:' + details['category']], 'update_mode': 'replace'}]})
@@ -4944,6 +5056,53 @@ class Gateway:
         if ack.get('success') is not True or ack.get('operation_id') != details['backendOperationId']:
             return result
         return self.edit_result(scope, op)
+
+    def with_profile(self, scope, instructions, result):
+        query, denied, excluded = instructions
+        if excluded or denied or result.get('skipped') or not query or recall_skipped(query):
+            return result
+        if recall_denied_objects(recall_queries(query, [])):
+            return result
+        business = re.search('库存|缺货|销量|产销|销售|订单|补货|排产|货龄|周转|达成率|发货|提报|分仓|省区|品类|基地|大区|业务范围', query)
+        style = re.search('回答偏好|表达偏好|回复偏好|回答方式|怎么回答|怎么回复', query)
+        habits = re.search('工作习惯|分析习惯|分析顺序|常用步骤', query)
+        if not (business or style or habits):
+            return result
+        with self.metadata.transaction() as db:
+            state = self.metadata.state(db, scope)
+            row = current_profile(db, scope, state['bankGeneration'])
+        if not row:
+            return result
+        try:
+            item = self.document(scope, state['bankGeneration'], row, self.recall_deadline.get())
+            values = json.loads(item['content'])
+            validate_profile(values)
+        except (MemoryError, ValueError):
+            return dict(result, partial=True)
+        with self.metadata.transaction() as db:
+            if self.metadata.state(db, scope)['revision'] != state['revision']:
+                raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
+        fields = set(PROFILE_FIELDS) if business else set()
+        if style:
+            fields.update(('style', 'format', 'styleNotes'))
+        if habits:
+            fields.update(('order', 'steps', 'habitNotes'))
+        if re.search('全部可见|全部范围|全国|所有地区|不限定范围', query):
+            fields.difference_update(('region', 'province', 'base', 'branch', 'category'))
+        else:
+            if re.search('华东|华南|华中|华北|西北|西南|东北|浙江|江苏|上海|安徽|江西|河南|湖北|湖南|广东|广西|海南|全部大区|全部省区', query):
+                fields.difference_update(('region', 'province'))
+            if re.search('(?:郑州|遂平|湖州|所有|全部)基地', query):
+                fields.discard('base')
+            if re.search('(?:长沙|南昌|南京|所有|全部)分仓', query):
+                fields.discard('branch')
+            if re.search('水饺|汤圆|面点|休闲|全部品类|所有品类', query):
+                fields.discard('category')
+        data = {label: values[k] for k, label in PROFILE_FIELDS.items() if k in fields and k in values}
+        if data:
+            result['manual'] = {'content': json.dumps(data, ensure_ascii=False), 'updatedAt': item['updatedAt']}
+            result['candidateCount'] = result.get('candidateCount', 0) + 1
+        return result
 
     def dispatch(self, endpoint, headers, body):
         token = self.recall_deadline.set(time.monotonic() + self.timeout if endpoint == 'recall' else None)
@@ -4987,15 +5146,27 @@ class Gateway:
                 previous = json.loads(row['result'])
                 if previous['status'] == 'unknown':
                     self.generation_result(scope, row['id'], headers)
-        if endpoint in ('state', 'list', 'get', 'recall', 'update'):
+        if endpoint in ('state', 'list', 'get', 'recall', 'update', 'profile'):
             with self.metadata.transaction() as db:
                 jobs = db.execute('SELECT operation_id FROM cleanups WHERE scope=?', (scope_key(scope),)).fetchall()
             for job in jobs:
                 self.cleanup_result(scope, job['operation_id'])
+        if endpoint in ('profile', 'profile-save'):
+            if headers.get('X-GEA-Memory-Protocol') != '2':
+                raise MemoryError('MEMORY_NOT_IMPLEMENTED', 404)
+            if endpoint == 'profile':
+                exact_fields(body, ())
+                return self.profile(scope)
+            return self.save_profile(scope, body)
+        if endpoint == 'delete' and isinstance(body, dict) and body.get('id') == PROFILE_ID:
+            raise MemoryError('MEMORY_INVALID_REQUEST')
         if endpoint == 'update':
             return self.update(scope, body)
         if endpoint == 'recall':
-            return self.recall(scope, instructions)
+            result = self.recall(scope, instructions)
+            if headers.get('X-GEA-Memory-Profile') == '1' and headers.get('X-GEA-Memory-Protocol') == '2':
+                return self.with_profile(scope, instructions, result)
+            return result
         if endpoint == 'generate':
             return self.generate(scope, body, headers)
         if endpoint == 'settings':

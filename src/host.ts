@@ -4,6 +4,7 @@ import { DEFAULT_MEMORY_GATEWAY_URL } from "./shared/memory-gateway.js";
 import { mountMemorySessionGuard } from "./host/memory-session-guard.ts";
 import {
   memoryUpdateInputSchema,
+  memoryProfileInputSchema,
   memoryDeleteInputSchema,
   memoryClearInputSchema,
 } from "./shared/memory-contract.ts";
@@ -754,6 +755,8 @@ export async function apply(
   }
   registerEndpoints([
     "memory/state",
+    "memory/profile",
+    "memory/profile-save",
     "memory/list",
     "memory/get",
     "memory/source",
@@ -859,6 +862,25 @@ export async function apply(
                   case "memory/state":
                     keys(payload, []);
                     value = await business.memory.state(request.signal);
+                    break;
+                  case "memory/profile":
+                    keys(payload, []);
+                    value = await business.memory.profile(request.signal);
+                    break;
+                  case "memory/profile-save":
+                    keys(payload, [
+                      "operationId",
+                      "mode",
+                      "binding",
+                      "expectedVersion",
+                      "expectedRevision",
+                      "bankGeneration",
+                      "values",
+                    ]);
+                    value = await business.memory.saveProfile(
+                      z.resolve(payload, memoryProfileInputSchema, {}, true)[0],
+                      request.signal,
+                    );
                     break;
                   case "memory/list":
                     keys(payload, ["query", "category"]);

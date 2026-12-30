@@ -12,6 +12,8 @@ import z from "@deepseek-ai/schemastery";
 import type { Business } from "./business.ts";
 import {
   memoryStateSchema,
+  memoryProfileSchema,
+  type MemoryProfileInput,
   memoryListSchema,
   memoryGetSchema,
   memoryOperationSchema,
@@ -73,6 +75,12 @@ export class PersonalMemoryGateway {
   state(signal: AbortSignal) {
     return this.request("state", {}, memoryStateSchema, signal);
   }
+  profile(signal: AbortSignal) {
+    return this.request("profile", {}, memoryProfileSchema, signal);
+  }
+  saveProfile(input: MemoryProfileInput, signal: AbortSignal) {
+    return this.request("profile-save", input, memoryOperationSchema, signal);
+  }
   list(input: MemoryListInput, signal: AbortSignal) {
     return this.request("list", input, memoryListSchema, signal);
   }
@@ -127,6 +135,7 @@ export class PersonalMemoryGateway {
           "X-Access-Token": identity.token,
           "X-GEA-Environment": identity.scope.environment,
           "X-GEA-Memory-Protocol": "2",
+          "X-GEA-Memory-Profile": "1",
           "X-GEA-Memory-Recall-Status": "1",
         },
         body: JSON.stringify(body),

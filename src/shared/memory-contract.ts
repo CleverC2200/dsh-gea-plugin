@@ -151,6 +151,12 @@ const memoryRecallResultSchema = strict(
   z
     .object({
       scope: memoryScopeSchema,
+      manual: strict(
+        z.object({
+          content: z.string().min(1).max(6000).required(),
+          updatedAt: z.string().required(),
+        }),
+      ),
       memories: z.array(memoryItemSchema).max(5).required(),
       candidateCount: z.natural(),
       partial: z.boolean(),
@@ -229,3 +235,71 @@ export const memoryClearInputSchema = strict(
 );
 export type MemoryDeleteInput = ReturnType<typeof memoryDeleteInputSchema>;
 export type MemoryClearInput = ReturnType<typeof memoryClearInputSchema>;
+
+const profileChoices = z.union([z.array(z.string().min(1).max(60)).min(1).max(64).required()]);
+const profileNotes = z.union([z.array(z.string().min(1).max(200)).min(1).max(64).required()]);
+const profileValuesSchema = strict(
+  z
+    .object({
+      region: profileChoices,
+      province: profileChoices,
+      base: profileChoices,
+      branch: profileChoices,
+      category: profileChoices,
+      metrics: profileChoices,
+      workNotes: profileNotes,
+      style: z.union([
+        z
+          .array(z.union(["简洁概括", "适中说明", "详细展开"]))
+          .min(1)
+          .max(1)
+          .required(),
+      ]),
+      format: profileChoices,
+      styleNotes: profileNotes,
+      order: z.union([
+        z
+          .array(z.union(["先看整体再看明细", "先看异常再看原因", "先看进度再看差距"]))
+          .min(1)
+          .max(1)
+          .required(),
+      ]),
+      steps: profileChoices,
+      habitNotes: profileNotes,
+    })
+    .required(),
+);
+const profileBinding = z
+  .string()
+  .pattern(/^[a-f0-9]{64}$/)
+  .required();
+export const memoryProfileSchema = strict(
+  z
+    .object({
+      scope: memoryScopeSchema,
+      state: memoryStateSchema,
+      binding: profileBinding,
+      version: z.natural().required(),
+      status: z.union(["new", "done", "skipped", "later"]).required(),
+      pendingId: z.string().pattern(/^[A-Za-z0-9_-]{8,128}$/),
+      values: profileValuesSchema,
+    })
+    .required(),
+);
+export const memoryProfileInputSchema = strict(
+  z
+    .object({
+      mode: z.union(["saved", "skipped", "later", "clear"]).required(),
+      binding: profileBinding,
+      expectedRevision: z.natural().required(),
+      expectedVersion: z.natural().required(),
+      bankGeneration: z.natural().required(),
+      operationId: z
+        .string()
+        .pattern(/^[A-Za-z0-9_-]{8,128}$/)
+        .required(),
+      values: profileValuesSchema,
+    })
+    .required(),
+);
+export type MemoryProfileInput = ReturnType<typeof memoryProfileInputSchema>;

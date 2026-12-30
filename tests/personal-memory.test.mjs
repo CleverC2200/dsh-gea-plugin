@@ -476,3 +476,28 @@ test("Host rejects malformed extension fields while preserving old receipts", as
   delete result.outcome;
   assert.deepEqual(await gateway.operation("operation-123", signal), result);
 });
+
+test("profile transport accepts an untouched account and validates sparse saved settings", async () => {
+  const { memoryProfileSchema, memoryProfileInputSchema } =
+    await import("../src/shared/memory-contract.ts");
+  const binding = "b".repeat(64);
+  const initial = { scope, state, status: "new", version: 0, values: {}, binding };
+  assert.deepEqual(memoryProfileSchema(initial), initial);
+  const save = {
+    mode: "saved",
+    binding,
+    expectedRevision: 0,
+    expectedVersion: 0,
+    operationId: "profile-test",
+    bankGeneration: 0,
+    values: { province: ["浙江省区"], format: ["结论先行"] },
+  };
+  assert.deepEqual(memoryProfileInputSchema(save), save);
+  assert.throws(() =>
+    memoryProfileInputSchema({ ...save, values: { style: ["简洁概括", "详细展开"] } }),
+  );
+  assert.throws(() =>
+    memoryProfileInputSchema({ ...save, values: { workNotes: ["x".repeat(201)] } }),
+  );
+  assert.throws(() => memoryProfileInputSchema({ ...save, binding: "" }));
+});
