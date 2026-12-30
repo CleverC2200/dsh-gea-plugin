@@ -1,3 +1,4 @@
+import { answerVisibilityPath } from "../src/shared/ai-answer-visibility.ts";
 import { stockMcpRoute, stockState } from "./fixtures/branch-stock.mjs";
 import test from "./fixtures/source-test.mjs";
 import assert from "node:assert/strict";
@@ -64,11 +65,31 @@ test(
     let held;
     let heldClosed = false;
     const modelRequests = [];
+    const capture = [];
     const mcpState = stockState();
     const parts = ["源数据：", "数量差额 1.11。", "仅依据当前计划。"];
     const event = (value) => "data: " + JSON.stringify(value) + "\r\n\r\n";
     app.route((request, response, reply) => {
       const path = request.url.pathname;
+      if (path.startsWith("/gea/ai/ops/self/conversations/")) {
+        capture.push(request);
+        if (path.endsWith("/capture-policy"))
+          reply({
+            success: true,
+            result: {
+              enabled: true,
+              contentEnabled: false,
+              maxTextBytes: 0,
+              executionReceiptsEnabled: true,
+            },
+          });
+        else if (path.endsWith("/events"))
+          reply({ success: true, result: { accepted: true, durability: "VOLATILE" } }, 202);
+        else if (path.endsWith("/execution-receipts"))
+          reply({ success: true, result: { recorded: true } });
+        else reply({ success: false }, 400);
+        return true;
+      }
       if (stockMcpRoute(request, response, reply, mcpState)) return true;
       if (path === "/gea/aidata/user-agent-credential/my/list") {
         reply({
@@ -193,6 +214,90 @@ test(
           "the managed preset must mount the official Skill tool",
         );
         assert.equal(JSON.stringify(rows).includes("fixture-personal-model-secret"), false);
+        assert.equal(request.gea_context, undefined);
+      },
+    );
+    await t.test(
+      "a direct user prompt correlates model, terminal event and late visible receipt",
+      async () => {
+        const created = await app.remote("session/create", {
+          cwd: app.runtime + "/workspace",
+          agentPreset: "gea-readonly",
+        });
+        const sessionId = created.value.sessionId;
+        const selection = await app.remote("session/selectModel", {
+          sessionId,
+          provider: "gea-analysis",
+          model: "fixture-gea-model",
+        });
+        assert.ok(selection.ok);
+        const submitted = await app.remote("session/prompt", {
+          sessionId,
+          requestId: crypto.randomUUID(),
+          mode: "queue",
+          content: [{ type: "text", text: "fixture" }],
+        });
+        assert.ok(submitted.ok);
+        const rows = await ended(sessionId);
+        const message = rows.find((row) => row.type === "assistant/message");
+        const request = JSON.parse(modelRequests.at(-1).body);
+        assert.ok(
+          request.gea_context,
+          JSON.stringify({
+            capture: capture.map((r) => r.url.pathname),
+            events: rows.map((row) => row.type),
+          }),
+        );
+        const start = rows.find((row) => row.type === "turn/start");
+        const end = rows.find((row) => row.type === "turn/end");
+        const sent = () =>
+          capture.filter((r) => r.method === "POST").map((r) => JSON.parse(r.body));
+        await until(() => sent().some((p) => p.terminalState === "SUCCEEDED"), Boolean);
+        const context = request.gea_context;
+        assert.equal(context.source, "GEA_DSH");
+        assert.equal(context.conversation_id, sessionId);
+        const [terminal] = sent().filter((p) => p.type === "EXECUTION_END");
+        assert.equal(terminal.durationMs, end.time - start.time);
+        assert.deepEqual(terminal.context, context);
+        const identity = await fetch(app.origin + "/api/gea-html/identity", {
+          headers: { Cookie: app.cookie },
+        });
+        const { scope } = await identity.json();
+        const visibleAt = Date.now();
+        const report = (owner) =>
+          fetch(app.origin + answerVisibilityPath, {
+            method: "POST",
+            headers: { Cookie: app.cookie, Origin: app.origin, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              scope: owner,
+              sessionId,
+              turn: start.data.turn,
+              startSeq: start.seq,
+              startedAt: start.time,
+              firstVisibleAt: visibleAt,
+              messageId: message.data.message.id,
+              finalVisibleAt: visibleAt,
+            }),
+          });
+        assert.equal((await report("stale")).status, 409);
+        assert.equal((await report(scope)).status, 204);
+        await until(() => sent().some((p) => p.finalVisibleAt === visibleAt), Boolean);
+        assert.equal(sent().filter((p) => p.type === "EXECUTION_END").length, 1);
+        const [initial, closed, supplement] = sent().filter((p) => p.submittedAt);
+        assert.deepEqual(supplement, {
+          ...closed,
+          firstVisibleAt: visibleAt,
+          finalVisibleAt: visibleAt,
+        });
+        assert.deepEqual(supplement.context, context);
+        assert.equal(supplement.submittedAt, initial.submittedAt);
+        assert.equal(supplement.expectedLastSequence, terminal.sequence);
+        assert.equal(supplement.agentCode, "sales_forecast");
+        assert.equal(capture[0].url.search, "");
+        for (const r of capture) {
+          assert.equal(r.headers["x-tenant-id"], "0");
+          assert.equal(r.headers["x-access-token"], "fixture-gea-token");
+        }
       },
     );
     await t.test(
