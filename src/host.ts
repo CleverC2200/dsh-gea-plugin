@@ -10,6 +10,7 @@ import {
 import { MemorySessionLedger } from "./host/memory-session-ledger.ts";
 import { createGeaMemoryService } from "./host/memory-service.ts";
 import { validateServiceAccounts } from "./shared/service-accounts.js";
+import { answerVisibilityRoute } from "./host/ai-answer-visibility.ts";
 import { AiObservation, observeConversationEvents } from "./host/ai-observation.ts";
 import { AiAnswerFeedback } from "./host/ai-answer-feedback.ts";
 import { answerFeedbackStatusPath } from "./shared/ai-answer-feedback-status.ts";
@@ -580,6 +581,12 @@ export async function apply(
       let identity = business.identitySignal();
       let authenticated = business.status().authenticated;
       const lifetime = new AbortController();
+      const stopVisibility = ctx.connection.fetch.register(
+        answerVisibilityRoute(
+          () => business.pageSessionScope(),
+          (value) => observation.visible(value),
+        ),
+      );
       const stopFeedbackStatus = ctx.connection.fetch.register({
         path: answerFeedbackStatusPath,
         methods: ["GET", "POST"],
@@ -587,8 +594,7 @@ export async function apply(
         async fetch(request) {
           const scope = business.pageSessionScope();
           const headers = { "Cache-Control": "no-store" };
-          if (!scope || business.status().environment !== "test")
-            return new Response(null, { status: 401, headers });
+          if (!scope) return new Response(null, { status: 401, headers });
           if (request.method === "GET") {
             const after = new URL(request.url).searchParams.get("after");
             const signal = AbortSignal.any([
@@ -659,6 +665,7 @@ export async function apply(
         stopObservation();
         unwatch();
         lifetime.abort();
+        void stopVisibility();
         void stopFeedbackStatus();
         registration();
       };

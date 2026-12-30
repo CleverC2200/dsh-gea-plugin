@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { AnswerVisibility } from "../shared/ai-answer-visibility.ts";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionEvent } from "@deepseek-ai/dsh-session/types";
 import {
@@ -48,20 +49,27 @@ type Event =
       status: "STARTED" | ToolTerminal;
       durationMs?: number;
     }
-  | { type: "EXECUTION_END"; status: Terminal };
-type Turn = {
-  turn: number;
+  | { type: "EXECUTION_END"; status: Terminal; durationMs?: number };
+type Receipt = {
   context: ObservationContext;
+  agentCode?: string;
+  submittedAt?: number;
+  sequence: number;
+  firstVisibleAt?: number;
+  finalVisibleAt?: number;
+  finalMessage?: string;
+};
+type ClosedReceipt = Receipt & { status: Terminal; expires: number };
+type Turn = Receipt & {
+  startedAt: number;
+  startSeq: number;
+  turn: number;
   policy: Policy;
   submissions: Submission[];
-  submittedAt?: number;
-  agentCode?: string;
   modelSecret?: string;
   requestSignal?: AbortSignal;
   gatewayUnlinked?: boolean;
-  finalMessage?: string;
   toolCalls: Set<string>;
-  sequence: number;
 };
 type AnswerSource = { conversation_id: string; eventId: string; messageId: string };
 type Job = { kind: "events" | "execution-receipts"; body: object; answer?: AnswerSource };
@@ -74,9 +82,34 @@ type Epoch = {
   refreshAt: number;
   pending: Map<string, Submission>;
   turns: Map<string, Turn>;
+  closed: Map<string, ClosedReceipt>;
   jobs: Job[];
   draining: boolean;
 };
+
+function receiptKey(sessionId: string, turn: number, startSeq: number, startedAt: number) {
+  return key(sessionId, [turn, startSeq, startedAt].join(":"));
+}
+
+function timestamp(value: number | undefined): value is number {
+  return (
+    value !== undefined &&
+    Number.isSafeInteger(value) &&
+    value >= 1_000_000_000_000 &&
+    value <= Date.now() + 300_000
+  );
+}
+
+function elapsed(start: number, end: number): number | undefined {
+  const duration = end - start;
+  return Number.isSafeInteger(start) &&
+    start > 0 &&
+    Number.isSafeInteger(end) &&
+    duration >= 0 &&
+    duration <= 86_400_000
+    ? duration
+    : undefined;
+}
 
 function wireId(value: string): string {
   return /^[A-Za-z0-9._:@-]{1,128}$/.test(value)
@@ -111,7 +144,12 @@ function envelope(value: unknown): Record<string, unknown> {
 
 function readPolicy(value: unknown): Policy | undefined {
   const result = envelope(value);
-  const { enabled, contentEnabled, executionReceiptsEnabled, maxTextBytes: bytes } = result;
+  const {
+    enabled,
+    contentEnabled = false,
+    executionReceiptsEnabled,
+    maxTextBytes: bytes = 0,
+  } = result;
   if (
     typeof enabled !== "boolean" ||
     typeof contentEnabled !== "boolean" ||
@@ -206,6 +244,7 @@ export class AiObservation {
       refreshAt: 0,
       pending: new Map(),
       turns: new Map(),
+      closed: new Map(),
       jobs: [],
       draining: false,
     };
@@ -228,6 +267,7 @@ export class AiObservation {
     this.feedback?.setScope(undefined);
     epoch.pending.clear();
     epoch.turns.clear();
+    epoch.closed.clear();
     epoch.jobs.length = 0;
   }
 
@@ -240,7 +280,7 @@ export class AiObservation {
       const previous = epoch.policy;
       try {
         const response = await epoch.scope.request(endpoint + "/capture-policy", epoch.signal);
-        if (response.ok) epoch.policy = readPolicy(await response.json());
+        if (response.status === 200) epoch.policy = readPolicy(await response.json());
         else {
           await response.body?.cancel();
           epoch.policy = undefined;
@@ -255,12 +295,20 @@ export class AiObservation {
       if (
         !epoch.policy?.enabled ||
         (previous?.contentEnabled &&
-          (!epoch.policy.contentEnabled || epoch.policy.maxTextBytes < previous.maxTextBytes)) ||
-        (previous?.executionReceiptsEnabled && !epoch.policy.executionReceiptsEnabled)
+          (!epoch.policy.contentEnabled || epoch.policy.maxTextBytes < previous.maxTextBytes))
       ) {
         epoch.pending.clear();
         epoch.turns.clear();
+        epoch.closed.clear();
         epoch.jobs.length = 0;
+      } else if (previous?.executionReceiptsEnabled && !epoch.policy.executionReceiptsEnabled) {
+        epoch.closed.clear();
+        epoch.jobs = epoch.jobs.filter((job) => job.kind === "events");
+        for (const turn of epoch.turns.values()) {
+          turn.policy = { ...turn.policy, executionReceiptsEnabled: false };
+          turn.firstVisibleAt = undefined;
+          turn.finalVisibleAt = undefined;
+        }
       }
       if (epoch.policy?.enabled) {
         for (const replay of initial?.events ?? []) replay();
@@ -329,6 +377,8 @@ export class AiObservation {
     if (event.type === "turn/start" && epoch.policy?.enabled && epoch.turns.size < limit) {
       epoch.turns.set(sessionId, {
         turn: event.data.turn,
+        startSeq: event.seq,
+        startedAt: event.time,
         context: {
           source: "GEA_DSH",
           conversation_id: wireId(sessionId),
@@ -350,7 +400,12 @@ export class AiObservation {
       const status = terminal(event.data.reason.kind);
       if (status === "SUCCEEDED" && turn.finalMessage)
         this.event(epoch, turn, { type: "FINAL_OUTPUT", messageId: turn.finalMessage });
-      this.event(epoch, turn, { type: "EXECUTION_END", status });
+      this.event(epoch, turn, {
+        type: "EXECUTION_END",
+        status,
+        durationMs: status === "UNKNOWN" ? undefined : elapsed(turn.startedAt, event.time),
+      });
+      this.retainReceipt(epoch, sessionId, turn, status);
       this.receipt(epoch, turn, status);
       return;
     }
@@ -359,6 +414,7 @@ export class AiObservation {
       turn.toolCalls.add(event.data.callId);
     if (event.type === "step/start" && event.data.turn === turn.turn) {
       turn.finalMessage = undefined;
+      turn.finalVisibleAt = undefined;
       turn.toolCalls.clear();
     }
     if (event.type !== "assistant/message" || event.data.turn !== turn.turn) return;
@@ -370,8 +426,10 @@ export class AiObservation {
       messageId,
       text: publicText(turn.policy, epoch.scope, turn.modelSecret, message.content),
     });
-    if (!interrupted && !message.content.some((block) => block.type === "tool-call"))
+    if (!interrupted && !message.content.some((block) => block.type === "tool-call")) {
+      if (turn.finalMessage !== messageId) turn.finalVisibleAt = undefined;
       turn.finalMessage = messageId;
+    }
   }
 
   claim(sessionId: string, turnNumber: number, messageId: string): void {
@@ -409,6 +467,8 @@ export class AiObservation {
       return;
     }
     epoch.turns.delete(sessionId);
+    for (const id of epoch.closed.keys())
+      if (id.startsWith(sessionId + "\0")) epoch.closed.delete(id);
     for (const id of epoch.pending.keys()) {
       if (id.startsWith(sessionId + "\0")) epoch.pending.delete(id);
     }
@@ -456,7 +516,7 @@ export class AiObservation {
     gatewayUnlinked: boolean,
   ): ObservationContext | undefined {
     const turn = epoch.turns.get(sessionId);
-    if (!turn?.submittedAt || turn.requestSignal !== signal) return;
+    if (!turn || turn.submittedAt === undefined || turn.requestSignal !== signal) return;
     if (turn.agentCode && turn.agentCode !== agentCode) {
       this.closeTurn(epoch, sessionId, turn);
       return;
@@ -538,12 +598,107 @@ export class AiObservation {
     );
   }
 
-  private receipt(epoch: Epoch, turn: Turn, status?: Terminal): void {
-    if (!turn.policy.executionReceiptsEnabled) return;
+  private retainReceipt(epoch: Epoch, sessionId: string, turn: Turn, status: Terminal) {
+    if (
+      !turn.policy.executionReceiptsEnabled ||
+      !epoch.policy?.executionReceiptsEnabled ||
+      !timestamp(turn.submittedAt) ||
+      !Number.isSafeInteger(turn.startSeq)
+    )
+      return;
+    const finalMessage = status === "SUCCEEDED" ? turn.finalMessage : undefined;
+    if (turn.firstVisibleAt !== undefined && (!finalMessage || turn.finalVisibleAt !== undefined))
+      return;
+    if (epoch.closed.size >= limit) {
+      const oldest = epoch.closed.keys().next();
+      if (!oldest.done) epoch.closed.delete(oldest.value);
+    }
+    epoch.closed.set(receiptKey(sessionId, turn.turn, turn.startSeq, turn.startedAt), {
+      context: turn.context,
+      agentCode: turn.agentCode,
+      submittedAt: turn.submittedAt,
+      sequence: turn.sequence,
+      firstVisibleAt: turn.firstVisibleAt,
+      finalMessage,
+      finalVisibleAt: finalMessage ? turn.finalVisibleAt : undefined,
+      status,
+      expires: performance.now() + policyLifetimeMs,
+    });
+  }
+
+  visible(value: AnswerVisibility): void {
+    const epoch = this.epoch;
+    if (!epoch || epoch.signal.aborted) return;
+    if (epoch.initialPolicy) {
+      this.deferUntilInitialPolicy(epoch, () => this.visible(value));
+      return;
+    }
+    if (!epoch.policy?.enabled || !epoch.policy.executionReceiptsEnabled) return;
+    const { sessionId, turn, startSeq, startedAt, firstVisibleAt, finalVisibleAt, messageId } =
+      value;
+    const active = epoch.turns.get(sessionId);
+    const id = receiptKey(sessionId, turn, startSeq, startedAt);
+    const closed = epoch.closed.get(id);
+    if (closed && performance.now() > closed.expires) {
+      epoch.closed.delete(id);
+      return;
+    }
+    const receipt =
+      closed ??
+      (active?.turn === turn && active.startSeq === startSeq && active.startedAt === startedAt
+        ? active
+        : undefined);
+    if (
+      !receipt?.agentCode ||
+      !timestamp(receipt.submittedAt) ||
+      ("policy" in receipt && !receipt.policy.executionReceiptsEnabled)
+    )
+      return;
+    const earliest = Math.max(receipt.submittedAt, startedAt);
+    let changed = false;
+    if (
+      receipt.firstVisibleAt === undefined &&
+      timestamp(firstVisibleAt) &&
+      firstVisibleAt >= earliest &&
+      (receipt.finalVisibleAt === undefined || firstVisibleAt <= receipt.finalVisibleAt)
+    ) {
+      receipt.firstVisibleAt = firstVisibleAt;
+      changed = true;
+    }
+    if (
+      receipt.finalVisibleAt === undefined &&
+      (!closed || closed.status === "SUCCEEDED") &&
+      messageId &&
+      wireId(messageId) === receipt.finalMessage &&
+      timestamp(finalVisibleAt) &&
+      finalVisibleAt >= (receipt.firstVisibleAt ?? earliest)
+    ) {
+      receipt.finalVisibleAt = finalVisibleAt;
+      changed = true;
+    }
+    if (changed && closed) {
+      this.receipt(epoch, closed, closed.status);
+      if (
+        closed.firstVisibleAt !== undefined &&
+        (!closed.finalMessage || closed.finalVisibleAt !== undefined)
+      )
+        epoch.closed.delete(id);
+    }
+  }
+
+  private receipt(epoch: Epoch, turn: Turn | ClosedReceipt, status?: Terminal): void {
+    if (
+      !epoch.policy?.executionReceiptsEnabled ||
+      ("policy" in turn && !turn.policy.executionReceiptsEnabled) ||
+      !timestamp(turn.submittedAt)
+    )
+      return;
     this.enqueue(epoch, "execution-receipts", {
       context: turn.context,
       agentCode: turn.agentCode,
       submittedAt: turn.submittedAt,
+      firstVisibleAt: turn.firstVisibleAt,
+      finalVisibleAt: status === "SUCCEEDED" ? turn.finalVisibleAt : undefined,
       ...(status && { expectedLastSequence: turn.sequence, terminalState: status }),
     });
   }
@@ -580,14 +735,20 @@ export class AiObservation {
     const body = JSON.stringify(job.body);
     for (const wait of [0, 250, 1000]) {
       if (wait) await delay(wait, undefined, { signal: epoch.signal, ref: false });
-      if (epoch.signal.aborted || !epoch.policy?.enabled) return false;
+      if (
+        epoch.signal.aborted ||
+        !epoch.policy?.enabled ||
+        (job.kind === "execution-receipts" && !epoch.policy.executionReceiptsEnabled)
+      )
+        return false;
       const response = await epoch.scope
         .request(endpoint + "/" + job.kind, epoch.signal, body)
         .catch(() => undefined);
       if (!response) continue;
       if (response.ok) {
         const result = envelope(await response.json().catch(() => undefined));
-        if (job.kind === "execution-receipts") return result.recorded === true;
+        if (job.kind === "execution-receipts")
+          return response.status === 200 && result.recorded === true;
         if (response.status !== 202 || result.durability !== "VOLATILE") return false;
         if (result.accepted === true) {
           if (job.answer && !epoch.signal.aborted) {
