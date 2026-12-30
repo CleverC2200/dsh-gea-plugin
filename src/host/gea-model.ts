@@ -352,18 +352,27 @@ export class GeaModelAdapter extends LlmAdapter {
     const signal = options.signal ?? new AbortController().signal;
     const models = new AutomaticModels(this.business.config);
     const summary = options.purpose === "compaction";
+    let answerWithoutTools: ToolFallback | undefined;
     for (;;) {
       signal.throwIfAborted();
       this.requestOwners.get(signal)?.throwIfAborted();
       let published = false;
       const buffered: StreamChunk[] = [];
       try {
-        for await (const chunk of this.streamAttempt({ ...options, signal }, undefined, models)) {
-          if (summary) buffered.push(chunk);
-          else {
-            published = true;
-            yield chunk;
+        const attempt = answerWithoutTools
+          ? { ...options, signal, tools: [] }
+          : { ...options, signal };
+        for await (const chunk of this.streamAttempt(attempt, answerWithoutTools, models)) {
+          if (summary || (!published && chunk.type === "block-start")) {
+            buffered.push(chunk);
+            continue;
           }
+          if (!published) {
+            published = true;
+            yield* buffered;
+            buffered.length = 0;
+          }
+          yield chunk;
         }
         signal.throwIfAborted();
         this.requestOwners.get(signal)?.throwIfAborted();
@@ -373,13 +382,13 @@ export class GeaModelAdapter extends LlmAdapter {
         signal.throwIfAborted();
         this.requestOwners.get(signal)?.throwIfAborted();
         if (!models.current) throw error;
-        if (error instanceof AnswerWithoutTools && !summary && !published) {
-          yield* this.streamAttempt(
-            { ...options, signal, model: models.current, tools: [] },
-            error.reason,
-          );
-          return;
+        if (error instanceof AnswerWithoutTools && !summary && !published && !answerWithoutTools) {
+          answerWithoutTools = error.reason;
+          continue;
         }
+        answerWithoutTools = undefined;
+        const failedModel = models.current;
+        models.current = undefined;
         if (error instanceof IncompatibleImage && models.hasNext) continue;
         if (!(error instanceof LlmError) || !automaticFailoverCodes.has(error.code)) throw error;
         if (published || !models.hasNext)
@@ -393,7 +402,7 @@ export class GeaModelAdapter extends LlmAdapter {
           JSON.stringify({
             event: "GEA_MODEL_FAILOVER",
             sessionId: options.sessionId,
-            model: models.current,
+            model: failedModel,
             code: error.code,
             requestId: error.failure.requestId,
           }),
@@ -458,7 +467,8 @@ export class GeaModelAdapter extends LlmAdapter {
         options.sessionId,
       );
       signal.throwIfAborted();
-      if (automatic) options = { ...options, model: automatic.next(route) };
+      if (automatic)
+        options = { ...options, model: automatic.select(route, Boolean(answerWithoutTools)) };
       if (!route.models.includes(options.model))
         throw new LlmError(
           "GEA_MODEL_NOT_FOUND: 当前Agent不支持所选模型，请按当前Agent重新发现并选择模型；不能借用其它Agent的模型身份。",
@@ -554,7 +564,10 @@ export class GeaModelAdapter extends LlmAdapter {
           business.capture.diagnostic(captured, "received", value),
         );
       }
-      if (!response.body) throw new Error("GEA_MODEL_HTTP_NO_BODY");
+      if (!response.body) {
+        if (automatic) throw new LlmError("模型网关未返回响应内容。", "GEA_MODEL_HTTP_NO_BODY");
+        throw new Error("GEA_MODEL_HTTP_NO_BODY");
+      }
       stage = "流式读取";
       if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream"))
         throw new Error("GEA_MODEL_NOT_SSE");

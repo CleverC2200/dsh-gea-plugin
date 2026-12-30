@@ -35,10 +35,11 @@ export class AutomaticModels {
 
   constructor(private readonly config: Deployment) {}
 
-  next(route: GeaModelRoute): string {
+  select(route: GeaModelRoute, retryWithoutTools: boolean): string {
     this.consumer ??= route.agentCode;
     if (this.consumer !== route.agentCode)
       throw new LlmError("当前业务身份已变化，请重新发送。", "GEA_MODEL_CONSUMER_CHANGED");
+    if (retryWithoutTools && this.current) return this.current;
     this.remaining ??= localPriority(this.config, route);
     this.remaining = this.remaining.filter((id) => route.models.includes(id));
     this.current = this.remaining.shift();

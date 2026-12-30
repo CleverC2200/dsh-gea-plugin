@@ -450,3 +450,62 @@ test("auto does not splice another model into a partial response", async (t) => 
   await assert.rejects(f.run(), { code: "GEA_AUTO_MODEL_INTERRUPTED" });
   assert.deepEqual(f.calls, ["b"]);
 });
+
+test("auto skips a candidate withdrawn during a failed request and ignores new additions until the next request", async (t) => {
+  const f = autoFixture(t, (body, { route }) => {
+    if (body.model !== "b") return success();
+    route.models = ["new", "a"];
+    return unavailable(503);
+  });
+  await f.run();
+  assert.deepEqual(f.calls, ["b", "a"]);
+  await f.run();
+  assert.deepEqual(f.calls, ["b", "a", "new"]);
+});
+
+test("a missing response body or an empty event stream advances to the next candidate", async (t) => {
+  const f = autoFixture(t, (body) => {
+    if (body.model === "b") return new Response(null, { status: 204 });
+    if (body.model === "c") return streamReply("");
+    return success();
+  });
+  await f.run();
+  assert.deepEqual(f.calls, ["b", "c", "a"]);
+});
+
+test("automatic compaction discards a partial summary before switching", async (t) => {
+  const f = autoFixture(t, (body) =>
+    body.model === "b"
+      ? streamReply('data: {"choices":[{"index":0,"delta":{"content":"discard"}}]}\n\n')
+      : success(),
+  );
+  const chunks = await f.run("gea-auto", { purpose: "compaction" });
+  assert.deepEqual(
+    chunks.filter((chunk) => chunk.type === "text-delta").map((chunk) => chunk.text),
+    ["answer"],
+  );
+  assert.deepEqual(f.calls, ["b", "c"]);
+});
+
+test("an upstream failure before the first delta leaves only the successful model's blocks", async (t) => {
+  const f = autoFixture(t, (body) =>
+    body.model === "b"
+      ? streamReply('data: {"error":{"code":"MODEL_UPSTREAM_UNAVAILABLE"}}\n\n')
+      : success(),
+  );
+  const chunks = await f.run();
+  assert.deepEqual(f.calls, ["b", "c"]);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.type),
+    ["block-start", "text-delta", "block-end", "finish"],
+  );
+});
+
+test("automatic failover cannot switch to a different business consumer", async (t) => {
+  const f = autoFixture(t, (_, { route }) => {
+    route.agentCode = "other";
+    return unavailable(503);
+  });
+  await assert.rejects(f.run(), { code: "GEA_MODEL_CONSUMER_CHANGED" });
+  assert.deepEqual(f.calls, ["b"]);
+});
