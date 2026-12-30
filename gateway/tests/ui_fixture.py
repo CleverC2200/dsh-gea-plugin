@@ -23,6 +23,10 @@ def request(endpoint, body):
     with urllib.request.urlopen(req) as response:
         return json.load(response)['result']
 
+if '--empty' in sys.argv:
+    print(json.dumps({'port': server.server_port}), flush=True)
+    threading.Event().wait()
+
 state = request('settings', {'generationEnabled': True, 'expectedRevision': 0, 'operationId': 'fixture-enable'})['state']
 examples = [('preference','使用中文，先给结论再展开说明','我喜欢回答尽量简洁，结合具体业务场景给出建议。'),('background','关注产销协同与企业 AI 应用','我负责计划、生产、库存之间的衔接。'),('habit','方案需要明确负责人和验收标准','我习惯行动建议同时说明下一步与预期结果。'),('preference','优先用表格呈现多方案对比','我偏好对比方案时列出适用场景、收益和限制。')]
 for index, (category, title, content) in enumerate(examples):
