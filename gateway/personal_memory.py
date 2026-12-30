@@ -3340,6 +3340,40 @@ PROFILE_SINGLE = {'style': ('简洁概括', '适中说明', '详细展开'),
                   'order': ('先看整体再看明细', '先看异常再看原因', '先看进度再看差距')}
 
 
+PROFILE_ANSWER_OPTIONS = {
+    **PROFILE_SINGLE,
+    'format': ('结论先行', '分点列举', '表格对比', '图表展示', '标明单位', '少用术语'),
+}
+PROFILE_LOOKUP_FIELDS = {
+    '业务范围': ('region', 'province', 'base', 'branch', 'category', 'metrics', 'workNotes'),
+    '关注指标': ('metrics',),
+    '表达偏好': ('style', 'format', 'styleNotes'),
+    '工作习惯': ('order', 'steps', 'habitNotes'),
+}
+
+
+def profile_lookup(query):
+    request = re.fullmatch(
+        r'(?:请)?(?:告诉我|列出|查看|说说|显示)?(?:我|本人)(?:(?:设置|保存|填写|选)(?:了哪些|的)|的)?'
+        r'(业务范围|关注指标|表达偏好|回答偏好|回复偏好|工作习惯|分析习惯)(?:是什么|有哪些|有什么|是怎样的)?[？?。]?',
+        query.strip())
+    if not request:
+        return ()
+    aliases = {'回答偏好': '表达偏好', '回复偏好': '表达偏好', '分析习惯': '工作习惯'}
+    return PROFILE_LOOKUP_FIELDS[aliases.get(request[1], request[1])]
+
+
+def profile_for_answer(values, requested):
+    if requested:
+        return {PROFILE_FIELDS[key]: values[key] for key in requested if key in values}
+    result = {}
+    for key, options in PROFILE_ANSWER_OPTIONS.items():
+        selected = [item for item in values.get(key, ()) if item in options]
+        if selected:
+            result[PROFILE_FIELDS[key]] = selected
+    return result
+
+
 def validate_profile(values):
     exact_fields(values, PROFILE_FIELDS)
     for name, items in values.items():
@@ -5063,10 +5097,10 @@ class Gateway:
             return result
         if recall_denied_objects(recall_queries(query, [])):
             return result
-        business = re.search('库存|缺货|销量|产销|销售|订单|补货|排产|货龄|周转|达成率|发货|提报|分仓|省区|品类|基地|大区|业务范围', query)
-        style = re.search('回答偏好|表达偏好|回复偏好|回答方式|怎么回答|怎么回复', query)
-        habits = re.search('工作习惯|分析习惯|分析顺序|常用步骤', query)
-        if not (business or style or habits):
+        requested = profile_lookup(query)
+        if not requested and not re.search(
+                '库存|缺货|销量|产销|销售|订单|补货|排产|货龄|周转|达成率|发货|提报|分仓|省区|品类|基地|大区|业务范围|'
+                '回答偏好|表达偏好|回复偏好|回答方式|怎么回答|怎么回复|工作习惯|分析习惯|分析顺序|常用步骤', query):
             return result
         with self.metadata.transaction() as db:
             state = self.metadata.state(db, scope)
@@ -5082,23 +5116,7 @@ class Gateway:
         with self.metadata.transaction() as db:
             if self.metadata.state(db, scope)['revision'] != state['revision']:
                 raise MemoryError('MEMORY_VERSION_CONFLICT', 409)
-        fields = set(PROFILE_FIELDS) if business else set()
-        if style:
-            fields.update(('style', 'format', 'styleNotes'))
-        if habits:
-            fields.update(('order', 'steps', 'habitNotes'))
-        if re.search('全部可见|全部范围|全国|所有地区|不限定范围', query):
-            fields.difference_update(('region', 'province', 'base', 'branch', 'category'))
-        else:
-            if re.search('华东|华南|华中|华北|西北|西南|东北|浙江|江苏|上海|安徽|江西|河南|湖北|湖南|广东|广西|海南|全部大区|全部省区', query):
-                fields.difference_update(('region', 'province'))
-            if re.search('(?:郑州|遂平|湖州|所有|全部)基地', query):
-                fields.discard('base')
-            if re.search('(?:长沙|南昌|南京|所有|全部)分仓', query):
-                fields.discard('branch')
-            if re.search('水饺|汤圆|面点|休闲|全部品类|所有品类', query):
-                fields.discard('category')
-        data = {label: values[k] for k, label in PROFILE_FIELDS.items() if k in fields and k in values}
+        data = profile_for_answer(values, requested)
         if data:
             result['manual'] = {'content': json.dumps(data, ensure_ascii=False), 'updatedAt': item['updatedAt']}
             result['candidateCount'] = result.get('candidateCount', 0) + 1

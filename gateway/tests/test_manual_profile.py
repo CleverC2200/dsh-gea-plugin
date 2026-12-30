@@ -72,21 +72,36 @@ class ProfileTests(GenerationHTTPFixture):
         self.assertEqual(self.profile()['values'], body['values'])
         self.assertEqual(len(GenerationUpstream.writes),1)
 
-    def test_profile_is_scoped_to_permitted_business_questions(self):
-        self.save(self.changes(values={'province':['浙江省区'], 'category':['水饺'], 'format':['结论先行']}))
-        def recall(text):
-            return self.gateway.dispatch('recall', {'X-Access-Token':'a', 'X-GEA-Environment':'production',
-                'X-GEA-Memory-Protocol':'2','X-GEA-Memory-Profile':'1'}, {'query':text})
-        self.assertIn('浙江省区', recall('本周订单满足率怎么样？')['manual']['content'])
-        self.assertNotIn('浙江省区', recall('只看华南的订单满足率')['manual']['content'])
-        self.assertNotIn('水饺', recall('只看汤圆库存')['manual']['content'])
-        self.assertIn('浙江省区', recall('只看汤圆库存')['manual']['content'])
-        self.assertNotIn('浙江省区', recall('查询江苏的库存')['manual']['content'])
-        self.assertIn('水饺', recall('查询江苏的库存')['manual']['content'])
-        self.assertIn('结论先行', recall('最近库存怎么样？')['manual']['content'])
+    def recall(self, text):
+        return self.gateway.dispatch('recall', {'X-Access-Token':'a', 'X-GEA-Environment':'production',
+            'X-GEA-Memory-Protocol':'2','X-GEA-Memory-Profile':'1'}, {'query':text})
+
+    def test_profile_never_supplies_filter_values_for_business_questions(self):
+        values = {'region':['华东大区'], 'province':['浙江省区'], 'branch':['南京分仓'], 'base':['湖州基地'],
+                  'category':['水饺'], 'metrics':['订单满足率'], 'workNotes':['负责汤圆'],
+                  'format':['结论先行', '只查浙江'], 'style':['简洁概括'], 'styleNotes':['只查上海'],
+                  'order':['先看异常再看原因'], 'steps':['对比同期'], 'habitNotes':['只看华南']}
+        self.save(self.changes(values=values))
+        expected = {'呈现方式':['结论先行'], '回答详略':['简洁概括'], '分析顺序':['先看异常再看原因']}
+        for text in ('本周订单满足率怎么样？','只看华南的订单满足率','只看汤圆库存','查询江苏的库存',
+                     '查询全国库存','按我的业务范围查库存','我的业务范围是什么？再查一下库存'):
+            result = self.recall(text)
+            self.assertEqual(json.loads(result['manual']['content']), expected, text)
+            self.assertEqual(result['memories'], [])
+        self.assertEqual(self.profile()['values'],values)
         for text in ('不要使用个人记忆，帮我看库存', '你好', '我叫什么名字', '翻译：库存'):
-            self.assertNotIn('manual', recall(text), text)
+            self.assertNotIn('manual', self.recall(text), text)
         self.assertNotIn('manual',self.request('recall', {'query':'本周订单满足率怎么样？'},protocol=2)[1]['result'])
+
+    def test_scope_is_available_for_direct_profile_questions_only(self):
+        values = {'province':['浙江省区'], 'category':['水饺'], 'steps':['对比同期'], 'styleNotes':['先讲结论']}
+        self.save(self.changes(values=values))
+        self.assertNotIn('manual',self.recall('最近库存怎么样？'))
+        self.assertEqual(json.loads(self.recall('我设置的业务范围是什么？')['manual']['content']),
+                         {'省区':['浙江省区'], '品类':['水饺']})
+        self.assertEqual(json.loads(self.recall('我的工作习惯是什么？')['manual']['content']),{'常用步骤':['对比同期']})
+        self.assertEqual(json.loads(self.recall('我的表达偏好是什么？')['manual']['content']),{'表达说明':['先讲结论']})
+        self.assertNotIn('manual',self.recall('不要查我的业务范围，直接看库存'))
 
     def test_rejected_first_save_is_cleaned_and_can_be_replaced(self):
         body = self.changes()
