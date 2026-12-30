@@ -60,6 +60,20 @@ test("business menu labels rename inventory pages without republishing plugin bu
 });
 const menuOf = (ids) =>
   resolveBusinessMenu(BUSINESS_MENU_PRESET, new Map(ids.map((id) => [id, `${id} 名称`])));
+test("MPS keeps its menu title whether or not the page is installed", () => {
+  const id = "plan-category-production";
+  for (const installed of [true, false]) {
+    const entries = menuOf(installed ? [id] : []).flatMap((group) => group.entries);
+    assert.deepEqual(
+      entries.find((entry) => entry.id === id),
+      {
+        id,
+        title: "主生产计划(MPS)",
+        disabled: !installed,
+      },
+    );
+  }
+});
 test("left menu follows the fixed prototype directory and disables unavailable pages", () => {
   const groups = menuOf([
     "gea-proof",
