@@ -103,6 +103,19 @@ class ProfileTests(GenerationHTTPFixture):
         self.assertEqual(json.loads(self.recall('我的表达偏好是什么？')['manual']['content']),{'表达说明':['先讲结论']})
         self.assertNotIn('manual',self.recall('不要查我的业务范围，直接看库存'))
 
+    def test_profile_lookup_does_not_turn_into_a_default_for_the_next_question(self):
+        values = {'province': ['浙江省区'], 'category': ['水饺'], 'format': ['结论先行']}
+        self.save(self.changes(values=values))
+        question = '我设置的业务范围是什么？'
+        shown = json.loads(self.recall(question)['manual']['content'])
+        self.assertEqual(shown, {'省区': ['浙江省区'], '品类': ['水饺']})
+        before = self.profile()
+        for text in ('最近库存怎么样？', f'当前会话最近明确的用户主题：{question}\n当前追问：库存呢？'):
+            result = self.recall(text)
+            self.assertEqual(json.loads(result['manual']['content']), {'呈现方式': ['结论先行']})
+            self.assertEqual(result['memories'], [])
+        self.assertEqual(self.profile(), before)
+
     def test_rejected_first_save_is_cleaned_and_can_be_replaced(self):
         body = self.changes()
         GenerationUpstream.operation_status = 'failed'
