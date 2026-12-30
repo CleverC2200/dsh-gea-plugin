@@ -325,6 +325,11 @@ test(
             model,
           });
           assert.equal(choice.ok, true, JSON.stringify(choice));
+          assert.equal(choice.value.selected.model, model);
+          await until(
+            () => app.remote("session/modelCatalog"),
+            (catalog) => catalog.value?.default.model === model,
+          );
         };
         const before = modelRequests.length;
         mode = "failover";
