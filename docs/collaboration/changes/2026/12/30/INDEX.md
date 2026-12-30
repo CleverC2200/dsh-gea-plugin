@@ -3,4 +3,5 @@
 
 | 编号 | 模块 | 状态 | 详情 |
 |---|---|---|---|
+| CHANGE-20261230-memory-guide-g | GEA | 待发布 | [GEA 0.0.533 · 首次记忆引导](CHANGE-20261230-memory-guide-g.md) |
 | CHANGE-20261230-gea-answer-feedback | GEA | 待发布 | [正式环境同步答复评价和建议 · 0.0.532](CHANGE-20261230-gea-answer-feedback.md) |
