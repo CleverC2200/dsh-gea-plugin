@@ -854,14 +854,13 @@ export class Business {
       redact: (text) => redactObservationText(text, auth.token),
       request: (path, caller, body) =>
         request(path, body === undefined ? "GET" : "POST", caller, body),
-      ...(this.environment === "test" &&
-        auth.id && {
-          feedback: {
-            owner: JSON.stringify([this.environment, base, auth.tenantId, auth.id]),
-            signal,
-            request,
-          },
-        }),
+      ...(auth.id && {
+        feedback: {
+          owner: JSON.stringify([this.environment, base, auth.tenantId, auth.id]),
+          signal,
+          request,
+        },
+      }),
     };
   }
 
