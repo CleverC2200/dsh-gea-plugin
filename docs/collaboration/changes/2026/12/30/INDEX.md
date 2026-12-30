@@ -5,3 +5,4 @@
 |---|---|---|---|
 | CHANGE-20261230-memory-guide-g | GEA | 待发布 | [GEA 0.0.533 · 首次记忆引导](CHANGE-20261230-memory-guide-g.md) |
 | CHANGE-20261230-gea-answer-feedback | GEA | 待发布 | [正式环境同步答复评价和建议 · 0.0.532](CHANGE-20261230-gea-answer-feedback.md) |
+| CHANGE-20261230-stock-pages-g | 构建发布 | 待发布 | [支持工作台 0.1.318 库存查询优化 · 0.0.534](CHANGE-20261230-stock-pages-g.md) |
