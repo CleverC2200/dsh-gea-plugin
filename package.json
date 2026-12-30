@@ -1,6 +1,6 @@
 {
   "name": "@cleverc2200/gea-dsh-prototype",
-  "version": "0.0.531",
+  "version": "0.0.532",
   "private": true,
   "geaPluginUpdateStrategy": "managed-suite",
   "packageManager": "pnpm@11.27.0",
