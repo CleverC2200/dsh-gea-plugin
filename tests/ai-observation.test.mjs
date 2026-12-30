@@ -841,3 +841,55 @@ test("A08 disabled capture, no receipts, forbidden, offline and 503 retry preser
   assert.equal(events[0].durationMs, 8000);
   assert.deepEqual(events, [events[0], events[0], events[0]]);
 });
+
+test("A08 switching receipts off while a turn runs preserves its execution duration", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const h = harness(t);
+  let enabled = true;
+  const { requests } = h.scope((operation) =>
+    operation === "capture-policy"
+      ? reply({ ...policy, executionReceiptsEnabled: enabled })
+      : undefined,
+  );
+  await setImmediate();
+  const run = timing(h);
+  await setImmediate();
+  enabled = false;
+  now += 300001;
+  h.emit("other", "agent/inbox/spliced", {
+    inserted: [{ source: { kind: "user" }, id: "refresh", content: [] }],
+  });
+  await setImmediate();
+  run.finish();
+  await setImmediate();
+  assert.equal(ended(requests, run.context)[0]?.durationMs, 8000);
+  assert.equal(receipts(requests, run.context).length, 0);
+});
+
+test("A07 deferring until policy resolution keeps source timings and valid final-only paint", async (t) => {
+  const h = harness(t);
+  const gate = Promise.withResolvers();
+  const { requests } = h.scope((operation) =>
+    operation === "capture-policy" ? gate.promise : undefined,
+  );
+  await setImmediate();
+  const run = timing(h);
+  run.answer();
+  run.finish();
+  run.visible({
+    firstVisibleAt: submittedAt - 10,
+    messageId: run.messageId,
+    finalVisibleAt: submittedAt + 8350,
+  });
+  gate.resolve(reply(policy));
+  await eventually(() => requests.some((x) => x.payload?.finalVisibleAt));
+  const bodies = requests.map((r) => r.payload).filter(Boolean);
+  const [end] = bodies.filter((x) => x.type === "EXECUTION_END");
+  const last = bodies.at(-1);
+  assert.equal(end.durationMs, 8000);
+  assert.equal(last.finalVisibleAt, submittedAt + 8350);
+  assert.ok(!("firstVisibleAt" in last));
+  assert.equal(last.expectedLastSequence, end.sequence);
+  assert.deepEqual(last.context, end.context);
+});

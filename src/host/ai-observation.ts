@@ -295,13 +295,20 @@ export class AiObservation {
       if (
         !epoch.policy?.enabled ||
         (previous?.contentEnabled &&
-          (!epoch.policy.contentEnabled || epoch.policy.maxTextBytes < previous.maxTextBytes)) ||
-        (previous?.executionReceiptsEnabled && !epoch.policy.executionReceiptsEnabled)
+          (!epoch.policy.contentEnabled || epoch.policy.maxTextBytes < previous.maxTextBytes))
       ) {
         epoch.pending.clear();
         epoch.turns.clear();
         epoch.closed.clear();
         epoch.jobs.length = 0;
+      } else if (previous?.executionReceiptsEnabled && !epoch.policy.executionReceiptsEnabled) {
+        epoch.closed.clear();
+        epoch.jobs = epoch.jobs.filter((job) => job.kind === "events");
+        for (const turn of epoch.turns.values()) {
+          turn.policy = { ...turn.policy, executionReceiptsEnabled: false };
+          turn.firstVisibleAt = undefined;
+          turn.finalVisibleAt = undefined;
+        }
       }
       if (epoch.policy?.enabled) {
         for (const replay of initial?.events ?? []) replay();
@@ -728,7 +735,12 @@ export class AiObservation {
     const body = JSON.stringify(job.body);
     for (const wait of [0, 250, 1000]) {
       if (wait) await delay(wait, undefined, { signal: epoch.signal, ref: false });
-      if (epoch.signal.aborted || !epoch.policy?.enabled) return false;
+      if (
+        epoch.signal.aborted ||
+        !epoch.policy?.enabled ||
+        (job.kind === "execution-receipts" && !epoch.policy.executionReceiptsEnabled)
+      )
+        return false;
       const response = await epoch.scope
         .request(endpoint + "/" + job.kind, epoch.signal, body)
         .catch(() => undefined);
