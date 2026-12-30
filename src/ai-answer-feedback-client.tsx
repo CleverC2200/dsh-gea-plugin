@@ -90,9 +90,7 @@ function createAnswerFeedbackStatus(ctx: Pick<Context, "geaIdentity">) {
   function followIdentity() {
     const current = ctx.geaIdentity.getSnapshot();
     const scope =
-      listeners.size && current.status?.environment === "test" && current.status.authenticated
-        ? (current.scope ?? undefined)
-        : undefined;
+      listeners.size && current.status?.authenticated ? (current.scope ?? undefined) : undefined;
     if (scope === observer?.scope) return;
     observer?.lifetime.abort();
     observer = undefined;

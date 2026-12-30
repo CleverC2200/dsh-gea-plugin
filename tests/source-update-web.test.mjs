@@ -38,7 +38,7 @@ test(
   { skip: process.env.GEA_TEST_SOURCE_CORE !== "1", timeout: 600000, sourceSetupCount: 4 },
   async (t) => {
     await fs.mkdir(parent, { recursive: true });
-    let base, baseline, proposalA, proposalB;
+    let base, baseDigest, baseline, proposalA, proposalB;
     const app = await measureSourceUpdate(t, "baseline", "profile-start", () =>
       profile(t, {
         normalStartup: true,
@@ -80,9 +80,10 @@ test(
 
           for (const accepted of Object.values(baseRecord.compatibility))
             accepted.workbench.push(plannedWorkbench);
-          await fs.writeFile(baseRecordFile, JSON.stringify(baseRecord, null, 2));
+          const manifest = JSON.stringify(baseRecord, null, 2);
+          baseDigest = digest(manifest);
+          await fs.writeFile(baseRecordFile, manifest);
           await selectSourceCombination(runtime, base.id, core);
-          baseline = await readSourceUpdateBaseline(runtime, core);
         },
       }),
     );
@@ -140,10 +141,7 @@ test(
           ],
         });
       }
-      const workbenchVersions = [
-        baseline.components[workbench].version,
-        proposals[1].releases[0].version,
-      ];
+      const workbenchVersions = [base.dependencies[workbench], proposals[1].releases[0].version];
       for (const proposal of proposals)
         proposal.releases[0].compatible.workbench = workbenchVersions;
       [proposalA, proposalB] = proposals;
@@ -320,17 +318,21 @@ test(
         assert.match(receipt.text, /100/);
         assert.match(JSON.stringify(priorRows), /合计130件/);
         const actual = await readSourceUpdateBaseline(app.runtime, core);
+        if (phase === "baseline") {
+          assert.equal(actual.id, base.id);
+          assert.equal(actual.manifestSha256, baseDigest);
+          assert.deepEqual(actual.history, {});
+          baseline = actual;
+        }
         assert.equal(
           actual.components[gea].version,
           ["gea-updated", "both-updated"].includes(phase)
             ? proposalA.releases[0].version
-            : baseline.components[gea].version,
+            : base.dependencies[gea],
         );
         assert.equal(
           actual.components[workbench].version,
-          phase === "both-updated"
-            ? proposalB.releases[0].version
-            : baseline.components[workbench].version,
+          phase === "both-updated" ? proposalB.releases[0].version : base.dependencies[workbench],
         );
         assert.equal(await fs.readFile(userFile, "utf8"), "ticket10 retained data");
         const modules = await fs.realpath(
