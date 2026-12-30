@@ -387,6 +387,8 @@ test("personal memory audit keeps the action path and omits private data and rep
   );
   const endpoints = [
     "state",
+    "profile",
+    "profile-save",
     "settings",
     "list",
     "get",

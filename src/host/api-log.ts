@@ -81,7 +81,7 @@ const CATALOG: CatalogDefinition[] = [
       replayPolicy: "blocked",
       replayNote: METADATA_REPLAY_NOTE,
     },
-    /^\/v1\/memory\/(?:state|settings|list|get|recall|generate|update|delete|clear|operations)$/,
+    /^\/v1\/memory\/(?:state|profile|profile-save|settings|list|get|recall|generate|update|delete|clear|operations)$/,
   ),
   ...[
     {

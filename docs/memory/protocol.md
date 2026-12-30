@@ -86,3 +86,18 @@ cleanups 逐步持久化后端终态、物理删除及待删除的父/子 operat
 | 输入包含凭据标签、裸推理密钥或 SSH 登录命令 | 插件在准入前跳过记忆处理，网关在拆题与提取前独立检查 | 插件仓 `tests/pre-step.test.mjs` 和 [网关入口测试](../../gateway/tests/test_recall_selection.py) |
 | 同一实例接收不同环境的请求 | `Gateway.recall` 按已认证环境选择复核器 | [生产与测试身份交替请求](../../gateway/tests/test_recall_selection.py) |
 | 复核服务失败、明确拒选或无可用证据 | `Gateway.recall` 与 `linked_question_evidence` 核验证据并保留部分命中状态 | [多事件召回](../../gateway/tests/test_event_scope.py) 和 [复核失败](../../gateway/tests/test_recall_reviewgate.py) |
+
+## 首次引导和本人设置
+
+协议 2 通过 Host 的同名 POST 入口使用以下两项能力。未提供这些能力的网关不触发首次引导。页面不提供身份，网关仍在线核定当前环境、租户与用户。
+
+| 动作 | 请求 | 返回 |
+| --- | --- | --- |
+| profile | 空对象 | scope、state、binding、version、status、values 和可选 pendingId |
+| profile-save | mode、values、binding、expectedVersion、expectedRevision、bankGeneration、operationId | MemoryOperation |
+
+binding 从读回取得，仅防止意外把另一身份的草稿提交到当前账户，不充当认证。状态 new 首次展示，later 留下继续入口，skipped 不主动弹出，done 已处理。已有对话记忆的老用户可从设置进入。保存时 mode 为 saved，values 至少有一个非空数组。业务范围字段为 region、province、base、branch、category、metrics、workNotes，表达字段为 style、format、styleNotes，习惯字段为 order、steps、habitNotes。详略和分析顺序各单选，说明每条最多 200 字。普通标签为用户确认的显示名称，仅作偏好，不作为授权、正式组织代码或页面查询参数。later、skipped、clear 均只接受空 values。clear 仅清除本人设置，原清空所有记忆仍覆盖两类数据。
+
+本人设置使用保留逻辑文档 gea_manual_profile 和独立物理版本，来源为 manual，无对应会话。该文档不进入对话条目计数、普通列表、直接编辑、来源跳转或自动提取。正文只存 Hindsight。首次写入及修改复用人工编辑的操作回执、版本校验和清理屏障，完成后才能读取新版本。客户端回读版本与内容后才报告成功。开关仍只控制自动生成。
+
+同时声明协议 2 与 X-GEA-Memory-Profile 为 1 时，允许召回的相关请求可附加 manual 对象，含 content 与 updatedAt。禁止查询、局部排除、敏感输入及跳过的请求不附加。插件将本人设置放在普通召回之前，沿用会话绑定、当轮版本复查和总预算。普通业务问数仅可附加预设的回答详略、呈现方式和分析顺序。业务范围、指标、常用步骤和所有自由文本均不作为普通问数的默认条件。仅当用户单独询问本人已保存的某一类偏好时，才按类别展示原值。复合问法不触发该展示。本人设置不参与工具选择、MCP 参数拼装或页面筛选。业务工具与数据页面仍须单独取得权限并校验条件。日志只保留审计元数据，禁止重放。
