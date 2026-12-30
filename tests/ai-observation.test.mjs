@@ -599,3 +599,297 @@ test("metadata-only capture keeps a bounded queue without blocking later convers
       .every(({ operation, payload }) => operation === "events" && !("text" in payload)),
   );
 });
+
+const submittedAt = 1798596000000;
+const sessionId = "sample-session-01";
+
+function timing(h, turn = 7, start = submittedAt + 200, submission = submittedAt) {
+  const startSeq = turn * 10;
+  const id = "question-" + turn;
+  const signal = new AbortController().signal;
+  const emit = (type, data, time, extra) =>
+    h.emit(sessionId, type, { turn, ...data }, { time, ...extra });
+  emit(
+    "agent/inbox/spliced",
+    { inserted: [{ id, source: { kind: "user" }, content: [] }] },
+    submission,
+  );
+  emit("turn/start", {}, start, { seq: startSeq });
+  h.observation.claim(sessionId, turn, id);
+  h.observation.bindRequest(sessionId, turn, signal);
+  const dispatch = () => h.observation.modelRequest(sessionId, signal, "example-agent", "secret");
+  const context = dispatch();
+  const messageId = sessionId + "-answer-" + turn;
+  const visible = (fields) =>
+    h.observation.visible({ sessionId, turn, startSeq, startedAt: start, ...fields });
+  const finish = (kind = "completed", time = submittedAt + 8200) =>
+    emit("turn/end", { reason: { kind } }, time);
+  return {
+    context,
+    dispatch,
+    emit,
+    visible,
+    messageId,
+    finish,
+    answer: () => h.answer(sessionId, turn, "公开答复"),
+  };
+}
+
+const payloads = (requests, execution) =>
+  requests.flatMap(({ payload }) =>
+    payload?.context?.execution_id === execution?.execution_id && payload ? [payload] : [],
+  );
+const ended = (requests, execution) =>
+  payloads(requests, execution).filter((x) => x.type === "EXECUTION_END");
+const receipts = (requests, execution) =>
+  payloads(requests, execution).filter((x) => x.terminalState);
+
+test("A01 streaming paint, execution end and late final receipt have independent clocks", async (t) => {
+  const h = harness(t);
+  const { requests } = h.scope(undefined, { enabled: true, executionReceiptsEnabled: true });
+  await setImmediate();
+  const run = timing(h);
+  assert.ok(run.context);
+  run.emit(
+    "assistant/live-chunk",
+    { chunk: { type: "text-delta", text: "片段" } },
+    submittedAt + 600,
+  );
+  await setImmediate();
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[1].payload, {
+    context: run.context,
+    agentCode: "example-agent",
+    submittedAt,
+  });
+  run.visible({ firstVisibleAt: submittedAt + 1400 });
+  run.emit(
+    "assistant/message",
+    {
+      message: {
+        id: "intermediate",
+        source: { provider: "gea-analysis" },
+        content: [{ type: "text", text: "进度" }, { type: "tool-call" }],
+      },
+    },
+    submittedAt + 3000,
+    { surfaceOp: "append" },
+  );
+  run.answer();
+  run.finish();
+  await setImmediate();
+  const base = { context: run.context, agentCode: "example-agent" };
+  const receipt = {
+    ...base,
+    submittedAt,
+    firstVisibleAt: submittedAt + 1400,
+    expectedLastSequence: 5,
+    terminalState: "SUCCEEDED",
+  };
+  assert.deepEqual(receipts(requests, run.context), [receipt]);
+  run.visible({ messageId: run.messageId, finalVisibleAt: submittedAt + 8350 });
+  run.finish();
+  await setImmediate();
+  assert.deepEqual(receipts(requests, run.context), [
+    receipt,
+    { ...receipt, finalVisibleAt: submittedAt + 8350 },
+  ]);
+  assert.deepEqual(ended(requests, run.context), [
+    {
+      ...base,
+      eventId: run.context.execution_id + ".5",
+      sequence: 5,
+      revision: 0,
+      type: "EXECUTION_END",
+      status: "SUCCEEDED",
+      durationMs: 8000,
+    },
+  ]);
+  assert.equal(requests.length, 9);
+  assert.doesNotMatch(JSON.stringify(requests), /进度|公开答复|片段/);
+});
+
+test("A02 single presentation and replay, A06 late delivery and identity isolation", async (t) => {
+  const h = harness(t);
+  const { requests } = h.scope();
+  await setImmediate();
+  const one = timing(h);
+  one.answer();
+  one.finish();
+  const two = timing(h, 8);
+  two.answer();
+  const once = {
+    firstVisibleAt: submittedAt + 4100,
+    finalVisibleAt: submittedAt + 4100,
+    messageId: two.messageId,
+  };
+  two.visible(once);
+  two.finish();
+  one.visible({ ...once, messageId: one.messageId, startSeq: 80 });
+  one.visible({ ...once, messageId: one.messageId });
+  one.visible({ ...once, messageId: one.messageId, finalVisibleAt: submittedAt + 4300 });
+  two.visible({ ...once, firstVisibleAt: submittedAt + 5000 });
+  const three = timing(h, 9);
+  three.answer();
+  three.finish();
+  await setImmediate();
+  assert.notEqual(one.context.execution_id, two.context.execution_id);
+  assert.equal(receipts(requests, one.context).length, 2);
+  assert.equal(receipts(requests, two.context).length, 1);
+  for (const run of [one, two]) {
+    const last = receipts(requests, run.context).at(-1);
+    assert.equal(last.finalVisibleAt, once.firstVisibleAt);
+    assert.equal(last.firstVisibleAt, once.firstVisibleAt);
+  }
+  const next = h.scope();
+  three.visible({ ...once, messageId: three.messageId });
+  await setImmediate();
+  assert.equal(next.requests.length, 1);
+  assert.equal(receipts(requests, three.context).length, 1);
+});
+
+test("A03 failures before output, A04 interrupted visible output, A05 parallel tools and retry", async (t) => {
+  const h = harness(t);
+  const { requests } = h.scope();
+  await setImmediate();
+  let turn = 1;
+  for (const [kind, state] of [
+    ["aborted", "CANCELLED"],
+    ["blocked", "REJECTED"],
+    ["error", "FAILED"],
+  ]) {
+    const run = timing(h, turn++);
+    run.finish(kind);
+    await setImmediate();
+    assert.equal(ended(requests, run.context)[0].durationMs, 8000);
+    assert.equal(ended(requests, run.context)[0].status, state);
+    const [receipt] = receipts(requests, run.context);
+    assert.equal(receipt.terminalState, state);
+    assert.ok(!("firstVisibleAt" in receipt || "finalVisibleAt" in receipt));
+  }
+  const run = timing(h);
+  const tools = ["a", "b"].map((callId) => {
+    run.emit("tool/call", { callId }, submittedAt + 400);
+    return h.observation.startTool(sessionId, callId, "example");
+  });
+  tools.forEach((done) => done("SUCCEEDED"));
+  run.emit("step/start", { step: 2 }, submittedAt + 1000);
+  assert.deepEqual(run.dispatch(), run.context);
+  run.visible({ firstVisibleAt: submittedAt + 1300 });
+  run.answer();
+  run.finish("aborted");
+  run.visible({ messageId: run.messageId, finalVisibleAt: submittedAt + 8350 });
+  await setImmediate();
+  assert.equal(ended(requests, run.context)[0].durationMs, 8000);
+  assert.equal(receipts(requests, run.context)[0].firstVisibleAt, submittedAt + 1300);
+  assert.ok(receipts(requests, run.context).every((r) => !("finalVisibleAt" in r)));
+});
+
+test("A07 zero, invalid clocks and uncorrelated render observations", async (t) => {
+  const h = harness(t);
+  const { requests } = h.scope();
+  await setImmediate();
+  for (const [turn, elapsed] of [0, -1, 86400000, 86400001, 0.5].entries()) {
+    const start = submittedAt + 200;
+    const run = timing(h, turn + 1, start);
+    run.visible({ startSeq: 777, firstVisibleAt: start });
+    run.visible({ firstVisibleAt: submittedAt - 1 });
+    run.visible({ firstVisibleAt: Date.now() + 360000 });
+    run.answer();
+    run.finish("completed", start + elapsed);
+    run.visible({ messageId: "wrong", finalVisibleAt: start + 500 });
+    await setImmediate();
+    const event = ended(requests, run.context)[0];
+    if (elapsed === 0 || elapsed === 86400000) assert.equal(event.durationMs, elapsed);
+    else assert.ok(!("durationMs" in event));
+    assert.equal(receipts(requests, run.context).length, 1);
+    assert.ok(!("firstVisibleAt" in receipts(requests, run.context)[0]));
+    assert.ok(!("finalVisibleAt" in receipts(requests, run.context)[0]));
+  }
+  const invalid = timing(h, 8, submittedAt, 1798596000);
+  invalid.finish();
+  await setImmediate();
+  assert.equal(receipts(requests, invalid.context).length, 0);
+  assert.equal(ended(requests, invalid.context)[0].durationMs, 8200);
+});
+
+test("A08 disabled capture, no receipts, forbidden, offline and 503 retry preserve one logical end", async (t) => {
+  const h = harness(t);
+  const denied = h.scope(undefined, { ...policy, enabled: false });
+  await setImmediate();
+  timing(h).finish();
+  await setImmediate();
+  assert.equal(denied.requests.length, 1);
+  let tries = 0;
+  const { requests } = h.scope(
+    (operation, payload) => {
+      if (payload?.type === "USER_INPUT") return new Response(null, { status: 403 });
+      if (payload?.type === "EXECUTION_END") {
+        tries++;
+        if (tries === 1) return Promise.reject(Error("offline"));
+        if (tries === 2) return new Response(null, { status: 503 });
+      }
+    },
+    { ...policy, executionReceiptsEnabled: false },
+  );
+  await setImmediate();
+  const run = timing(h);
+  run.finish();
+  await eventually(() => tries === 3);
+  const events = ended(requests, run.context);
+  assert.equal(requests.length, 5);
+  assert.equal(events[0].durationMs, 8000);
+  assert.deepEqual(events, [events[0], events[0], events[0]]);
+});
+
+test("A08 switching receipts off while a turn runs preserves its execution duration", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const h = harness(t);
+  let enabled = true;
+  const { requests } = h.scope((operation) =>
+    operation === "capture-policy"
+      ? reply({ ...policy, executionReceiptsEnabled: enabled })
+      : undefined,
+  );
+  await setImmediate();
+  const run = timing(h);
+  await setImmediate();
+  enabled = false;
+  now += 300001;
+  h.emit("other", "agent/inbox/spliced", {
+    inserted: [{ source: { kind: "user" }, id: "refresh", content: [] }],
+  });
+  await setImmediate();
+  run.finish();
+  await setImmediate();
+  assert.equal(ended(requests, run.context)[0]?.durationMs, 8000);
+  assert.equal(receipts(requests, run.context).length, 0);
+});
+
+test("A07 deferring until policy resolution keeps source timings and valid final-only paint", async (t) => {
+  const h = harness(t);
+  const gate = Promise.withResolvers();
+  const { requests } = h.scope((operation) =>
+    operation === "capture-policy" ? gate.promise : undefined,
+  );
+  await setImmediate();
+  const run = timing(h);
+  run.answer();
+  run.finish();
+  run.visible({
+    firstVisibleAt: submittedAt - 10,
+    messageId: run.messageId,
+    finalVisibleAt: submittedAt + 8350,
+  });
+  gate.resolve(reply(policy));
+  await eventually(() => requests.some((x) => x.payload?.finalVisibleAt));
+  const bodies = requests.map((r) => r.payload).filter(Boolean);
+  const [end] = bodies.filter((x) => x.type === "EXECUTION_END");
+  const last = bodies.at(-1);
+  assert.equal(end.durationMs, 8000);
+  assert.equal(last.finalVisibleAt, submittedAt + 8350);
+  assert.ok(!("firstVisibleAt" in last));
+  assert.equal(last.expectedLastSequence, end.sequence);
+  assert.deepEqual(last.context, end.context);
+});
