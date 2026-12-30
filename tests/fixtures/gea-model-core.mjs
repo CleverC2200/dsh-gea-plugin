@@ -550,7 +550,9 @@ it("real Core retains max-tokens reasoning and text while dispatching neither co
       { type: "text", text: "partial answer" },
     ]),
   );
-  expect(message?.data.message.source?.replayState).toBeUndefined();
+  expect(message?.data.message.source?.replayState).toEqual({
+    response: { geaModel: { id: "test", name: "Fixture" } },
+  });
 });
 it("real Core saves a reasoning-only stop as a completed ordinary generation", async () => {
   const f = await model(
@@ -1015,8 +1017,17 @@ it.each([true, false])(
     expect(events.at(-1).data.reason.kind === "completed").toBe(recover);
     if (recover) {
       expect(JSON.stringify(agent.session.deriveMessages())).toContain("automatic response");
+      const message = events.find((row) => row.type === "assistant/message").data.message;
+      expect(message.source.model).toBe("gea-auto");
+      expect(message.source.replayState.response.geaModel).toEqual({
+        id: "backup",
+        name: "backup",
+      });
+      expect(JSON.stringify(message.content)).not.toContain("backup");
       await turn(f.ctx, agent, "try again");
       expect(calls).toEqual(["test", "backup", "test", "backup"]);
+      await turn(f.ctx, agent, "skip the cooling model");
+      expect(calls).toEqual(["test", "backup", "test", "backup", "backup"]);
     }
   },
 );

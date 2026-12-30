@@ -31,12 +31,48 @@ export function automaticContextWindow(config: Deployment, route: GeaModelRoute)
   return minimum;
 }
 
+const cooldownMs = 5 * 60 * 1000;
+
+export class ModelCooldowns {
+  private readonly failures = new Map<string, "once" | number>();
+
+  available(consumer: string, model: string) {
+    const key = JSON.stringify([consumer, model]);
+    const until = this.failures.get(key);
+    if (typeof until !== "number") return true;
+    if (Date.now() < until) return false;
+    this.failures.delete(key);
+    return true;
+  }
+
+  fail(consumer: string, model: string) {
+    const key = JSON.stringify([consumer, model]);
+    if (!this.available(consumer, model)) return;
+    this.failures.set(key, this.failures.has(key) ? Date.now() + cooldownMs : "once");
+  }
+
+  succeed(consumer: string, model: string) {
+    this.failures.delete(JSON.stringify([consumer, model]));
+  }
+}
+
 export class AutomaticModels {
   private remaining?: string[];
   private consumer?: string;
   current?: string;
 
-  constructor(private readonly config: Deployment) {}
+  constructor(
+    private readonly config: Deployment,
+    private readonly cooldowns: ModelCooldowns,
+  ) {}
+
+  failed() {
+    if (this.consumer && this.current) this.cooldowns.fail(this.consumer, this.current);
+  }
+
+  succeeded() {
+    if (this.consumer && this.current) this.cooldowns.succeed(this.consumer, this.current);
+  }
 
   select(route: GeaModelRoute, retryWithoutTools: boolean): string {
     this.consumer ??= route.agentCode;
@@ -45,6 +81,13 @@ export class AutomaticModels {
     if (retryWithoutTools && this.current) return this.current;
     this.remaining ??= localPriority(this.config, route);
     this.remaining = this.remaining.filter((id) => route.models.includes(id));
+    const authorized = this.remaining.length;
+    this.remaining = this.remaining.filter((id) => this.cooldowns.available(route.agentCode, id));
+    if (authorized && !this.remaining.length)
+      throw new LlmError(
+        "自动候选模型连续请求失败，正在冷却。请稍后重试或手动选择模型。",
+        "GEA_AUTO_MODELS_COOLING",
+      );
     this.current = this.remaining.shift();
     if (!this.current)
       throw new LlmError(

@@ -94,15 +94,15 @@ function fixture(
   };
 }
 
-test("first installation replaces the removed official default with the first GEA-managed model", async (t) => {
+test("first installation starts in automatic mode", async (t) => {
   const f = fixture(t);
   await f.run();
-  assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "managed-first" }]);
+  assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "gea-auto" }]);
 });
-test("an available deployment preference takes priority over the first managed model", async (t) => {
+test("a legacy deployment default does not displace automatic mode on first use", async (t) => {
   const f = fixture(t, { configured: "managed-second" });
   await f.run();
-  assert.equal(f.saved[0].model, "managed-second");
+  assert.equal(f.saved[0].model, "gea-auto");
 });
 test("a user's still-authorized GEA model and reasoning effort are retained", async (t) => {
   const f = fixture(t, {
@@ -111,14 +111,12 @@ test("a user's still-authorized GEA model and reasoning effort are retained", as
   await f.run();
   assert.deepEqual(f.saved, []);
 });
-test("a removed GEA default switches to a managed model and retains its supported effort", async (t) => {
+test("a temporarily unavailable GEA choice and effort stay saved", async (t) => {
   const f = fixture(t, {
     current: { provider: "gea-analysis", model: "removed-model", reasoningEffort: "max" },
   });
   await f.run();
-  assert.deepEqual(f.saved, [
-    { provider: "gea-analysis", model: "managed-first", reasoningEffort: "max" },
-  ]);
+  assert.deepEqual(f.saved, []);
 });
 for (const [name, options, code] of [
   ["missing credentials", { credentials: [] }, "GEA_MODEL_CREDENTIAL_MISSING"],
@@ -137,7 +135,7 @@ for (const [name, options, code] of [
         f.run(),
         (error) => error.code === code && /联系管理员/.test(error.message),
       );
-      assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "removed-model" }]);
+      assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "gea-auto" }]);
     },
   );
 test("a model list from an expired identity cannot overwrite the new account's defaults", async (t) => {
@@ -166,7 +164,7 @@ for (const deniedAt of ["list", "claim"])
         error.code === (deniedAt === "list" ? "GEA_HTTP_403" : "GEA_MODEL_HTTP_403") &&
         /联系管理员/.test(error.message),
     );
-    assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "removed-model" }]);
+    assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "gea-auto" }]);
     assert.equal(f.business.status().authenticated, true);
   });
 

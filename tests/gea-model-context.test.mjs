@@ -322,7 +322,7 @@ test("GEA sends image-only and mixed history as ordered image_url blocks on ever
 
 function autoFixture(t, respond, priority = ["removed", "b", "b", "c", "a"]) {
   t.mock.method(console, "info", () => {});
-  const identity = new AbortController();
+  let identity = new AbortController();
   const owner = new AbortController();
   const calls = [];
   const allowed = [];
@@ -351,13 +351,13 @@ function autoFixture(t, respond, priority = ["removed", "b", "b", "c", "a"]) {
     expireModelLogin: () => identity.abort(),
     fetchExternal: async (_url, init) => {
       const body = JSON.parse(init.body);
-      assert.equal(new Headers(init.headers).get("X-GEA-Agent-Code"), "sales_forecast");
+      assert.equal(new Headers(init.headers).get("X-GEA-Agent-Code"), route.agentCode);
       calls.push(body.model);
       return respond(body, { identity, owner, route });
     },
   };
   const adapter = new GeaModelAdapter(business, async () => ({
-    consumerCode: "sales_forecast",
+    consumerCode: route.agentCode,
     signal: owner.signal,
   }));
   const run = (model = "gea-auto", extra = {}) =>
@@ -370,7 +370,17 @@ function autoFixture(t, respond, priority = ["removed", "b", "b", "c", "a"]) {
         ...extra,
       }),
     );
-  return { calls, allowed, run, adapter, route };
+  return {
+    calls,
+    allowed,
+    run,
+    adapter,
+    route,
+    switchIdentity() {
+      identity.abort();
+      identity = new AbortController();
+    },
+  };
 }
 
 function unavailable(status) {
@@ -556,4 +566,57 @@ test("automatic failover cannot switch to a different business consumer", async 
   });
   await assert.rejects(f.run(), { code: "GEA_MODEL_CONSUMER_CHANGED" });
   assert.deepEqual(f.calls, ["b"]);
+});
+
+test("auto cools after two consecutive transient failures, manual requests bypass the five minute wait", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = autoFixture(t, (body) => (body.model === "b" ? unavailable(503) : success()));
+  for (let i = 0; i < 2; i++) {
+    const result = await f.run();
+    assert.deepEqual(result.at(-1).replayState.response.geaModel, { id: "c", name: "C" });
+  }
+  await assert.rejects(f.run("b"), { code: "SERVER" });
+  now += 299999;
+  await f.run();
+  assert.deepEqual(f.calls, ["b", "c", "b", "c", "b", "c"]);
+  now++;
+  await f.run();
+  await f.run();
+  assert.deepEqual(f.calls.slice(6), ["b", "c", "b", "c"]);
+});
+
+test("successful auto responses reset consecutive failures and identify the real model", async (t) => {
+  let count = 0;
+  const f = autoFixture(t, (body) =>
+    body.model === "b" && ++count % 2 === 1 ? unavailable(429) : success(),
+  );
+  for (const expected of ["c", "b", "c", "b"]) {
+    const chunks = await f.run();
+    assert.equal(chunks.at(-1).replayState.response.geaModel.id, expected);
+  }
+  const direct = await f.run("a");
+  assert.deepEqual(direct.at(-1).replayState.response.geaModel, { id: "a", name: "A" });
+  assert.equal((await f.run("a", { purpose: "session-title" })).at(-1).replayState, undefined);
+});
+
+test("cooldown is isolated by consumer and identity, and never admits unlisted models", async (t) => {
+  const f = autoFixture(t, (body) => (body.model === "a" ? success() : unavailable(503)), ["b"]);
+  for (let i = 0; i < 2; i++) await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_EXHAUSTED" });
+  await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_COOLING" });
+  assert.deepEqual(f.calls, ["b", "b"]);
+  await f.run("a");
+  f.route.agentCode = "workbench";
+  await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_EXHAUSTED" });
+  f.route.agentCode = "sales_forecast";
+  await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_COOLING" });
+  f.switchIdentity();
+  await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_EXHAUSTED" });
+  assert.deepEqual(f.calls, ["b", "b", "a", "b", "b"]);
+});
+
+test("denials cannot start a cooldown or switch automatic candidates", async (t) => {
+  const f = autoFixture(t, () => unavailable(403));
+  for (let i = 0; i < 3; i++) await assert.rejects(f.run(), { code: "GEA_MODEL_HTTP_403" });
+  assert.deepEqual(f.calls, ["b", "b", "b"]);
 });

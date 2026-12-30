@@ -4,7 +4,7 @@ test('first launch provisions company environments and model without business in
  const {mkdtemp,readFile,writeFile,rm}=require('node:fs/promises');const {join}=require('node:path');
  const dir=await mkdtemp(join(require('node:os').tmpdir(),'gea-defaults-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  const path=join(dir,'gea.config.json');await ensureConfiguration(path);const c=JSON.parse(await readFile(path,'utf8'));
- assert.equal(c.environment,'production');assert.equal(c.geaEnvironments.production,'https://gea.synear.cn/gea-boot');assert.equal(c.geaEnvironments.test,'https://gea.synear.cn:4443/gea-boot');assert.equal(c.analysis.source,'gea');assert.equal(c.analysis.model,'2085162185715609601');
+ assert.equal(c.environment,'production');assert.equal(c.geaEnvironments.production,'https://gea.synear.cn/gea-boot');assert.equal(c.geaEnvironments.test,'https://gea.synear.cn:4443/gea-boot');assert.equal(c.analysis.source,'gea');assert.equal(c.analysis.model,'gea-auto');
  await writeFile(path,'{"existing":true}');await ensureConfiguration(path);assert.equal(await readFile(path,'utf8'),'{"existing":true}');
 });
 test('backend readiness accepts only its loopback launch URL',()=>{

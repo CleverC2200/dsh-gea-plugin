@@ -16,7 +16,7 @@ test(
           mode: "model",
           source: "gea",
           agentCode: "sales_forecast",
-          model: "original-model",
+          model: "gea-auto",
           contextWindow: 32768,
           maxTokens: 2048,
         },
@@ -75,6 +75,7 @@ test(
     absent(await catalog());
     assert.equal((await app.login()).ok, true);
     const initial = await catalog();
+    assert.equal(initial.default.model, "gea-auto");
     assert.deepEqual(
       initial.groups
         .find((group) => group.id === "gea-analysis")

@@ -1,3 +1,4 @@
+import { mountAnswerModel } from "./answer-model-client.tsx";
 import { mountAnswerVisibility } from "./ai-answer-visibility-client.tsx";
 import { mountPluginUpdatesClient } from "./plugin-detail-updates.tsx";
 import { mountAnswerFeedbackStatus } from "./ai-answer-feedback-client.tsx";
@@ -31,6 +32,7 @@ export function apply(ctx: Context): void {
   });
   ctx.effect(() => identity.start());
   ctx.effect(() => mountAnswerFeedbackStatus(ctx));
+  ctx.effect(() => mountAnswerModel(ctx));
   ctx.effect(() => mountAnswerVisibility(ctx));
   ctx.provide("businessNavigation", {
     read: async (signal) => {

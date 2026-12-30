@@ -62,7 +62,7 @@ test('a fresh Electron installation opens the workbench without a connection or 
   await expect.poll(async()=>JSON.parse(await readFile(join(data,'plugins/selection.json'),'utf8')),{timeout:30000}).toMatchObject({booting:null,verified:'baseline'});
   await expect(page.locator('input[name="production"],input[name="test"],input[name="model"],#setup')).toHaveCount(0);
   const labels=await app.evaluate(({Menu})=>Menu.getApplicationMenu().items.flatMap(item=>item.submenu?.items.map(i=>i.label)??[]));assert.ok(!labels.includes('连接设置'));
-  const config=JSON.parse(await readFile(join(data,'gea.config.json'),'utf8'));assert.equal(config.analysis.model,'2085162185715609601');
+  const config=JSON.parse(await readFile(join(data,'gea.config.json'),'utf8'));assert.equal(config.analysis.model,'gea-auto');
   const status=await page.evaluate(()=>fetch('/api/gea-proof/status',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()));assert.equal(status.value.authenticated,false);
   await mkdir('.runtime/verification',{recursive:true});await page.screenshot({path:'.runtime/verification/desktop-first-launch.png'});
 });

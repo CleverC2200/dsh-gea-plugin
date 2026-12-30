@@ -33,6 +33,7 @@ import {
   AUTO_MODEL,
   AUTO_MODEL_NAME,
   AutomaticModels,
+  ModelCooldowns,
   automaticContextWindow,
   modelMenu,
 } from "./model-priority.ts";
@@ -140,34 +141,13 @@ export async function initializeGeaDefaultModel(
   defaults: Pick<Context["agentDefaultModel"], "currentSelection" | "saveSelection">,
   signal: AbortSignal,
 ): Promise<void> {
-  let route: Awaited<ReturnType<Business["modelRoute"]>>;
   try {
-    route = await business.modelRoute(signal, WORKBENCH_AGENT_CODE);
-  } catch (error) {
+    await business.modelRoute(signal, WORKBENCH_AGENT_CODE);
+  } finally {
     signal.throwIfAborted();
     if (defaults.currentSelection().provider !== "gea-analysis")
-      await defaults.saveSelection({
-        provider: "gea-analysis",
-        model: business.config.analysisModel,
-      });
-    throw error;
+      await defaults.saveSelection({ provider: "gea-analysis", model: AUTO_MODEL });
   }
-  signal.throwIfAborted();
-  const current = defaults.currentSelection();
-  if (
-    current.provider === "gea-analysis" &&
-    (current.model === AUTO_MODEL || route.models.includes(current.model))
-  )
-    return;
-  const model = route.models.includes(business.config.analysisModel)
-    ? business.config.analysisModel
-    : route.models[0]!;
-  const effort = geaKeptReasoningEffort(current);
-  await defaults.saveSelection({
-    provider: "gea-analysis",
-    model,
-    ...(effort === undefined ? {} : { reasoningEffort: effort }),
-  });
 }
 
 type ReadImage = (ref: ImageRef, signal: AbortSignal) => Promise<{ data: Uint8Array }>;
@@ -236,6 +216,7 @@ async function prepareImages(
 }
 
 export class GeaModelAdapter extends LlmAdapter {
+  private readonly cooldowns = new WeakMap<AbortSignal, ModelCooldowns>();
   private readonly requestOwners = new WeakMap<AbortSignal, AbortSignal>();
   constructor(
     private readonly business: Business,
@@ -352,7 +333,13 @@ export class GeaModelAdapter extends LlmAdapter {
   }
   private async *streamAutomatic(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const signal = options.signal ?? new AbortController().signal;
-    const models = new AutomaticModels(this.business.config);
+    const identity = this.business.identitySignal();
+    let cooldowns = this.cooldowns.get(identity);
+    if (!cooldowns) {
+      cooldowns = new ModelCooldowns();
+      this.cooldowns.set(identity, cooldowns);
+    }
+    const models = new AutomaticModels(this.business.config, cooldowns);
     const summary = options.purpose === "compaction";
     let answerWithoutTools: ToolFallback | undefined;
     for (;;) {
@@ -365,6 +352,7 @@ export class GeaModelAdapter extends LlmAdapter {
           ? { ...options, signal, tools: [] }
           : { ...options, signal };
         for await (const chunk of this.streamAttempt(attempt, answerWithoutTools, models)) {
+          if (chunk.type === "finish") models.succeeded();
           if (summary || (!published && chunk.type === "block-start")) {
             buffered.push(chunk);
             continue;
@@ -390,9 +378,13 @@ export class GeaModelAdapter extends LlmAdapter {
         }
         answerWithoutTools = undefined;
         const failedModel = models.current;
-        models.current = undefined;
-        if (error instanceof IncompatibleImage && models.hasNext) continue;
+        if (error instanceof IncompatibleImage && models.hasNext) {
+          models.current = undefined;
+          continue;
+        }
         if (!(error instanceof LlmError) || !automaticFailoverCodes.has(error.code)) throw error;
+        models.failed();
+        models.current = undefined;
         if (published || !models.hasNext)
           throw new LlmError(
             (published ? "模型输出已中断，未切换模型。" : "自动选择的可用模型均请求失败。") +
@@ -610,9 +602,23 @@ export class GeaModelAdapter extends LlmAdapter {
             }),
           );
         }
+        const output =
+          chunk.type === "finish" && options.purpose === undefined
+            ? {
+                ...chunk,
+                replayState: {
+                  response: {
+                    geaModel: {
+                      id: options.model,
+                      name: route.names?.[options.model] ?? options.model,
+                    },
+                  },
+                },
+              }
+            : chunk;
         if (unavailableMpsTools.length || personal?.missing.size || answerWithoutTools)
-          unpublished.push(chunk);
-        else yield chunk;
+          unpublished.push(output);
+        else yield output;
       }
       if (!reportedUsage)
         console.info(

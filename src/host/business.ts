@@ -1,3 +1,4 @@
+import { AUTO_MODEL } from "./model-priority.ts";
 import { LoginAccounts, type LoginSelection } from "./login-accounts.ts";
 import { PageConnectionLog } from "./page-connection-log.ts";
 import { desktopLoginStore, type LoginStore } from "./remembered-login.ts";
@@ -1635,7 +1636,9 @@ export class Business {
       source: this.base,
       provider: this.config.analysisMode === "model" ? "gea-analysis" : "gea-proof",
       model:
-        models?.length && !models.includes(this.config.analysisModel)
+        models?.length &&
+        this.config.analysisModel !== AUTO_MODEL &&
+        !models.includes(this.config.analysisModel)
           ? models[0]
           : this.config.analysisModel,
       discoveredModels: models ?? [],

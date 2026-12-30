@@ -212,6 +212,10 @@ test(
         const rows = await ended(await submit());
         const message = rows.find((row) => row.type === "assistant/message");
         assert.ok(message, JSON.stringify(rows));
+        assert.deepEqual(message.data.message.source.replayState.response.geaModel, {
+          id: "fixture-gea-model",
+          name: "GEA 测试模型",
+        });
         assert.ok(JSON.stringify(message).includes(parts.join("")), JSON.stringify(message));
         assert.equal(rows.find((row) => row.type === "turn/end").data.reason.kind, "completed");
         assert.equal(modelRequests.length, 1);
@@ -357,6 +361,12 @@ test(
             modelRequests.slice(before).map((request) => JSON.parse(request.body).model),
             [qwen, glm],
           );
+          const response = rows.find((row) => row.type === "assistant/message").data.message;
+          assert.equal(response.source.model, "gea-auto");
+          assert.deepEqual(response.source.replayState.response.geaModel, {
+            id: glm,
+            name: "glm-5.3-flash",
+          });
           assert.equal((await app.rpc("model/discover")).value.selected, "gea-auto");
         } finally {
           mode = "stop";

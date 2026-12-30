@@ -60,6 +60,7 @@ test("ordinary GEA bundle accepts empty public settings without downgrading to r
   assert.equal(value.geaBaseUrl, "https://gea.synear.cn/gea-boot");
   assert.equal(value.analysisMode, "model");
   assert.equal(value.analysisSource, "gea");
+  assert.equal(value.analysisModel, "gea-auto");
   assert.equal(value.analysisAgentCode, "sales_forecast");
   assert.equal(value.runtimeDir, undefined);
   assert.equal(value.agentSqlRead, false);
