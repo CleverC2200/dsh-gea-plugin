@@ -79,7 +79,10 @@ test(
       initial.groups
         .find((group) => group.id === "gea-analysis")
         .models.map((row) => [row.id, row.name]),
-      [["first-model", "首次目录模型"]],
+      [
+        ["gea-auto", "自动"],
+        ["first-model", "首次目录模型"],
+      ],
     );
     const created = await app.remote("session/create", { cwd: app.runtime + "/workspace" });
     assert.equal(created.ok, true, JSON.stringify(created));
@@ -109,7 +112,10 @@ test(
       next.groups
         .find((group) => group.id === "gea-analysis")
         .models.map((row) => [row.id, row.name]),
-      [["second-model", "新身份目录模型"]],
+      [
+        ["gea-auto", "自动"],
+        ["second-model", "新身份目录模型"],
+      ],
     );
     assert.deepEqual(
       next.default,

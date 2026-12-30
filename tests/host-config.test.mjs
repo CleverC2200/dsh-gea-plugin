@@ -129,3 +129,10 @@ test("ordinary Host never probes unconfigured credentials and rejects inline sec
   );
   assert.equal(reads, 0);
 });
+
+test("the local automatic priority accepts an ordered model list without changing the deployment model", () => {
+  assert.deepEqual(Config({ ...input }).analysisModelPriority, []);
+  const value = Config({ ...input, analysisModelPriority: ["beta", "alpha"] });
+  assert.deepEqual(value.analysisModelPriority, ["beta", "alpha"]);
+  assert.equal(value.analysisModel, "receipt");
+});

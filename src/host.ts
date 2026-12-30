@@ -19,6 +19,7 @@ import {
   geaKeptReasoningEffort,
   initializeGeaDefaultModel,
 } from "./host/gea-model.ts";
+import { modelMenu } from "./host/model-priority.ts";
 import { mountPluginUpdates } from "./host/plugin-updates.ts";
 import { createPluginUpdatePriority } from "./host/plugin-update-priority.ts";
 import {
@@ -169,6 +170,7 @@ export const Config = z.object({
   testPluginDistribution: z.any<unknown>(),
   analysisMode: z.union(["receipt", "model"]).default("model"),
   analysisModel: z.string().default(companyDefaults.analysis.model),
+  analysisModelPriority: z.array(z.string()).default([]),
   analysisSource: z.union(["gea", "direct", "receipt"]).default("gea"),
   analysisAgentCode: z.string().default(companyDefaults.analysis.agentCode),
   inputByteBudget: z
@@ -1159,13 +1161,24 @@ export async function apply(
                             },
                           }
                         : await business.modelRoute(request.signal, discoveryConsumer);
-                    const selected = route.models.includes(config.analysisModel)
-                      ? config.analysisModel
-                      : route.models[0]!;
+                    const menu = config.analysisSource === "gea" ? modelMenu(route) : route;
+                    const current = ctx.agentDefaultModel.currentSelection();
+                    const preferred =
+                      requestedPreset === undefined && current.provider === "gea-analysis"
+                        ? current.model
+                        : config.analysisModel;
+                    const selected = menu.models.includes(preferred)
+                      ? preferred
+                      : route.models.includes(config.analysisModel)
+                        ? config.analysisModel
+                        : route.models[0]!;
                     request.signal.throwIfAborted();
 
-                    const kept = geaKeptReasoningEffort(ctx.agentDefaultModel.currentSelection());
-                    if (requestedPreset === undefined)
+                    const kept = geaKeptReasoningEffort(current);
+                    if (
+                      requestedPreset === undefined &&
+                      (current.provider !== "gea-analysis" || current.model !== selected)
+                    )
                       await ctx.agentDefaultModel.saveSelection({
                         provider: "gea-analysis",
                         model: selected,
@@ -1173,10 +1186,10 @@ export async function apply(
                       });
                     value = {
                       ...(requestedPreset === undefined ? {} : { consumerCode: discoveryConsumer }),
-                      models: route.models,
+                      models: menu.models,
                       selected,
-                      names: route.names,
-                      selectedName: route.names[selected],
+                      names: menu.names,
+                      selectedName: menu.names[selected],
                     };
                     break;
                   }

@@ -97,6 +97,7 @@ test("the default catalog, model metadata and inference use workbench while scop
   };
   const adapter = new GeaModelAdapter(business);
   assert.deepEqual(await adapter.listModels("gea-analysis"), [
+    { provider: "gea-analysis", id: "gea-auto", name: "自动" },
     { provider: "gea-analysis", id: "fixture", name: "Fixture" },
   ]);
   assert.equal((await adapter.resolveModel("gea-analysis", "fixture")).name, "Fixture");
@@ -251,7 +252,7 @@ test("GEA sends image-only and mixed history as ordered image_url blocks on ever
       () => undefined,
       () => "https://fixture.invalid",
     ),
-    config: { modelRequestTimeoutMs: 1000 },
+    config: { analysisModelPriority: ["text", "vision"], modelRequestTimeoutMs: 1000 },
     identitySignal: () => identity.signal,
     assertExecutionAllowed() {},
     modelRoute: async (_signal, agentCode) => ({
@@ -314,4 +315,138 @@ test("GEA sends image-only and mixed history as ordered image_url blocks on ever
   assert.equal(await dispatch("vision", [imageOnly, imageOnly, imageOnly]), "error");
   assert.equal(bodies.length, 3);
   assert.equal(reads.length, 3);
+  assert.equal(await dispatch("gea-auto", [imageOnly]), "stop");
+  assert.equal(bodies[3].model, "vision");
+  assert.equal(reads.length, 4);
+});
+
+function autoFixture(t, respond, priority = ["removed", "b", "b", "c"]) {
+  t.mock.method(console, "info", () => {});
+  const identity = new AbortController();
+  const owner = new AbortController();
+  const calls = [];
+  const allowed = [];
+  const route = {
+    agentCode: "sales_forecast",
+    models: ["a", "b", "c"],
+    names: { a: "A", b: "B", c: "C" },
+    contextWindows: { a: 65536, b: 131072, c: 32768 },
+    baseUrl: "https://fixture.invalid",
+    secret: "fixture-only",
+  };
+  const business = {
+    config: { analysisModel: "c", analysisModelPriority: priority, modelRequestTimeoutMs: 1000 },
+    capture: new GeaRequestCapture(
+      "",
+      () => undefined,
+      () => "https://fixture.invalid",
+    ),
+    identitySignal: () => identity.signal,
+    assertExecutionAllowed: (consumer) => allowed.push(consumer),
+    modelRoute: async () => route,
+    expireModelLogin: () => identity.abort(),
+    fetchExternal: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(new Headers(init.headers).get("X-GEA-Agent-Code"), "sales_forecast");
+      calls.push(body.model);
+      return respond(body, { identity, owner, route });
+    },
+  };
+  const adapter = new GeaModelAdapter(business, async () => ({
+    consumerCode: "sales_forecast",
+    signal: owner.signal,
+  }));
+  const run = (model = "gea-auto", extra = {}) =>
+    Array.fromAsync(
+      adapter.stream({
+        provider: "gea-analysis",
+        model,
+        messages: [],
+        reasoningEffort: "max",
+        ...extra,
+      }),
+    );
+  return { calls, allowed, run, adapter, route };
+}
+
+function unavailable(status) {
+  return Response.json({ error: { code: "unavailable" } }, { status });
+}
+
+function streamReply(data) {
+  return new Response(data, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+function success() {
+  return streamReply(
+    'data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+  );
+}
+
+test("auto orders authorized models once per request and sends only real IDs with the selected effort", async (t) => {
+  const f = autoFixture(t, (body) => {
+    assert.equal(body.extra_params.reasoning_effort, "max");
+    return body.model === "b"
+      ? unavailable(429)
+      : body.model === "c"
+        ? unavailable(503)
+        : success();
+  });
+  const auto = await f.adapter.resolveModel("gea-analysis", "gea-auto");
+  assert.equal(auto.name, "自动");
+  assert.equal(auto.context.contextWindow, 32768);
+  delete f.route.contextWindows.c;
+  assert.equal((await f.adapter.resolveModel("gea-analysis", "gea-auto")).context, undefined);
+  for (let i = 0; i < 2; i++) {
+    const chunks = await f.run();
+    assert.deepEqual(
+      chunks.filter((c) => c.type === "text-delta").map((c) => c.text),
+      ["answer"],
+    );
+  }
+  assert.deepEqual(f.calls, ["b", "c", "a", "b", "c", "a"]);
+  assert.deepEqual(f.allowed, Array(6).fill("sales_forecast"));
+});
+
+test("explicit selection never falls through, including a model outside the consumer list", async (t) => {
+  const f = autoFixture(t, () => unavailable(503));
+  await assert.rejects(f.run("a"), { code: "SERVER" });
+  await assert.rejects(f.run("removed"), { code: "MODEL_NOT_FOUND" });
+  assert.deepEqual(f.calls, ["a"]);
+});
+
+test("automatic exhaustion follows deployment then gateway order without restarting the queue", async (t) => {
+  const f = autoFixture(t, () => unavailable(502), []);
+  await assert.rejects(f.run(), { code: "GEA_AUTO_MODELS_EXHAUSTED" });
+  assert.deepEqual(f.calls, ["c", "a", "b"]);
+});
+
+test("automatic requests never continue under a different identity or after cancellation", async (t) => {
+  for (const kind of ["identity", "owner", "caller"]) {
+    const caller = new AbortController();
+    const f = autoFixture(t, (_, sources) => {
+      ({ ...sources, caller })[kind].abort();
+      return unavailable(503);
+    });
+    await assert.rejects(f.run("gea-auto", { signal: caller.signal }), { name: "AbortError" });
+    assert.deepEqual(f.calls, ["b"]);
+  }
+});
+
+test("permanent failures stop automatic routing", async (t) => {
+  for (const status of [400, 401, 403, 422]) {
+    const f = autoFixture(t, () => unavailable(status));
+    await assert.rejects(f.run());
+    assert.deepEqual(f.calls, ["b"]);
+  }
+});
+
+test("auto does not splice another model into a partial response", async (t) => {
+  const f = autoFixture(t, () =>
+    streamReply(
+      'data: {"choices":[{"index":0,"delta":{"content":"first"}}]}\n\ndata: {"error":{"code":"MODEL_UPSTREAM_UNAVAILABLE"}}\n\n',
+    ),
+  );
+  await assert.rejects(f.run(), { code: "GEA_AUTO_MODEL_INTERRUPTED" });
+  assert.deepEqual(f.calls, ["b"]);
 });

@@ -169,3 +169,11 @@ for (const deniedAt of ["list", "claim"])
     assert.deepEqual(f.saved, [{ provider: "gea-analysis", model: "removed-model" }]);
     assert.equal(f.business.status().authenticated, true);
   });
+
+test("an explicit automatic selection survives catalog refresh and keeps its effort", async (t) => {
+  const f = fixture(t, {
+    current: { provider: "gea-analysis", model: "gea-auto", reasoningEffort: "max" },
+  });
+  await f.run();
+  assert.deepEqual(f.saved, []);
+});

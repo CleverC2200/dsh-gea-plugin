@@ -160,3 +160,11 @@ Profile 准备在一次调用内复用已准入的 Core 身份与资产摘要，
 依赖审查只对 PR 中实际消费的 GEA manifest/lock 变化运行，与 Manage 使用同版 dependency-review-action v5 和 high 阻断级别。适用性来自同一实际变化计划并绑定正式 plan，最终聚合在适用时要求成功，无关文档/CSS 的明确不适用不能借用缺失或取消的适用结果。
 
 共享 Workbench 检查通过本仓 `scripts/check-workbench.mjs` 调用。`check:comments`、`check:knowledge` 和 `typecheck:official` 使用同一 `DSH_WORKBENCH_CHECKOUT`；未设置时使用同级 Workbench。官方类型检查显式验证本仓的 `tsconfig.official.json` 与 `scripts/supported-cores.json`，再编译本仓；缺材料直接失败，不准备或切换 Core。
+
+## GEA 自动选模型
+
+模型菜单中的「自动」保存为 `gea-auto`。指定模型仍只请求该模型。每次自动请求都以当前登录身份和业务 Consumer 的授权目录为准，网关收到的是具体模型 ID。
+
+在本地部署 JSON 的 `analysis` 下可设置 `"modelPriority": ["model-b", "model-a"]`，直接配置 Host 时使用 `analysisModelPriority`。按顺序去重并跳过未授权或已下架项，未列出的模型按网关顺序追加。未配置或为空时优先使用部署的默认模型，若不在目录中就从目录第一项开始。重新载入配置后生效。目前优先级由本地配置提供，未请求管理端接口。
+
+自动模式遇到限流、超时、上游不可用等可恢复错误时依次切换，每个候选只试一次。图片不兼容的模型会跳过。取消、身份变化、权限拒绝和已经对外输出的对话不再切换。下一次请求重新按优先级选择。可用 `GEA_MODEL_REQUEST` 查看具体模型，用 `GEA_MODEL_FAILOVER` 定位切换原因。

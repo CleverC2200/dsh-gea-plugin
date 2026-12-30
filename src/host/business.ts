@@ -184,6 +184,7 @@ export interface Deployment {
   feedbackCapture?: CaptureConfig;
   analysisMode: "receipt" | "model";
   analysisModel: string;
+  analysisModelPriority?: string[];
   analysisAgentCode: string;
   analysisSource: "gea" | "direct" | "receipt";
   inputByteBudget: number;
