@@ -28,7 +28,7 @@ function fixture(
       : [];
     return { success: true, result: { records } };
   };
-  return { calls, call: (input) => warningStorage(owner, input, execute) };
+  return { calls, execute, call: (input) => warningStorage(owner, input, execute) };
 }
 test("whitelist reads retain only exact owner and never adopt legacy tasks", async () => {
   const f = fixture();
@@ -336,7 +336,7 @@ test("partial or rejected fields never replace task state with an empty list", a
   }
 });
 
-test("多接收人大回执完整回读，状态回写按原始载荷核对版本", async () => {
+function storedWarning() {
   const tables = new Map([["detection_tasks", JSON.stringify(task("a"))]]);
   const call = (input) =>
     warningStorage(owner, input, async (sql, parameters) => {
@@ -355,6 +355,47 @@ test("多接收人大回执完整回读，状态回写按原始载荷核对版�
       tables.set(table, data);
       return { success: true, result: { affectedRows: 1 } };
     });
+  return call;
+}
+
+test("角色预警四项122个对象，保存、认领和回执均在参数预算内且完整回读", async () => {
+  const call = storedWarning();
+  const { revision, ...state } = await call({ operation: "load" });
+  const metrics = [37, 40, 40, 5].map((count, index) => ({
+    metricName: "指标" + index,
+    objects: Array.from({ length: count }, (_, i) => ({
+      objectKey: "对象" + i,
+      value: i / count,
+      evidence: "实际发货与计划".repeat(18),
+    })),
+  }));
+  const run = {
+    id: "role",
+    kind: "role",
+    taskId: "a",
+    runKey: "xxl-role",
+    status: "成功",
+    at: "2026-12-30T01:18:07Z",
+    roleResult: { metrics },
+    response: { metrics },
+    delivery: { id: "card", status: "待发送" },
+  };
+  state.runs.push(run);
+  let expectedRevision = revision;
+  for (const change of [
+    {},
+    { status: "发送中，待核实", card: { body: "异常".repeat(180) } },
+    { status: "已发送", messageId: "om_test" },
+  ]) {
+    Object.assign(run.delivery, change);
+    const saved = await call({ operation: "save", expectedRevision, state });
+    expectedRevision = saved.revision;
+    assert.deepEqual(await call({ operation: "load" }), { ...state, revision: expectedRevision });
+  }
+});
+
+test("多接收人大回执完整回读，状态回写按原始载荷核对版本", async () => {
+  const call = storedWarning();
   const initial = await call({ operation: "load" });
   const messages = Array.from({ length: 12 }, (_, i) => ({
     id: "j" + i,
@@ -412,4 +453,29 @@ test("历史普通载荷无需转换，压缩明细不能覆盖任务归属和�
   };
   assert.throws(() => decodeWarningRecord("detection_runs", conflict), /INVALID/);
   assert.throws(() => encodeWarningRecord("warning_events", conflict, JSON.stringify), /RESERVED/);
+});
+
+test("旧版未压缩的超大角色记录拒绝超限回写，不放宽版本校验", async () => {
+  const legacy = {
+    id: "large",
+    taskId: "a",
+    runKey: "scheduled",
+    kind: "role",
+    at: "2026-12-30T01:18:07Z",
+    status: "成功",
+    roleResult: { metrics: [{ objectName: "对象".repeat(12000) }] },
+    delivery: { status: "待发送" },
+  };
+  const { execute, calls } = fixture([task("a")]);
+  const read = async (sql, p) =>
+    sql.includes("FROM detection_runs")
+      ? { success: true, result: { records: [{ id: legacy.id, payload: JSON.stringify(legacy) }] } }
+      : execute(sql, p);
+  const { revision, ...state } = await warningStorage(owner, { operation: "load" }, read);
+  state.runs[0].delivery.status = "未发送";
+  await assert.rejects(
+    warningStorage(owner, { operation: "save", expectedRevision: revision, state }, read),
+    { code: "WARNING_RECORD_TOO_LARGE" },
+  );
+  assert.ok(calls.every((c) => c.sql.startsWith("SELECT")));
 });
