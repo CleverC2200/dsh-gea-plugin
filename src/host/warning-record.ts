@@ -7,7 +7,7 @@ const fields = (table: string) =>
   table === "warning_events"
     ? ["notifications", "history"]
     : table === "detection_runs"
-      ? ["response", "prompt", "context", "notificationRouting"]
+      ? ["response", "prompt", "context", "notificationRouting", "roleResult"]
       : [];
 
 export function encodeWarningRecord(
