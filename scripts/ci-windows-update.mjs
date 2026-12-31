@@ -41,6 +41,10 @@ export const windowsCompanyInput = Object.freeze({
 });
 
 const affected = [
+  /^desktop\/(?:core-refresh-approvals\.json|prepare-core-refresh\.mjs)$/,
+  /^scripts\/(?:supported-cores\.json|windows-complete-local\/desktop-core\.mjs)$/,
+  /^src\/host\/genui-live\.ts$/,
+  /^tests\/fixtures\/windows-02-startup\.mjs$/,
   /^desktop\/(?:company-trial-preload|company-restart|official-main)\.cjs$/,
   /^desktop\/(?:company-[^/]+|windows-job|plugin-store(?:-lock)?|plugin-storage|copy-graph|core-layer|core-file-mode|physical-fs|official-branding)\.(?:mjs|d\.mts)$/,
   /^src\/host\/plugin-(?:update[^/]*|release-source)\.ts$/,

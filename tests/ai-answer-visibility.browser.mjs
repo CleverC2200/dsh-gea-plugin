@@ -57,6 +57,10 @@ test("real chat markdown reports visible text once and only supplements the matc
     },
     alias: {
       "@sdk": resolve(sdk, "packages/client"),
+      "@deepseek-ai/dsh-client-ui-primitives/client": resolve(
+        sdk,
+        "packages/client/ui-primitives/src/client/index.ts",
+      ),
       "@deepseek-ai/dsh-client-ui-primitives": resolve(
         sdk,
         "packages/client/ui-primitives/src/client/index.ts",
