@@ -29,6 +29,14 @@ import { transportSignal } from "../shared/transport-signal.ts";
 import { geaTextStream, UnofferedToolCall } from "../shared/gea-stream.ts";
 import { KNOWLEDGE_METHODS } from "./knowledge-mcp.ts";
 import { WORKBENCH_AGENT_CODE } from "./shared-agent.ts";
+import {
+  AUTO_MODEL,
+  AUTO_MODEL_NAME,
+  AutomaticModels,
+  ModelCooldowns,
+  automaticContextWindow,
+  modelMenu,
+} from "./model-priority.ts";
 import type { AiObservation } from "./ai-observation.ts";
 
 const GEA_REASONING_EFFORTS: readonly LlmReasoningEffortInfo[] = [
@@ -51,6 +59,16 @@ const GEA_MODEL_RETRY_POLICY = resolveRetryPolicy(
   { mode: "normal", maxRetries: 2 },
   "gea-analysis.retryPolicy",
 );
+const automaticFailoverCodes = new Set([
+  "SERVER",
+  "TIMEOUT",
+  "TRANSPORT",
+  "RATE_LIMIT",
+  "GEA_MODEL_HTTP_404",
+  "GEA_MODEL_EMPTY_RESPONSE",
+  "GEA_MODEL_HTTP_NO_BODY",
+  "GEA_MODEL_INCOMPLETE_STREAM",
+]);
 const MPS_PAGE_TOOLS = ["gea_page", "gea_plugin_page_apply"];
 
 type ToolFallback = "mps" | "personal";
@@ -123,33 +141,18 @@ export async function initializeGeaDefaultModel(
   defaults: Pick<Context["agentDefaultModel"], "currentSelection" | "saveSelection">,
   signal: AbortSignal,
 ): Promise<void> {
-  let route: Awaited<ReturnType<Business["modelRoute"]>>;
   try {
-    route = await business.modelRoute(signal, WORKBENCH_AGENT_CODE);
-  } catch (error) {
+    await business.modelRoute(signal, WORKBENCH_AGENT_CODE);
+  } finally {
     signal.throwIfAborted();
     if (defaults.currentSelection().provider !== "gea-analysis")
-      await defaults.saveSelection({
-        provider: "gea-analysis",
-        model: business.config.analysisModel,
-      });
-    throw error;
+      await defaults.saveSelection({ provider: "gea-analysis", model: AUTO_MODEL });
   }
-  signal.throwIfAborted();
-  const current = defaults.currentSelection();
-  if (current.provider === "gea-analysis" && route.models.includes(current.model)) return;
-  const model = route.models.includes(business.config.analysisModel)
-    ? business.config.analysisModel
-    : route.models[0]!;
-  const effort = geaKeptReasoningEffort(current);
-  await defaults.saveSelection({
-    provider: "gea-analysis",
-    model,
-    ...(effort === undefined ? {} : { reasoningEffort: effort }),
-  });
 }
 
 type ReadImage = (ref: ImageRef, signal: AbortSignal) => Promise<{ data: Uint8Array }>;
+
+class IncompatibleImage extends LlmError {}
 
 async function prepareImages(
   options: GenerateOptions,
@@ -168,15 +171,21 @@ async function prepareImages(
   if (!references.length) return images;
   const input = route.imageInputs.get(options.model);
   if (!input)
-    throw new LlmError("当前 GEA 模型未开放图片输入，请更换支持图片的模型。", "INVALID_REQUEST");
+    throw new IncompatibleImage(
+      "当前 GEA 模型未开放图片输入，请更换支持图片的模型。",
+      "INVALID_REQUEST",
+    );
   if (options.tools?.length && !input.withTools)
-    throw new LlmError("当前 GEA 模型不支持同时使用图片和工具，请更换模型。", "INVALID_REQUEST");
+    throw new IncompatibleImage(
+      "当前 GEA 模型不支持同时使用图片和工具，请更换模型。",
+      "INVALID_REQUEST",
+    );
   if (
     references.length > input.count ||
     references.some((ref) => ref.bytes > input.fileBytes) ||
     references.reduce((bytes, ref) => bytes + ref.bytes, 0) > input.totalBytes
   )
-    throw new LlmError(
+    throw new IncompatibleImage(
       "图片超出当前 GEA 模型的附件限额，请减少图片或缩小后重传。",
       "INVALID_REQUEST",
     );
@@ -187,7 +196,7 @@ async function prepareImages(
       !input.formats.includes(extension) &&
       !(extension === "jpeg" && input.formats.includes("jpg"))
     )
-      throw new LlmError(
+      throw new IncompatibleImage(
         "当前 GEA 模型不支持这张图片的格式，请换用模型支持的图片格式。",
         "INVALID_REQUEST",
       );
@@ -207,6 +216,7 @@ async function prepareImages(
 }
 
 export class GeaModelAdapter extends LlmAdapter {
+  private readonly cooldowns = new WeakMap<AbortSignal, ModelCooldowns>();
   private readonly requestOwners = new WeakMap<AbortSignal, AbortSignal>();
   constructor(
     private readonly business: Business,
@@ -232,21 +242,23 @@ export class GeaModelAdapter extends LlmAdapter {
       new AbortController().signal,
       WORKBENCH_AGENT_CODE,
     );
-    return route.models.map((id) => ({ provider, id, name: route.names[id] }));
+    const menu = modelMenu(route);
+    return menu.models.map((id) => ({ provider, id, name: menu.names[id] }));
   }
   async resolveModel(provider: string, model: string, signal?: AbortSignal) {
     const route = await this.business.modelRoute(
       signal ?? new AbortController().signal,
       WORKBENCH_AGENT_CODE,
     );
+    const automatic = model === AUTO_MODEL;
+    const contextWindow = automatic
+      ? automaticContextWindow(this.business.config, route)
+      : route.contextWindows?.[model];
     return {
       provider,
       id: model,
-      ...(route.contextWindows?.[model]
-        ? { context: { contextWindow: route.contextWindows[model] } }
-        : {}),
-      name: route.names[model] ?? "GEA 模型（名称未提供）",
-
+      ...(contextWindow ? { context: { contextWindow } } : {}),
+      name: automatic ? AUTO_MODEL_NAME : (route.names[model] ?? "GEA 模型（名称未提供）"),
       reasoning: {
         efforts: GEA_REASONING_EFFORTS,
         defaultEffort: GEA_DEFAULT_REASONING_EFFORT,
@@ -254,6 +266,10 @@ export class GeaModelAdapter extends LlmAdapter {
     };
   }
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    if (options.model === AUTO_MODEL) {
+      yield* this.streamAutomatic(options);
+      return;
+    }
     if (options.purpose !== "compaction") {
       const signal = options.signal ?? new AbortController().signal;
       try {
@@ -315,9 +331,83 @@ export class GeaModelAdapter extends LlmAdapter {
       }
     }
   }
+  private async *streamAutomatic(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const signal = options.signal ?? new AbortController().signal;
+    const identity = this.business.identitySignal();
+    let cooldowns = this.cooldowns.get(identity);
+    if (!cooldowns) {
+      cooldowns = new ModelCooldowns();
+      this.cooldowns.set(identity, cooldowns);
+    }
+    const models = new AutomaticModels(this.business.config, cooldowns);
+    const summary = options.purpose === "compaction";
+    let answerWithoutTools: ToolFallback | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      this.requestOwners.get(signal)?.throwIfAborted();
+      let published = false;
+      const buffered: StreamChunk[] = [];
+      try {
+        const attempt = answerWithoutTools
+          ? { ...options, signal, tools: [] }
+          : { ...options, signal };
+        for await (const chunk of this.streamAttempt(attempt, answerWithoutTools, models)) {
+          if (chunk.type === "finish") models.succeeded();
+          if (summary || (!published && chunk.type === "block-start")) {
+            buffered.push(chunk);
+            continue;
+          }
+          if (!published) {
+            published = true;
+            yield* buffered;
+            buffered.length = 0;
+          }
+          yield chunk;
+        }
+        signal.throwIfAborted();
+        this.requestOwners.get(signal)?.throwIfAborted();
+        yield* buffered;
+        return;
+      } catch (error) {
+        signal.throwIfAborted();
+        this.requestOwners.get(signal)?.throwIfAborted();
+        if (!models.current) throw error;
+        if (error instanceof AnswerWithoutTools && !summary && !published && !answerWithoutTools) {
+          answerWithoutTools = error.reason;
+          continue;
+        }
+        answerWithoutTools = undefined;
+        const failedModel = models.current;
+        if (error instanceof IncompatibleImage && models.hasNext) {
+          models.current = undefined;
+          continue;
+        }
+        if (!(error instanceof LlmError) || !automaticFailoverCodes.has(error.code)) throw error;
+        models.failed();
+        models.current = undefined;
+        if (published || !models.hasNext)
+          throw new LlmError(
+            (published ? "模型输出已中断，未切换模型。" : "自动选择的可用模型均请求失败。") +
+              error.message,
+            published ? "GEA_AUTO_MODEL_INTERRUPTED" : "GEA_AUTO_MODELS_EXHAUSTED",
+            { cause: error, status: error.failure.status, requestId: error.failure.requestId },
+          );
+        console.info(
+          JSON.stringify({
+            event: "GEA_MODEL_FAILOVER",
+            sessionId: options.sessionId,
+            model: failedModel,
+            code: error.code,
+            requestId: error.failure.requestId,
+          }),
+        );
+      }
+    }
+  }
   private async *streamAttempt(
     options: GenerateOptions,
     answerWithoutTools?: ToolFallback,
+    automatic?: AutomaticModels,
   ): AsyncIterable<StreamChunk> {
     const identity =
       (options.signal && this.requestOwners.get(options.signal)) ?? this.business.identitySignal();
@@ -370,6 +460,9 @@ export class GeaModelAdapter extends LlmAdapter {
         consumer ?? WORKBENCH_AGENT_CODE,
         options.sessionId,
       );
+      signal.throwIfAborted();
+      if (automatic)
+        options = { ...options, model: automatic.select(route, Boolean(answerWithoutTools)) };
       if (!route.models.includes(options.model))
         throw new LlmError(
           "GEA_MODEL_NOT_FOUND: 当前Agent不支持所选模型，请按当前Agent重新发现并选择模型；不能借用其它Agent的模型身份。",
@@ -465,7 +558,10 @@ export class GeaModelAdapter extends LlmAdapter {
           business.capture.diagnostic(captured, "received", value),
         );
       }
-      if (!response.body) throw new Error("GEA_MODEL_HTTP_NO_BODY");
+      if (!response.body) {
+        if (automatic) throw new LlmError("模型网关未返回响应内容。", "GEA_MODEL_HTTP_NO_BODY");
+        throw new Error("GEA_MODEL_HTTP_NO_BODY");
+      }
       stage = "流式读取";
       if (!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream"))
         throw new Error("GEA_MODEL_NOT_SSE");
@@ -506,9 +602,23 @@ export class GeaModelAdapter extends LlmAdapter {
             }),
           );
         }
+        const output =
+          chunk.type === "finish" && options.purpose === undefined
+            ? {
+                ...chunk,
+                replayState: {
+                  response: {
+                    geaModel: {
+                      id: options.model,
+                      name: route.names?.[options.model] ?? options.model,
+                    },
+                  },
+                },
+              }
+            : chunk;
         if (unavailableMpsTools.length || personal?.missing.size || answerWithoutTools)
-          unpublished.push(chunk);
-        else yield chunk;
+          unpublished.push(output);
+        else yield output;
       }
       if (!reportedUsage)
         console.info(

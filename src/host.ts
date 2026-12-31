@@ -20,6 +20,7 @@ import {
   geaKeptReasoningEffort,
   initializeGeaDefaultModel,
 } from "./host/gea-model.ts";
+import { AUTO_MODEL, modelMenu } from "./host/model-priority.ts";
 import { mountPluginUpdates } from "./host/plugin-updates.ts";
 import { createPluginUpdatePriority } from "./host/plugin-update-priority.ts";
 import {
@@ -170,6 +171,7 @@ export const Config = z.object({
   testPluginDistribution: z.any<unknown>(),
   analysisMode: z.union(["receipt", "model"]).default("model"),
   analysisModel: z.string().default(companyDefaults.analysis.model),
+  analysisModelPriority: z.array(z.string()).default(companyDefaults.analysis.modelPriority),
   analysisSource: z.union(["gea", "direct", "receipt"]).default("gea"),
   analysisAgentCode: z.string().default(companyDefaults.analysis.agentCode),
   inputByteBudget: z
@@ -678,6 +680,20 @@ export async function apply(
         result?: Promise<{ sessionId: SessionId }>;
       }
     | undefined;
+  function requestedGeaModel(models: string[]) {
+    const current = ctx.agentDefaultModel.currentSelection();
+    if (
+      current.provider === "gea-analysis" &&
+      (current.model === AUTO_MODEL || models.includes(current.model))
+    )
+      return current.model;
+    if (current.provider === "gea-analysis" && current.model !== config.analysisModel)
+      throw new Error("GEA_MODEL_NOT_FOUND");
+    return config.analysisModel === AUTO_MODEL || models.includes(config.analysisModel)
+      ? config.analysisModel
+      : models[0]!;
+  }
+
   function submit(payload: Record<string, unknown>, requestSignal: AbortSignal) {
     business.assertExecutionAllowed(config.analysisAgentCode);
     if (Object.keys(payload).some((key) => key !== "previewId" && key !== "workbenchContext"))
@@ -701,9 +717,7 @@ export async function apply(
       let selectedModel = config.analysisModel;
       if (config.analysisMode === "model" && config.analysisSource === "gea") {
         const route = await business.modelRoute(signal, config.analysisAgentCode);
-        selectedModel = route.models.includes(config.analysisModel)
-          ? config.analysisModel
-          : route.models[0]!;
+        selectedModel = requestedGeaModel(route.models);
       }
       const cwd = resolve(config.runtimeDir, "workspace");
       const resource = await ctx.agentResources.select("gea-readonly", signal, cwd);
@@ -1121,7 +1135,7 @@ export async function apply(
                     let model = config.analysisModel;
                     if (config.analysisSource === "gea") {
                       const route = await business.modelRoute(signal, WORKBENCH_AGENT_CODE);
-                      model = route.models.includes(model) ? model : route.models[0]!;
+                      model = requestedGeaModel(route.models);
                     }
                     let answer = "";
                     let finished = false;
@@ -1181,13 +1195,21 @@ export async function apply(
                             },
                           }
                         : await business.modelRoute(request.signal, discoveryConsumer);
-                    const selected = route.models.includes(config.analysisModel)
-                      ? config.analysisModel
-                      : route.models[0]!;
+                    const menu = config.analysisSource === "gea" ? modelMenu(route) : route;
+                    const current = ctx.agentDefaultModel.currentSelection();
+                    const preferred =
+                      requestedPreset === undefined && current.provider === "gea-analysis"
+                        ? current.model
+                        : config.analysisModel;
+                    const selected = menu.models.includes(preferred)
+                      ? preferred
+                      : menu.models.includes(config.analysisModel)
+                        ? config.analysisModel
+                        : route.models[0]!;
                     request.signal.throwIfAborted();
 
-                    const kept = geaKeptReasoningEffort(ctx.agentDefaultModel.currentSelection());
-                    if (requestedPreset === undefined)
+                    const kept = geaKeptReasoningEffort(current);
+                    if (requestedPreset === undefined && current.provider !== "gea-analysis")
                       await ctx.agentDefaultModel.saveSelection({
                         provider: "gea-analysis",
                         model: selected,
@@ -1195,10 +1217,10 @@ export async function apply(
                       });
                     value = {
                       ...(requestedPreset === undefined ? {} : { consumerCode: discoveryConsumer }),
-                      models: route.models,
+                      models: menu.models,
                       selected,
-                      names: route.names,
-                      selectedName: route.names[selected],
+                      names: menu.names,
+                      selectedName: menu.names[selected],
                     };
                     break;
                   }

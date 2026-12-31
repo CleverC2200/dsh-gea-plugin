@@ -60,6 +60,7 @@ test("ordinary GEA bundle accepts empty public settings without downgrading to r
   assert.equal(value.geaBaseUrl, "https://gea.synear.cn/gea-boot");
   assert.equal(value.analysisMode, "model");
   assert.equal(value.analysisSource, "gea");
+  assert.equal(value.analysisModel, "gea-auto");
   assert.equal(value.analysisAgentCode, "sales_forecast");
   assert.equal(value.runtimeDir, undefined);
   assert.equal(value.agentSqlRead, false);
@@ -128,4 +129,16 @@ test("ordinary Host never probes unconfigured credentials and rejects inline sec
     /INVALID_SERVICE_ACCOUNTS/,
   );
   assert.equal(reads, 0);
+});
+
+test("the local automatic priority accepts an ordered model list without changing the deployment model", () => {
+  assert.deepEqual(Config({}).analysisModelPriority, [
+    "2102773062849409026",
+    "2117565766976290817",
+    "2120482523584040961",
+  ]);
+  assert.deepEqual(Config({ ...input, analysisModelPriority: [] }).analysisModelPriority, []);
+  const value = Config({ ...input, analysisModelPriority: ["beta", "alpha"] });
+  assert.deepEqual(value.analysisModelPriority, ["beta", "alpha"]);
+  assert.equal(value.analysisModel, "receipt");
 });

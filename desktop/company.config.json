@@ -9,7 +9,8 @@
     "mode": "model",
     "source": "gea",
     "agentCode": "sales_forecast",
-    "model": "2085162185715609601",
+    "model": "gea-auto",
+    "modelPriority": ["2102773062849409026", "2117565766976290817", "2120482523584040961"],
     "contextWindow": 32768,
     "maxTokens": 2048
   },

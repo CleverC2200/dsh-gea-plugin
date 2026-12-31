@@ -91,6 +91,12 @@ export async function readDeployment(
     if (a.source === "aionui")
       throw new Error("AIONUI_RUNTIME_REMOVED: use analysis.source=gea with the GEA login");
     if (a.source === "gea") {
+      if (
+        a.modelPriority !== undefined &&
+        (!Array.isArray(a.modelPriority) ||
+          a.modelPriority.some((id) => typeof id !== "string" || !id.trim() || id !== id.trim()))
+      )
+        throw new Error("ANALYSIS_MODEL_PRIORITY_INVALID");
       if (typeof a.agentCode !== "string" || !/^[A-Za-z0-9._:-]{1,100}$/.test(a.agentCode))
         throw new Error("ANALYSIS_AGENT_CODE_INVALID");
     } else {
@@ -188,6 +194,9 @@ export function businessDeploymentPatch(
             runtimeDir: runtime,
             analysisMode: analysis.mode,
             analysisModel: model ? analysis.model : "receipt",
+            ...(model && analysis.source === "gea" && analysis.modelPriority
+              ? { analysisModelPriority: analysis.modelPriority }
+              : {}),
             analysisAgentCode: model ? (analysis.agentCode ?? "sales_forecast") : "sales_forecast",
             analysisSource: model ? (analysis.source ?? "direct") : "receipt",
             inputByteBudget: model

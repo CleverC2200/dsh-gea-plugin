@@ -15,12 +15,13 @@ const answer = (text) =>
     headers: { "Content-Type": "text/event-stream" },
   });
 afterEach(() => vi.unstubAllGlobals());
-async function model(treatment, capacity = 1000000, htmlAccess, metadata) {
+async function model(treatment, capacity = 1000000, htmlAccess, metadata, alternatives = []) {
   const f = await presetHarness();
   await f.ctx.plugin(await official("@deepseek-ai/dsh-llm-retry"));
   const business = new Business({
     geaBaseUrl: "https://fixture.invalid/gea-boot",
     analysisAgentCode: "sales_forecast",
+    analysisModelPriority: ["test", ...alternatives],
     workbenchCapability: { enabled: true },
     requestTimeoutMs: 1e3,
     modelRequestTimeoutMs: 1e3,
@@ -65,6 +66,7 @@ async function model(treatment, capacity = 1000000, htmlAccess, metadata) {
             name: "Fixture",
             ...(capacity === null ? {} : { contextWindow: capacity }),
           },
+          ...alternatives.map((id) => ({ id, name: id, contextWindow: capacity })),
         ],
       });
     if (url.includes("/airag/airagModel/queryById"))
@@ -548,7 +550,9 @@ it("real Core retains max-tokens reasoning and text while dispatching neither co
       { type: "text", text: "partial answer" },
     ]),
   );
-  expect(message?.data.message.source?.replayState).toBeUndefined();
+  expect(message?.data.message.source?.replayState).toEqual({
+    response: { geaModel: { id: "test", name: "Fixture" } },
+  });
 });
 it("real Core saves a reasoning-only stop as a completed ordinary generation", async () => {
   const f = await model(
@@ -982,3 +986,48 @@ it("a retired scoped source cannot be replaced during an automatic retry", async
   expect(requests).toBe(2);
   expect(agent.session.snapshotEvents().at(-1).data.reason.kind).toBe("completed");
 });
+
+it.each([true, false])(
+  "Core keeps automatic selection and does not repeat a failed queue, recovery=%s",
+  async (recover) => {
+    const calls = [];
+    const f = await model(
+      (body) => {
+        calls.push(body.model);
+        if (recover && body.model === "backup") return answer("automatic response");
+        return Response.json({ error: { code: "MODEL_UPSTREAM_UNAVAILABLE" } }, { status: 503 });
+      },
+      1000000,
+      undefined,
+      undefined,
+      ["backup"],
+    );
+    const agent = await agentOn(f.ctx, "auto-model", "standard");
+    const { installModelSelection } = await official("@deepseek-ai/dsh-agent");
+    const selection = { current: { provider: "local", model: "gea-auto" } };
+    const release = installModelSelection(agent.ctx, selection);
+    onTestFinished(release);
+    await turn(f.ctx, agent, "choose by priority");
+    const events = agent.session.snapshotEvents();
+    expect(calls).toEqual(["test", "backup"]);
+    expect(events.filter((row) => row.type === "llm/retry")).toHaveLength(0);
+    expect(events.find((row) => row.type === "request/header").data.header.config.model).toBe(
+      "gea-auto",
+    );
+    expect(events.at(-1).data.reason.kind === "completed").toBe(recover);
+    if (recover) {
+      expect(JSON.stringify(agent.session.deriveMessages())).toContain("automatic response");
+      const message = events.find((row) => row.type === "assistant/message").data.message;
+      expect(message.source.model).toBe("gea-auto");
+      expect(message.source.replayState.response.geaModel).toEqual({
+        id: "backup",
+        name: "backup",
+      });
+      expect(JSON.stringify(message.content)).not.toContain("backup");
+      await turn(f.ctx, agent, "try again");
+      expect(calls).toEqual(["test", "backup", "test", "backup"]);
+      await turn(f.ctx, agent, "skip the cooling model");
+      expect(calls).toEqual(["test", "backup", "test", "backup", "backup"]);
+    }
+  },
+);

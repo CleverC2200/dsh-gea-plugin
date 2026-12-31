@@ -16,7 +16,7 @@ test(
           mode: "model",
           source: "gea",
           agentCode: "sales_forecast",
-          model: "original-model",
+          model: "gea-auto",
           contextWindow: 32768,
           maxTokens: 2048,
         },
@@ -75,11 +75,15 @@ test(
     absent(await catalog());
     assert.equal((await app.login()).ok, true);
     const initial = await catalog();
+    assert.equal(initial.default.model, "gea-auto");
     assert.deepEqual(
       initial.groups
         .find((group) => group.id === "gea-analysis")
         .models.map((row) => [row.id, row.name]),
-      [["first-model", "首次目录模型"]],
+      [
+        ["gea-auto", "自动"],
+        ["first-model", "首次目录模型"],
+      ],
     );
     const created = await app.remote("session/create", { cwd: app.runtime + "/workspace" });
     assert.equal(created.ok, true, JSON.stringify(created));
@@ -109,7 +113,10 @@ test(
       next.groups
         .find((group) => group.id === "gea-analysis")
         .models.map((row) => [row.id, row.name]),
-      [["second-model", "新身份目录模型"]],
+      [
+        ["gea-auto", "自动"],
+        ["second-model", "新身份目录模型"],
+      ],
     );
     assert.deepEqual(
       next.default,

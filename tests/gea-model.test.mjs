@@ -46,6 +46,8 @@ test(
       update(value);
       await writeFile(path, JSON.stringify(value));
     }
+    const qwen = "2117565766976290817";
+    const glm = "2120482523584040961";
     const app = await profile(t, {
       beforeStart: fixtureWorkbench([apsFixture]),
       config: () => ({
@@ -125,11 +127,21 @@ test(
         return true;
       }
       if (path === "/personal/models") {
-        reply({ data: [{ id: "fixture-gea-model" }] });
+        reply({
+          data: [
+            { id: "fixture-gea-model" },
+            { id: glm, name: "glm-5.3-flash", contextWindow: 32768 },
+            { id: qwen, name: "qwen3.8-flash", contextWindow: 32768 },
+          ],
+        });
         return true;
       }
       if (path !== "/personal/chat/completions") return false;
       modelRequests.push(request);
+      if (mode === "failover" && JSON.parse(request.body).model === qwen) {
+        reply({ error: { code: "MODEL_UPSTREAM_UNAVAILABLE" } }, 503);
+        return true;
+      }
       response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
       response.write(": heartbeat\r\n\r\n");
       for (const content of mode === "dsml"
@@ -156,7 +168,7 @@ test(
               {
                 index: 0,
                 delta: {},
-                finish_reason: mode === "dsml" ? "stop" : mode,
+                finish_reason: mode === "dsml" || mode === "failover" ? "stop" : mode,
               },
             ],
           }) + "data: [DONE]\r\n\r\n",
@@ -167,9 +179,14 @@ test(
     const discovered = await app.rpc("model/discover");
     assert.equal(discovered.ok, true, JSON.stringify(discovered));
     assert.deepEqual(discovered.value, {
-      models: ["fixture-gea-model"],
+      models: ["gea-auto", "fixture-gea-model", glm, qwen],
       selected: "fixture-gea-model",
-      names: { "fixture-gea-model": "GEA 测试模型" },
+      names: {
+        "gea-auto": "自动",
+        "fixture-gea-model": "GEA 测试模型",
+        [glm]: "glm-5.3-flash",
+        [qwen]: "qwen3.8-flash",
+      },
       selectedName: "GEA 测试模型",
     });
     assert.ok(!JSON.stringify(discovered).includes("fixture-personal-model-secret"));
@@ -195,6 +212,10 @@ test(
         const rows = await ended(await submit());
         const message = rows.find((row) => row.type === "assistant/message");
         assert.ok(message, JSON.stringify(rows));
+        assert.deepEqual(message.data.message.source.replayState.response.geaModel, {
+          id: "fixture-gea-model",
+          name: "GEA 测试模型",
+        });
         assert.ok(JSON.stringify(message).includes(parts.join("")), JSON.stringify(message));
         assert.equal(rows.find((row) => row.type === "turn/end").data.reason.kind, "completed");
         assert.equal(modelRequests.length, 1);
@@ -297,6 +318,59 @@ test(
         for (const r of capture) {
           assert.equal(r.headers["x-tenant-id"], "0");
           assert.equal(r.headers["x-access-token"], "fixture-gea-token");
+        }
+      },
+    );
+    await t.test(
+      "automatic selection survives discovery, skips ungranted DeepSeek and routes Qwen before GLM",
+      async () => {
+        const created = await app.remote("session/create", {
+          cwd: app.runtime + "/workspace",
+          agentPreset: "gea-readonly",
+        });
+        const sessionId = created.value.sessionId;
+        const select = async (model) => {
+          const choice = await app.remote("session/selectModel", {
+            sessionId,
+            provider: "gea-analysis",
+            model,
+          });
+          assert.equal(choice.ok, true, JSON.stringify(choice));
+          assert.equal(choice.value.selected.model, model);
+          await until(
+            () => app.remote("session/modelCatalog"),
+            (catalog) => catalog.value?.default.model === model,
+          );
+        };
+        const before = modelRequests.length;
+        mode = "failover";
+        try {
+          await select("gea-auto");
+          const refreshed = await app.rpc("model/discover");
+          assert.equal(refreshed.value.selected, "gea-auto");
+          const prompt = await app.remote("session/prompt", {
+            sessionId,
+            requestId: crypto.randomUUID(),
+            mode: "queue",
+            content: [{ type: "text", text: "fixture" }],
+          });
+          assert.ok(prompt.ok);
+          const rows = await ended(sessionId);
+          assert.equal(rows.find((row) => row.type === "turn/end").data.reason.kind, "completed");
+          assert.deepEqual(
+            modelRequests.slice(before).map((request) => JSON.parse(request.body).model),
+            [qwen, glm],
+          );
+          const response = rows.find((row) => row.type === "assistant/message").data.message;
+          assert.equal(response.source.model, "gea-auto");
+          assert.deepEqual(response.source.replayState.response.geaModel, {
+            id: glm,
+            name: "glm-5.3-flash",
+          });
+          assert.equal((await app.rpc("model/discover")).value.selected, "gea-auto");
+        } finally {
+          mode = "stop";
+          await select("fixture-gea-model");
         }
       },
     );
