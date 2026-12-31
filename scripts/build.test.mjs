@@ -35,9 +35,13 @@ async function fixture(t) {
 }
 
 function run(root, args = []) {
-  const child = spawn(process.execPath, [builder, ...args], {
+  const ipcStop = process.platform === "win32" && args.includes("--watch");
+  const flags = ipcStop
+    ? ["--import", "data:text/javascript,process.once('message', () => process.emit('SIGTERM'))"]
+    : [];
+  const child = spawn(process.execPath, [...flags, builder, ...args], {
     cwd: root,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ipcStop ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
   let log = "";
   child.stdout.on("data", (data) => {
@@ -79,10 +83,20 @@ test(
       await readFile(join(root, "lib/client.js"), "utf8"),
       /window\.__ModuleLoader__\.load/,
     );
-    const unaffected = outputs.filter((file) => !["lib/host.js"].includes(file));
+    const unaffected = outputs.filter(
+      (file) => !["lib/host.js", "lib/memory-session-data.js"].includes(file),
+    );
     const before = await Promise.all(unaffected.map((file) => stat(join(root, file))));
     await writeFile(join(root, "src/host.ts"), "export const value = 'host-changed';");
+    await writeFile(
+      join(root, "src/memory-session-data.ts"),
+      "export const value = 'memory-changed';",
+    );
     assert.equal((await run(root, ["--target", "host"]).done).code, 0);
+    assert.match(
+      await readFile(join(root, "lib/memory-session-data.js"), "utf8"),
+      /memory-changed/,
+    );
     assert.match(await readFile(join(root, "lib/host.js"), "utf8"), /host-changed/);
     for (const [i, file] of unaffected.entries())
       assert.equal((await stat(join(root, file))).mtimeMs, before[i].mtimeMs, file);
@@ -114,7 +128,8 @@ test(
     assert.equal(await content(), good);
     await replaceSource(join(root, "src/client.tsx"), "export const value = 'watch-recovered';");
     await until(async () => (await content()).includes("watch-recovered"));
-    watch.child.kill("SIGTERM");
+    if (process.platform === "win32") watch.child.send("stop");
+    else watch.child.kill("SIGTERM");
     const stopped = await watch.done;
     assert.equal(stopped.code, 0, stopped.log);
   },
