@@ -322,6 +322,12 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
         .filter((name) => name !== "id")
         .map((name) => `${name} = ${placeholders[names.indexOf(name)]}`);
       delete parameters["gea_p" + (names.indexOf("id") + 1)];
+      if (
+        table === "detection_runs" &&
+        item.kind === "role" &&
+        Buffer.byteLength(JSON.stringify(parameters)) > 65536
+      )
+        fail("WARNING_RECORD_TOO_LARGE", "角色预警记录超出回写容量，未提交本次状态变更");
       result = await sql(
         `UPDATE ${table} SET ${assignments.join(", ")}, updated_at = CURRENT_TIMESTAMP WHERE id = :gea_p200 AND payload = CAST(:gea_p199 AS JSONB)`,
         parameters,
