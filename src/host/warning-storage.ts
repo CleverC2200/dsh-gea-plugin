@@ -322,12 +322,17 @@ export async function warningStorage(owner: Owner, input: unknown, execute: Exec
         .filter((name) => name !== "id")
         .map((name) => `${name} = ${placeholders[names.indexOf(name)]}`);
       delete parameters["gea_p" + (names.indexOf("id") + 1)];
-      if (
-        table === "detection_runs" &&
-        item.kind === "role" &&
-        Buffer.byteLength(JSON.stringify(parameters)) > 65536
-      )
-        fail("WARNING_RECORD_TOO_LARGE", "角色预警记录超出回写容量，未提交本次状态变更");
+      if (table === "detection_runs" && item.kind === "role") {
+        const budget = 65536;
+        if (Buffer.byteLength(JSON.stringify(parameters)) > budget)
+          fail("WARNING_RECORD_TOO_LARGE", "角色预警记录超出回写容量，未提交本次状态变更");
+        if (record.safeParse(item.delivery).data?.status === "发送中，待核实") {
+          const receiptReserve = 4096;
+          const next = { ...parameters, gea_p199: values.payload };
+          if (Buffer.byteLength(JSON.stringify(next)) + receiptReserve > budget)
+            fail("WARNING_RECORD_TOO_LARGE", "角色预警回执容量不足，请缩小单次检测范围");
+        }
+      }
       result = await sql(
         `UPDATE ${table} SET ${assignments.join(", ")}, updated_at = CURRENT_TIMESTAMP WHERE id = :gea_p200 AND payload = CAST(:gea_p199 AS JSONB)`,
         parameters,

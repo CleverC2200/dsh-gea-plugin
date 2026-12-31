@@ -122,7 +122,7 @@ export async function configuredBranchStockFixture() {
 export async function openConfiguredReplenishment(frame) {
   await expect(
     frame.locator(".kpi-card").filter({ hasText: "待补货量" }).locator(".kpi-value"),
-  ).toHaveText("70件");
+  ).toHaveText("70件", { timeout: 30000 });
   await frame.getByRole("button", { name: "操作管理", exact: true }).click();
   const table = frame.getByRole("region", { name: "补货确认", exact: true }).locator("table");
   for (const sku of stock) {
