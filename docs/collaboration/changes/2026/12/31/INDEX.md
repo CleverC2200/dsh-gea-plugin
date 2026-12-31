@@ -5,3 +5,4 @@
 |---|---|---|---|
 | CHANGE-20261231-stock-role-g | 预警管理 | 待发布 | [修复角色预警大记录回写并配套库存更新 · 0.0.536](CHANGE-20261231-stock-role-g.md) |
 | CHANGE-20261231-mps-gea | GEA | 待发布 | [主生产计划配套更新 · 0.0.537](CHANGE-20261231-mps-gea.md) |
+| CHANGE-20261231-order-notices-g | GEA | 待发布 | [适配工作台订单趋势与分组预警 · 0.0.538](CHANGE-20261231-order-notices-g.md) |
