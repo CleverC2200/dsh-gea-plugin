@@ -10,3 +10,4 @@
 | CHANGE-20261231-mps-demand-days-g | GEA | 待发布 | [适配分厂计划日均修正 · 0.0.540](CHANGE-20261231-mps-demand-days-g.md) |
 | CHANGE-20261231-qll-scope-stock-g | GEA | 待发布 | [兼容全链库存明细修复 · 0.0.541](CHANGE-20261231-qll-scope-stock-g.md) |
 | CHANGE-20261231-mps-external-hierarchy-g | GEA | 待发布 | [兼容 MPS 外供和单品层级更新 · 0.0.542](CHANGE-20261231-mps-external-hierarchy-g.md) |
+| CHANGE-20261231-warning-focus-g | GEA | 待发布 | [兼容新版飞书预警卡片 · 0.0.543](CHANGE-20261231-warning-focus-g.md) |
