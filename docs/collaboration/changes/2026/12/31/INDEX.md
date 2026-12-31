@@ -8,3 +8,4 @@
 | CHANGE-20261231-order-notices-g | GEA | 待发布 | [适配工作台订单趋势与分组预警 · 0.0.538](CHANGE-20261231-order-notices-g.md) |
 | CHANGE-20261231-national-turn-g | GEA | 待发布 | [适配基地库存全国周转口径 · 0.0.539](CHANGE-20261231-national-turn-g.md) |
 | CHANGE-20261231-mps-demand-days-g | GEA | 待发布 | [适配分厂计划日均修正 · 0.0.540](CHANGE-20261231-mps-demand-days-g.md) |
+| CHANGE-20261231-qll-scope-stock-g | GEA | 待发布 | [兼容全链库存明细修复 · 0.0.541](CHANGE-20261231-qll-scope-stock-g.md) |
