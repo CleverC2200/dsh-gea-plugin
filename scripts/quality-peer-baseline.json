@@ -3,11 +3,11 @@
   "repositories": [
     {
       "repo": "dsh-agent-workbench",
-      "head": "e5b4bf039c8f937bc1361588638554f3c0de6bb0"
+      "head": "396e00fb437da26f235c1b1c17e7582a1c600eec"
     },
     {
       "repo": "dsh-agent-manage",
-      "head": "f07b3425749cda49ea20d0317a68a08704d7e7cb"
+      "head": "09e1ffd32ecd4cc2ab5c4cd3a0a2446da4a7b836"
     },
     {
       "repo": "dsh-gea-plugin",
