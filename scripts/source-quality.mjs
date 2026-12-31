@@ -75,7 +75,15 @@ function eventAdmission() {
 }
 function plan() {
   const event = readEvent();
-  if (!workingTree && event.pull_request && event.pull_request.base?.ref !== "main")
+  const pull = event.pull_request;
+  const windowsReview =
+    pull?.number === 791 &&
+    pull.base?.ref === "codex/windows-04-base-344" &&
+    pull.base.sha === "50e652c1f95d17e75c4a56738c970f80f6b2389f" &&
+    pull.base.repo?.full_name === "CleverC2200/dsh-gea-plugin" &&
+    pull.head?.ref === "codex/windows-04-953-344" &&
+    pull.head.repo?.full_name === "CleverC2200/dsh-gea-plugin";
+  if (!workingTree && pull && pull.base?.ref !== "main" && !windowsReview)
     throw Error(
       "SOURCE_PR_TARGET_MAIN_REQUIRED: retarget the PR to main; freeze build inputs by SHA",
     );

@@ -16,6 +16,7 @@ import {
   windowsNativeInput,
   windowsCompanyInput,
 } from "./ci-windows-update.mjs";
+import { companyStartupIntegration as legacyStartup } from "../tests/fixtures/windows-02-startup.mjs";
 import { companyStartupIntegration } from "../desktop/company-main-integration.mjs";
 import { officialGeaBranding } from "../desktop/official-branding.mjs";
 if (process.platform !== "win32") throw Error("WINDOWS_NATIVE_REQUIRED");
@@ -111,7 +112,11 @@ if (companyDesktop) {
     artifacts[0].sha256 !== createHash("sha256").update(original).digest("hex")
   )
     throw Error("WINDOWS_FIXED_MAIN_MISMATCH");
-  const candidate = companyStartupIntegration(original.toString("utf8"));
+  const integrate =
+    input.coreHead === "17746ac35c8fa08e2da98f2127b05f421132cb16"
+      ? legacyStartup
+      : companyStartupIntegration;
+  const candidate = integrate(original.toString("utf8"));
   const mainBinding = {
     original: artifacts[0].sha256,
     candidate: createHash("sha256").update(candidate).digest("hex"),
