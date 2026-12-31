@@ -8,6 +8,12 @@ import {
 import { brandString } from "@deepseek-ai/dsh-brand";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 
+declare module "@deepseek-ai/dsh-llm/types" {
+  interface LlmRequestPurposeMap {
+    "gea-dashboard-insight": true;
+  }
+}
+
 const TTL = 20 * 60 * 1000;
 type Result = { answer: string; model: string; generatedAt: number };
 type Owner = {
@@ -118,6 +124,7 @@ export function createDashboardInsightGenerator(deps: {
       finished = false;
       for await (const chunk of deps.stream({
         provider: "gea-analysis",
+        purpose: "gea-dashboard-insight",
         model,
         sessionId: brandString<SessionId>(owner.session),
         system:

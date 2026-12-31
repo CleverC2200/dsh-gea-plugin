@@ -119,7 +119,7 @@ export function validateRuntimeObservation(runtime, packageManifests, core) {
           );
 
           assert(
-            range === sdkPeerRange(name) &&
+            range === sdkPeerRange(name, core) &&
               observed.peerRange === range &&
               observed.peerSatisfied === true &&
               core &&
@@ -153,7 +153,13 @@ export function bindReception(manifest, install, observe, bindings = {}) {
   );
   assert(supportsRegisteredCores(manifest), "RECEPTION_CORE_INVALID");
   const core = findSupportedCore({ head: install.coreHead, version: install.coreVersion });
-  assert(core, "RECEPTION_CORE_INVALID");
+  assert(
+    core &&
+      manifest.supportedCores.some(
+        (target) => target.head === core.head && target.version === core.version,
+      ),
+    "RECEPTION_CORE_INVALID",
+  );
   assert(
     bindings.expectedCoreIdentity?.head === core.head &&
       bindings.expectedCoreIdentity?.version === core.version,

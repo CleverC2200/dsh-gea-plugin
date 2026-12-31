@@ -19,7 +19,7 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import {
-  supportedCores,
+  deliveryCores,
   coreIdentity,
   findSupportedCore,
   validSdkPeers,
@@ -100,8 +100,8 @@ const json = async (path) => JSON.parse(await readFile(path, "utf8"));
 const git = (path, args) => command("git", ["-C", path, ...args], path).trim();
 const runtimeExport = (value) =>
   typeof value === "string" ? value : (value?.default ?? value?.import ?? value?.require);
-function sdkPeers(manifest) {
-  if (!validSdkPeers(manifest)) fail("DELIVERY_SDK_PEER_INCOMPATIBLE");
+function sdkPeers(manifest, core) {
+  if (!validSdkPeers(manifest, core)) fail("DELIVERY_SDK_PEER_INCOMPATIBLE");
 }
 function publicFiles(manifest, files) {
   for (const key of [".", "./client"]) {
@@ -130,7 +130,7 @@ function publicFiles(manifest, files) {
     }
   }
 }
-function archive(path, expectedName, raw = false) {
+function archive(path, expectedName, core, raw = false) {
   const entries = command("tar", ["-tzf", path], "/").trim().split(/\r?\n/);
   if (
     entries.some(
@@ -147,7 +147,7 @@ function archive(path, expectedName, raw = false) {
   const manifest = JSON.parse(command("tar", ["-xOf", path, "package/package.json"], "/"));
   if (manifest.name !== expectedName) fail("DELIVERY_PACKAGE_IDENTITY_MISMATCH");
   publicFiles(manifest, new Set(entries.map((file) => file.slice(8))));
-  sdkPeers(manifest);
+  sdkPeers(manifest, core);
   for (const file of entries.filter(
     (file) =>
       /\.(?:js|mjs|cjs|json|ya?ml|md|css|html)$/.test(file) &&
@@ -187,7 +187,7 @@ async function preflight(input, destination) {
     if (sourceChanges(path).length) fail("DELIVERY_SOURCE_DIRTY");
     const manifest = await json(join(path, "package.json"));
     if (manifest.name !== names[repo]) fail("DELIVERY_PACKAGE_IDENTITY_MISMATCH");
-    sdkPeers(manifest);
+    sdkPeers(manifest, supported);
     const version = input.versions?.[manifest.name];
     if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version))
       fail("DELIVERY_VERSION_REQUIRED");
@@ -211,7 +211,7 @@ async function preflight(input, destination) {
     }
     if (repo !== "dsh-gea-plugin") {
       try {
-        const rawManifest = archive(absolute(row.archive), manifest.name, true);
+        const rawManifest = archive(absolute(row.archive), manifest.name, supported, true);
         builtArchive(row.archive, rawManifest, build.outputs);
       } catch (error) {
         error.delivery = { repo, stage: "raw-archive" };
@@ -320,7 +320,7 @@ async function deliver(input, destination) {
           );
     let manifest;
     try {
-      manifest = archive(receipt.artifact, owner.manifest.name);
+      manifest = archive(receipt.artifact, owner.manifest.name, input.core);
       const publishedOutputs = owner.outputs.filter(
         (output) =>
           !receipt.excludedProvenanceFiles?.some(
@@ -386,7 +386,9 @@ async function deliver(input, destination) {
         : {}),
     });
   }
-  const finalManifests = packages.map((row) => archive(join(pending, row.filename), row.name));
+  const finalManifests = packages.map((row) =>
+    archive(join(pending, row.filename), row.name, input.core),
+  );
   const supported = findSupportedCore(input.core);
   const sdkNames = new Set(
     finalManifests.flatMap((manifest) =>
@@ -412,7 +414,8 @@ async function deliver(input, destination) {
     join(destination, "SHA256SUMS"),
     packages.map((row) => `${row.sha256}  packages/${row.filename}`).join("\n") + "\n",
   );
-  await writeFile(join(destination, "INSTALL.md"), installInstructions(packages));
+  const supportedCores = deliveryCores(input.core);
+  await writeFile(join(destination, "INSTALL.md"), installInstructions(packages, supportedCores));
   const manifest = {
     stage: "ordinary-three-package-delivery",
     status: "packaged",
@@ -436,8 +439,8 @@ async function deliver(input, destination) {
     }),
   );
 }
-function installInstructions(packages) {
-  return `# 三插件安装\n\n同一组三包支持以下固定官方 DSH：${supportedCores.map((core) => `${core.version} / Core ${core.head}`).join("；")}。SDK peer 仅接受这两版的精确版本 OR，由当前宿主提供同一安装实例。\n\n安装需要联网获取普通 npm 运行依赖。先核 SHA256SUMS，再打开客户端侧栏“插件”，选择“添加插件”，在包名输入框填写下面 tgz 的本地绝对路径。逐个安装，每次安装完成后选择“立即启用”。\n\n${packages.map((row, index) => `${index + 1}. packages/${row.filename}`).join("\n")}\n\n已安装同名包时沿官方升级提示操作，保留 Session、草稿与用户数据。三个主插件不强制安装 GenUI；未安装或未启用辅助插件时，不具备其专用工具。安装不自动登录，不发起业务或模型任务。\n\n本清单只证明打包与静态合同通过。官方 PluginManager 安装、Loader 装载、设置/预设公开结果和 Native 验收由接收回执另行记录。不要将 manifest 的 source/build 来源当成用户安装依赖。\n\n可选命令行入口为官方 dsh plugin --profile <profile> add <tgz绝对路径>，仍按上述顺序逐包操作。实际可写普通 profile 安装后捕获完整 npm 图，再沿现有 freeze-package-profile 的官方 import/frozen-install 协议验证；包自身 shrinkwrap 不代替实际 profile 锁。该开发核对不要求用户引用源码 SDK link，也不修改当前测试 profile。\n`;
+function installInstructions(packages, supportedCores) {
+  return `# 三插件安装\n\n同一组三包支持以下固定官方 DSH：${supportedCores.map((core) => `${core.version} / Core ${core.head}`).join("；")}。SDK peer 仅接受以上登记的精确版本，由当前宿主提供同一安装实例。\n\n安装需要联网获取普通 npm 运行依赖。先核 SHA256SUMS，再打开客户端侧栏“插件”，选择“添加插件”，在包名输入框填写下面 tgz 的本地绝对路径。逐个安装，每次安装完成后选择“立即启用”。\n\n${packages.map((row, index) => `${index + 1}. packages/${row.filename}`).join("\n")}\n\n已安装同名包时沿官方升级提示操作，保留 Session、草稿与用户数据。三个主插件不强制安装 GenUI；未安装或未启用辅助插件时，不具备其专用工具。安装不自动登录，不发起业务或模型任务。\n\n本清单只证明打包与静态合同通过。官方 PluginManager 安装、Loader 装载、设置/预设公开结果和 Native 验收由接收回执另行记录。不要将 manifest 的 source/build 来源当成用户安装依赖。\n\n可选命令行入口为官方 dsh plugin --profile <profile> add <tgz绝对路径>，仍按上述顺序逐包操作。实际可写普通 profile 安装后捕获完整 npm 图，再沿现有 freeze-package-profile 的官方 import/frozen-install 协议验证；包自身 shrinkwrap 不代替实际 profile 锁。该开发核对不要求用户引用源码 SDK link，也不修改当前测试 profile。\n`;
 }
 
 try {

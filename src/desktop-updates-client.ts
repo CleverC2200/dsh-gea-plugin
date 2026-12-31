@@ -25,6 +25,7 @@ type Carrier = {
   updates?: DesktopUpdateBridge & {
     check?: () => Promise<DesktopUpdatePresentation>;
     open(version?: string): Promise<void>;
+    restartPlugins?: (operationId: string) => Promise<void | "deferred">;
     restartUpdate?: (request: RestartUpdateRequest) => Promise<void>;
   };
 };
@@ -36,6 +37,7 @@ export function createDesktopUpdates() {
     supported: boolean;
     canCheck: boolean;
     canRestartUpdate: boolean;
+    canRestartDesktop: boolean;
     canOpen: boolean;
     current?: string;
     versionFailed: boolean;
@@ -46,7 +48,8 @@ export function createDesktopUpdates() {
   } = {
     supported: bridge !== undefined,
     canCheck: typeof bridge?.check === "function",
-    canRestartUpdate: typeof bridge?.restartUpdate === "function",
+    canRestartDesktop: typeof bridge?.restartUpdate === "function",
+    canRestartUpdate: typeof bridge?.restartPlugins === "function" || typeof bridge?.restartUpdate === "function",
     canOpen: typeof bridge?.open === "function",
     versionFailed: false,
     failed: false,
@@ -123,11 +126,15 @@ export function createDesktopUpdates() {
       publish({ opening: true, failed: false });
       return opening;
     },
-    restartUpdate: async (request: RestartUpdateRequest) => {
-      if (!bridge?.restartUpdate) throw Error("UPDATE_TAKEOVER_UNSUPPORTED");
+    restartUpdate: async (request: RestartUpdateRequest, operationId?: string | null) => {
+      if (request.kind === "plugins-restart" && bridge?.restartPlugins) {
+        if (!operationId) throw Error("UPDATE_PENDING_CHANGED");
+        return bridge.restartPlugins(operationId);
+      }
       publish({ opening: true, failed: false });
       try {
-        await bridge.restartUpdate(request);
+        if (bridge?.restartUpdate) await bridge.restartUpdate(request);
+        else throw Error("UPDATE_TAKEOVER_UNSUPPORTED");
       } catch (error) {
         publish({ failed: true });
         throw error;

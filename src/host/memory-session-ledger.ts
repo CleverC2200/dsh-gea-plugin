@@ -4,13 +4,30 @@ import { writeFileAtomic, withFileLock } from "@deepseek-ai/dsh-atomic-write";
 import z from "@deepseek-ai/schemastery";
 import { memoryScopeSchema, type MemoryScope } from "../shared/memory-contract.ts";
 
+const sessionId = z.string().min(1).max(256).required();
+const forkSchema = z.object({
+  child: sessionId,
+  createdAt: z.natural().required(),
+  parent: sessionId,
+  parentCreatedAt: z.natural().required(),
+  endSeq: z.natural().min(1).required(),
+  inheritedScope: z.union([memoryScopeSchema, z.const(null)]).default(null),
+}).required();
+type ForkReceipt = ReturnType<typeof forkSchema>;
+
 const ledgerSchema = z
   .object({
     version: z.const(1).required(),
+    forks: z.array(forkSchema).max(100000).default([]),
     bindings: z
       .array(
         z
-          .object({ sessionId: z.string().min(1).max(256).required(), scope: memoryScopeSchema })
+          .object({
+            sessionId,
+            scope: memoryScopeSchema,
+            createdAt: z.natural(),
+            since: z.natural(),
+          })
           .required(),
       )
       .max(100000)
@@ -45,42 +62,76 @@ export class MemorySessionLedger {
   }
   private async read(): Promise<ReturnType<typeof ledgerSchema>> {
     try {
-      return z.resolve(
+      const ledger: ReturnType<typeof ledgerSchema> = z.resolve(
         JSON.parse(await readFile(this.filename, "utf8")),
         ledgerSchema,
         {},
         true,
       )[0];
+      if (new Set(ledger.bindings.map((entry) => entry.sessionId)).size !== ledger.bindings.length ||
+          new Set(ledger.forks.map((entry) => entry.child)).size !== ledger.forks.length)
+        throw memorySessionError("MEMORY_SESSION_LEDGER_UNAVAILABLE");
+      return ledger;
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT")
         return ledgerSchema({ version: 1, bindings: [] });
       throw memorySessionError("MEMORY_SESSION_LEDGER_UNAVAILABLE");
     }
   }
-  async scope(sessionId: string, signal: AbortSignal): Promise<MemoryScope | undefined> {
+  async evidence(sessionId: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const ledger = await this.read();
     signal.throwIfAborted();
-    return ledger.bindings.find((entry) => entry.sessionId === sessionId)?.scope;
+    return {
+      binding: ledger.bindings.find((entry) => entry.sessionId === sessionId),
+      fork: ledger.forks.find((entry) => entry.child === sessionId),
+    };
+  }
+  async scope(sessionId: string, signal: AbortSignal): Promise<MemoryScope | undefined> {
+    return (await this.evidence(sessionId, signal)).binding?.scope;
   }
   async assertBound(sessionId: string, scope: MemoryScope, signal: AbortSignal) {
     const current = await this.scope(sessionId, signal);
     if (!current || !sameMemoryScope(current, scope)) throw Error("MEMORY_SOURCE_UNAVAILABLE");
   }
-  async bind(sessionId: string, scope: MemoryScope, signal: AbortSignal) {
+  async recordFork(receipt: ForkReceipt, signal: AbortSignal, since: number) {
+    await this.write(signal, (ledger) => {
+      const entry = forkSchema(receipt);
+      if (ledger.forks.some((fork) => fork.child === entry.child) ||
+          ledger.bindings.some((binding) => binding.sessionId === entry.child))
+        throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
+      ledger.forks.push(entry);
+      if (entry.inheritedScope) ledger.bindings.push({
+        sessionId: entry.child,
+        createdAt: entry.createdAt,
+        scope: entry.inheritedScope,
+        since,
+      });
+      return true;
+    });
+  }
+  async bind(sessionId: string, scope: MemoryScope, signal: AbortSignal, createdAt: number, since: number) {
     if (!sessionId || sessionId.length > 256) throw Error("MEMORY_INVALID_REQUEST");
+    await this.write(signal, (ledger) => {
+      const current = ledger.bindings.find((entry) => entry.sessionId === sessionId);
+      if (current) {
+        if (current.createdAt !== undefined && current.createdAt !== createdAt)
+          throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
+        if (!sameMemoryScope(current.scope, scope))
+          throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
+        return false;
+      }
+      ledger.bindings.push({ sessionId, scope, createdAt, since });
+      return true;
+    });
+  }
+  private async write(signal: AbortSignal, apply: (ledger: ReturnType<typeof ledgerSchema>) => boolean) {
     try {
       await mkdir(this.profileDir, { recursive: true, mode: 0o700 });
       await withFileLock(this.filename, async () => {
         signal.throwIfAborted();
         const ledger = await this.read();
-        const current = ledger.bindings.find((entry) => entry.sessionId === sessionId);
-        if (current) {
-          if (!sameMemoryScope(current.scope, scope))
-            throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
-          return;
-        }
-        ledger.bindings.push({ sessionId, scope });
+        if (!apply(ledger)) return;
         signal.throwIfAborted();
         await writeFileAtomic(this.filename, JSON.stringify(ledger), {
           mode: 0o600,

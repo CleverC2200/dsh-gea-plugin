@@ -162,7 +162,25 @@ export function resolveCompanyWindowsUpdate(env) {
   };
 }
 
+function windowsProvider(source) {
+  const providers = [
+    ...source.matchAll(
+      /\{ provider: 'generic', url: update\.publicUrl, channel: ('nightly'|update\.channel) \}/g,
+    ),
+  ];
+  if (providers.length !== 1) throw Error("SIGNED_COMPANY_CONFIG_ADAPTER_DRIFT");
+  return providers[0];
+}
+
+export function resolveWindowsFactoryChannel(source, require, env) {
+  if (windowsProvider(source)[1] === "'nightly'") return "nightly";
+  return require("@deepseek-ai/dsh-desktop-publisher/desktop-auto-update-environment.mjs").resolveDesktopUpdateChannel(
+    env,
+  );
+}
+
 export function adaptSignedWindowsFactory(source, desktop, support) {
+  const [provider, channel] = windowsProvider(source);
   const replacements = [
     [
       "createWindowsTokenSigner({",
@@ -170,7 +188,9 @@ export function adaptSignedWindowsFactory(source, desktop, support) {
     ],
     [
       "resolveDesktopAutoUpdateConfig(env, resolvedPlatform, resolvedArch)",
-      "resolveCompanyWindowsUpdate(env)",
+      channel === "update.channel"
+        ? "{ ...resolveCompanyWindowsUpdate(env), channel: resolveDesktopUpdateChannel(env) }"
+        : "resolveCompanyWindowsUpdate(env)",
     ],
     [
       "resolveWindowsUpdatePublisher(env.DSH_DESKTOP_WINDOWS_CER_FILE)",
@@ -181,10 +201,7 @@ export function adaptSignedWindowsFactory(source, desktop, support) {
       "if (preparedRuntime !== undefined) buildPaths.dsh = preparedRuntime\n  buildPaths.runtime = " +
         JSON.stringify(support),
     ],
-    [
-      "{ provider: 'generic', url: update.publicUrl, channel: 'nightly' }",
-      "{ provider: 'generic', url: update.publicUrl, channel: 'nightly', useMultipleRangeRequest: false }",
-    ],
+    [provider, provider.replace(" }", ", useMultipleRangeRequest: false }")],
   ];
   for (const [before, after] of replacements) {
     if (source.split(before).length !== 2) throw Error("SIGNED_COMPANY_CONFIG_ADAPTER_DRIFT");

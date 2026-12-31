@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { X509Certificate, createHash } from "node:crypto";
 import { realpath, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -152,4 +153,63 @@ test("Windows assembly refuses drift at every download, confirmation and handoff
     );
     assert.throws(() => withWindowsUpdateTrust(source + anchor, certumWindowsCertificate), /DRIFT/);
   }
+});
+
+test("a cancelled or superseded download cannot reach trust or report readiness", async () => {
+  const download = "await this.updater.downloadUpdate(this.cancellation);";
+  const guard = "if (generation !== this.generation || this.disposed) return this.current;";
+  const source = `this.updater = updater;
+    async function receive(version, generation) {
+      ${download}
+      ${guard}
+      return "ready";
+    }
+    if (!await this.beforeRestart()) return;
+    new DesktopUpdateCoordinator(publishUpdate, async () => {
+      await track("desktop_upgrade_install_restart_click", {});
+    });
+    this.updater.quitAndInstall(true, true);`;
+  const built = withWindowsUpdateTrust(source, certumWindowsCertificate);
+  const receive = runInNewContext(
+    "(" +
+      built.slice(
+        built.indexOf("async function receive"),
+        built.indexOf("if (!await this.beforeRestart"),
+      ) +
+      ")",
+  );
+  for (const change of ["none", "cancel", "switch", "dispose", "verify"]) {
+    const context = { cancellation: {}, current: "retired", generation: 1 };
+    let verified = 0;
+    const files = ["setup.exe"];
+    context.updater = {
+      async downloadUpdate(token) {
+        assert.equal(token, context.cancellation);
+        if (change === "cancel") throw Error("cancelled");
+        if (change === "switch") context.generation++;
+        if (change === "dispose") context.disposed = true;
+        return files;
+      },
+    };
+    context.geaTrust = {
+      async accept(updater, version, paths) {
+        verified++;
+        assert.equal(updater, context.updater);
+        assert.equal(version, "v");
+        assert.equal(paths, files);
+        if (change === "verify") context.generation++;
+      },
+    };
+    const result = receive.call(context, "v", 1);
+    if (change === "cancel") await assert.rejects(result, /cancelled/);
+    else assert.equal(await result, change === "none" ? "ready" : "retired");
+    assert.equal(verified, Number(change === "none" || change === "verify"));
+  }
+  for (const changed of [
+    source.replace(guard, ""),
+    source.replace("this.cancellation", "other"),
+    source + download,
+    source + "await this.updater.downloadUpdate();",
+  ])
+    assert.throws(() => withWindowsUpdateTrust(changed, certumWindowsCertificate), /DRIFT/);
 });

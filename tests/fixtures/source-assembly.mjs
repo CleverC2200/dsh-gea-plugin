@@ -88,7 +88,7 @@ export async function sourceAssemblyFixture(t) {
     const files = {};
     async function hashes(directory, prefix = "") {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
-        const file = join(prefix, entry.name),
+        const file = join(prefix, entry.name).replaceAll("\\", "/"),
           absolute = join(directory, entry.name);
         if (entry.isDirectory()) await hashes(absolute, file);
         else

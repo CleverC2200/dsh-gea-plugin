@@ -15,10 +15,24 @@ export function withWindowsUpdateTrust(main, certificate) {
     `this.updater = updater;
     this.geaTrust = new WindowsUpdateTrust((file, digest) => verifyWindowsSetup(file, digest, ${JSON.stringify(publisher)}));`,
   );
-  adapt(
-    "await this.updater.downloadUpdate();",
-    "await this.geaTrust.accept(this.updater, version, await this.updater.downloadUpdate());",
+  if (main.split("await this.updater.downloadUpdate(").length !== 2)
+    throw Error("WINDOWS_UPDATE_TRUST_DRIFT");
+  const cancellable = main.match(
+    /await this\.updater\.downloadUpdate\(this\.cancellation\);(\s*if \(generation !== this\.generation \|\| this\.disposed\) return this\.current;)/,
   );
+  if (cancellable) {
+    const [download, guard] = cancellable;
+    adapt(
+      download,
+      `const geaFiles = ${download}
+      await this.geaTrust.accept(this.updater, version, geaFiles);${guard}`,
+    );
+  } else {
+    adapt(
+      "await this.updater.downloadUpdate();",
+      "await this.geaTrust.accept(this.updater, version, await this.updater.downloadUpdate());",
+    );
+  }
   adapt(
     "if (!await this.beforeRestart())",
     "if (!await this.beforeRestart(() => this.geaTrust.confirm(this.updater, version)))",

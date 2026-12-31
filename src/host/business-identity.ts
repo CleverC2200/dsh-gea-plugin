@@ -1,3 +1,4 @@
+import type {} from "@deepseek-ai/dsh-agent-preset-registry";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Business } from "./business.ts";
 import { profileFor } from "./prompt-policy.ts";
@@ -35,7 +36,7 @@ export async function assertSessionResourceAvailable(
   const agent = sessionId
     ? ctx.agents?.get(sessionId as Parameters<typeof ctx.agents.get>[0])
     : undefined;
-  const preset = agent ? ctx.sessionProjections.stateOf(agent.session, "agentPreset") : undefined;
+  const preset = agent ? ctx.agentPresets.presetForSession(agent.session) : undefined;
   await assertBusinessResourceAvailable(ctx, preset ?? undefined, signal);
 }
 
@@ -50,7 +51,7 @@ export function sessionConsumer(ctx: Context, business: Business, sessionId?: st
   const agent = sessionId
     ? ctx.agents?.get(sessionId as Parameters<typeof ctx.agents.get>[0])
     : undefined;
-  const preset = agent ? ctx.sessionProjections.stateOf(agent.session, "agentPreset") : undefined;
+  const preset = agent ? ctx.agentPresets.presetForSession(agent.session) : undefined;
   const profile = profileFor(preset ?? undefined);
   if (profile)
     return preset === "gea-readonly" ? business.config.analysisAgentCode : profile.consumerCode;
@@ -70,7 +71,7 @@ export function toolConsumer(
   const agent = sessionId
     ? ctx.agents?.get(sessionId as Parameters<typeof ctx.agents.get>[0])
     : undefined;
-  const preset = agent ? ctx.sessionProjections.stateOf(agent.session, "agentPreset") : undefined;
+  const preset = agent ? ctx.agentPresets.presetForSession(agent.session) : undefined;
   const profile = profileFor(preset ?? undefined);
   if (!profile)
     throw Error(

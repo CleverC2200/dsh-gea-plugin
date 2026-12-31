@@ -73,6 +73,7 @@ export type PluginUpdateControllerOptions = {
     "name" | "dir" | "installAnchor" | "cwd" | "home" | "packageManager"
   >;
   core: FixedCore;
+  live?: GenuiEngine & { changed?(): void; enabled(): boolean; repairRoot: string };
   fileCommit?: PluginUpdateFileCommit;
   runtimeDirectory: string;
   source: Source;
@@ -110,8 +111,15 @@ const stageNames: PluginUpdateStage[] = [
 function fail(code: string): never {
   throw Error(code);
 }
-const code = (error: unknown, fallback: string) =>
-  error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message) ? error.message : fallback;
+const code = (error: unknown, fallback: string) => {
+  if (error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message)) return error.message;
+  if (fallback === "UPDATE_PREPARATION_FAILED" && error instanceof Error) {
+    const { code, syscall } = error as NodeJS.ErrnoException;
+    if (code && /^E[A-Z0-9]{2,20}$/.test(code))
+      return "PREPARE_" + (syscall && /^[a-z]{2,18}$/.test(syscall) ? syscall.toUpperCase() + "_" : "") + code;
+  }
+  return fallback;
+};
 const packageFailure = (
   outcome: Awaited<ReturnType<typeof runProfilePnpm>> | null,
   cancelled: boolean,
@@ -165,6 +173,18 @@ async function durableJson(path: string, value: unknown, commit?: PluginUpdateFi
   } finally {
     await rm(temp, { force: true });
   }
+}
+function validTransfer(
+  operation: Record<string, unknown>, completion: Record<string, unknown>,
+  host: Record<string, unknown>, client: Record<string, unknown>, binding: Record<string, unknown>,
+) {
+  const previous = object(operation.handoff);
+  return [previous.version, previous.hostIdentity, previous.clientIdentity, previous.pageIdentity, previous.nonce]
+    .every(field => typeof field === "string" && field.length > 0 && field.length <= 300) &&
+    previous.version !== operation.targetVersion &&
+    completion.processIdentity === operation.processIdentity &&
+    binding.pageIdentity === previous.pageIdentity && binding.nonce === previous.nonce &&
+    host.identity !== previous.hostIdentity && client.identity !== previous.clientIdentity;
 }
 function parseOperation(raw: unknown): PluginUpdateOperation {
   const value = object(raw);
@@ -235,6 +255,11 @@ function parseOperation(raw: unknown): PluginUpdateOperation {
     )
   )
     return fail("UPDATE_JOURNAL_INVALID");
+  if (value.handoff !== undefined &&
+    (value.schema !== 2 || value.packageName !== "@changfenhuang/dsh-genui" ||
+     value.installationId !== value.id || value.stage !== "completed" || value.completionProof === null ||
+     value.targets !== undefined || value.managedTargets !== undefined ||
+     !/^[0-9a-f]{64}$/.test(String(value.targetSha256)))) fail("UPDATE_JOURNAL_INVALID");
   if (value.completionProof !== null) {
     const completion = object(value.completionProof),
       host = object(completion.host),
@@ -253,7 +278,9 @@ function parseOperation(raw: unknown): PluginUpdateOperation {
     if (
       host.kind !== "active" ||
       client.kind !== "observed" ||
-      completion.processIdentity === value.processIdentity ||
+      (value.handoff === undefined
+        ? completion.processIdentity === value.processIdentity
+        : !validTransfer(value, completion, host, client, binding)) ||
       binding.hostProcessIdentity !== completion.processIdentity ||
       typeof binding.pageIdentity !== "string" ||
       !binding.pageIdentity ||
@@ -383,6 +410,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
         operation.id === state.operation?.id &&
         candidateActivation === "rolled-back"));
   let plans = new Map<UpdatablePackageName, Plan>();
+  let liveSwitch = false;
   let suiteReleases: PluginRelease[] = [];
   let currentMonitor: Pick<
     Awaited<ReturnType<typeof observeProfilePackageProcesses>>,
@@ -451,7 +479,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     captureStartup(proofs);
     const names = updatablePackageNames.filter(
       (name) =>
-        name !== personalMemoryPackageName ||
+        (name !== personalMemoryPackageName && name !== "@changfenhuang/dsh-genui") ||
         (published.includes(name) &&
           profile.packages.some((pkg) => pkg.name === name) &&
           activeHost(proofs.find((proof) => proof.name === name))),
@@ -543,6 +571,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     if (!state.operation) return fail("UPDATE_OPERATION_MISSING");
     await persist({
       ...state.operation,
+      handoff: undefined,
       ...extra,
       stage,
       diagnostic,
@@ -550,6 +579,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     });
   }
   async function reconcileRuntime() {
+    if (liveSwitch) return snapshot();
     const installation = await readCandidateSelection();
     if (
       installation &&
@@ -612,6 +642,8 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
         }
         if (!["pending-restart", "unknown", "completed"].includes(latestOperation.stage))
           return snapshot();
+        if (latestOperation.stage === "unknown" && latestOperation.diagnostic === "GENUI_RECOVERY_UNCONFIRMED" &&
+            latestOperation.processIdentity === pluginUpdateProcessIdentity) return snapshot();
         if (latestOperation.installationId && candidateActivation === "rolled-back") {
           if (
             !selectedInstallation ||
@@ -739,7 +771,18 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
               ["accepted", "installing", "verifying", "unknown"].includes(state.operation.stage) &&
               state.operation.processIdentity !== pluginUpdateProcessIdentity
             )
-              await stage("failed", "PREVIOUS_PREPARATION_INTERRUPTED");
+            {
+              const operation = state.operation;
+              const liveRollback = operation.stage === "unknown" &&
+                operation.packageName === "@changfenhuang/dsh-genui" &&
+                operation.diagnostic === "GENUI_RECOVERY_UNCONFIRMED" &&
+                operation.installationId === operation.id &&
+                !operation.targets?.length && !operation.managedTargets?.length &&
+                !operation.completionProof &&
+                (await readCandidateSelection(operation)) !== null &&
+                candidateActivation === "rolled-back";
+              if (!liveRollback) await stage("failed", "PREVIOUS_PREPARATION_INTERRUPTED");
+            }
             else if (
               ["accepted", "installing", "verifying", "restoring"].includes(state.operation.stage)
             )
@@ -954,6 +997,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
   }
   async function prepareAll(
     requests: readonly { packageName: UpdatablePackageName; planId: string }[] = [],
+    liveOnly = false,
   ) {
     const identity = options.identitySignal?.();
     const signal = identity ? AbortSignal.any([identity, lifetime.signal]) : lifetime.signal;
@@ -971,6 +1015,8 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       fail("UPDATE_REQUEST_INVALID");
     for (const request of requests)
       if (plans.get(request.packageName)?.id !== request.planId) fail("UPDATE_PLAN_STALE");
+    const requested = liveOnly ? plans.get("@changfenhuang/dsh-genui")?.release : undefined;
+    if (liveOnly && (!requested || requests.length !== 1 || requests[0]?.packageName !== requested.name)) fail("UPDATE_PLAN_STALE");
     preparingAll = true;
     const previous = restartReady() ? state.operation : null;
     const run = async () => {
@@ -987,6 +1033,10 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       signal.throwIfAborted();
       for (const release of suite) options.source.assertCurrentRelease(release);
       managed?.assertCurrent();
+      if (liveOnly && (previous || pending || managed?.archives.length || plans.size !== 1 ||
+          !requested || plans.get(requested.name)?.release.artifact.sha256 !== requested.artifact.sha256 ||
+          plans.get(requested.name)?.release.version !== requested.version ||
+          process.platform !== "win32" || !options.live?.enabled())) fail("GENUI_RESTART_REQUIRED");
       if (!plans.size) {
         if (previous) fail("UPDATE_PENDING_CHANGED");
         if (managed?.archives.length) {
@@ -1032,7 +1082,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
       }
       const operation = await submitBatch(
         selected.map(({ release, id }) => ({ packageName: release.name, planId: id })),
-        { previous, pending, managed, signal },
+        { previous, pending, managed, signal, liveOnly },
       );
       return {
         id: operation.id,
@@ -1055,6 +1105,7 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     unified?: {
       signal: AbortSignal;
       previous: PluginUpdateOperation | null;
+      liveOnly: boolean;
       pending: string | null;
       managed?: ManagedPlan;
     },
@@ -1214,6 +1265,9 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
               logs: [],
               processes: [],
             };
+            const onlyGenui = unified && !unified.previous && !unified.pending && !archives.length && selected.length === 1 &&
+              operation.packageName === "@changfenhuang/dsh-genui" && options.live?.enabled() && process.platform === "win32";
+            if (unified?.liveOnly && !onlyGenui) fail("GENUI_RESTART_REQUIRED");
             await persist(operation);
             if (!unified?.previous)
               await durableJson(latest, { schema: 1, id }, options.fileCommit);
@@ -1223,7 +1277,9 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
               items: state.items.map((item) =>
                 selected.some((selectedPlan) => selectedPlan.release.name === item.packageName)
                   ? item
-                  : {
+                  : onlyGenui && item.state === "current"
+                    ? { ...item, planId: null }
+                    : {
                       ...item,
                       planId: null,
                       state: "blocked",
@@ -1276,6 +1332,9 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                         "--config.auto-install-peers=false",
                         "--config.update-notifier=false",
                         ...companyPnpmNetworkArguments,
+                        ...(registryArgs.some((value) => value.startsWith("--config.cache-dir="))
+                          ? []
+                          : ["--prefer-offline", "--config.cache-dir=" + join(options.profile.home, "desktop-company-cache", "metadata")]),
                         ...registryArgs,
                       ],
                       {
@@ -1388,6 +1447,16 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                     managed?.assertCurrent();
                     for (const release of selectedSuite)
                       options.source.assertCurrentRelease(release);
+                    if (onlyGenui && options.live) {
+                      const since = Date.now();
+                      while (!options.live.idle(since)) {
+                        if (Date.now() - since > Math.max(30000, options.live.pollIntervalMs * 2 + 5000)) throw Error("GENUI_BUSY");
+                        signal.throwIfAborted();
+                        await new Promise(done => setTimeout(done, 250));
+                      }
+                      signal.throwIfAborted();
+                      options.source.assertCurrentRelease(plan.release);
+                    }
                     await commit();
                   },
                 },
@@ -1406,12 +1475,63 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
                 currentMonitor = null;
               }
             }
+            if (onlyGenui && options.live) {
+              if (!options.live.enabled()) {
+                await installation.cancelGenui(id);
+                throw Error("GENUI_RESTART_REQUIRED");
+              }
+              liveSwitch = true;
+              try {
+                const publishRepair = await installation.prepareGenuiRepair(id, options.live.repairRoot, {
+                  processIdentity: pluginUpdateProcessIdentity,
+                  confirm: async () => installation.confirmRuntime(await options.readRuntimeProofs(pluginUpdateProcessIdentity), signal),
+                })
+                  .catch(async (error) => {
+                    await installation.cancelGenui(id);
+                    throw error;
+                  });
+                await switchGenui(installation, operation, signal, options.live, () => options.readRuntimeProofs(pluginUpdateProcessIdentity),
+                  () => { managed?.assertCurrent(); for (const release of selectedSuite) options.source.assertCurrentRelease(release); },
+                  async (result, diagnostic, proofs, handoff) => {
+                    const proof = proofs.find(row => row.name === operation.packageName);
+                    startup = startup.filter(row => row.name !== operation.packageName);
+                    if (result === "unknown") {
+                      row(operation.packageName, { runningHostVersion: null, runningClientVersion: null, installedVersion: null });
+                      await stage("unknown", diagnostic, { logs: operation.logs, completionProof: null });
+                      return;
+                    }
+                    reflectProfile(await readPluginProfile(options.profile.dir), proofs);
+                    await readCandidateSelection(operation);
+                    if (result === "completed") {
+                      try {
+                        await publishRepair();
+                      } catch (error) {
+                        console.warn("GEA_STORAGE_REPAIR_CHECK_DEFERRED", code(error, "GENUI_RECOVERY_UNCONFIRMED"));
+                        return stage("unknown", "GENUI_RECOVERY_UNCONFIRMED", { logs: operation.logs, completionProof: null });
+                      }
+                    }
+                    if (signal.aborted) return stage("unknown", "GENUI_RECOVERY_UNCONFIRMED", { logs: operation.logs, completionProof: null });
+                    await stage(result, diagnostic, { logs: operation.logs, ...(handoff ? {handoff} : {}), completionProof: result === "completed" && proof?.host.kind === "active" && proof.client.kind === "observed"
+                      ? { processIdentity: pluginUpdateProcessIdentity, host: proof.host, client: proof.client } : null });
+                    if (result === "completed" || result === "restored") {
+                      try {
+                        options.live?.changed?.();
+                      } catch {
+                        console.warn("GEA_PLUGIN_REFRESH_FAILED");
+                      }
+                    }
+                  });
+
+              } finally { liveSwitch = false; }
+              return;
+            }
             await stage("pending-restart", null, { logs: operation.logs });
             if (unified?.previous) await durableJson(latest, { schema: 1, id }, options.fileCommit);
           },
           { waitMs: options.lockWaitMs ?? 30_000 },
         );
       } catch (error) {
+        console.warn("GEA_PREPARATION_STOPPED", state.operation?.stage ?? "preparing", code(error, "UPDATE_PREPARATION_FAILED"));
         plans.clear();
         state = {
           ...state,
@@ -1707,3 +1827,5 @@ export function createPluginUpdateController(options: PluginUpdateControllerOpti
     dispose,
   };
 }
+
+import { switchGenui, type GenuiEngine } from "./genui-live.ts";

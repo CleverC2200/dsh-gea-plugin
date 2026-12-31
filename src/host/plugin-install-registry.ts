@@ -68,6 +68,7 @@ export async function planPluginInstallRegistries(
     signal.throwIfAborted();
     const probe = await viewProfilePackage(profile.dir, "zod", {
       ...profile.packageManager,
+      fields: ["version"],
       registry,
       signal,
       timeoutMs: 5000,

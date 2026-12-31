@@ -1,8 +1,7 @@
 import { createParser } from "eventsource-parser";
-import { brandString } from "@deepseek-ai/dsh-brand";
-import type { ToolCallId } from "@deepseek-ai/dsh-llm/brand";
 import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
+  ToolCallId,
   isContextWindowExceededError,
   type StreamChunk,
 } from "@deepseek-ai/dsh-llm";
@@ -353,7 +352,7 @@ export async function* geaTextStream(
           let index = reasoningStarted ? 2 : 1;
           for (const call of calls.values()) {
             signal?.throwIfAborted();
-            const id = brandString<ToolCallId>(call.id);
+            const id = ToolCallId(call.id);
             yield { type: "block-start", index, blockType: "tool-call" };
             yield {
               type: "tool-call-delta",

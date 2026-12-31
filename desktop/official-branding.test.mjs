@@ -27,7 +27,7 @@ test("GEA branding changes bundle identity and both icon locations while retaini
   assert.equal(result.win?.executableName ?? result.productName, "GEA Desktop");
   assert.equal(result.extraMetadata.productName, "Synear GEA");
   assert.equal(result.appId, "com.cleverc2200.gea.desktop");
-  assert.match(result.mac.icon, /desktop\/build\/icon.png$/);
+  assert.match(result.mac.icon.replaceAll("\\", "/"), /desktop\/build\/icon.png$/);
   assert.equal(result.extraResources[1].from, result.mac.icon);
   assert.equal(result.extraResources[0].from, "runtime");
   assert.equal(result.extraMetadata.dshBuildCommit, original.extraMetadata.dshBuildCommit);
@@ -64,12 +64,21 @@ test("company packaging brands native copy without changing the Core build or ru
   t.after(() => rm(desktop, { recursive: true, force: true }));
   await mkdir(join(desktop, "lib"));
   const lifecycle = `
-    function wire() {
+    async function wire() {
       this.child = child;
 \t\tchild.stderr?.setEncoding("utf8");
       if (message.type === "ready") this.readyResolve({});
       app.whenReady().then(main).catch(() => {});
       const window = createWindow(appPreload, false, true);
+      const finishQuit = () => {};
+      const stillActive = await host.updateTasks("lock");
+      if (!updateStoppedHost) await host.updateTasks("unlock");
+      quitConfirmation.confirm().then((approved) => {
+        if (approved) {
+\t\t\t\tfinishQuit();
+        }
+      });
+      if (!quitting && !shellInstallerOwnsQuit) finishQuit();
       let restartRequest;
 \tipcMain.handle(DESKTOP_IPC.restart, () => {});
       const failure = updateStopFailure;
@@ -90,7 +99,19 @@ test("company packaging brands native copy without changing the Core build or ru
     lifecycle +
     'globalThis.copy = { about: "About DeepSeek Harness", quit: "退出 DeepSeek Harness", id: "@deepseek-ai/dsh-desktop", scheme: "dsh", link: "dsh://open" }; app.setAsDefaultProtocolClient("dsh");';
   await writeFile(join(desktop, "lib/main.js"), source);
+  const open = 'open: () => electron.ipcRenderer.invoke(DESKTOP_IPC.updatesOpen),';
+  const preload = '({protocolVersion: 1, updates: {' + open + '}})';
+  await writeFile(join(desktop,"lib/preload-app.cjs"),preload);
   const brandedMain = await prepareOfficialGeaMain(desktop, desktop);
+  const ready = await readFile(join(dirname(brandedMain),"preload-app.cjs"),"utf8");
+  assert.match(ready,/gea:restart-plugins/);
+  assert.ok(ready.includes(open));
+  const bridge = Function('return ' + ready)();
+  assert.equal(bridge.scopedDrafts, true);
+  assert.equal(bridge.updates.scopedDrafts, undefined);
+  assert.equal(typeof bridge.updates.restartPlugins, 'function');
+  assert.equal(typeof bridge.updates.open, 'function');
+  assert.equal(await readFile(join(desktop,"lib/preload-app.cjs"),"utf8"),preload);
   assert.equal(basename(brandedMain), "main.js");
   assert.equal(dirname(brandedMain), join(desktop, "company-main"));
   let protocol;
@@ -98,8 +119,9 @@ test("company packaging brands native copy without changing the Core build or ru
   const prepared = await readFile(brandedMain, "utf8");
   assert.match(prepared, /gea-host-ready/);
   assert.match(prepared, /gea-primary-window/);
-  assert.match(prepared, /安全退出/);
-  assert.match(prepared, /pluginRecovery \? -1 : 1/);
+  assert.match(prepared, /gea:restart-plugins/);
+  assert.match(prepared, /assertProductSender\(event\)/);
+  assert.match(prepared, /guard: geaGuard/);
   runInNewContext(prepared.replaceAll("import.meta.url", "testUrl"), runtime);
   await writeFile(join(desktop, "lib/main.js"), source.replace("this.readyResolve", "unexpected"));
   await assert.rejects(prepareOfficialGeaMain(desktop, desktop), /STARTUP_CONTRACT_DRIFT/);
@@ -120,13 +142,13 @@ test("company packaging brands native copy without changing the Core build or ru
     { brandedMain },
   );
   assert.equal(config.files.includes("lib/main.js"), false);
-  assert.ok(config.files.includes("lib/preload-app.cjs"));
+  assert.equal(config.files.includes("lib/preload-app.cjs"),false);
   assert.deepEqual(
     config.files.find((file) => file.to === "lib"),
     {
       from: dirname(brandedMain),
       to: "lib",
-      filter: ["main.js"],
+      filter: ["main.js", "preload-app.cjs"],
     },
   );
   assert.deepEqual(config.protocols, [{ name: "Synear GEA", schemes: ["synear-gea"] }]);
@@ -164,7 +186,7 @@ test("company launcher retains Electron settings and brands page titles without 
       return {};
     },
   });
-  assert.equal(data, "/existing/appData/GEA Desktop");
+  assert.equal(data, join("/existing/appData","GEA Desktop"));
   created(
     {},
     {

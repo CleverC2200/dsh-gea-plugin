@@ -1,10 +1,15 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { companyPackageNames, comparePluginVersions } from "../../src/shared/plugin-release.mjs";
+import {
+  companyPackageNames,
+  comparePluginVersions,
+  updatablePackageNames,
+} from "../../src/shared/plugin-release.mjs";
+import { selectWindowsCore, windows04 } from "./desktop-core.mjs";
 import { ciCores } from "../ci-core-policy.mjs";
 import { assertMacBaseline } from "../mac-complete-local/baseline.mjs";
 import semver from "semver";
@@ -78,39 +83,7 @@ const oss = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com";
 const validSha = (value) =>
   typeof value === "string" && /^[a-f0-9]{64}$/.test(value) && value !== "0".repeat(64);
 
-export async function readDesktopInput(file, sourceSha) {
-  const input = JSON.parse(await readFile(file, "utf8"));
-  const packages = input?.seed?.packages;
-  if (
-    !Array.isArray(packages) ||
-    packages.length < 3 ||
-    packages.length > 4 ||
-    new Set(packages.map((row) => row?.name)).size !== packages.length ||
-    packages.some((row) => !desktopPackageNames.includes(row?.name)) ||
-    !companyPackageNames.every((name) => packages.some((row) => row?.name === name))
-  )
-    throw Error("DESKTOP_THREE_PACKAGES_REQUIRED");
-  if (!/^[a-f0-9]{40}$/.test(sourceSha ?? "") || input.geaSourceSha !== sourceSha)
-    throw Error("DESKTOP_SOURCE_MISMATCH");
-  if (input.schemaVersion !== 1) throw Error("DESKTOP_INPUT_INVALID");
-  if (input.pluginSourceSha !== undefined && !/^[a-f0-9]{40}$/.test(input.pluginSourceSha ?? ""))
-    throw Error("DESKTOP_PLUGIN_SOURCE_INVALID");
-  try {
-    if (
-      typeof input.desktopVersion !== "string" ||
-      !input.desktopVersion.startsWith("0.2.0-rc.2.") ||
-      input.desktopVersion.includes("+") ||
-      comparePluginVersions(input.desktopVersion, "0.2.0-rc.2.20261018.1") <= 0
-    )
-      throw Error();
-  } catch {
-    throw Error("DESKTOP_VERSION_INVALID");
-  }
-  const core = input.seed.core;
-  if (core?.head !== desktopCore.head || core?.version !== desktopCore.version)
-    throw Error(
-      `DESKTOP_CORE_POLICY_MISMATCH: seed.core must use ${desktopCore.head} (${desktopCore.version}) from scripts/ci-core-policy.json required; regenerate the desktop input and Core artifact proof`,
-    );
+function verifyDesktopArtifacts(core) {
   if (
     !Array.isArray(core.artifacts) ||
     core.artifacts.length !== coreArtifactPaths.length ||
@@ -120,33 +93,96 @@ export async function readDesktopInput(file, sourceSha) {
     )
   )
     throw Error("DESKTOP_CORE_INVALID");
-  const memory = packages.find((row) => row.name === personalMemoryPackage);
-  if (!memory || !/^[a-f0-9]{40}$/.test(memory.sourceSha ?? ""))
-    throw Error("DESKTOP_PERSONAL_MEMORY_REQUIRED");
-  for (const row of packages) {
-    const file = `${row.name.replace(/^@/, "").replace("/", "-")}-${row.version}.tgz`;
-    try {
-      comparePluginVersions(row.version, row.version);
-      if (
-        !validSha(row.sha256) ||
-        row.url !== `${oss}/plugin-release/packages/${row.sha256}/${file}`
-      )
-        throw Error();
-    } catch {
+}
+
+export async function readDesktopInput(file, sourceSha) {
+  const input = JSON.parse(await readFile(file, "utf8"));
+  if (input.scope === "windows-isolated") throw Error("DESKTOP_THREE_PACKAGES_REQUIRED");
+  const packages = input?.seed?.packages;
+  const required = selectWindowsCore(input);
+  const current = required.head === windows04.head;
+  const names = current ? updatablePackageNames : desktopPackageNames;
+  const prefix = current ? "/plugin-release/0.4/" : "/plugin-release/";
+  if (
+    !Array.isArray(packages) ||
+    (current ? packages.length !== names.length : packages.length < 3 || packages.length > 4) ||
+    new Set(packages.map((row) => row?.name)).size !== packages.length ||
+    packages.some((row) => !names.includes(row?.name)) ||
+    !companyPackageNames.every((name) => packages.some((row) => row?.name === name))
+  )
+    throw Error(current ? "DESKTOP_FIVE_PACKAGES_REQUIRED" : "DESKTOP_THREE_PACKAGES_REQUIRED");
+  if (!/^[a-f0-9]{40}$/.test(sourceSha ?? "") || input.geaSourceSha !== sourceSha)
+    throw Error("DESKTOP_SOURCE_MISMATCH");
+  if (input.schemaVersion !== 1) throw Error("DESKTOP_INPUT_INVALID");
+  if (input.pluginSourceSha !== undefined && !/^[a-f0-9]{40}$/.test(input.pluginSourceSha ?? ""))
+    throw Error("DESKTOP_PLUGIN_SOURCE_INVALID");
+  try {
+    if (
+      typeof input.desktopVersion !== "string" ||
+      !input.desktopVersion.startsWith(required.version + ".") ||
+      input.desktopVersion.includes("+") ||
+      comparePluginVersions(input.desktopVersion, "0.2.0-rc.2.20261018.1") <= 0
+    )
+      throw Error();
+  } catch {
+    throw Error("DESKTOP_VERSION_INVALID");
+  }
+  const core = input.seed.core;
+  if (core?.head !== required.head || core?.version !== required.version)
+    throw Error(
+      `DESKTOP_CORE_POLICY_MISMATCH: seed.core must use ${desktopCore.head} (${desktopCore.version}) from scripts/ci-core-policy.json required; regenerate the desktop input and Core artifact proof`,
+    );
+  verifyDesktopArtifacts(core);
+  const { frozenRuntime } = input;
+  if (frozenRuntime !== undefined) {
+    if (!current || process.env.GEA_WINDOWS_SIGNED === "1" || process.env.GITHUB_ACTIONS === "true")
+      throw Error("DESKTOP_BUILD_ENV_MISMATCH");
+    const { receipt, output, evidence, ui } = frozenRuntime;
+    if (![receipt, output, evidence, ui].every(isAbsolute)) throw Error("DESKTOP_INPUT_INVALID");
+    const bytes = await readFile(receipt);
+    if (
+      createHash("sha256").update(bytes).digest("hex") !==
+      "2475bef6c1827fcc758f4998cf6bcf0a8344314c9a52a7d588bfb8499aac47ba"
+    )
+      throw Error("DESKTOP_RUNTIME_MISMATCH");
+    const base = JSON.parse(bytes);
+    const integration = await readFile(base.integration.path);
+    if (
+      createHash("sha256").update(integration).digest("hex") !== base.integration.sha256 ||
+      JSON.parse(integration).repositories.find((row) => row.repo === "dsh-gea-plugin").head !==
+        input.pluginSourceSha
+    )
+      throw Error("DESKTOP_GEA_PACKAGE_SOURCE_MISMATCH");
+    if (!isDeepStrictEqual({ ...input.seed, source: base.manifest.source }, base.manifest))
       throw Error("DESKTOP_ARCHIVE_BINDING_INVALID");
+  } else {
+    const memory = packages.find((row) => row.name === personalMemoryPackage);
+    if (!memory || !/^[a-f0-9]{40}$/.test(memory.sourceSha ?? ""))
+      throw Error("DESKTOP_PERSONAL_MEMORY_REQUIRED");
+    for (const row of packages) {
+      const file = `${row.name.replace(/^@/, "").replace("/", "-")}-${row.version}.tgz`;
+      try {
+        comparePluginVersions(row.version, row.version);
+        if (!validSha(row.sha256) || row.url !== `${oss}${prefix}packages/${row.sha256}/${file}`)
+          throw Error();
+      } catch {
+        throw Error("DESKTOP_ARCHIVE_BINDING_INVALID");
+      }
     }
   }
   const source = input.seed.source;
   if (
     source?.channel !== "stable" ||
-    source.channelUrl !== `${oss}/plugin-release/channels/plugin-detail-stable.json` ||
+    source.channelUrl !== `${oss}${prefix}channels/plugin-detail-stable.json` ||
     source.authenticationRef !== "anonymous" ||
-    JSON.stringify(source.allowed) !==
-      JSON.stringify([{ origin: oss, pathPrefix: "/plugin-release/" }])
+    JSON.stringify(source.allowed) !== JSON.stringify([{ origin: oss, pathPrefix: prefix }])
   )
     throw Error("DESKTOP_SOURCE_CONFIG_CHANGED");
+  if (frozenRuntime) return input;
   return {
     schemaVersion: 1,
+    ...(current && input.predecessorRun ? { predecessorRun: input.predecessorRun } : {}),
+    ...(current && input.fromNightly === true ? { fromNightly: true } : {}),
     geaSourceSha: input.geaSourceSha,
     ...(input.pluginSourceSha === undefined ? {} : { pluginSourceSha: input.pluginSourceSha }),
     desktopVersion: input.desktopVersion,
@@ -159,7 +195,7 @@ export async function readDesktopInput(file, sourceSha) {
           sha256,
           ...(name === personalMemoryPackage ? { sourceSha } : {}),
         }))
-        .sort((a, b) => desktopPackageNames.indexOf(a.name) - desktopPackageNames.indexOf(b.name)),
+        .sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name)),
       core: {
         head: core.head,
         version: core.version,
@@ -283,6 +319,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     JSON.stringify({
       status: "input-validated",
       built: false,
+      ...(input.fromNightly ? { fromNightly: true } : {}),
       desktopVersion: input.desktopVersion,
       geaSourceSha: input.geaSourceSha,
       core: { head: input.seed.core.head, version: input.seed.core.version },

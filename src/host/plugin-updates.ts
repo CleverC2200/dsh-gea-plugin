@@ -1,10 +1,11 @@
 import { mountDesktopUpdateOperations } from "./plugin-update-desktop.ts";
 import { prepareWindowsFileCommit } from "./plugin-update-windows.ts";
+import type {} from "@deepseek-ai/dsh-plugin-manager";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-connection";
 import type {} from "@deepseek-ai/dsh-client-modules";
 import type {} from "@deepseek-ai/dsh-cmdline";
-import { startPluginUpdateChecks } from "./plugin-update-checks.ts";
+import { startupReadinessCheck, startPluginUpdateChecks } from "./plugin-update-checks.ts";
 import { openCompanyInstallation } from "../../desktop/company-installation.mjs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -77,6 +78,8 @@ export function mountPluginUpdates(
 ): () => Promise<void> {
   const lifetime = new AbortController(),
     routes: (() => void)[] = [];
+  const startupReadiness = startupReadinessCheck();
+  const livePages = new Map<string,{time:number; idle:boolean}>();
   const pages = new Map<string, { nonce: string; expires: number }>();
   const observations = new Map<string, Extract<ClientModuleObservation, { kind: "observed" }>>();
   const readRuntimeProofs = async () => {
@@ -170,6 +173,26 @@ export function mountPluginUpdates(
           },
         });
         controller = createPluginUpdateController({
+          live: {
+            pollIntervalMs: pollInterval,
+            repairRoot: updateObject(config.core).kind === "desktop" ? String(updateObject(config.core).root) : "",
+            async replace(mount) {
+              const hmr = ctx.get("hmr");
+              if (!hmr) throw Error("GENUI_RESTART_REQUIRED");
+              return hmr.runExclusive(async () => {
+                await mount();
+                const result = await hmr.reconcileProfile(["genui"]);
+                if (result.restartReason || result.pending.length || result.warnings.length) throw Error("GENUI_RESTART_REQUIRED");
+              });
+            },
+            changed: () => ctx.emit("plugin-manager/changed", { reason: "plugin" }),
+            enabled: () => !!ctx.get("hmr"),
+            observedSince: (id, since) => (livePages.get(id)?.time ?? 0) > since,
+            idle: (since) => {
+              const fresh = [...livePages.values()].filter(page => Date.now()-page.time <= Math.max(8000,pollInterval*3));
+              return fresh.length === 1 && fresh[0]!.idle && fresh[0]!.time > since;
+            },
+          },
           profile: ctx.profileContext,
           core,
           source,
@@ -239,6 +262,7 @@ export function mountPluginUpdates(
         methods: ["POST"],
         requestBody: "buffered",
         fetch: async (request: Request) => {
+          const receivedAt = Date.now();
           try {
             if (!bootReady) throw Error("UPDATE_HOST_STARTING");
             await ready();
@@ -252,7 +276,7 @@ export function mountPluginUpdates(
                 payload.pageIdentity.length > 200
               )
                 throw Error("UPDATE_REQUEST_INVALID");
-              for (const [id, page] of pages) if (page.expires <= Date.now()) pages.delete(id);
+              for (const [id, page] of pages) if (page.expires <= Date.now()) { pages.delete(id); livePages.delete(id); }
               let page = pages.get(payload.pageIdentity);
               if (!page) {
                 page = { nonce: randomUUID(), expires: 0 };
@@ -330,7 +354,7 @@ export function mountPluginUpdates(
               });
             } else if (action === "update-all") {
               if (
-                Object.keys(payload).length !== 1 ||
+                Object.keys(payload).length !== (payload.liveOnly === true ? 2 : 1) ||
                 !Array.isArray(payload.plans) ||
                 !payload.plans.length ||
                 payload.plans.length > updatablePackageNames.length
@@ -351,7 +375,7 @@ export function mountPluginUpdates(
               });
               return Response.json({
                 ok: true,
-                value: await controller.prepareAll(plans),
+                value: await controller.prepareAll(plans, payload.liveOnly === true),
               });
             } else if (action === "update") {
               if (
@@ -402,8 +426,11 @@ export function mountPluginUpdates(
                     nonce: report.nonce,
                   },
                 });
+              const idle = report.genuiIdle === true && report.modules.some(mod => mod.stamp.name === "@changfenhuang/dsh-genui");
+              livePages.set(report.pageIdentity, {time: receivedAt, idle});
               await controller.reconcileRuntime();
               await controller.confirmDesktop();
+              if (!stopped && startupReadiness.confirmed(controller.snapshot().items, report.modules)) void checks?.check();
             }
             revision++;
             return Response.json({ ok: true, value: null });
@@ -423,8 +450,11 @@ export function mountPluginUpdates(
     checks ??= startPluginUpdateChecks(async () => {
       if (stopped) return;
       await ready();
-      if (controllerReady && !stopped)
-        await controller?.check(AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]));
+      if (controllerReady && !stopped && controller) {
+        const finish = startupReadiness.begin();
+        const snapshot = await controller.check(AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]));
+        finish(snapshot.items);
+      }
     });
   };
   if (bootReady) startChecks();

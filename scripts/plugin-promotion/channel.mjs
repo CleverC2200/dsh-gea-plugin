@@ -10,8 +10,12 @@ import {
 } from "../../src/shared/plugin-release.mjs";
 
 const digest = (data) => createHash("sha256").update(data).digest("hex");
-const base = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/";
-const channelUrl = (lane) => base + "channels/plugin-detail-" + lane + ".json";
+const root = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/";
+function releaseBase() {
+  const line = process.env.GEA_PLUGIN_RELEASE_LINE ?? "0.2";
+  assert.ok(["0.2", "0.4"].includes(line), "UNKNOWN_PLUGIN_RELEASE_LINE");
+  return line === "0.4" ? root + "0.4/" : root;
+}
 export const channelReferences = (channel) => [
   ...channel.releases,
   ...(channel.companionReleases ?? []),
@@ -42,10 +46,13 @@ async function download(url) {
 
 export async function readChannel(lane, envelope, read = download) {
   assert.ok(["stable", "test"].includes(lane), "UNKNOWN_CHANNEL");
-  return envelope ? Buffer.from(envelope, "base64") : read(channelUrl(lane));
+  return envelope
+    ? Buffer.from(envelope, "base64")
+    : read(releaseBase() + "channels/plugin-detail-" + lane + ".json");
 }
 
 export async function inspectChannel(bytes, lane, save = async () => {}, read = download) {
+  const base = releaseBase();
   const payload = decode(bytes, lane);
   assert.ok(
     Date.parse(payload.issuedAt) <= Date.now() && Date.now() < Date.parse(payload.expiresAt),

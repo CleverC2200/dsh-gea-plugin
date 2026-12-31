@@ -112,6 +112,26 @@ async function fixture(t, { prepare } = {}) {
   };
 }
 
+test("first mount enables only newly bundled dependencies and preserves disabled choices", async (t) => {
+  const f = await fixture(t);
+  const genui = "@changfenhuang/dsh-genui";
+  await f.installation.prepare("five-packages", async (stage) => {
+    await f.update(stage);
+    const path = join(stage, "package.json");
+    const next = JSON.parse(await readFile(path));
+    next.dependencies[genui] = "1.0.0";
+    await writeFile(path, JSON.stringify(next));
+    await mkdir(join(stage, "node_modules", genui), { recursive: true });
+    await writeFile(
+      join(stage, "node_modules", genui, "package.json"),
+      JSON.stringify({ name: genui, version: "1.0.0" }),
+    );
+  });
+  await f.installation.beginBoot({ activateNewBundles: [...companyPackageNames, genui] });
+  const profile = JSON.parse(await readFile(join(f.profile, "package.json")));
+  assert.deepEqual(profile.dsh.profile.bundles, [...companyPackageNames.slice(0, 2), genui]);
+});
+
 async function damageSelectedGraph(installation) {
   const { path } = await installation.store.selected();
   await rm(join(path, "node_modules", companyPackageNames[0], "host.mjs"));
@@ -1986,10 +2006,10 @@ test("Windows offline repair keeps ordinary modules and reads the populated stor
   const stage = join(home, "repair-stage");
   const store = join(profile, ".pnpm-store");
   const pnpm = join(dirname(require.resolve("pnpm")), "bin/pnpm.mjs");
-  for (const path of [profile, modules, archives, stage, join(home, "app/runtime")])
+  for (const path of [profile, modules, archives, stage, join(home, "app/runtime/primary-runtime/dependencies")])
     await mkdir(path, { recursive: true });
   await fs.symlink(dirname(require.resolve("yaml/package.json")), join(modules, "yaml"), "dir");
-  await fs.symlink(dirname(dirname(pnpm)), join(home, "app/runtime/pnpm"), "dir");
+  await fs.symlink(dirname(dirname(pnpm)), join(home, "app/runtime/primary-runtime/dependencies/pnpm"), "dir");
   const operations = join(modules, "@deepseek-ai/dsh-plugin-manager");
   await mkdir(operations, { recursive: true });
   await writeFile(

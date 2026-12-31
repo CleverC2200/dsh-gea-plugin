@@ -24,9 +24,10 @@ execFileSync(process.execPath, ["scripts/generate-plugin-package-version.mjs"], 
 const targets = {
   host: [
     {
-      entryPoints: ["src/host.ts"],
+      entryPoints: ["src/host.ts", "src/memory-session-data.ts"],
       bundle: true,
       packages: "external",
+      external: ["@cleverc2200/dsh-agent-workbench/configured-facts"],
       format: "esm",
       platform: "node",
       target: "node22",

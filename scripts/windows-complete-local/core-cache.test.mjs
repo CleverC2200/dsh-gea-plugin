@@ -539,3 +539,23 @@ test("shared cache producer rejects nondefault events and mismatched preparation
     /DELIVERY_CACHE_PREPARATION_INPUT_CHANGED/,
   );
 });
+
+test("the Windows 0.4 cache requires pnpm under primary-runtime", async (t) => {
+  const { root, run } = await fixture(t);
+  await writeFile(join(root, "apps/cli/package.json"), JSON.stringify({ version: "0.4.0-rc.1" }));
+  execFileSync(
+    "git",
+    ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qam", "0.4"],
+    { cwd: root },
+  );
+  const target = await prepareWindowsRuntime(root);
+  assert.match(run("seal", {}, "windows-runtime").stderr, /DELIVERY_CACHE_OUTPUTS_INCOMPLETE/);
+  await cp(
+    join(target, "runtime/pnpm"),
+    join(target, "runtime/primary-runtime/dependencies/pnpm"),
+    { recursive: true },
+  );
+  await rm(join(target, "runtime/pnpm"), { recursive: true });
+  const result = run("seal", {}, "windows-runtime");
+  assert.equal(result.status, 0, result.stderr);
+});

@@ -174,8 +174,8 @@ test("starts recovery before extraction and refuses directory changes until reco
     new URL("../../desktop/build/installer-recovery.nsh", import.meta.url),
     "utf8",
   );
-  const start = hooks.match(/Function GeaStartDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u)?.[1];
-  const wait = hooks.match(/Function GeaWaitDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u)?.[1];
+  const start = hooks.replaceAll("\r\n", "\n").match(/Function GeaStartDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u)?.[1];
+  const wait = hooks.replaceAll("\r\n", "\n").match(/Function GeaWaitDirectoryRecovery\n([\s\S]+?)\nFunctionEnd/u)?.[1];
   assert.match(start, /\bExec\b/u);
   assert.doesNotMatch(start, /\b(?:Sleep|WriteRegStr)\b/u);
   assert.match(wait, /gea-directory-recovery-ready[\s\S]+WriteRegStr HKCU/u);

@@ -104,9 +104,13 @@ export function recoverableDirectoryInstaller(source) {
     "Function dshPromoteDirectories",
     "Function GeaPromoteDirectories",
   );
+  const operation = installer.includes("!macro dshDirectoryOperation ");
+  const backup = operation
+    ? '    !insertmacro dshDirectoryOperation "$dshDirectorySource" "$dshDirectoryDestination" $dshDirectoryError "backup"'
+    : "    Rename $dshFinalDirectory $dshOldDirectory";
   installer = replaceOnce(
     installer,
-    "    Rename $dshFinalDirectory $dshOldDirectory",
+    backup,
     [
       "    Call GeaWaitDirectoryRecovery",
       "    ${If} ${Errors}",
@@ -114,19 +118,23 @@ export function recoverableDirectoryInstaller(source) {
       "      SetErrors",
       "      Return",
       "    ${EndIf}",
-      '    !insertmacro GEA_MOVE_DIRECTORY backup "无法备份原安装目录" $dshFinalDirectory $dshOldDirectory',
+      operation
+        ? backup
+        : '    !insertmacro GEA_MOVE_DIRECTORY backup "无法备份原安装目录" $dshFinalDirectory $dshOldDirectory',
     ].join("\n"),
   );
-  installer = replaceOnce(
-    installer,
-    "  Rename $dshNewDirectory $dshFinalDirectory",
-    '  !insertmacro GEA_MOVE_DIRECTORY activate "无法启用新安装目录" $dshNewDirectory $dshFinalDirectory',
-  );
-  installer = replaceOnce(
-    installer,
-    "    Rename $dshOldDirectory $dshFinalDirectory",
-    '    !insertmacro GEA_MOVE_DIRECTORY restore "未能恢复原安装目录，请保留备份" $dshOldDirectory $dshFinalDirectory',
-  );
+  if (!operation) {
+    installer = replaceOnce(
+      installer,
+      "  Rename $dshNewDirectory $dshFinalDirectory",
+      '  !insertmacro GEA_MOVE_DIRECTORY activate "无法启用新安装目录" $dshNewDirectory $dshFinalDirectory',
+    );
+    installer = replaceOnce(
+      installer,
+      "    Rename $dshOldDirectory $dshFinalDirectory",
+      '    !insertmacro GEA_MOVE_DIRECTORY restore "未能恢复原安装目录，请保留备份" $dshOldDirectory $dshFinalDirectory',
+    );
+  }
   const cleanup = '    RMDir /r "\\\\?\\$dshOldDirectory"';
   return replaceOnce(installer, cleanup, "    Call GeaClearDirectoryRecovery\n" + cleanup);
 }
@@ -139,10 +147,13 @@ export function recoverableInstaller(source, directories) {
     '!include "' + directories + '"',
   );
   const retry = fileURLToPath(new URL("../../desktop/build/installer-retry.nsh", import.meta.url));
+  const report = installer.includes("!macro customInstallerDirectoryFailed")
+    ? "\n  ${EndIf}\n  System::Call '$PLUGINSDIR\\window-frame.dll::InstallerReportExtractFailure"
+    : "";
   installer = replaceOnce(
     installer,
-    "  ${If} ${Silent}\n    StrCpy $1 0",
-    "  ${If} ${Silent}\n  ${OrIf} $geaRetryChoice != 0\n    StrCpy $1 0",
+    "  ${If} ${Silent}\n    StrCpy $1 0" + report,
+    "  ${If} ${Silent}\n  ${OrIf} $geaRetryChoice != 0\n    StrCpy $1 0" + report,
   );
   const oldExtraction = installer.match(
     /!macro customInstallerExtract Archive\n[\s\S]*?\n!macroend/gu,

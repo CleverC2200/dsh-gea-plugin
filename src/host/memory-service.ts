@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
+import { isAgentLoopRequest, type GenerateOptions, type UserMessage } from "@deepseek-ai/dsh-llm";
+import { verifySession } from "./memory-lineage.ts";
+import { memoryMessage } from "./memory-context.ts";
 import type { Context } from "@deepseek-ai/cordis";
-import type {} from "@deepseek-ai/dsh-api-session-controller";
-import { brandString } from "@deepseek-ai/dsh-brand";
-import type { SessionId } from "@deepseek-ai/dsh-session";
+import type {} from "@deepseek-ai/dsh-session-query";
 import {
   memorySessionError,
   sameMemoryScope,
@@ -19,6 +21,7 @@ import {
   memoryOperationSchema,
   memoryRecallSchema,
   memoryActivityEventSchema,
+  type MemoryState,
   type MemoryActivity,
   type MemoryActivityEvent,
   type MemoryGenerateInput,
@@ -209,9 +212,37 @@ export function createGeaMemoryService(
   business: Business,
   owner: {
     ledger: MemorySessionLedger;
-    sessions: Pick<Context["sessionController"], "inspect">;
+    sessions: Pick<Context["sessionQuery"], "readSession">;
   },
 ) {
+  const recalls = new Map<string, {
+    message: UserMessage;
+    state: MemoryState;
+    signal: AbortSignal;
+  }>();
+  function admitRecall(sessionId: string, message: UserMessage, state: MemoryState, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!sameMemoryScope(state.scope, business.memoryScope()))
+      throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
+    recalls.set(sessionId, { message, state: structuredClone(state), signal });
+  }
+  async function assertRequest(request: GenerateOptions, signal: AbortSignal) {
+    const sessionId = request.sessionId;
+    if (sessionId) await assertSession(sessionId, signal);
+    const injections = request.messages.filter((message) => memoryMessage(message) === "recall");
+    if (!injections.length) return;
+    const current = sessionId && recalls.get(sessionId);
+    if (!current || !isAgentLoopRequest(request) || injections.length !== 1 ||
+        !isDeepStrictEqual(injections[0], current.message))
+      throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
+    const active = AbortSignal.any([current.signal, signal]);
+    active.throwIfAborted();
+    const state = await business.memory.state(active);
+    active.throwIfAborted();
+    if (recalls.get(sessionId) !== current || !sameMemoryScope(state.scope, current.state.scope) ||
+        state.revision !== current.state.revision || state.bankGeneration !== current.state.bankGeneration)
+      throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
+  }
   const activities = new Map<string, MemoryActivity>();
   let activityIdentity: AbortSignal | undefined;
   function currentActivityIdentity() {
@@ -267,59 +298,22 @@ export function createGeaMemoryService(
       ...(activities.size ? { activity: structuredClone([...activities.values()].reverse()) } : {}),
     };
   }
-  async function sessionScope(
-    sessionId: string,
-    signal: AbortSignal,
-    visited = new Set<string>(),
-  ): Promise<MemoryScope | undefined> {
-    if (visited.has(sessionId)) throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
-    visited.add(sessionId);
-    const bound = await owner.ledger.scope(sessionId, signal);
-    if (bound) return bound;
-    const session = await owner.sessions.inspect(brandString<SessionId>(sessionId), signal);
-    signal.throwIfAborted();
-    let inherited: MemoryScope | undefined;
-    if (session.meta.isSeeded) {
-      if (!session.meta.parentSession) throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
-      try {
-        inherited = await sessionScope(session.meta.parentSession, signal, visited);
-      } catch {
-        signal.throwIfAborted();
-        throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
-      }
-    }
-    for (const [index, event] of session.events.entries()) {
-      if (event.type !== "user/message") continue;
-      const source = event.data.source;
-      const kind: string = source.kind;
-      const plugin = "plugin" in source ? source.plugin : undefined;
-      if (
-        kind === "plugin:gea-personal-memory" ||
-        kind === "plugin:openviking-memory" ||
-        kind === "plugin:viking-memory" ||
-        (kind === "plugin" &&
-          (plugin === "gea-personal-memory" ||
-            plugin === "openviking-memory" ||
-            plugin === "viking-memory"))
-      ) {
-        if (!inherited || index >= session.inheritedEventCount)
-          throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
-      }
-    }
-    return inherited;
-  }
   async function bindSession(sessionId: string, caller: AbortSignal) {
     const signal = AbortSignal.any([caller, business.identitySignal()]);
     const state = await business.memory.state(signal);
-    const bound = await sessionScope(sessionId, signal);
+    const known = await owner.ledger.scope(sessionId, signal);
+    if (known && !sameMemoryScope(known, state.scope))
+      throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
+    const { log, binding } = await verifySession(owner, sessionId, signal);
+    const bound = binding?.scope;
     if (bound && !sameMemoryScope(bound, state.scope))
       throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
     signal.throwIfAborted();
-    await owner.ledger.bind(sessionId, state.scope, signal);
+    await owner.ledger.bind(sessionId, state.scope, signal, log.session.createdAt, log.events.length);
   }
   async function assertSession(sessionId: string, caller: AbortSignal) {
     const signal = AbortSignal.any([caller, business.identitySignal()]);
-    const bound = await sessionScope(sessionId, signal);
+    const bound = (await verifySession(owner, sessionId, signal)).binding?.scope;
     if (!bound) return;
     let current: MemoryScope;
     try {
@@ -328,22 +322,19 @@ export function createGeaMemoryService(
       throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
     }
     if (!sameMemoryScope(current, bound)) throw memorySessionError("MEMORY_SESSION_SCOPE_MISMATCH");
-    await owner.ledger.bind(sessionId, bound, signal);
   }
   async function source(id: string, caller: AbortSignal) {
     const signal = AbortSignal.any([caller, business.identitySignal()]);
     const result = await business.memory.get(id, signal);
     await owner.ledger.assertBound(result.item.source.sessionId, result.scope, signal);
     try {
-      const session = await owner.sessions.inspect(
-        brandString<SessionId>(result.item.source.sessionId),
-        signal,
-      );
+      const { log: session } = await verifySession(owner, result.item.source.sessionId, signal);
       signal.throwIfAborted();
       if (
         !session.events.some(
           (event) =>
-            event.type === "user/message" && event.data.id === result.item.source.messageId,
+            event.type === "user/message" && event.data.source.kind === "user" &&
+            event.data.id === result.item.source.messageId,
         )
       )
         throw Error("MEMORY_SOURCE_UNAVAILABLE");
@@ -354,6 +345,9 @@ export function createGeaMemoryService(
   }
   return {
     bindSession,
+    admitRecall,
+    forgetRecall: (sessionId: string) => recalls.delete(sessionId),
+    assertRequest,
     assertSession,
     source,
     reportActivity,

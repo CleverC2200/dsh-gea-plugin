@@ -14,9 +14,130 @@
       "DOM",
       "DOM.Iterable"
     ],
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "paths": {
+      "@cleverc2200/dsh-agent-workbench": [
+        "../dsh-agent-workbench/lib/types/host.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/api-log": [
+        "../dsh-agent-workbench/lib/types/workbench/api-log-contract.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/client": [
+        "../dsh-agent-workbench/lib/types/client.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/configured-facts": [
+        "../dsh-agent-workbench/business/shared/configured-facts.d.mts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/configured-query": [
+        "../dsh-agent-workbench/business/shared/configured-query-client.d.mts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/notifications": [
+        "../dsh-agent-workbench/lib/types/shared/notifications.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/bridge": [
+        "../dsh-agent-workbench/lib/types/page-interaction/page-bridge/client.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/client": [
+        "../dsh-agent-workbench/lib/types/page-interaction/client.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/inject": [
+        "../dsh-agent-workbench/lib/types/page-interaction/inject.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/payload-budget": [
+        "../dsh-agent-workbench/lib/types/page-interaction/shared/payload-budget.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/picker": [
+        "../dsh-agent-workbench/lib/types/page-interaction/picker.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/protocol": [
+        "../dsh-agent-workbench/lib/types/page-interaction/page-bridge/protocol.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/page-interaction/reference": [
+        "../dsh-agent-workbench/lib/types/page-interaction/reference.d.ts"
+      ],
+      "@cleverc2200/dsh-agent-workbench/sales-plan": [
+        "../dsh-agent-workbench/lib/types/sales-plan.d.ts"
+      ],
+      "@deepseek-ai/cordis": [
+        "../../official-latest-standard/vendor/cordis/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/cosmokit": [
+        "../../official-latest-standard/vendor/cosmokit/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-agent-preset-registry": [
+        "../../official-latest-standard/packages/preset/agent-preset-registry/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-api-session-controller": [
+        "../../official-latest-standard/packages/api/session-controller/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-api-workspace-controller/client": [
+        "../../official-latest-standard/packages/api/workspace-controller/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-connection": [
+        "../../official-latest-standard/packages/client/connection/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-file-upload": [
+        "../../official-latest-standard/packages/client/file-upload/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-ui-conversation/client": [
+        "../../official-latest-standard/packages/client/ui-conversation/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-ui-slots": [
+        "../../official-latest-standard/packages/client/ui-slots/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-ui-slots/client": [
+        "../../official-latest-standard/packages/client/ui-slots/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-error": [
+        "../../official-latest-standard/packages/util/error/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-session-projection": [
+        "../../official-latest-standard/packages/session/session-projection/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-skill": [
+        "../../official-latest-standard/packages/skill/skill/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-system-prompt": [
+        "../../official-latest-standard/packages/core/system-prompt/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-workspace": [
+        "../../official-latest-standard/packages/workspace/workspace/lib/types/index.d.ts"
+      ],
+      "dsh-agent-manage/business-resources": [
+        "../dsh-agent-manage/lib/types/runtime/business-resources.d.ts"
+      ],
+      "dsh-agent-manage/forecast-source": [
+        "../dsh-agent-manage/lib/types/runtime/forecast-source.d.ts"
+      ],
+      "dsh-agent-manage/user-agent-cube": [
+        "../dsh-agent-manage/lib/types/runtime/user-agent-cube.d.ts"
+      ],
+      "react": [
+        "./node_modules/@types/react/index.d.ts"
+      ],
+      "react-dom": [
+        "./node_modules/@types/react-dom/index.d.ts"
+      ],
+      "react-dom/*": [
+        "./node_modules/@types/react-dom/*"
+      ],
+      "react/*": [
+        "./node_modules/@types/react/*"
+      ],
+      "react/jsx-dev-runtime": [
+        "./node_modules/@types/react/jsx-dev-runtime.d.ts"
+      ],
+      "react/jsx-runtime": [
+        "./node_modules/@types/react/jsx-runtime.d.ts"
+      ]
+    }
   },
   "include": [
+    "../../official-latest-standard/packages/client/connection/lib/types/index.d.ts",
+    "../../official-latest-standard/packages/api/session-controller/lib/types/commands.d.ts",
+    "../../official-latest-standard/packages/client/ui-conversation/lib/types/client/index.d.ts",
+    "../../official-latest-standard/packages/session/session-projection/lib/types/index.d.ts",
+    "../../official-latest-standard/packages/core/system-prompt/lib/types/index.d.ts",
     "src/**/*.ts",
     "src/**/*.tsx",
     "src/shared/gea-error.js",

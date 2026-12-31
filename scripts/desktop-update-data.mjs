@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import {
   companyWorkspaceConfig,
+  isCompanySourceUpgrade,
   previousWorkspaceBindings,
 } from "../desktop/company-workspace.mjs";
 
@@ -17,6 +18,29 @@ const gea = (rows) => {
   assert.equal(matches.length, 1, "DESKTOP_UPDATE_GEA_CONFIGURATION_REQUIRED");
   return matches[0];
 };
+
+const artifactsDigest = (core) =>
+  createHash("sha256")
+    .update(JSON.stringify(core.artifacts.map(({ path, sha256 }) => [path, sha256]).sort()))
+    .digest("hex");
+
+function verifiedSourceUpgrade(before, after, previous, next, installedCore) {
+  const { registration, approval } = after;
+  if (!before.home || before.home !== after.home || registration?.scope !== "windows-candidate" ||
+      approval?.scope !== registration.scope || approval.head !== installedCore.head ||
+      approval.version !== installedCore.version || !previous.core ||
+      !isDeepStrictEqual(previous.core, before.installedCore) ||
+      !isDeepStrictEqual(previous.source, before.workspace?.source) ||
+      !isDeepStrictEqual(next.source, after.workspace?.source) ||
+      !isCompanySourceUpgrade(previous.source, next.source)) return false;
+  const signed = approval.signedPredecessors;
+  return registration.artifactsSha256 === artifactsDigest(installedCore) &&
+    isDeepStrictEqual(registration.receipts, approval.predecessors.map((row) => row.receiptSha256)) &&
+    isDeepStrictEqual(registration.signedInstallers, signed.map((row) => row.installerSha256)) &&
+    signed.some((row) => row.desktopVersion === before.version &&
+      row.head === previous.core.head && row.coreVersion === previous.core.version &&
+      row.artifactsSha256 === artifactsDigest(previous.core));
+}
 
 export function compareDesktopUpdateData(before, after, installedCore) {
   assert.ok(
@@ -57,6 +81,12 @@ export function compareDesktopUpdateData(before, after, installedCore) {
     if (Object.hasOwn(previous, "pluginUpdates")) current.pluginUpdates = previous.pluginUpdates;
     else delete current.pluginUpdates;
   }
+  const sourceUpgraded = !migrated &&
+    verifiedSourceUpgrade(before, after, previousUpdates, nextUpdates, installedCore);
+  if (!migrated && before.installedCore?.version?.startsWith("0.2.") &&
+      installedCore.version?.startsWith("0.4."))
+    assert.ok(sourceUpgraded, "DESKTOP_UPDATE_USER_CONFIGURATION_CHANGED");
+  if (sourceUpgraded) nextUpdates.source = previousUpdates.source;
   const protocolAdded =
     !migrated &&
     previousUpdates.installationProtocol === undefined &&
@@ -84,7 +114,7 @@ export function compareDesktopUpdateData(before, after, installedCore) {
     configuration: {
       status: "passed",
       allUserPatchValuesPreserved: true,
-      ...(migrated
+      ...(migrated || sourceUpgraded
         ? { onlyExpectedWorkspaceBindingsAndCoreProofChanged: true }
         : { onlyExpectedCoreProofRefreshed: true }),
       coreProofMatchesVerifiedInstalledSeed: true,
@@ -108,7 +138,7 @@ async function capture(home) {
       : resolve(dirname(process.execPath), "resources/app.asar");
   const require = createRequire(join(appRoot, "dsh/node_modules/@deepseek-ai/dsh/package.json"));
   const { Context } = await import(pathToFileURL(require.resolve("@deepseek-ai/cordis")));
-  const { default: Backend } = await import(
+  const persistence = await import(
     pathToFileURL(require.resolve("@deepseek-ai/dsh-session-persistence-jsonl"))
   );
   const YAML = require("yaml");
@@ -125,19 +155,35 @@ async function capture(home) {
   const installedCore = { ...seed.core, root: appRoot, kind: "desktop" };
   const profile = join(home, "profiles/desktop");
   const patch = YAML.parse(await readFile(join(profile, "cordis.patch.yml"), "utf8"));
-  const productionHome = basename(home) === "DSH" && basename(dirname(home)) === "Synear GEA";
-  const config = productionHome
+  const environment = basename(home) === "DSH"
+    ? new Map([["Synear GEA", "production"], ["Synear GEA Test", "test"]]).get(basename(dirname(home)))
+    : undefined;
+  const config = environment
     ? await readFile(join(appRoot, "company.config.json"), "utf8").catch((error) => {
         if (error.code !== "ENOENT") throw error;
       })
     : undefined;
   const workspace = config
-    ? companyWorkspaceConfig("production", profile, seed.source, JSON.parse(config).geaEnvironments)
+    ? companyWorkspaceConfig(environment, profile, seed.source, JSON.parse(config).geaEnvironments)
     : undefined;
+  let registration;
+  let approval;
+  if (workspace && seed.core.version.startsWith("0.4.") && process.platform === "win32") {
+    const policy = JSON.parse(await readFile(join(appRoot, "../scripts/ci-core-policy.json"), "utf8"));
+    registration = policy.desktopRefresh;
+    if (registration?.scope === "windows-candidate") {
+      const approvals = JSON.parse(await readFile(join(appRoot, "core-refresh-approvals.json"), "utf8"));
+      approval = approvals.find((row) => row.scope === registration.scope &&
+        row.head === installedCore.head && row.version === installedCore.version);
+    }
+  }
   const sessions = [];
   const ctx = new Context();
   try {
-    await ctx.plugin(Backend, { root: join(home, "sessions"), compression: "zstd" });
+    await ctx.plugin(persistence.default ?? persistence, {
+      root: join(home, "sessions"),
+      compression: "zstd",
+    });
     for (const item of await ctx.sessionPersistence.list()) {
       const handle = await ctx.sessionPersistence.open(item.header.id, "read");
       try {
@@ -149,7 +195,7 @@ async function capture(home) {
   } finally {
     await ctx.fiber.dispose();
   }
-  return { version: app.version, home, patch, sessions, installedCore, workspace };
+  return { version: app.version, home, patch, sessions, installedCore, workspace, registration, approval };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

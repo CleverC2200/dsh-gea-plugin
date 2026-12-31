@@ -1,4 +1,10 @@
 export const en = {
+  genuiBack: "GenUI could not start. The previous version is running. Your drafts are unchanged.",
+  genuiUnknown: "GenUI could not be verified. Keep your drafts and restart the app to recover.",
+  retryCheck: "Check again",
+  liveHint: "GenUI reloads when idle. If a restart is required, the app will ask first.",
+  liveButton: "Update GenUI",
+  genuiBusy: "GenUI is still in use. Finish editing or wait for the response, then check again.",
   unifiedPolicy:
     "Restart and update will end running tasks. The application will take over installation and restart.",
   takeoverStarting: "Starting",
@@ -143,6 +149,12 @@ export const en = {
   dependencies: "The installed plugin versions are incompatible with this update.",
 } as const;
 export const zh: Record<keyof typeof en, string> = {
+  genuiBack: "GenUI 启动失败，已恢复上一版。可以继续工作。",
+  genuiUnknown: "无法确认 GenUI 状态。请保留草稿，按提示重启恢复。",
+  retryCheck: "重新检查",
+  liveHint: "空闲后切换 GenUI。需要重启时会先提示。",
+  liveButton: "更新 GenUI",
+  genuiBusy: "GenUI 仍在使用。请先处理卡片或等待回答完成，再检查更新。",
   unifiedPolicy: "重启更新将结束正在运行的任务。应用将接管安装并自动重启。",
   takeoverStarting: "正在接管",
   pluginsNewVersion: "插件新版本",

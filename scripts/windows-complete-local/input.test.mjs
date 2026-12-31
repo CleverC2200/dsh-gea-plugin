@@ -303,6 +303,7 @@ test("Native artifact validation loads from a clean checkout through the fixture
   const checkout = join(directory, "gea");
   for (const file of [
     "scripts/windows-complete-local/input.mjs",
+    "scripts/windows-complete-local/desktop-core.mjs",
     "scripts/windows-complete-local/run-bundle.mjs",
     "scripts/windows-complete-local/acceptance-input.mjs",
     "scripts/mac-complete-local/baseline.mjs",
@@ -508,4 +509,42 @@ test("desktop source input needs no signing key and drops old signing settings",
   await writeFile(path, JSON.stringify(baseline));
   const previous = await readDesktopInput(path, baseline.geaSourceSha);
   assert.deepEqual(previous.seed.source, result.seed.source);
+});
+
+test("Windows 0.4 uses its registered Core, five immutable archives and its own stable feed", async (t) => {
+  const input = structuredClone(baseline);
+  const root = "https://synear-gea.oss-cn-hangzhou.aliyuncs.com/plugin-release/0.4/";
+  input.desktopVersion = "0.4.0-rc.1.20261231.949";
+  input.fromNightly = true;
+  input.seed.core.head = "8f9cd993bccded99b4b01fe517f3823dfc61a1f5";
+  input.seed.core.version = "0.4.0-rc.1";
+  input.seed.source.channelUrl = root + "channels/plugin-detail-stable.json";
+  input.seed.source.allowed[0].pathPrefix = "/plugin-release/0.4/";
+  input.seed.packages.push({
+    name: "@changfenhuang/dsh-genui",
+    version: "0.18.0-company.2.r17.1",
+    sha256: "c".repeat(64),
+  });
+  for (const row of input.seed.packages) {
+    const name = row.name.replace(/^@/, "").replace("/", "-");
+    row.url = root + "packages/" + row.sha256 + "/" + name + "-" + row.version + ".tgz";
+  }
+  const result = await check(t, input);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).packages.length, 5);
+  assert.equal(JSON.parse(result.stdout).fromNightly, true);
+  for (const [code, mutate] of [
+    [/DESKTOP_SOURCE_CONFIG_CHANGED/, (x) => (x.seed.source = baseline.seed.source)],
+    [/DESKTOP_FIVE_PACKAGES_REQUIRED/, (x) => x.seed.packages.pop()],
+    [/DESKTOP_CORE_POLICY_MISMATCH/, (x) => (x.seed.core.head = desktopCoreHead)],
+    [
+      /DESKTOP_ARCHIVE_BINDING_INVALID/,
+      (x) => (x.seed.packages[0].url = baseline.seed.packages[0].url),
+    ],
+    [/DESKTOP_VERSION_INVALID/, (x) => (x.desktopVersion = "0.4.0-rc.1.20261231.949+dirty")],
+  ]) {
+    const changed = structuredClone(input);
+    mutate(changed);
+    assert.match((await check(t, changed)).stderr, code);
+  }
 });

@@ -1,6 +1,15 @@
+- id: session-data-persisted
+  name: "@deepseek-ai/dsh-session-data-persisted"
+  disabled: true
 - insert:
+    - id: gea-session-data
+      name: "@cleverc2200/gea-dsh-prototype/memory-session-data"
     - id: gea-proof
       name: "@cleverc2200/gea-dsh-prototype"
 - id: ui-model-selection
   config:
     visibleProviders: !!js "process.env.GEA_COMPANY_CLIENT === '1' ? ['gea-analysis'] : undefined"
+- id: connection
+  config:
+    recovery:
+      followBrowserNetwork: !!js "process.env.GEA_COMPANY_CLIENT === '1' ? false : undefined"

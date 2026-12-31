@@ -12,7 +12,11 @@ corepack pnpm release:desktop --publish --source-sha FULL_GEA_SHA \
   --acceptance /absolute/full-ui-acceptance.json --output /absolute/new-mac-publication-receipt.json
 ```
 
-输入目录必须包含原始成功 `result.json` 及同次构建的完整更新文件。Mac 需要已签名、公证的 DMG、ZIP、ZIP blockmap 和 `nightly-mac.yml`；Windows 需要签名 EXE、EXE blockmap 和 `nightly.yml`。允许 artifact 保留原目录结构。不重新打包或修改已经发布的同版本文件。
+输入目录必须包含原始成功 `result.json` 及同次构建的完整更新文件。Mac 需要已签名、公证的 DMG、ZIP、ZIP blockmap 和 `nightly-mac.yml`；Windows 需要签名 EXE、EXE blockmap 和对应频道的清单。允许 artifact 保留原目录结构。不重新打包或修改已经发布的同版本文件。
+
+Windows 0.2 原频道沿用 `nightly.yml`。Windows 0.4 使用 Certum 同目录的 `stable.yml`。仅首次跨代的构建回执标明 `fromNightly: true`，附同字节的 `nightly.yml`。过渡版先更新并读回 stable，再更新 nightly，原版经 nightly 进入 0.4 后继续从 stable 更新。验收第一跳用受控 nightly，第二跳用受控 stable。后续构建仅更新 stable。更高的验收版只用于受控环境。
+
+Windows 未签名隔离候选可用 `release:desktop --local-candidate --artifacts <目录> --source-sha <提交>` 在本机复核构建回执和文件。结果为 `validated-unsigned-candidate`，不用于签名、实机验收或发布。
 
 发布器先核原始构建产物和已经通过的实机回执，才读取 OSS 凭据。双端发行的每次调用都核两端，即使本次只写一个平台的清单。一端缺回执、验收失败或产物摘要不符时，安装包和更新文件均不得写入公网。获明确单平台发行授权时，用 `--single-platform` 代替 `--paired-artifacts`，并提供该平台的完整回执；发布结果记录单平台范围。
 

@@ -150,6 +150,7 @@ test("the company desktop packages every module used by cleanup and refresh", as
     "company-bootstrap.mjs",
     "company.config.json",
     "company-home-migration.mjs",
+    "company-draft-upgrade.mjs",
     "company-workspace.mjs",
     "company-gea-refresh.mjs",
     "company-update.mjs",

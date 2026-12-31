@@ -35,6 +35,7 @@ export type UpdateClientReport = {
   pageIdentity: string;
   nonce: string;
 
+  genuiIdle?: boolean;
   modules: {
     stamp: PluginPackageStamp;
     identity: string;
@@ -74,7 +75,7 @@ export function parseUpdateClientReport(value: unknown): UpdateClientReport {
   const report = updateObject(value);
   if (
     Object.keys(report).some(
-      (key) => !["hostProcessIdentity", "pageIdentity", "nonce", "modules"].includes(key),
+      (key) => !["hostProcessIdentity", "pageIdentity", "nonce", "modules", "genuiIdle"].includes(key),
     )
   )
     throw Error("UPDATE_REQUEST_INVALID");
@@ -115,6 +116,7 @@ export function parseUpdateClientReport(value: unknown): UpdateClientReport {
     pageIdentity: report.pageIdentity as string,
     nonce: report.nonce as string,
     modules,
+    genuiIdle: report.genuiIdle === true,
   };
 }
 

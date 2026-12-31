@@ -15,6 +15,13 @@ const contents = {
   "attachments/v1/blob": "attachment\n",
   "storages/workspace.json": '{"selected":"project"}',
   "agent-plugins/data/selected-resources.json": '{"saved":true}',
+  [join(desktop, "personal-memory-sessions.json")]: JSON.stringify({
+    version: 1,
+    bindings: [{
+      sessionId: "session-1",
+      scope: { environment: "test", tenantId: "10", userId: "fixture" },
+    }],
+  }),
   [join(desktop, "gea/approval-drafts/draft.json")]: '{"saved":"local draft"}',
   [join(desktop, "gea/dms-orders/order.json")]: '{"state":"sent"}',
   [join(desktop, "gea/web-login.json")]: '{"login":"local fixture"}',

@@ -1030,16 +1030,41 @@ jobs:
           node-version: "24.14.1"
       - name: Select required desktop Core
         id: desktop-core
+        env:
+          DESKTOP_INPUT_JSON: ${{ !inputs.prepare_windows_cache && inputs.windows_complete_input || '' }}
         shell: bash
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
-          import { ciCores } from './gea/scripts/ci-core-policy.mjs';
-          const core = ciCores('required')[0];
+          import { selectWindowsCore } from './gea/scripts/windows-complete-local/desktop-core.mjs';
+          const json = process.env.DESKTOP_INPUT_JSON;
+          const input = json ? JSON.parse(json) : undefined;
+          const core = selectWindowsCore(input);
+          if (core.version.startsWith('0.4.')) {
+            if (!/^[1-9]\d*$/.test(input.predecessorRun ?? '')) throw Error('DESKTOP_PREDECESSOR_RUN_REQUIRED');
+            appendFileSync(process.env.GITHUB_OUTPUT, 'predecessors=' + input.predecessorRun + '\n');
+          }
           appendFileSync(process.env.GITHUB_OUTPUT, 'head=' + core.head + '\n');
           appendFileSync(process.env.GITHUB_ENV, 'DSH_DESKTOP_BUILD_COMMIT=' + core.head + '\n');
           NODE
+      - name: Restore registered Windows 0.4 Core predecessors and client inputs
+        if: steps.desktop-core.outputs.predecessors != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-04-predecessors
+          run-id: ${{ steps.desktop-core.outputs.predecessors }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/windows-04-predecessors
+      - uses: actions/setup-node@v4
+        id: rc-node
+        if: steps.desktop-core.outputs.predecessors != ''
+        with:
+          node-version: "24.22.3"
+      - name: Restore Windows 0.4 Core and pinned native inputs
+        if: steps.desktop-core.outputs.predecessors != ''
+        run: ./gea/scripts/windows-complete-local/restore-windows-input.ps1 -InputRoot "$env:RUNNER_TEMP/windows-04-predecessors" -CoreHead $env:DSH_DESKTOP_BUILD_COMMIT
       - uses: actions/checkout@v4
+        if: steps.desktop-core.outputs.predecessors == ''
         with:
           repository: CleverC2200/deepseek-harness
           ref: ${{ steps.desktop-core.outputs.head }}
@@ -1057,6 +1082,7 @@ jobs:
         working-directory: gea
         env:
           DESKTOP_INPUT_JSON: ${{ inputs.windows_complete_input }}
+          PREDECESSOR_RUN: ${{ steps.desktop-core.outputs.predecessors }}
           NATIVE_BUNDLE_URL: ${{ inputs.native_acceptance_bundle_url }}
           NATIVE_BUNDLE_SHA256: ${{ inputs.native_acceptance_bundle_sha256 }}
         run: |
@@ -1065,7 +1091,9 @@ jobs:
             ./scripts/windows-complete-local/candidate-plugin.ps1
             exit $LASTEXITCODE
           }
-          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22
+          $additional = @()
+          if ($env:PREDECESSOR_RUN) { $additional += '@electron/asar@3.4.1' }
+          npm install --prefix .runtime/fixture-dependencies --ignore-scripts --no-package-lock --no-audit --no-fund semver@7.7.4 yaml@2.9.0 tar@7.5.22 @additional
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Junction -Path node_modules -Target "$PWD/.runtime/fixture-dependencies/node_modules" | Out-Null
           $inputPath = Join-Path $env:RUNNER_TEMP 'gea-desktop-input.json'
@@ -1079,6 +1107,10 @@ jobs:
           $fixed = Get-Content -Raw $inputPath | ConvertFrom-Json
           "DSH_DESKTOP_BUILD_VERSION=$($fixed.desktopVersion)" | Out-File -Append -FilePath $env:GITHUB_ENV
           "GEA_DESKTOP_INPUT=$inputPath" | Out-File -Append -FilePath $env:GITHUB_ENV
+      - uses: actions/setup-dotnet@v5.4.0
+        if: steps.desktop-core.outputs.predecessors != ''
+        with:
+          dotnet-version: '10.0.x'
       - name: Open the approved SimplySign signing session
         if: inputs.windows_signed && !inputs.prepare_windows_cache && inputs.windows_store_signing
         uses: ./gea/.github/actions/windows-certum
@@ -1114,7 +1146,7 @@ jobs:
             ${{ env.ELECTRON_BUILDER_CACHE }}
             core/apps/desktop/.desktop-build/downloads
             ${{ steps.delivery-tool-path.outputs.store }}
-          key: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
+          key: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.rc-node.outputs.node-version || steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
       - name: Prepare declared Core toolchain
         working-directory: core
         run: |
@@ -1165,6 +1197,7 @@ jobs:
       - name: Build full Windows package and verify isolated first installation
         if: "!inputs.prepare_windows_cache"
         env:
+          GEA_DESKTOP_CORE_PREDECESSORS: ${{ steps.desktop-core.outputs.predecessors && format('{0}/windows-04-predecessors/predecessors.json', runner.temp) || '' }}
           DSH_DELIVERY_CORE_RESTORE: ${{ steps.delivery-core-restore.outcome }}
           DSH_DELIVERY_RUNTIME_RESTORE: ${{ steps.delivery-runtime-restore.outcome }}
           DSH_DELIVERY_PREFLIGHT: ${{ runner.temp }}/windows-cache-preflight.json
@@ -1235,7 +1268,7 @@ jobs:
             ${{ env.ELECTRON_BUILDER_CACHE }}
             core/apps/desktop/.desktop-build/downloads
             ${{ steps.delivery-tool-path.outputs.store }}
-          key: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
+          key: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.rc-node.outputs.node-version || steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
       - name: Keep installer and original build evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -1253,6 +1286,7 @@ jobs:
             core/apps/desktop/.desktop-build/targets/win-x64/artifacts/*.exe
             core/apps/desktop/.desktop-build/targets/win-x64/artifacts/*.blockmap
             core/apps/desktop/.desktop-build/targets/win-x64/artifacts/nightly.yml
+            core/apps/desktop/.desktop-build/targets/win-x64/artifacts/stable.yml
             core/apps/desktop/.desktop-build/targets/win-x64/gea-local/*.json
             core/apps/desktop/.desktop-build/targets/win-x64/gea-local/*.log
             core/apps/desktop/.desktop-build/targets/win-x64/gea-local/codesign.cer
@@ -1277,7 +1311,7 @@ jobs:
           DSH_DELIVERY_TOOLS_HIT: ${{ steps.delivery-downloads.outputs.cache-hit }}
           DSH_DELIVERY_TOOLS_RESTORE: ${{ steps.delivery-downloads.outcome }}
           DSH_DELIVERY_TOOLS_PREFLIGHT: ${{ steps.delivery-tools-verify.outcome }}
-          DSH_DELIVERY_TOOLS_KEY: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
+          DSH_DELIVERY_TOOLS_KEY: delivery-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.rc-node.outputs.node-version || steps.node.outputs.node-version }}-${{ hashFiles('core/package.json', 'core/pnpm-lock.yaml') }}
         run: node gea/scripts/windows-complete-local/cache-report.mjs core
       - name: Keep cache and timing receipt
         if: always()

@@ -60,12 +60,18 @@ importers:
       '@deepseek-ai/dsh-agent-default-model':
         specifier: link:../../official-latest-standard/packages/core/agent-default-model
         version: link:../../official-latest-standard/packages/core/agent-default-model
+      '@deepseek-ai/dsh-agent-preset-registry':
+        specifier: link:../../official-latest-standard/packages/preset/agent-preset-registry
+        version: link:../../official-latest-standard/packages/preset/agent-preset-registry
       '@deepseek-ai/dsh-api-remotes':
         specifier: link:../../official-latest-standard/packages/api/remotes
         version: link:../../official-latest-standard/packages/api/remotes
       '@deepseek-ai/dsh-api-session-controller':
         specifier: link:../../official-latest-standard/packages/api/session-controller
         version: link:../../official-latest-standard/packages/api/session-controller
+      '@deepseek-ai/dsh-api-workspace-controller':
+        specifier: link:../../official-latest-standard/packages/api/workspace-controller
+        version: link:../../official-latest-standard/packages/api/workspace-controller
       '@deepseek-ai/dsh-app-boot':
         specifier: link:../../official-latest-standard/packages/boot/app-boot
         version: link:../../official-latest-standard/packages/boot/app-boot
@@ -78,6 +84,9 @@ importers:
       '@deepseek-ai/dsh-client-connection':
         specifier: link:../../official-latest-standard/packages/client/connection
         version: link:../../official-latest-standard/packages/client/connection
+      '@deepseek-ai/dsh-client-file-upload':
+        specifier: link:../../official-latest-standard/packages/client/file-upload
+        version: link:../../official-latest-standard/packages/client/file-upload
       '@deepseek-ai/dsh-client-locale':
         specifier: link:../../official-latest-standard/packages/client/locale
         version: link:../../official-latest-standard/packages/client/locale
@@ -147,9 +156,18 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: link:../../official-latest-standard/packages/core/session
         version: link:../../official-latest-standard/packages/core/session
+      '@deepseek-ai/dsh-session-data':
+        specifier: link:../../official-latest-standard/packages/core/session-data
+        version: link:../../official-latest-standard/packages/core/session-data
+      '@deepseek-ai/dsh-session-data-persisted':
+        specifier: link:../../official-latest-standard/packages/session/session-data-persisted
+        version: link:../../official-latest-standard/packages/session/session-data-persisted
       '@deepseek-ai/dsh-session-log-export':
         specifier: link:../../official-latest-standard/packages/session-query/session-log-export
         version: link:../../official-latest-standard/packages/session-query/session-log-export
+      '@deepseek-ai/dsh-session-query':
+        specifier: link:../../official-latest-standard/packages/session-query/session-query
+        version: link:../../official-latest-standard/packages/session-query/session-query
       '@deepseek-ai/dsh-skill':
         specifier: link:../../official-latest-standard/packages/skill/skill
         version: link:../../official-latest-standard/packages/skill/skill
@@ -159,6 +177,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: link:../../official-latest-standard/packages/core/tools
         version: link:../../official-latest-standard/packages/core/tools
+      '@deepseek-ai/dsh-workspace':
+        specifier: link:../../official-latest-standard/packages/workspace/workspace
+        version: link:../../official-latest-standard/packages/workspace/workspace
       '@deepseek-ai/schemastery':
         specifier: link:../../official-latest-standard/vendor/schemastery
         version: link:../../official-latest-standard/vendor/schemastery

@@ -3,7 +3,9 @@ import { startupStages, saveTrialFailure } from "./company-startup.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join } from "node:path";
+import { controlledPluginRestart, readyForPluginRestart } from "./controlled-restart.mjs";
 import { CompanyInstallation } from "./company-installation.mjs";
+import { upgradeCompanyDrafts } from "./company-draft-upgrade.mjs";
 
 export async function startCompanyDesktop({
   app,
@@ -15,6 +17,7 @@ export async function startCompanyDesktop({
   loadOfficial,
   runBootstrap,
   BrowserWindow,
+  session,
   showTrial = openTrialWindow,
   preparationNoticeMs = 4000,
   confirmationReminderMs = 90_000,
@@ -137,8 +140,13 @@ export async function startCompanyDesktop({
       recovered = result.response === 1;
     }
   }
+  if (process.platform === "win32" && workspace)
+    await upgradeCompanyDrafts({ app, BrowserWindow, workspace, home: process.env.DSH_HOME, session })
+      .catch(() => console.error("GEA_DRAFT_UPGRADE_DEFERRED"));
   clearPreparation();
   const installation = new CompanyInstallation(boot.profile, boot.coreHead);
+  app.geaPluginReady = id => readyForPluginRestart(installation, id);
+  app.geaControlledRestart = controlledPluginRestart;
   const stages = startupStages(boot, started, hostReminderMs, confirmationReminderMs);
   const reclaim = () => {
     if (

@@ -41,13 +41,15 @@ import {
 } from "./company-archives.mjs";
 import { cleanupLegacyGea } from "./legacy-gea-cleanup.mjs";
 import { migrateCompanyHome } from "./company-home-migration.mjs";
-import { companyWorkspaceConfig, previousWorkspaceBindings } from "./company-workspace.mjs";
+import * as companyWorkspace from "./company-workspace.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { gte, valid } from "semver";
+import approvals from "./core-refresh-approvals.json" with { type: "json" };
 
 const memory = "@cleverc2200/dsh-personal-memory";
 const legacyProfileSnapshot = "before-legacy-package.json";
-const names = [...companyPackageNames, "@changfenhuang/dsh-genui", memory];
+const genui = "@changfenhuang/dsh-genui";
+const names = [...companyPackageNames, genui, memory];
 const json = async (path) => JSON.parse(await readFile(path, "utf8"));
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const recoveringInstallation = (receipt) =>
@@ -60,6 +62,39 @@ const desktopCoreHeads = new Set(
   registeredCores.filter((core) => core.version === desktopCore.version).map((core) => core.head),
 );
 const desktopCoreVersion = desktopCore.version;
+
+const { desktopRefresh } = await json(new URL("../scripts/ci-core-policy.json", import.meta.url));
+const approvedRefresh = approvals.find(row =>
+  row.head === desktopCore.head && row.version === desktopCoreVersion &&
+  row.scope === desktopRefresh?.scope
+);
+const artifactsDigest = core =>
+  digest(JSON.stringify(core.artifacts.map(({ path, sha256 }) => [path, sha256]).sort()));
+
+function admittedRefresh(previous, core) {
+  if (desktopCoreVersion.startsWith("0.2."))
+    return previous.version === desktopCoreVersion &&
+      desktopCoreHeads.has(previous.head) && desktopCoreHeads.has(core.head);
+  if (!approvedRefresh || core.head !== desktopCore.head ||
+      artifactsDigest(core) !== desktopRefresh.artifactsSha256 ||
+      JSON.stringify(desktopRefresh.receipts) !==
+        JSON.stringify(approvedRefresh.predecessors.map(row => row.receiptSha256)))
+    return false;
+  const before = artifactsDigest(previous);
+  if (previous.version !== desktopCoreVersion) {
+    const signed = approvedRefresh.signedPredecessors;
+    return process.platform === "win32" && ["windows-isolated", "windows-candidate"].includes(approvedRefresh.scope) &&
+      signed?.some(row => row.coreVersion === previous.version &&
+        row.head === previous.head && row.artifactsSha256 === before) &&
+      JSON.stringify(desktopRefresh.signedInstallers) ===
+        JSON.stringify(signed.map(row => row.installerSha256));
+  }
+  if (previous.head === core.head && before === desktopRefresh.artifactsSha256)
+    return true;
+  return approvedRefresh.predecessors.some(row =>
+    previous.head === row.head && before === row.artifactsSha256
+  );
+}
 
 function validCoreArtifacts(artifacts) {
   return (
@@ -77,6 +112,10 @@ function validCoreArtifacts(artifacts) {
 }
 
 export function planCompanyCoreRefresh(updates, core, source) {
+  const crossing = approvedRefresh?.scope === "windows-candidate" &&
+    updates?.core?.version !== undefined && updates.core.version !== desktopCoreVersion;
+  if (crossing && !companyWorkspace.isCompanySourceUpgrade(updates.source, source))
+    throw Error("GEA_CORE_REFRESH_REJECTED");
   if (updates === undefined) {
     if (source === undefined) return undefined;
     updates = { source, core };
@@ -94,9 +133,6 @@ export function planCompanyCoreRefresh(updates, core, source) {
     ) ||
     previous.kind !== "desktop" ||
     core.kind !== "desktop" ||
-    !desktopCoreHeads.has(previous.head) ||
-    !desktopCoreHeads.has(core.head) ||
-    previous.version !== desktopCoreVersion ||
     core.version !== desktopCoreVersion ||
     typeof previous.root !== "string" ||
     !isAbsolute(previous.root) ||
@@ -104,6 +140,7 @@ export function planCompanyCoreRefresh(updates, core, source) {
     !isAbsolute(core.root) ||
     !validCoreArtifacts(previous.artifacts) ||
     !validCoreArtifacts(core.artifacts) ||
+    !admittedRefresh(previous, core) ||
     JSON.stringify(previous.artifacts.map((row) => row.path).sort()) !==
       JSON.stringify(core.artifacts.map((row) => row.path).sort())
   )
@@ -119,6 +156,7 @@ export function planCompanyCoreRefresh(updates, core, source) {
       throw Error("GEA_CORE_REFRESH_REJECTED");
   return {
     ...updates,
+    ...(crossing ? { source } : {}),
     core,
     checkTimeoutMs: updates.checkTimeoutMs ?? 60000,
     pollIntervalMs: updates.pollIntervalMs ?? 2000,
@@ -142,6 +180,18 @@ async function verifyCompanyCore(root, core) {
     if (digest(await readFile(join(root, artifact.path))) !== artifact.sha256)
       throw Error("GEA_SEED_CORE_CHANGED");
   return { ...core, root, kind: "desktop" };
+}
+
+function workspaceUpdates(updates, core) {
+  if (desktopCoreVersion.startsWith("0.2."))
+    return updates && !updates.core ? { ...updates, core } : updates;
+  if (updates === undefined) return undefined;
+  if (!updates || typeof updates !== "object" || Array.isArray(updates))
+    throw Error("GEA_CORE_REFRESH_REJECTED");
+  const keys = Object.keys(updates);
+  if (keys.length && keys.every((key) => key === "checkTimeoutMs" || key === "pollIntervalMs"))
+    return { ...updates, core };
+  return updates;
 }
 
 export async function refreshCompanyCore({
@@ -180,30 +230,32 @@ export async function refreshCompanyCore({
       const core = await verifyCompanyCore(root, manifest.core);
       if (updates?.source === undefined && manifest.source === undefined)
         throw Error("GEA_SEED_UPDATE_SOURCE_MISSING");
+      const bindings = workspace
+        ? companyWorkspace.companyWorkspaceConfig(
+            workspace,
+            profile,
+            manifest.source,
+            (await json(join(root, "company.config.json"))).geaEnvironments,
+          )
+        : undefined;
       const next = {
         ...planCompanyCoreRefresh(
-          workspace && updates && !updates.core ? { ...updates, core } : updates,
+          workspace ? workspaceUpdates(updates, core) : updates,
           core,
-          manifest.source,
+          bindings?.source ?? manifest.source,
         ),
         ...(installationProtocol === undefined ? {} : { installationProtocol }),
       };
       let workspaceChanged = false;
-      if (workspace) {
-        const company = await json(join(root, "company.config.json"));
-        const { source, ...settings } = companyWorkspaceConfig(
-          workspace,
-          profile,
-          manifest.source,
-          company.geaEnvironments,
-        );
+      if (bindings) {
+        const { source, ...settings } = bindings;
         next.source = source;
         for (const [key, value] of Object.entries(settings)) {
           if (config?.[key] === value) continue;
           document.setIn([index, "config", key], value);
           workspaceChanged = true;
         }
-        for (const key of previousWorkspaceBindings) {
+        for (const key of companyWorkspace.previousWorkspaceBindings) {
           if (document.deleteIn([index, "config", key])) workspaceChanged = true;
         }
       }
@@ -566,6 +618,7 @@ export async function installCompanyPackages({
   activateNewBundles = true,
   seed,
   requireOffline = false,
+  coreVersion = desktopCoreVersion,
 }) {
   const anchor = join(root, "dsh/node_modules/@deepseek-ai/dsh/package.json");
   const require = createRequire(anchor);
@@ -602,7 +655,7 @@ export async function installCompanyPackages({
         replacements: archives.replacements,
         writeFileAtomic,
       });
-      boot.initProfile(profile, boot.PROFILE_TEMPLATES.web.bundles);
+      boot.initProfile(profile, require("@deepseek-ai/dsh-official-bundles").PROFILE_TEMPLATES.web.bundles);
       const current = await json(join(profile, "package.json"));
       const manifest = offline && seed ? await readCompanySeed(seed) : undefined;
       const fullSeed =
@@ -673,7 +726,12 @@ export async function installCompanyPackages({
             execution: "service",
             activateNewBundles,
             command: process.execPath,
-            args: ["--expose-internals", join(support, "pnpm/bin/pnpm.mjs")],
+            args: [
+              "--expose-internals",
+              coreVersion.startsWith("0.4.")
+                ? join(support, "primary-runtime/dependencies/pnpm/bin/pnpm.mjs")
+                : join(support, "pnpm/bin/pnpm.mjs"),
+            ],
             env: {
               ELECTRON_RUN_AS_NODE: "1",
               DSH_DESKTOP_NODE_EXECUTABLE: process.execPath,
@@ -1300,6 +1358,28 @@ async function prepareLegacyCompanyMigration({
   });
 }
 
+async function matchesManagedPredecessor(profile, directory, home, manifest) {
+  const upgrade = approvedRefresh?.upgrade;
+  if (!upgrade || JSON.stringify(upgrade.to) !== JSON.stringify(manifest.packages)) return false;
+  const current = await json(join(profile, "package.json"));
+  const source = upgrade.from.find((packages) =>
+    Object.keys(current.dependencies ?? {}).length === packages.length &&
+    packages.every(({ name, file, sha256 }) => {
+      const path = join(home, "desktop-company-cache/archives", sha256, file);
+      return current.dependencies[name] === "file:" + path.replaceAll("\\", "/") &&
+        current.dsh?.profile?.bundles?.includes(name);
+    }),
+  );
+  if (!source ||
+      ["devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions", "pnpm"]
+        .some((key) => Object.keys(current[key] ?? {}).length)) return false;
+  for (const { name, version } of source) {
+    const installed = await json(join(directory, "node_modules", name, "package.json")).catch(() => null);
+    if (installed?.name !== name || installed.version !== version) return false;
+  }
+  return true;
+}
+
 async function prepareCompanyBootUpdate({
   root,
   support,
@@ -1506,11 +1586,12 @@ async function prepareCompanyBootUpdate({
     await installation.failOperation("desktop-" + company.id, "PREVIOUS_PREPARATION_INTERRUPTED");
   const selected = await installation.store.selected();
   const prepareLegacy = legacyFallback && selected.id === "baseline";
-  if (
-    !(await installation.store.status()).pending &&
-    (prepareLegacy || (await plan(selected.path)).status === "ready")
-  ) {
-    const targets = prepareLegacy ? manifest.packages : bundled;
+  const pending = (await installation.store.status()).pending;
+  const managed = !pending && !prepareLegacy &&
+    await matchesManagedPredecessor(profile, selected.path, home, manifest);
+  const fullSuite = prepareLegacy || managed;
+  if (!pending && (fullSuite || (await plan(selected.path)).status === "ready")) {
+    const targets = fullSuite ? manifest.packages : bundled;
     const identity = valid(desktopVersion) ? { desktopVersion, targets } : targets;
     const bundle = "bundled-" + digest(Buffer.from(JSON.stringify(identity))).slice(0, 32);
     const id = retry ? bundle + "-" + randomUUID() : bundle;
@@ -1524,7 +1605,7 @@ async function prepareCompanyBootUpdate({
               errorOnExist: true,
             });
           await writePluginStoreJson(attempt, { id, stage: "preparing" });
-          if (prepareLegacy) {
+          if (fullSuite) {
             const manifestPath = join(directory, "package.json");
             const stagedManifest = await json(manifestPath);
             for (const { name } of targets) delete stagedManifest.dependencies[name];
@@ -1553,7 +1634,12 @@ async function prepareCompanyBootUpdate({
   await assertProfileWritersStopped(profile);
   const mounted =
     !(await installation.store.status()).pending && (await installation.verifiedMounted());
-  return finishBoot(mounted || (await installation.beginBoot()));
+  const activateNewBundles =
+    approvedRefresh?.scope === "windows-candidate" &&
+    approvedRefresh.signedPredecessors.some((row) => row.head === marker?.coreHead)
+      ? [genui]
+      : [];
+  return finishBoot(mounted || (await installation.beginBoot({ activateNewBundles })));
 }
 
 async function archiveBootCompanyUpdate(archive, original) {
@@ -1613,6 +1699,12 @@ export async function prepareCompanyBoot(options) {
     return result;
   };
   await assertProfileWritersStopped(join(options.home, "profiles/desktop"));
+  if (
+    options.workspace &&
+    !desktopCoreVersion.startsWith("0.2.") &&
+    existsSync(join(options.home, "profiles/desktop/cordis.patch.yml"))
+  )
+    await refreshCompanyCore({ ...options, installationProtocol: 1, apply: false });
   if (options.recover) {
     const installation = new CompanyInstallation(
       join(options.home, "profiles/desktop"),

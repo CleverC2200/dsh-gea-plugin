@@ -1,0 +1,254 @@
+﻿[
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/CuaProtocol.dll",
+        "bytes":  82944,
+        "sha256":  "b16662c0e72b697b83be4dd3e0c876a1107761eb5b6483881a7efde7f8294bfb",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/CuaProtocol.pdb",
+        "bytes":  34664,
+        "sha256":  "bd0679a23c660727a5bca0c7bf1f8ea31623ccedd18872dd1e2d62f1702c8f52",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Humanizer.dll",
+        "bytes":  712888,
+        "sha256":  "545f7dbe75f4c8a99ac308454831f54a584aa7eedb4b9b663a700ea50eec3981",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Json.More.dll",
+        "bytes":  67584,
+        "sha256":  "f9ad7963d301965559290a89d7da3110ced721fde669d44735ca3fe6a22aa09f",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/JsonPointer.Net.dll",
+        "bytes":  40960,
+        "sha256":  "d96af2399892ad569d8e30695e2da6e81491a7b1561da4be50806ed0f6e4e000",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/JsonSchema.Net.dll",
+        "bytes":  291328,
+        "sha256":  "6f884d9c97a83aab314ca633638d3ad874b65f4301f8cea50b28ee6b63918576",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.Bcl.AsyncInterfaces.dll",
+        "bytes":  28968,
+        "sha256":  "5ec1d4c6bd9c232a3124015b254a80968305782ae7d26bfe3638e52d1b1a939d",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.WindowsAPICodePack.Core.dll",
+        "bytes":  103936,
+        "sha256":  "606fc21daccc6e5441db2ebb00ffc1826c9ff9712dcfa21a2ea3f50fe89ca4c4",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.WindowsAPICodePack.ExtendedLinguisticServices.dll",
+        "bytes":  28160,
+        "sha256":  "95fc91626121ad27c75eab0823dcedd71e46351c8647c39129554e48ff507ab4",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.WindowsAPICodePack.Sensors.dll",
+        "bytes":  47616,
+        "sha256":  "41e11b71b451a8245312619e9f244ec04bde899a2679adf6633320793a8e1741",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.WindowsAPICodePack.Shell.dll",
+        "bytes":  574464,
+        "sha256":  "716b2f20c0690f56cfc022ddbbe1bee5fd59e9ed453666357f0ee173378a1b37",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.WindowsAPICodePack.ShellExtensions.dll",
+        "bytes":  36864,
+        "sha256":  "f3e1172b832d3c309ea920f9651184fdb18ab2ffa3d2288fe31aaf45d2027cef",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/Microsoft.WindowsAPICodePack.dll",
+        "bytes":  6144,
+        "sha256":  "d9c83b6dc4c85554cedf9700a98526a11d0f5b66d2a8d18a3dd81da99f263c28",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Buffers.dll",
+        "bytes":  23816,
+        "sha256":  "2d78d770c9cb997199154ae8c018b9f1d1efbc86729f7264dde6dbad2a12cac3",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Collections.Immutable.dll",
+        "bytes":  253232,
+        "sha256":  "3ed2aaec4942b8dae5e1b4c2cf204f3f38033b436d656607ef1571e778453ee0",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.CommandLine.dll",
+        "bytes":  155488,
+        "sha256":  "567da5a7489c3c935b28d2f42170a1dd3b87fb6b251cd6408e91941e4127bcfe",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.ComponentModel.Annotations.dll",
+        "bytes":  43152,
+        "sha256":  "04113c8549185519f3202790ceb23df609644872b9c249a56d2bcf59566102c4",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.IO.Pipelines.dll",
+        "bytes":  93480,
+        "sha256":  "fe8a96be0e0516fd83f6f0469284ff1b97f22d6555fd70a120aed4dc347da1d5",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Memory.dll",
+        "bytes":  145200,
+        "sha256":  "d5e8e4866f9cfa66f7765660f84b210198893e55335487afe5ebda342c0e913d",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Numerics.Vectors.dll",
+        "bytes":  110344,
+        "sha256":  "20c2fa81b8c70d651099d762954f285fd4f942e63b2d7217c145dab8d4b2f4c9",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Runtime.CompilerServices.Unsafe.dll",
+        "bytes":  19256,
+        "sha256":  "08cbd7278b66f1e68425a82d4b97181a4130d93e3dd91831407aba7212ccdacf",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Text.Encodings.Web.dll",
+        "bytes":  89896,
+        "sha256":  "9725f15a977f9592955c0f8fd06ad6903deed081c222c89ef232d5b7c3525c7c",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Text.Json.dll",
+        "bytes":  874280,
+        "sha256":  "3dbe6d82ccd63aad9f5aaa2369999aa4f40bbca8d7b4be9a862ed8ff477ba8e8",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/System.Threading.Tasks.Extensions.dll",
+        "bytes":  27960,
+        "sha256":  "af4e13ef418fd89b432de20cd1dfb7fa10a7179c8dd049c9856316e50c5949ca",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/cs/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "6f9d0520cf8da404cf88a7ebf93adf2bbeff6c727f6a07f2d03b646b5501df6a",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/de/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "fdd1cd573a92820baa9a37fbbe5b69af3c449426fc8a01e7a8808d374f540e48",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-app-cast-helper.LICENSE",
+        "bytes":  1065,
+        "sha256":  "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-app-cast-helper.exe",
+        "bytes":  131584,
+        "sha256":  "537e2ca47c992835b74bd90676afc0626a168ef9113ec728aac8ef0cc5bb2a33",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-app-cast-helper.json",
+        "bytes":  115,
+        "sha256":  "019651b27a04449c85f32cd305728607ed615e0adbc016a48bc13001cd09279d",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe",
+        "bytes":  806400,
+        "sha256":  "04417905d77f2a98e46318c5eca6151bcdf9ec18bb52fe731a32fd10c3439461",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe.config",
+        "bytes":  2198,
+        "sha256":  "0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/es/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "d68f0101f83f95295ddb5f46c9db4bf22298c42435174aaa880fde754aad4b98",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/fr/System.CommandLine.resources.dll",
+        "bytes":  18784,
+        "sha256":  "822adcffa73fa1ad3cf96dd2ffb3cf77cd2117276b10373d7bfc81067c769747",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/it/System.CommandLine.resources.dll",
+        "bytes":  18784,
+        "sha256":  "0a4ffedf777779df7230737ac12d269926e512c9b7553d5f88fa3625fb10cb6b",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/ja/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "2de2bc17364a08a5e0bd1779fa4d4f434932b64cde546811a3076522a4e3154f",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/ko/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "93ee9c6677f480e00cfb02851a7abcbe0ccb17be99b784ff2864835fb6508ed7",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/pl/System.CommandLine.resources.dll",
+        "bytes":  18784,
+        "sha256":  "b95b4ba367ede838d2dbe28ae17012a4fce5a57e0879f5434fabe30050aa1bd8",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/pt-BR/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "dd37548357b2b243656e1bb8c649143df08d605ed9d3f54b48fad6ac035a8b72",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/ru/System.CommandLine.resources.dll",
+        "bytes":  19256,
+        "sha256":  "2f2c709be53fc04b9bc3a877fa9103ec44e448e2a4292624172c579ca60c5c19",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/tr/System.CommandLine.resources.dll",
+        "bytes":  18784,
+        "sha256":  "ae0fa2815e727bc3cd92bdb8d2e5f9010a900f06db96007aa7b7123847836d0b",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/zh-Hans/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "2d58e97e1d21cba1e59835ffd48c0c61d7e7920fe04fbf4c439c8e54eb7ef72c",
+        "executable":  false
+    },
+    {
+        "path":  "node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/zh-Hant/System.CommandLine.resources.dll",
+        "bytes":  18744,
+        "sha256":  "0535502be6511e488374c9cffe5402cfef4837ebf304ad300b73f91b0a8c983c",
+        "executable":  false
+    }
+]
