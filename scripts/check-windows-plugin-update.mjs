@@ -60,7 +60,7 @@ const sdk = new Set([
 ]);
 await build({
   stdin: {
-    contents: `export * from "./${windowsNativeEntrypoints.controller}"; export { mountDesktopUpdateOperations } from "./src/host/plugin-update-desktop.ts";`,
+    contents: `export * from "./${windowsNativeEntrypoints.controller}"; export { mountDesktopUpdateOperations } from "./src/host/plugin-update-desktop.ts"; export { prepareWindowsFileCommit } from "./src/host/plugin-update-windows.ts";`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -101,6 +101,14 @@ if (companyDesktop) {
   for (const name of companyFiles.filter) {
     await cp(resolve("desktop", name), join(runtime, name));
   }
+  const fixedLegacyCore = input.coreHead === "17746ac35c8fa08e2da98f2127b05f421132cb16";
+  if (fixedLegacyCore) {
+    const bootstrap = join(runtime, "company-bootstrap.mjs");
+    const source = await readFile(bootstrap, "utf8");
+    const bundles = 'require("@deepseek-ai/dsh-official-bundles").PROFILE_TEMPLATES.web.bundles';
+    if (source.split(bundles).length !== 2) throw Error("WINDOWS_FIXTURE_BUNDLES_MISMATCH");
+    await writeFile(bootstrap, source.replace(bundles, "boot.PROFILE_TEMPLATES.web.bundles"));
+  }
   const seedPath = join(app, "resources/company-seed/manifest.json");
   const seed = JSON.parse(await readFile(seedPath, "utf8"));
   const main = join(runtime, "lib/main.js");
@@ -112,10 +120,7 @@ if (companyDesktop) {
     artifacts[0].sha256 !== createHash("sha256").update(original).digest("hex")
   )
     throw Error("WINDOWS_FIXED_MAIN_MISMATCH");
-  const integrate =
-    input.coreHead === "17746ac35c8fa08e2da98f2127b05f421132cb16"
-      ? legacyStartup
-      : companyStartupIntegration;
+  const integrate = fixedLegacyCore ? legacyStartup : companyStartupIntegration;
   const candidate = integrate(original.toString("utf8"));
   const mainBinding = {
     original: artifacts[0].sha256,
