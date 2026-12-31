@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { warningAuthority } from "../src/host/warning-authority.ts";
+import { sourceRequirements } from "../src/host/role-measure.ts";
+import { cubeRows } from "../src/host/role-source.ts";
 const access = { operator: "a", recipient: "002", name: "负责人", operation: "warning-access" };
 const measure = {
   ...access,
@@ -262,4 +264,146 @@ test("inventory warnings are owner-bound, read one previous-day snapshot and rej
   page.hasMorePages = false;
   delete row[prefix + "live_qty_total"];
   await assert.rejects(warningAuthority(input, opts), /字段/);
+});
+
+function grantSources(user, items) {
+  const page = user.dataResources;
+  for (const [table, names] of sourceRequirements(items)) {
+    const row = structuredClone(page.records[0]);
+    row.resourceCode = table;
+    row.physicalName = table;
+    row.uncontrolled = ["agents_inv_order_summary_day", "agents_dim_product_list_mi"].includes(
+      table,
+    );
+    row.effective.actions.QUERY.returnFields = [...names];
+    page.records.push(row);
+    page.total++;
+  }
+}
+test("按受控来源合并双人授权，已开放字段的目录也要验证范围和返回列", async (t) => {
+  const { users, run, calls } = fixture(t);
+  const items = [
+    { row: 6, scope: "品类" },
+    { row: 13, scope: "品类" },
+  ];
+  const req = { ...access, items, withOrders: true };
+  for (const user of users) grantSources(user, items);
+  assert.deepEqual(await run(req), { allowed: true });
+  for (const user of users) {
+    const records = user.dataResources.records;
+    assert.equal(records.filter((r) => r.uncontrolled).length, 2);
+    for (const [i, r] of records.entries()) {
+      const orig = structuredClone(r);
+      for (const change of [
+        (x) => (x.effective.actions.QUERY.allowed = false),
+        (x) => (x.effective.actions.QUERY.rowFilter.mode = "CUSTOM"),
+        (x) => (x.effective.actions.QUERY.returnFields = []),
+        (x) => (x.effective.queryFieldExceptions = ["hidden"]),
+        ...(r.uncontrolled ? [] : [(x) => (x.uncontrolled = true)]),
+      ]) {
+        change(records[i]);
+        assert.deepEqual(await run(req), { allowed: false });
+        records[i] = structuredClone(orig);
+      }
+    }
+  }
+  users[1].dataResources.records[0].effective.actions.QUERY.allowed = false;
+  assert.deepEqual(await run({ ...access, items }), { allowed: true });
+  assert.deepEqual(await run(req), { allowed: false });
+  for (const next of [
+    [],
+    [...items, items[0]],
+    [{ row: 16, scope: "品类" }],
+    [{ row: 11, scope: "分仓" }],
+    [{ row: 13, scope: "品类", sql: "x" }],
+  ])
+    await assert.rejects(run({ ...req, items: next }));
+  assert.equal(calls.length, 0);
+});
+test("两项同源库存共享一次查询，权限拒绝时不取数，异常页不作为成功结果", async (t) => {
+  const { users, run, calls, page } = fixture(t);
+  const items = [172, 173].map((row) => ({ row, scope: "基地" }));
+  const req = { ...access, operation: "warning-role-batch", items, date: measure.date };
+  grantSources(users[0], items);
+  assert.deepEqual(await run(req), { allowed: false });
+  assert.equal(calls.length, 0);
+  grantSources(users[1], items);
+  await assert.rejects(run({ ...req, date: "2026-12-20" }), /日期/);
+  let truncated = false;
+  page.load = (q) => {
+    const data = {
+      stat_date: "2026-12-20T00:00:00.000",
+      belong_base: "华南",
+      live_qty_total: 200,
+      base_overaged_qty_total: 10,
+      base_overaged_inventory_share: 0.05,
+    };
+    const row = Object.fromEntries(
+      [...q.dimensions, ...q.measures].map((key) => [
+        key.replace("inventory_sku_data_qa.", "agents_scm_inventory_sku_data_d."),
+        data[key.split(".")[1]],
+      ]),
+    );
+    return {
+      rows: [row],
+      dataStatus: "ok",
+      truncated,
+      offset: 0,
+      hasMorePages: false,
+      rowCount: 1,
+      totalRowCount: 1,
+    };
+  };
+  const out = await run(req);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(
+    out.results.map((x) => [x.code, x.rows[0].value, x.end]),
+    [
+      ["core-v0.4-row-172", 5, "2026-12-20"],
+      ["core-v0.4-row-173", 10, "2026-12-20"],
+    ],
+  );
+  assert.notEqual(out.results[0].queryRef, out.results[1].queryRef);
+  truncated = true;
+  const fail = await run(req);
+  assert.equal(calls.length, 2);
+  assert.ok(fail.results.every((x) => !x.complete && !x.rows && x.reason));
+});
+test("角色明细只接受有序、无截断、总数一致的多页结果", async () => {
+  let mode = "ok";
+  const client = {
+    async call(
+      tool,
+      {
+        queries: [
+          {
+            query: { offset, limit },
+          },
+        ],
+      },
+    ) {
+      const n = offset && mode === "changed" ? 502 : 501;
+      const rows = Array.from({ length: Math.min(n - offset, limit) }, (_, i) => ({
+        id: i + offset,
+      }));
+      return JSON.stringify({
+        datasets: [
+          {
+            rows,
+            dataStatus: "ok",
+            rowCount: rows.length,
+            totalRowCount: n,
+            truncated: mode === "truncated" ? true : undefined,
+            hasMorePages: offset === 0,
+            offset: mode === "offset" ? 0 : offset,
+          },
+        ],
+      });
+    },
+  };
+  const ctx = { client, signal: AbortSignal.timeout(10000) };
+  const query = { order: { id: "asc" } };
+  assert.deepEqual((await cubeRows(ctx, query)).at(-1), { id: 500 });
+  await assert.rejects(cubeRows(ctx, {}));
+  for (mode of ["changed", "truncated", "offset"]) await assert.rejects(cubeRows(ctx, query));
 });

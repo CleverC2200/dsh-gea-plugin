@@ -1,3 +1,4 @@
+import { measureRoles, roleSelection, sourceRequirements } from "./role-measure.ts";
 import { inventorySnapshot } from "./warning-inventory.ts";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -23,7 +24,22 @@ const common = {
 };
 const request = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("warning-inventory-age"), operator: common.operator }).strict(),
-  z.object({ ...common, operation: z.literal("warning-access") }).strict(),
+  z
+    .object({
+      ...common,
+      operation: z.literal("warning-access"),
+      items: z.array(roleSelection).min(1).max(163).optional(),
+      withOrders: z.literal(true).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...common,
+      operation: z.literal("warning-role-batch"),
+      items: z.array(roleSelection).min(1).max(163),
+      date: z.iso.date(),
+    })
+    .strict(),
   z
     .object({
       ...common,
@@ -67,16 +83,18 @@ type RequestOptions = {
   fetcher: typeof fetch;
   client: () => Promise<Pick<GatewayMcpClient, "call">>;
   cube: string;
+  sql?: (query: Record<string, unknown>) => Promise<unknown>;
 };
 const fail = (message: string): never => {
   throw Error(message);
 };
-export function canReadWarningOrders(resource: Record<string, unknown>) {
+const publicCatalogTables = new Set(["agents_inv_order_summary_day", "agents_dim_product_list_mi"]);
+function canRead(resource: Record<string, unknown>, table: string, required: Set<string>) {
   const parsed = z
     .object({
       resourceType: z.literal("TABLE"),
-      physicalName: z.literal("order_kpi_result_v1"),
-      uncontrolled: z.literal(false),
+      physicalName: z.literal(table),
+      uncontrolled: publicCatalogTables.has(table) ? z.boolean() : z.literal(false),
       effective: z.object({
         actions: z.object({
           QUERY: z.object({
@@ -92,26 +110,30 @@ export function canReadWarningOrders(resource: Record<string, unknown>) {
   if (!parsed.success) return false;
   const { actions, queryFieldExceptions } = parsed.data.effective;
   if (queryFieldExceptions && Object.keys(queryFieldExceptions).length) return false;
-  return [
-    "metric_code",
-    "record_type",
-    "calculation_scope",
-    "stat_time",
-    "data_cutoff_time",
-    "numerator",
-    "denominator",
-    "pending_count",
-    "base_denominator",
-    "region_name",
-    "province_name",
-    "base_name",
-    "category_name",
-    "rule_version",
-    "judgement_state",
-    "order_no",
-    "record_key",
-    "calc_extra_json",
-  ].every((k) => actions.QUERY.returnFields.includes(k));
+  return [...required].every((k) => actions.QUERY.returnFields.includes(k));
+}
+const orderFields = new Set([
+  "metric_code",
+  "record_type",
+  "calculation_scope",
+  "stat_time",
+  "data_cutoff_time",
+  "numerator",
+  "denominator",
+  "pending_count",
+  "base_denominator",
+  "region_name",
+  "province_name",
+  "base_name",
+  "category_name",
+  "rule_version",
+  "judgement_state",
+  "order_no",
+  "record_key",
+  "calc_extra_json",
+]);
+export function canReadWarningOrders(resource: Record<string, unknown>) {
+  return canRead(resource, "order_kpi_result_v1", orderFields);
 }
 export async function warningAuthority(input: unknown, opts: RequestOptions) {
   const req = request.parse(input);
@@ -120,6 +142,14 @@ export async function warningAuthority(input: unknown, opts: RequestOptions) {
     throw Error("预警操作身份不一致");
   if (req.operation === "warning-inventory-age")
     return inventorySnapshot(await opts.client(), signal);
+  const items = req.operation === "warning-measure" ? undefined : req.items;
+  const required = sourceRequirements(items ?? []);
+  if (!items || (req.operation === "warning-access" && req.withOrders))
+    required.set(
+      "order_kpi_result_v1",
+      new Set([...(required.get("order_kpi_result_v1") ?? []), ...orderFields]),
+    );
+  const verified = new Map<string, Set<string>>();
   async function read(path: string, body?: Record<string, unknown>) {
     signal.throwIfAborted();
     const res = await fetcher(base + path, {
@@ -199,17 +229,35 @@ export async function warningAuthority(input: unknown, opts: RequestOptions) {
         if (!resource.resourceCode || seen.has(resource.resourceCode))
           throw Error("GEA 授权资源重复");
         seen.add(resource.resourceCode);
-        if (resource.physicalName === "order_kpi_result_v1" && canReadWarningOrders(resource))
-          complete.add(userId);
+        const table = resource.physicalName;
+        if (typeof table !== "string" || !required.has(table)) continue;
+        const granted = verified.get(userId) ?? new Set<string>();
+        if (granted.has(table) || !canRead(resource, table, required.get(table)!))
+          return { allowed: false };
+        granted.add(table);
+        verified.set(userId, granted);
+        if (!items && granted.size === required.size) complete.add(userId);
       }
-      if (seen.size === page.total && !complete.has(userId)) return { allowed: false };
+      if (seen.size === page.total) {
+        if (verified.get(userId)?.size !== required.size) return { allowed: false };
+        complete.add(userId);
+      }
     }
   }
   signal.throwIfAborted();
   if (complete.size !== ids.size) return { allowed: false };
   if (req.operation === "warning-access") return { allowed: true };
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
-  if (today !== req.date || req.date.endsWith("-01")) throw Error("本月暂无已截止的完整业务日");
+  if (req.operation === "warning-role-batch") {
+    if (today !== req.date) throw Error("预警执行日期不匹配");
+    return measureRoles(req.items, {
+      date: today,
+      client: await opts.client(),
+      sql: opts.sql,
+      signal,
+    });
+  }
+  if (today !== req.date) throw Error("预警执行日期不匹配");
   const code = sources[req.metric];
   const scope = req.dimensions.join("*");
   const supported =
@@ -217,6 +265,15 @@ export async function warningAuthority(input: unknown, opts: RequestOptions) {
       ? ["基地", "大区", "省区"]
       : ["品类", "基地", "品类*基地", ...(code === "fulfillment" ? [] : ["大区", "省区"])];
   if (!supported.includes(scope)) throw Error("指标不支持此维度");
+  if (req.date.endsWith("-01"))
+    return {
+      allowed: true,
+      complete: false,
+      code,
+      scope,
+      queryRef: randomUUID(),
+      reason: "本月暂无已截止的完整业务日",
+    };
   const member = (s: string) => "workbench_" + code + "_qa." + s;
   const by = req.dimensions.map((d) => dimensions[d]);
   const start = today.slice(0, 8) + "01",

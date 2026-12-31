@@ -1846,7 +1846,7 @@ export class Business {
   async warningStorage(payload: unknown, caller: AbortSignal) {
     this.assertExecutionAllowed("aps");
     if (
-      ["warning-access", "warning-measure", "warning-inventory-age"].includes(
+      ["warning-access", "warning-measure", "warning-inventory-age", "warning-role-batch"].includes(
         text(object(payload).operation),
       )
     ) {
@@ -1864,6 +1864,7 @@ export class Business {
         signal,
         fetcher: this.apiLog.fetch,
         client: () => this.moduleMcp("aps", signal),
+        sql: (query) => this.pluginSql({ ...query, consumerCode: "aps" }, signal, true),
         cube: this.config.cubeMcpCodes?.[this.environment] ?? "",
       });
       signal.throwIfAborted();

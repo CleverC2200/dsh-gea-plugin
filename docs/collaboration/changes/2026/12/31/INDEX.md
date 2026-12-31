@@ -12,3 +12,4 @@
 | CHANGE-20261231-mps-external-hierarchy-g | GEA | 待发布 | [兼容 MPS 外供和单品层级更新 · 0.0.542](CHANGE-20261231-mps-external-hierarchy-g.md) |
 | CHANGE-20261231-warning-focus-g | GEA | 待发布 | [兼容新版飞书预警卡片 · 0.0.543](CHANGE-20261231-warning-focus-g.md) |
 | CHANGE-20261231-role-warning-save-g | GEA | 待发布 | [支持角色预警保存修复版工作台 · 0.0.544](CHANGE-20261231-role-warning-save-g.md) |
+| CHANGE-20261231-role-metrics-g | GEA | 待发布 | [支持角色预警批量取数和大记录回执检查 · 0.0.545](CHANGE-20261231-role-metrics-g.md) |

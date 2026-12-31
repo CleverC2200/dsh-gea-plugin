@@ -479,3 +479,28 @@ test("旧版未压缩的超大角色记录拒绝超限回写，不放宽版本�
   );
   assert.ok(calls.every((c) => c.sql.startsWith("SELECT")));
 });
+
+test("即使本次认领能写入，也要为下一次完整回执与原记录预留空间", async () => {
+  const call = storedWarning();
+  let { revision, ...state } = await call({ operation: "load" });
+  const row = {
+    id: "role",
+    kind: "role",
+    taskId: "a",
+    runKey: "role-many",
+    status: "成功",
+    at: "2026-12-30T01:18:07Z",
+    delivery: { id: "card", status: "待发送" },
+  };
+  state.runs.push(row);
+  revision = (await call({ operation: "save", expectedRevision: revision, state })).revision;
+  row.delivery.status = "发送中，待核实";
+  const { randomBytes } = await import("node:crypto");
+  row.delivery.card = { body: randomBytes(23800).toString("base64") };
+  await assert.rejects(call({ operation: "save", expectedRevision: revision, state }), {
+    code: "WARNING_RECORD_TOO_LARGE",
+  });
+  const prior = await call({ operation: "load" });
+  assert.equal(prior.runs[0].delivery.status, "待发送");
+  assert.equal(prior.revision, revision);
+});
