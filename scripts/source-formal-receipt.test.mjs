@@ -612,3 +612,29 @@ test("formal inputs retain the original producer when GitHub clones successful j
     true,
   );
 });
+
+test("only the pinned Windows review can produce a non-main input receipt", () => {
+  const base = "50e652c1f95d17e75c4a56738c970f80f6b2389f";
+  const review = {
+    ...context,
+    base,
+    diffBase: base,
+    pr: 791,
+    target: "codex/windows-04-base-344",
+    branch: "codex/windows-04-953-344",
+  };
+  const input = { context: review, plan: { ...plan, base }, matrix, validate: "true" };
+  assert.deepEqual(recordSourceInput(input).context, review);
+  for (const change of [
+    { target: "review" },
+    { pr: 790 },
+    { base: context.base },
+    { diffBase: context.diffBase },
+    { sourceRepositoryId: 1 },
+    { branch: context.branch },
+  ])
+    assert.throws(
+      () => recordSourceInput({ ...input, context: { ...review, ...change } }),
+      /current pull request inputs/,
+    );
+});

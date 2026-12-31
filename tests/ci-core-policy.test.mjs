@@ -117,9 +117,35 @@ test("source and manual type workflows execute the required Core policy instead 
     const result = spawnSync("sh", ["-c", command], {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: output },
+      env: { ...process.env, GITHUB_BASE_REF: "main", GITHUB_OUTPUT: output },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(await readFile(output, "utf8"), `head=${rc2}\n`);
   }
+});
+
+test("the Windows source review selects its pinned Core without changing default builds", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "source-core-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "event.json");
+  const repo = { full_name: "CleverC2200/dsh-gea-plugin" };
+  const event = {
+    repository: repo,
+    pull_request: {
+      number: 791,
+      base: { repo, ref: "codex/windows-04-base-344", sha: "50e652c1f95d17e75c4a56738c970f80f6b2389f" },
+      head: { repo, ref: "codex/windows-04-953-344" },
+    },
+  };
+  const check = async () => {
+    await writeFile(file, JSON.stringify(event));
+    return spawnSync(process.execPath, ["--input-type=module", "-e",
+      "import { ciCores } from './scripts/ci-core-policy.mjs'; console.log(ciCores('required', {sourceReview:true})[0].head, ciCores('required')[0].head);",
+    ], { encoding: "utf8", env: { ...process.env, GITHUB_BASE_REF: event.pull_request.base.ref, GITHUB_EVENT_PATH: file } });
+  };
+  const result = await check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "8f9cd993bccded99b4b01fe517f3823dfc61a1f5 " + rc2);
+  event.pull_request.base.sha = "a".repeat(40);
+  assert.match((await check()).stderr, /CI_CORE_POLICY_REVIEW_REQUIRED/);
 });

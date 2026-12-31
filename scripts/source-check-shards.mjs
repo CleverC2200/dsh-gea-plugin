@@ -270,7 +270,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       environment: {
         platform: "linux",
         node: process.versions.node,
-        core: ciCores("required")[0].head,
+        core: ciCores("required", { sourceReview: true })[0].head,
         fileConcurrency: 4,
       },
       timings: json("scripts/quality-test-timings.json"),
@@ -289,7 +289,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const { appendFileSync } = await import("node:fs");
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `parallel=${parallel}\nshards=${JSON.stringify(shards)}\ncore-sha=${ciCores("required")[0].head}\n`,
+      `parallel=${parallel}\nshards=${JSON.stringify(shards)}\ncore-sha=${ciCores("required", { sourceReview: true })[0].head}\n`,
     );
   } else if (values.scope && values.output && !values.aggregate && !values.matrix) {
     const shard = sourceCheckShard();

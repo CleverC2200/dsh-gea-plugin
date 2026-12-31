@@ -25,7 +25,14 @@ function validateContext(context) {
       sha(context.head) &&
       sha(context.base) &&
       sha(context.diffBase) &&
-      context.target === "main" &&
+      (context.target === "main" ||
+        (context.target === "codex/windows-04-base-344" &&
+          context.base === "50e652c1f95d17e75c4a56738c970f80f6b2389f" &&
+          context.diffBase === context.base &&
+          context.sourceRepository === policy.repository &&
+          context.sourceRepositoryId === policy.repositoryId &&
+          context.branch === "codex/windows-04-953-344" &&
+          context.pr === 791)) &&
       typeof context.branch === "string" &&
       context.branch.length > 0,
     "current pull request inputs",

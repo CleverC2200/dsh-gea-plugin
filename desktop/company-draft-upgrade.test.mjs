@@ -305,7 +305,7 @@ test("only witnessed file selections reopen as references in the original text",
   const input = await fixture();
   await unlink(input.ledger);
   const text =
-    "Sample-A-Unsent @C:\\Sample\\Sample-legacy.txt, @C:\\Sample\\Sample-legacy.txt ";
+    "Doc-A-Unsent @C:\\Doc\\Doc-legacy.txt, @C:\\Doc\\Doc-legacy.txt ";
   const raw = JSON.stringify({ draft: text, view: null, viewRequest: null });
   await approve(input, raw, scope, [{ offset: 13, length: 22 }]);
   input.original.setItem(source, raw);
@@ -315,11 +315,11 @@ test("only witnessed file selections reopen as references in the original text",
     references: [
       {
         source: "reference",
-        ref: "@C:\\Sample\\Sample-legacy.txt",
+        ref: "@C:\\Doc\\Doc-legacy.txt",
         offset: 13,
         length: 22,
-        label: "Sample-legacy.txt",
-        clipboardText: "@C:\\Sample\\Sample-legacy.txt",
+        label: "Doc-legacy.txt",
+        clipboardText: "@C:\\Doc\\Doc-legacy.txt",
         appearance: "file",
       },
     ],
