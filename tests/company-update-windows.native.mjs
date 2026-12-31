@@ -9,7 +9,6 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { chromium } from "@playwright/test";
 import { CompanyInstallation } from "../desktop/company-installation.mjs";
-import { bootstrapCompanyProfile } from "../desktop/company-bootstrap.mjs";
 import { windowsCompanyInput } from "../scripts/ci-windows-update.mjs";
 
 const app = process.env.GEA_WINDOWS_APP;
@@ -45,6 +44,7 @@ async function until(action, timeout = 60000) {
 if (process.argv[2] === "initialize-worker") {
   const installation = new CompanyInstallation(process.argv[3], windowsCompanyInput.coreHead);
   const resources = join(app, "resources");
+  const { bootstrapCompanyProfile } = await import(pathToFileURL(join(root, "company-bootstrap.mjs")));
   await bootstrapCompanyProfile({
     root,
     support: join(resources, "runtime"),
