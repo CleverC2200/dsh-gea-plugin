@@ -13,7 +13,7 @@ import {
 test("current registered MCP tools retain server schemas and exact direct results", async (t) => {
   const f = await currentMcp(t);
   assert.deepEqual(
-    f.ctx.tools.schemas(f.agents.get("sales")).find((tool) => tool.name === queryTool).parameters,
+    f.ctx.tools.getAll(f.agents.get("sales")).find((tool) => tool.name === queryTool).parameters,
     serverSchema,
     cubeCode,
   );
@@ -53,7 +53,7 @@ test("three Cube sources expose the configured schema and route for existing and
     cubeMcpCodes: { production: configured },
     toolsHandler: (_wire, _init, reply) => reply({ tools }),
   });
-  const published = f.ctx.tools.schemas(f.agents.get("sales"));
+  const published = f.ctx.tools.getAll(f.agents.get("sales"));
   for (const name of names) {
     const key = "mcp__gea-gateway__" + name;
     const matches = published.filter((tool) => tool.name === key);
@@ -784,10 +784,6 @@ for (const transition of ["caller", "identity"])
     pause = false;
     released.resolve();
     assert.equal((await pending).isError, true);
-    await f.ctx.systemPrompt.assemble({
-      scope: f.agents.get("sales"),
-      agent: f.agents.get("sales"),
-      signal: new AbortController().signal,
-    });
+    await f.prepareStep(f.agents.get("sales"));
     assert.equal((await f.execute()).isError, false);
   });

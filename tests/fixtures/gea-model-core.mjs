@@ -8,6 +8,16 @@ import {
 } from "../../../dsh-agent-manage/tests/core-preset-harness.js";
 import { GeaModelAdapter } from "../../src/host/gea-model.ts";
 import { Business } from "../../src/host/business.ts";
+async function independentSession(id, seed) {
+  const { Context } = await official("@deepseek-ai/cordis");
+  const { MemorySessionDataService, createUnpublishedSession } = await official(
+    "@deepseek-ai/dsh-agent-loop-testkit",
+  );
+  const ctx = new Context();
+  onTestFinished(() => ctx.fiber.dispose());
+  await ctx.plugin(MemorySessionDataService);
+  return createUnpublishedSession(ctx, { id, seed });
+}
 const event = (delta, finish_reason = null) =>
   "data: " + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + "\n\n";
 const answer = (text) =>
@@ -125,8 +135,8 @@ it.each(["http", "dns", "partial"])(
       expect(JSON.stringify(body.messages)).not.toContain("INCOMPLETE SUMMARY MUST BE DISCARDED");
       return answer("continued");
     });
-    const { Session, SessionId } = await official("@deepseek-ai/dsh-session");
-    const seed = Session.create(SessionId("summary-recovery-seed"), await history(20000));
+    const { SessionId } = await official("@deepseek-ai/dsh-session");
+    const seed = await independentSession(SessionId("summary-recovery-seed"), await history(20000));
     seed.append("request/header", {
       header: { config: { provider: "local", model: "test" } },
       reason: "initial",
@@ -283,8 +293,8 @@ it.each(["catalog", "official-metadata", "recovered-metadata"])(
       },
     );
     now += 30001;
-    const { Session, SessionId } = await official("@deepseek-ai/dsh-session");
-    const seed = Session.create(SessionId("oversized-old-seed"), await history(20000));
+    const { SessionId } = await official("@deepseek-ai/dsh-session");
+    const seed = await independentSession(SessionId("oversized-old-seed"), await history(20000));
     seed.append("request/header", {
       header: { config: { provider: "local", model: "test" } },
       reason: "initial",
@@ -392,10 +402,10 @@ it.each(["catalog", "official-metadata"])(
             modelName: "deepseek-flash",
           },
     );
-    const { Session, SessionId } = await official("@deepseek-ai/dsh-session");
+    const { SessionId } = await official("@deepseek-ai/dsh-session");
     const { createToolResultMessage, createMessage, ToolCallId } =
       await official("@deepseek-ai/dsh-llm");
-    const seed = Session.create(SessionId("inventory-seed"), await history(20));
+    const seed = await independentSession(SessionId("inventory-seed"), await history(20));
     const callId = ToolCallId("oversized-inventory");
     seed.append("turn/start", { turn: 4 });
     seed.append("step/start", { turn: 4, step: 1 });

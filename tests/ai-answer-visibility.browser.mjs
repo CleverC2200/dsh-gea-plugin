@@ -17,7 +17,7 @@ test("real chat markdown reports visible text once and only supplements the matc
       contents: `
   import {createRoot} from "react-dom/client";
   import {flushSync} from "react-dom";
-  import {SlotCore} from "@sdk/ui-slots/src/index.ts";
+  import {SlotCore} from "@sdk/ui-slots/src/client/index.ts";
   import {AssistantNodeView} from "@sdk/ui-chat/src/client/chat/AssistantNodeView.tsx";
   import {mountAnswerVisibility} from "./src/ai-answer-visibility-client.tsx";
   const slots=new SlotCore();
@@ -59,7 +59,7 @@ test("real chat markdown reports visible text once and only supplements the matc
       "@sdk": resolve(sdk, "packages/client"),
       "@deepseek-ai/dsh-client-ui-primitives": resolve(
         sdk,
-        "packages/client/ui-primitives/src/index.ts",
+        "packages/client/ui-primitives/src/client/index.ts",
       ),
     },
     plugins: [

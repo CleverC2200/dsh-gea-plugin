@@ -1159,7 +1159,7 @@ test("repeated registered reads recover from failure and keep full current parti
 });
 
 test("explicit page rereads restore content after official Session tool-result pruning", async (t) => {
-  const { Session, SessionId } = await import("@deepseek-ai/dsh-session");
+  const { SessionId } = await import("@deepseek-ai/dsh-session");
   const { createToolResultMessage, ToolCallId } = await import("@deepseek-ai/dsh-llm");
   const { default: SessionProjectionRegistry } = await import(
     pathToFileURL(
@@ -1206,7 +1206,18 @@ test("explicit page rereads restore content after official Session tool-result p
   const first = await app.executeTool("gea_visible_workbench_context");
   assert.equal(first.isError, false, JSON.stringify(first));
   assert.match(first.value, /PAGE_MIDDLE_EVIDENCE/);
-  const session = Session.create(SessionId("page-prune-session"));
+  const { MemorySessionDataService, createUnpublishedSession } = await import(
+    pathToFileURL(
+      resolve(
+        "../../official-latest-standard/packages/test-support/agent-loop-testkit/lib/index.js",
+      ),
+    )
+  );
+  const core = new Context();
+  t.after(() => core.fiber.dispose());
+  await core.plugin(MemorySessionDataService);
+  await core.plugin(SessionProjectionRegistry);
+  const session = await createUnpublishedSession(core, { id: SessionId("page-prune-session") });
   session.append(
     "tool/result",
     {
@@ -1220,8 +1231,6 @@ test("explicit page rereads restore content after official Session tool-result p
     },
     { surfaceOp: "append" },
   );
-  const core = new Context();
-  new SessionProjectionRegistry(core);
   new TokenMeter(core);
   const pruner = new ToolResultPruner(core, {
     thresholdChars: 1000,

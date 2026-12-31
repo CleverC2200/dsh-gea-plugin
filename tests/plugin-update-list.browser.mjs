@@ -29,7 +29,7 @@ test("official installed list keeps status while the sidebar owns suite actions 
   });
   const sources = {
     "@fixture/remote": "packages/test-support/client-runtime/src/remote.ts",
-    "@deepseek-ai/dsh-client-ui-primitives": "packages/client/ui-primitives/src/index.ts",
+    "@deepseek-ai/dsh-client-ui-primitives": "packages/client/ui-primitives/src/client/index.ts",
     "@deepseek-ai/dsh-client-ui-renderer/client": "packages/client/ui-renderer/src/client/index.ts",
     "@deepseek-ai/dsh-client-locale/client": "packages/client/locale/src/client/index.ts",
     "@deepseek-ai/dsh-client-ui-settings/client": "packages/client/ui-settings/src/client/index.ts",

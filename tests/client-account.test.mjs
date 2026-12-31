@@ -94,6 +94,7 @@ test("public account actions consume the same GEA Host identity and reject expir
   });
   const provided = new Map();
   const ctx = {
+    inject() {},
     effect: () => {},
     provide: (name, value) => provided.set(name, value),
     locale: { bind: () => (key) => key },
@@ -200,7 +201,11 @@ test("a cancelled account login cannot refresh the identity or accept its late c
     clearTimeout,
   });
   const provided = new Map();
-  module.exports.apply({ effect: () => {}, provide: (name, value) => provided.set(name, value) });
+  module.exports.apply({
+    inject() {},
+    effect: () => {},
+    provide: (name, value) => provided.set(name, value),
+  });
   const account = provided.get("businessAccount"),
     controller = new AbortController();
   const cancelled = account.startLogin(controller.signal, "test");
@@ -268,7 +273,9 @@ for (const [desktop, authenticated, expected] of [
     module.exports.apply({
       effect: () => {},
       provide: (name, value) => provided.set(name, value),
-      inject: (_names, callback) => callback(scope),
+      inject: (names, callback) => {
+        if (!names.includes("geaIdentity")) return callback(scope);
+      },
     });
     assert.equal(opened.length, 0);
     await provided.get("businessAccount").startLogin(new AbortController().signal, "production");
@@ -324,7 +331,11 @@ test("the public catalog provider uses Host RPC and refreshes the same identity 
     setTimeout,
     clearTimeout,
   });
-  module.exports.apply({ effect: () => {}, provide: (name, value) => provided.set(name, value) });
+  module.exports.apply({
+    inject() {},
+    effect: () => {},
+    provide: (name, value) => provided.set(name, value),
+  });
   const navigation = provided.get("businessNavigation"),
     account = provided.get("businessAccount");
   assert.ok(navigation, "GEA must provide Workbench's public businessNavigation contract");
