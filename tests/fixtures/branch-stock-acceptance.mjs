@@ -19,5 +19,7 @@ export function branchStockExpectedText(legacyText) {
   return legacyText
     .replace(anchor, "大日期处理\n刷新\n长沙分仓")
     .replace(picker, "长沙分仓\n补货周期")
+    .replace("超龄库存量", "超龄(>90天)库存量")
+    .replace("滞库风险量", "滞库(≥60天)风险量")
     .replace(pagination, "每页条数\n10 条/页\n上一页\n1\n下一页\n共 1 页");
 }
