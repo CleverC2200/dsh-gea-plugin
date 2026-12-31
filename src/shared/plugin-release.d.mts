@@ -2,7 +2,10 @@ export type CompanyPackageName =
   | "@cleverc2200/dsh-agent-workbench"
   | "dsh-agent-manage"
   | "@cleverc2200/gea-dsh-prototype";
-export type UpdatablePackageName = CompanyPackageName | "@changfenhuang/dsh-genui" | "@cleverc2200/dsh-personal-memory";
+export type UpdatablePackageName =
+  | CompanyPackageName
+  | "@changfenhuang/dsh-genui"
+  | "@cleverc2200/dsh-personal-memory";
 export const personalMemoryPackageName: "@cleverc2200/dsh-personal-memory";
 export const updatablePackageNames: readonly UpdatablePackageName[];
 export const testPluginChannel: "plugin-detail-test";

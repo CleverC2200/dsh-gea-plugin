@@ -19,6 +19,7 @@ import { installCommands, browserPreparationBudget } from "./quality-worker-inpu
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   readFileSync,
   writeFileSync,
   realpathSync,
@@ -902,6 +903,14 @@ try {
         "--ignore-scripts",
         "--prefer-offline",
       ]);
+      if (
+        candidate.core === "8f9cd993bccded99b4b01fe517f3823dfc61a1f5" &&
+        process.platform === "linux"
+      ) {
+        run("git", ["diff", "--summary"], core);
+        chmodSync(resolve(core, "vendor/cordis/bin.js"), 0o644);
+        run("git", ["status", "--porcelain"], core);
+      }
     }
     if (stagedPhase) {
       if (preparing) stages.finish();

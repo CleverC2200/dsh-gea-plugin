@@ -433,16 +433,29 @@ export function parsePluginChannel(value, { readManagedReleases = true } = {}) {
     throw Error("SOURCE_CHANNEL_INVALID");
   let optionalReleases;
   if (value.optionalReleases !== undefined) {
-    if (!Array.isArray(value.optionalReleases) || !value.optionalReleases.length || value.optionalReleases.length > 2)
+    if (
+      !Array.isArray(value.optionalReleases) ||
+      !value.optionalReleases.length ||
+      value.optionalReleases.length > 2
+    )
       throw Error("SOURCE_CHANNEL_INVALID");
     optionalReleases = value.optionalReleases.map((reference) =>
-      parseReference(reference, (name) => name === personalMemoryPackageName || name === "@changfenhuang/dsh-genui"),
+      parseReference(
+        reference,
+        (name) => name === personalMemoryPackageName || name === "@changfenhuang/dsh-genui",
+      ),
     );
   }
-  if (optionalReleases && new Set(optionalReleases.map(row => row.name)).size !== optionalReleases.length)
+  if (
+    optionalReleases &&
+    new Set(optionalReleases.map((row) => row.name)).size !== optionalReleases.length
+  )
     throw Error("SOURCE_CHANNEL_INVALID");
-  if (optionalReleases?.some(row => row.name === "@changfenhuang/dsh-genui") &&
-      Array.isArray(value.managedReleases) && value.managedReleases.some(row => row?.name === "@changfenhuang/dsh-genui"))
+  if (
+    optionalReleases?.some((row) => row.name === "@changfenhuang/dsh-genui") &&
+    Array.isArray(value.managedReleases) &&
+    value.managedReleases.some((row) => row?.name === "@changfenhuang/dsh-genui")
+  )
     throw Error("SOURCE_CHANNEL_INVALID");
   let managedReleases;
   if (

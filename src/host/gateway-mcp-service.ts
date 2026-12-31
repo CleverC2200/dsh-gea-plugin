@@ -68,10 +68,7 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
         if (cubeAllowed(ctx, business, id))
           refreshed.add(resolveCubeAccess(ctx, business, id).consumerCode);
       }
-      const available = new Map<
-        string,
-        { access: Grant["access"]; tools: GatewayMcpTool[] }
-      >();
+      const available = new Map<string, { access: Grant["access"]; tools: GatewayMcpTool[] }>();
       let failure: unknown;
       const discovered = new Map<string, GatewayMcpTool>();
       const conflicts = new Set<string>();
@@ -193,11 +190,15 @@ export function createGatewayMcpService(ctx: Context, business: Business) {
               const connected = module;
               const validateModule = () => {
                 const actual = connected.tools();
-                const names = name === "weknora_ask" ? [name, "weknora_list_knowledge_bases"] : [name];
+                const names =
+                  name === "weknora_ask" ? [name, "weknora_list_knowledge_bases"] : [name];
                 for (const required of names) {
                   const matches = actual.filter((tool) => tool.name === required);
                   if (!matches.length) throw Error("GEA_MCP_TOOL_UNAVAILABLE");
-                  if (matches.length !== 1 || !isDeepStrictEqual(grant.tools.get(required), matches[0]))
+                  if (
+                    matches.length !== 1 ||
+                    !isDeepStrictEqual(grant.tools.get(required), matches[0])
+                  )
                     throw Error("GEA_MCP_TOOL_DEFINITION_CHANGED");
                 }
               };
@@ -275,7 +276,9 @@ export function mountGatewayMcp(ctx: Context, business: Business) {
     const events = agent.session.snapshotEvents();
     const history = events.at(-1)?.type === "session/end-seed" ? events.slice(0, -1) : events;
     return createHash("sha256")
-      .update(JSON.stringify([{ ...header, delegationDepth: header.delegationDepth ?? 0 }, history]))
+      .update(
+        JSON.stringify([{ ...header, delegationDepth: header.delegationDepth ?? 0 }, history]),
+      )
       .digest("hex");
   };
   ctx.on("agent/disposed", ({ agent }) => {
@@ -290,25 +293,32 @@ export function mountGatewayMcp(ctx: Context, business: Business) {
       resume.set(agent, prior.grant);
     return undefined;
   });
-  ctx.effect(() => business.watchIdentity(() => {
-    for (const [id, { grant }] of suspended)
-      if (grant.access.identity.aborted) suspended.delete(id);
-  }));
+  ctx.effect(() =>
+    business.watchIdentity(() => {
+      for (const [id, { grant }] of suspended)
+        if (grant.access.identity.aborted) suspended.delete(id);
+    }),
+  );
   const current = (agent: Agent) => {
     const grant = authorization(agent.id);
     if (!retained.has(agent)) {
       const prior = resume.get(agent);
-      const restored = agent.session.snapshotEvents().some(
-        (event) =>
-          ["request/header", "system/message", "tool/call", "tool/ptc-dispatch"].includes(event.type) &&
-          /mcp__gea[-_]gateway__/.test(JSON.stringify(event.data)),
-      );
+      const restored = agent.session
+        .snapshotEvents()
+        .some(
+          (event) =>
+            ["request/header", "system/message", "tool/call", "tool/ptc-dispatch"].includes(
+              event.type,
+            ) && /mcp__gea[-_]gateway__/.test(JSON.stringify(event.data)),
+        );
       if (prior && !grant) return false;
       if (
-        prior && grant &&
+        prior &&
+        grant &&
         sameCubeAccess(prior.access, grant.access) &&
         isDeepStrictEqual(prior.tools, grant.tools)
-      ) retained.set(agent, grant);
+      )
+        retained.set(agent, grant);
       else retained.set(agent, prior || restored ? "unverified" : "clean");
     }
     const previous = retained.get(agent);
@@ -316,8 +326,11 @@ export function mountGatewayMcp(ctx: Context, business: Business) {
       throw Error("GEA_MCP_HISTORY_OWNER_UNVERIFIED: 无法确认历史工具的身份及授权，请新建对话。");
     if (previous === "clean") return true;
     if (!previous || !grant) return false;
-    return previous.owner === grant.owner ||
-      (sameCubeAccess(previous.access, grant.access) && isDeepStrictEqual(previous.tools, grant.tools));
+    return (
+      previous.owner === grant.owner ||
+      (sameCubeAccess(previous.access, grant.access) &&
+        isDeepStrictEqual(previous.tools, grant.tools))
+    );
   };
   ctx.on("system-prompt/assemble", async (_assembly, { agent, toolStep }, next) => {
     if (agent && toolStep) proposed.set(agent, authorization(agent.id));

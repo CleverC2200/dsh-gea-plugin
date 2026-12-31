@@ -30,7 +30,11 @@ export function ciCores(lane, { sourceReview = false } = {}) {
       return cores[0];
     });
   }
-  if (lane === "required" && sourceReview && process.env.GITHUB_BASE_REF === "codex/windows-04-base-344") {
+  if (
+    lane === "required" &&
+    sourceReview &&
+    process.env.GITHUB_BASE_REF === "codex/windows-04-base-344"
+  ) {
     const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
     const pull = event.pull_request;
     const expected = {
@@ -48,7 +52,9 @@ export function ciCores(lane, { sourceReview = false } = {}) {
       pull.head.repo?.full_name !== event.repository.full_name
     )
       throw Error("CI_CORE_POLICY_REVIEW_REQUIRED");
-    const rows = registered.filter((row) => row.head === "8f9cd993bccded99b4b01fe517f3823dfc61a1f5");
+    const rows = registered.filter(
+      (row) => row.head === "8f9cd993bccded99b4b01fe517f3823dfc61a1f5",
+    );
     if (rows.length !== 1 || rows[0].version !== "0.4.0-rc.1" || rows[0].id)
       throw Error("CI_CORE_POLICY_OFFICIAL_INPUT_REQUIRED");
     return rows;

@@ -51,7 +51,12 @@ export function mountMemorySessionGuard(
       if (source.kind === "user" && "rpcId" in source && typeof source.rpcId === "string")
         ctx.fileUploads.retirePrompt(agent, source.rpcId);
     }
-    if (removed) ctx.emit("api-session/error", agent.session.id, "登录状态变化或会话恢复后，未执行的队列消息已停止。请核对记录再决定是否重新发送。");
+    if (removed)
+      ctx.emit(
+        "api-session/error",
+        agent.session.id,
+        "登录状态变化或会话恢复后，未执行的队列消息已停止。请核对记录再决定是否重新发送。",
+      );
   };
   const expiry = new Map<AbortSignal, () => void>();
   const forget = (agent: Agent, id: string) => {
@@ -62,47 +67,64 @@ export function mountMemorySessionGuard(
   ctx.on("agent/inbox/inserted", ({ agent, message }) => {
     const epoch = business.identitySignal();
     let entries = pending.get(agent);
-    if (!entries) pending.set(agent, entries = new Map());
+    if (!entries) pending.set(agent, (entries = new Map()));
     entries.set(message.id, epoch);
     if (epoch.aborted) return cancel(agent, epoch);
     if (expiry.has(epoch)) return;
     const expire = () => {
       expiry.delete(epoch);
-      for (const owner of [...pending.keys()]) cancel(owner, epoch);
+      const owners = [...pending.keys()];
+      for (const owner of owners) cancel(owner, epoch);
     };
     expiry.set(epoch, expire);
     epoch.addEventListener("abort", expire, { once: true });
   });
   ctx.on("agent/inbox/claimed", ({ agent, message }) => forget(agent, message.id));
   ctx.on("agent/inbox/discarded", ({ agent, message }) => forget(agent, message.id));
-  ctx.on("agent/disposed", ({ agent }) => { pending.delete(agent); });
-  ctx.on("agent/created", ({ agent, source }) => {
-    if (source === "resume" || agent.session.header.isSeeded) cancel(agent, undefined, source === "resume");
-    return undefined;
-  }, { prepend: true });
+  ctx.on("agent/disposed", ({ agent }) => {
+    pending.delete(agent);
+  });
+  ctx.on(
+    "agent/created",
+    ({ agent, source }) => {
+      if (source === "resume" || agent.session.header.isSeeded)
+        cancel(agent, undefined, source === "resume");
+      return undefined;
+    },
+    { prepend: true },
+  );
   for (const agent of ctx.agents.list()) cancel(agent, undefined, true);
   ctx.effect(() => () => {
     for (const [signal, expire] of expiry) signal.removeEventListener("abort", expire);
     expiry.clear();
     pending.clear();
   });
-  ctx.on("agent/pre-step", async ({ agent, signal }, next) => {
-    memory.forgetRecall(agent.session.id);
-    const epoch = business.identitySignal();
-    const active = AbortSignal.any([signal, epoch]);
-    try {
-      await untilAborted(() => memory.assertSession(agent.session.id, active), active);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && typeof error.code === "string" && error.code.startsWith("MEMORY_SESSION_")) {
-        cancel(agent, epoch);
-        ctx.emit("api-session/error", agent.session.id, "会话归属核验未通过，消息未执行。");
-        return { kind: "reject" as const };
+  ctx.on(
+    "agent/pre-step",
+    async ({ agent, signal }, next) => {
+      memory.forgetRecall(agent.session.id);
+      const epoch = business.identitySignal();
+      const active = AbortSignal.any([signal, epoch]);
+      try {
+        await untilAborted(() => memory.assertSession(agent.session.id, active), active);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          typeof error.code === "string" &&
+          error.code.startsWith("MEMORY_SESSION_")
+        ) {
+          cancel(agent, epoch);
+          ctx.emit("api-session/error", agent.session.id, "会话归属核验未通过，消息未执行。");
+          return { kind: "reject" as const };
+        }
+        throw error;
       }
-      throw error;
-    }
-    await retirePreviousRecall(agent.session, active);
-    return next();
-  }, { prepend: true });
+      await retirePreviousRecall(agent.session, active);
+      return next();
+    },
+    { prepend: true },
+  );
   const activities = new Map<Agent, () => void>();
   const release = (agent: Agent) => {
     memory.forgetRecall(agent.session.id);

@@ -99,19 +99,19 @@ test("company packaging brands native copy without changing the Core build or ru
     lifecycle +
     'globalThis.copy = { about: "About DeepSeek Harness", quit: "退出 DeepSeek Harness", id: "@deepseek-ai/dsh-desktop", scheme: "dsh", link: "dsh://open" }; app.setAsDefaultProtocolClient("dsh");';
   await writeFile(join(desktop, "lib/main.js"), source);
-  const open = 'open: () => electron.ipcRenderer.invoke(DESKTOP_IPC.updatesOpen),';
-  const preload = '({protocolVersion: 1, updates: {' + open + '}})';
-  await writeFile(join(desktop,"lib/preload-app.cjs"),preload);
+  const open = "open: () => electron.ipcRenderer.invoke(DESKTOP_IPC.updatesOpen),";
+  const preload = "({protocolVersion: 1, updates: {" + open + "}})";
+  await writeFile(join(desktop, "lib/preload-app.cjs"), preload);
   const brandedMain = await prepareOfficialGeaMain(desktop, desktop);
-  const ready = await readFile(join(dirname(brandedMain),"preload-app.cjs"),"utf8");
-  assert.match(ready,/gea:restart-plugins/);
+  const ready = await readFile(join(dirname(brandedMain), "preload-app.cjs"), "utf8");
+  assert.match(ready, /gea:restart-plugins/);
   assert.ok(ready.includes(open));
-  const bridge = Function('return ' + ready)();
+  const bridge = Function("return " + ready)();
   assert.equal(bridge.scopedDrafts, true);
   assert.equal(bridge.updates.scopedDrafts, undefined);
-  assert.equal(typeof bridge.updates.restartPlugins, 'function');
-  assert.equal(typeof bridge.updates.open, 'function');
-  assert.equal(await readFile(join(desktop,"lib/preload-app.cjs"),"utf8"),preload);
+  assert.equal(typeof bridge.updates.restartPlugins, "function");
+  assert.equal(typeof bridge.updates.open, "function");
+  assert.equal(await readFile(join(desktop, "lib/preload-app.cjs"), "utf8"), preload);
   assert.equal(basename(brandedMain), "main.js");
   assert.equal(dirname(brandedMain), join(desktop, "company-main"));
   let protocol;
@@ -142,7 +142,7 @@ test("company packaging brands native copy without changing the Core build or ru
     { brandedMain },
   );
   assert.equal(config.files.includes("lib/main.js"), false);
-  assert.equal(config.files.includes("lib/preload-app.cjs"),false);
+  assert.equal(config.files.includes("lib/preload-app.cjs"), false);
   assert.deepEqual(
     config.files.find((file) => file.to === "lib"),
     {
@@ -186,7 +186,7 @@ test("company launcher retains Electron settings and brands page titles without 
       return {};
     },
   });
-  assert.equal(data, join("/existing/appData","GEA Desktop"));
+  assert.equal(data, join("/existing/appData", "GEA Desktop"));
   created(
     {},
     {

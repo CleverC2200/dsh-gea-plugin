@@ -22,14 +22,20 @@ export default class GeaSessionData extends PersistedSessionDataService {
         if (approval) return approval.capture(id);
         return {
           signal: AbortSignal.abort(),
-          async verify() { throw Error("GEA_INPUT_NOT_READY"); },
+          async verify() {
+            throw Error("GEA_INPUT_NOT_READY");
+          },
         };
       },
     });
-    ctx.on("agent/pre-step", async (_, next) => {
-      if (!ctx.get("geaInputApproval")) return { kind: "reject" as const };
-      return next();
-    }, { prepend: true });
+    ctx.on(
+      "agent/pre-step",
+      async (_, next) => {
+        if (!ctx.get("geaInputApproval")) return { kind: "reject" as const };
+        return next();
+      },
+      { prepend: true },
+    );
   }
 
   protected override async createData(header: SessionHeader, options: SessionDataCreateOptions) {
@@ -47,14 +53,18 @@ export default class GeaSessionData extends PersistedSessionDataService {
     try {
       const child = await sessions.readSession(header.id);
       verifyPrefix(child, log, endSeq);
-      await ledger.recordFork({
-        child: header.id,
-        createdAt: header.createdAt,
-        parent: sessionId,
-        parentCreatedAt: log.session.createdAt,
-        endSeq,
-        inheritedScope,
-      }, signal, since);
+      await ledger.recordFork(
+        {
+          child: header.id,
+          createdAt: header.createdAt,
+          parent: sessionId,
+          parentCreatedAt: log.session.createdAt,
+          endSeq,
+          inheritedScope,
+        },
+        signal,
+        since,
+      );
       return data;
     } catch (error) {
       await data.close();

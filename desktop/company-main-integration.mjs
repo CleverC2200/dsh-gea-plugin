@@ -1,13 +1,22 @@
 export function companyStartupIntegration(source) {
   function replace(search, replacement) {
-    if (source.split(search).length !== 2) throw Error("GEA_DESKTOP_STARTUP_CONTRACT_DRIFT " + search);
+    if (source.split(search).length !== 2)
+      throw Error("GEA_DESKTOP_STARTUP_CONTRACT_DRIFT " + search);
     source = source.replace(search, () => replacement);
   }
   replace("this.readyResolve({", 'app.emit("gea-host-ready", child.pid); this.readyResolve({');
   replace("this.child = child;", 'this.child = child; app.emit("gea-host-started", child.pid);');
-  replace("app.whenReady().then(main).catch(", "app.whenReady().then(async () => { if (await app.geaCompanyStartup) return main(); }).catch(");
-  replace("const window = createWindow(appPreload, false, true);", 'const window = createWindow(appPreload, false, true); app.emit("gea-primary-window",window);');
-  replace("const finishQuit = () => {",String.raw`
+  replace(
+    "app.whenReady().then(main).catch(",
+    "app.whenReady().then(async () => { if (await app.geaCompanyStartup) return main(); }).catch(",
+  );
+  replace(
+    "const window = createWindow(appPreload, false, true);",
+    'const window = createWindow(appPreload, false, true); app.emit("gea-primary-window",window);',
+  );
+  replace(
+    "const finishQuit = () => {",
+    String.raw`
   let guarding = false;
   const geaGuard = async () => {
     if (guarding) return false;
@@ -101,11 +110,27 @@ export function companyStartupIntegration(source) {
       reject(error);
     }
   });
-  const finishQuit = () => {`);
-  replace('const stillActive = await host.updateTasks("lock");','if (!await geaGuard()) return false; const stillActive = await host.updateTasks("lock");');
-  replace("if (!updateStoppedHost) await host.updateTasks(", "if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setEnabled(true); if (!updateStoppedHost) await host.updateTasks(");
-  replace("quitConfirmation.confirm().then((approved) => {","quitConfirmation.confirm().then(async (approved) => {");
-  replace("if (approved) {\n\t\t\t\tfinishQuit();","if (approved) {\n\t\t\t\tif (await geaGuard()) finishQuit();");
-  replace("if (!quitting && !shellInstallerOwnsQuit) finishQuit();","if (!quitting && !shellInstallerOwnsQuit && !enteredWorkspace) finishQuit();");
+  const finishQuit = () => {`,
+  );
+  replace(
+    'const stillActive = await host.updateTasks("lock");',
+    'if (!await geaGuard()) return false; const stillActive = await host.updateTasks("lock");',
+  );
+  replace(
+    "if (!updateStoppedHost) await host.updateTasks(",
+    "if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setEnabled(true); if (!updateStoppedHost) await host.updateTasks(",
+  );
+  replace(
+    "quitConfirmation.confirm().then((approved) => {",
+    "quitConfirmation.confirm().then(async (approved) => {",
+  );
+  replace(
+    "if (approved) {\n\t\t\t\tfinishQuit();",
+    "if (approved) {\n\t\t\t\tif (await geaGuard()) finishQuit();",
+  );
+  replace(
+    "if (!quitting && !shellInstallerOwnsQuit) finishQuit();",
+    "if (!quitting && !shellInstallerOwnsQuit && !enteredWorkspace) finishQuit();",
+  );
   return source;
 }

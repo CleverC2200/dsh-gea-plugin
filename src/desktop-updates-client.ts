@@ -49,7 +49,8 @@ export function createDesktopUpdates() {
     supported: bridge !== undefined,
     canCheck: typeof bridge?.check === "function",
     canRestartDesktop: typeof bridge?.restartUpdate === "function",
-    canRestartUpdate: typeof bridge?.restartPlugins === "function" || typeof bridge?.restartUpdate === "function",
+    canRestartUpdate:
+      typeof bridge?.restartPlugins === "function" || typeof bridge?.restartUpdate === "function",
     canOpen: typeof bridge?.open === "function",
     versionFailed: false,
     failed: false,

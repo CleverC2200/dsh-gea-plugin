@@ -80,8 +80,7 @@ export function registerAgedOpenBkn(ctx: Context, business: Business): () => voi
             );
           current.set(session, module);
         }
-        if (!toolName)
-          return JSON.stringify({ tools: module.tools().map(gatewayToolDefinition) });
+        if (!toolName) return JSON.stringify({ tools: module.tools().map(gatewayToolDefinition) });
         const result = await module.call(toolName, args as Record<string, unknown>, exec.signal);
         verifySession();
         return result;

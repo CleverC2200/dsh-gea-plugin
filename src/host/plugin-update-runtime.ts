@@ -12,7 +12,11 @@ export async function readHostPluginModules(ctx: Context): Promise<RuntimePackag
     const matches = [...ctx.loader.entries()].filter(
       (entry) => entry.options.name === name && !entry.disabled,
     );
-    if ((name === personalMemoryPackageName || name === "@changfenhuang/dsh-genui") && !matches.length) continue;
+    if (
+      (name === personalMemoryPackageName || name === "@changfenhuang/dsh-genui") &&
+      !matches.length
+    )
+      continue;
     let proof: RuntimePackageProof = {
       name,
       resolvedDir: "",

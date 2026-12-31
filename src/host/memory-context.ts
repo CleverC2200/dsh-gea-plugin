@@ -12,8 +12,12 @@ export function memoryMessage(message: RequestMessage) {
   const source = message.source;
   const kind: string = source.kind;
   if (kind === "plugin:gea-personal-memory-status") return "status";
-  const plugin = kind === "plugin" && "plugin" in source ? source.plugin :
-    kind.startsWith("plugin:") ? kind.slice(7) : undefined;
+  const plugin =
+    kind === "plugin" && "plugin" in source
+      ? source.plugin
+      : kind.startsWith("plugin:")
+        ? kind.slice(7)
+        : undefined;
   if (typeof plugin === "string" && sources.has(plugin)) return "recall";
 }
 
@@ -22,15 +26,25 @@ export function verifyRecallHistory(events: readonly SessionEvent[]) {
   const sensitive = new Set<SessionSeq>();
   for (const event of events) {
     if (event.sourceEventSeqs?.some((seq) => sensitive.has(seq))) {
-      if (event.type === "user/message" && event.data.source.kind === "gea-retired-recall" &&
-        event.data.content.length === 0 && event.surfaceOp !== "append" &&
+      if (
+        event.type === "user/message" &&
+        event.data.source.kind === "gea-retired-recall" &&
+        event.data.content.length === 0 &&
+        event.surfaceOp !== "append" &&
         event.surfaceOp.startSeq === event.surfaceOp.endSeq &&
-        injections.has(event.surfaceOp.startSeq)) continue;
+        injections.has(event.surfaceOp.startSeq)
+      )
+        continue;
       const origin = events[event.sourceEventSeqs[0]];
-      if (event.type !== "user/message" || event.surfaceOp === "append" ||
-          event.sourceEventSeqs.length !== 1 || origin?.type !== "user/message" ||
-          event.surfaceOp.startSeq !== origin.seq || event.surfaceOp.endSeq !== origin.seq ||
-          !isDeepStrictEqual(event.data, origin.data))
+      if (
+        event.type !== "user/message" ||
+        event.surfaceOp === "append" ||
+        event.sourceEventSeqs.length !== 1 ||
+        origin?.type !== "user/message" ||
+        event.surfaceOp.startSeq !== origin.seq ||
+        event.surfaceOp.endSeq !== origin.seq ||
+        !isDeepStrictEqual(event.data, origin.data)
+      )
         throw memorySessionError("MEMORY_SESSION_UNVERIFIED");
     }
     if (event.type !== "user/message") continue;
@@ -49,7 +63,8 @@ export async function retirePreviousRecall(session: Session, signal: AbortSignal
   const events = await session.readEvents();
   const injections = verifyRecallHistory(events);
   signal.throwIfAborted();
-  for (const seq of [...session.surface.nodes]) {
+  const originalNodes = [...session.surface.nodes];
+  for (const seq of originalNodes) {
     if (!injections.has(seq)) continue;
     session.append(
       "user/message",

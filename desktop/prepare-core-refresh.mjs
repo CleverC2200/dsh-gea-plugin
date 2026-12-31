@@ -95,10 +95,17 @@ async function verifySignedPredecessor(row, expected, registry, core, evidence) 
   const policy = await json(join(scripts, "ci-core-policy.json"));
   const prior = registry.filter((item) => item.head === expected.head);
   requireVerified(
-    prior.length === 1 && prior[0].version === expected.coreVersion &&
-      isDeepStrictEqual(supported.filter((item) => item.head === expected.head), prior) &&
-      isDeepStrictEqual(policy.required, [{ head: expected.head, version: expected.coreVersion }]) &&
-      proof.head === expected.head && proof.version === expected.coreVersion &&
+    prior.length === 1 &&
+      prior[0].version === expected.coreVersion &&
+      isDeepStrictEqual(
+        supported.filter((item) => item.head === expected.head),
+        prior,
+      ) &&
+      isDeepStrictEqual(policy.required, [
+        { head: expected.head, version: expected.coreVersion },
+      ]) &&
+      proof.head === expected.head &&
+      proof.version === expected.coreVersion &&
       artifactsDigest(proof) === expected.artifactsSha256 &&
       isDeepStrictEqual(
         proof.artifacts.map((item) => item.path).sort(),
@@ -110,8 +117,10 @@ async function verifySignedPredecessor(row, expected, registry, core, evidence) 
   requireVerified(app.version === expected.desktopVersion);
   companyArchive(packages);
   for (const pkg of packages) {
-    requireVerified(basename(pkg.file) === pkg.file &&
-      digest(await readFile(join(seed, "archives", pkg.file))) === pkg.sha256);
+    requireVerified(
+      basename(pkg.file) === pkg.file &&
+        digest(await readFile(join(seed, "archives", pkg.file))) === pkg.sha256,
+    );
   }
 }
 
@@ -130,9 +139,7 @@ export async function checkDesktopCorePredecessors({
   if (!evidence || approved.length !== 1) throw Error("GEA_CORE_PREDECESSOR_REQUIRED");
   const rows = await json(evidence);
   const { predecessors } = approved[0];
-  const signed = scope === "windows-candidate"
-    ? approved[0].signedPredecessors ?? []
-    : [];
+  const signed = scope === "windows-candidate" ? (approved[0].signedPredecessors ?? []) : [];
   if (!Array.isArray(rows) || !rows.length || rows.length !== predecessors.length + signed.length)
     throw Error("GEA_CORE_PREDECESSOR_REQUIRED");
   const registry = await json(join(scripts, "supported-cores.json"));
@@ -185,7 +192,13 @@ export async function checkDesktopCorePredecessors({
   if (!signed.length) return { core, policy, receipts };
   requireVerified(process.platform === "win32");
   for (const [index, expected] of signed.entries())
-    await verifySignedPredecessor(rows[predecessors.length + index], expected, registry, core, evidence);
+    await verifySignedPredecessor(
+      rows[predecessors.length + index],
+      expected,
+      registry,
+      core,
+      evidence,
+    );
   return { core, policy, receipts, signedInstallers: signed.map((row) => row.installerSha256) };
 }
 

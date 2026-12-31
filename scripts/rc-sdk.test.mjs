@@ -21,7 +21,10 @@ test("RC production keeps the declared SDK exact and rejects aliases, combined r
     ["@deepseek-ai/dsh-unknown", core.version],
   ]) {
     const peerDependencies = { ...source.peerDependencies, [name]: range };
-    assert.throws(() => productionManifest({ ...source, peerDependencies }, versions), /SDK_PEER_INCOMPATIBLE/);
+    assert.throws(
+      () => productionManifest({ ...source, peerDependencies }, versions),
+      /SDK_PEER_INCOMPATIBLE/,
+    );
   }
   for (const overrides of [
     { engines: {} },
@@ -29,7 +32,10 @@ test("RC production keeps the declared SDK exact and rejects aliases, combined r
     { peerDependencies: {} },
     { peerDependencies: { [tools]: core.version } },
   ]) {
-    assert.throws(() => productionManifest({ ...source, ...overrides }, versions), /SDK_PEER_INCOMPATIBLE/);
+    assert.throws(
+      () => productionManifest({ ...source, ...overrides }, versions),
+      /SDK_PEER_INCOMPATIBLE/,
+    );
   }
   const result = productionManifest(source, versions);
   assert.deepEqual(result.peerDependencies, source.peerDependencies);
@@ -40,7 +46,9 @@ test("RC production keeps the declared SDK exact and rejects aliases, combined r
 test("RC delivery supports only the exact registered Core and keeps the legacy declaration separate", () => {
   const earlier = { ...core, head: "3d0dc85813a4baf8a401d8f64086b48e06ab3125" };
   const legacy = { head: "639ed015397290b3745d163aafe02ffee4aa3f84", version: "0.2.0-rc.2" };
-  const previous = { peerDependencies: { "@deepseek-ai/dsh-tools": "0.2.0-rc.2 || 0.2.1-alpha.1" } };
+  const previous = {
+    peerDependencies: { "@deepseek-ai/dsh-tools": "0.2.0-rc.2 || 0.2.1-alpha.1" },
+  };
   assert.ok(supportedCores.some(({ head }) => head === core.head));
   assert.equal(validSdkPeers(previous, legacy), true);
   assert.equal(validSdkPeers(source, earlier), false);
@@ -53,9 +61,10 @@ test("RC delivery supports only the exact registered Core and keeps the legacy d
 
 test("the RC production package retains the Core registration required by desktop preflight", () => {
   const manifest = productionManifest(source, versions);
-  assert.deepEqual(manifest.files.filter((file) => file.startsWith("scripts/")), [
-    "scripts/supported-cores.json",
-  ]);
+  assert.deepEqual(
+    manifest.files.filter((file) => file.startsWith("scripts/")),
+    ["scripts/supported-cores.json"],
+  );
   assert.equal(manifest.files.includes("npm-shrinkwrap.json"), true);
   assert.equal(Object.hasOwn(manifest, "devDependencies"), false);
   assert.equal(Object.hasOwn(manifest, "scripts"), false);

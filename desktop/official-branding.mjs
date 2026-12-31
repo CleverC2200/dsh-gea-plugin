@@ -1,5 +1,8 @@
 import { companyStartupIntegration } from "./company-main-integration.mjs";
-import { checkDesktopCorePredecessors, registerDesktopCoreRefresh } from "./prepare-core-refresh.mjs";
+import {
+  checkDesktopCorePredecessors,
+  registerDesktopCoreRefresh,
+} from "./prepare-core-refresh.mjs";
 import { windows04 } from "../scripts/windows-complete-local/desktop-core.mjs";
 import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { fileURLToPath } from "node:url";
@@ -25,16 +28,29 @@ export async function prepareOfficialGeaMain(desktop, output) {
   );
   const preload = await readFile(join(desktop, "lib/preload-app.cjs"), "utf8");
   const open = "open: () => electron.ipcRenderer.invoke(DESKTOP_IPC.updatesOpen),";
-  if (preload.split("protocolVersion: 1,").length !== 2 || preload.split(open).length !== 2 || preload.includes("restartPlugins:"))
+  if (
+    preload.split("protocolVersion: 1,").length !== 2 ||
+    preload.split(open).length !== 2 ||
+    preload.includes("restartPlugins:")
+  )
     throw Error("GEA_DESKTOP_PRELOAD_CONTRACT_DRIFT");
   await writeFile(
     join(directory, "preload-app.cjs"),
-    preload.replace('protocolVersion: 1,', 'protocolVersion: 1,\n\t\tscopedDrafts: true,').replace(open, 'restartPlugins: id => electron.ipcRenderer.invoke("gea:restart-plugins", id),\n\t\t\t' + open),
+    preload
+      .replace("protocolVersion: 1,", "protocolVersion: 1,\n\t\tscopedDrafts: true,")
+      .replace(
+        open,
+        'restartPlugins: id => electron.ipcRenderer.invoke("gea:restart-plugins", id),\n\t\t\t' +
+          open,
+      ),
   );
   return main;
 }
 
-export function officialGeaBranding(config, { companySeed, brandedMain, corePredecessors, windowsScripts } = {}) {
+export function officialGeaBranding(
+  config,
+  { companySeed, brandedMain, corePredecessors, windowsScripts } = {},
+) {
   const scripts = windowsScripts ?? fileURLToPath(new URL("../scripts", import.meta.url));
   const scope = windowsScripts ? "windows-candidate" : "desktop";
   const icon = fileURLToPath(new URL("./build/icon.png", import.meta.url));
@@ -66,9 +82,17 @@ export function officialGeaBranding(config, { companySeed, brandedMain, corePred
       schemes: protocol.schemes?.map((scheme) => (scheme === "dsh" ? "synear-gea" : scheme)),
     })),
     files: [
-      ...config.files.filter((file) => !brandedMain || (file !== "lib/main.js" && file !== "lib/preload-app.cjs")),
+      ...config.files.filter(
+        (file) => !brandedMain || (file !== "lib/main.js" && file !== "lib/preload-app.cjs"),
+      ),
       ...(brandedMain
-        ? [{ from: dirname(brandedMain), to: "lib", filter: [basename(brandedMain), "preload-app.cjs"] }]
+        ? [
+            {
+              from: dirname(brandedMain),
+              to: "lib",
+              filter: [basename(brandedMain), "preload-app.cjs"],
+            },
+          ]
         : []),
       "!renderer/welcome.html",
       { from: welcome, to: "renderer", filter: ["**/*"] },
@@ -136,8 +160,11 @@ export function officialGeaBranding(config, { companySeed, brandedMain, corePred
       ? {
           beforePack: async (context) => {
             const required = windowsScripts ? windows04 : ciCores("required")[0];
-            if (!required.version.startsWith("0.2.") ||
-                (config.extraMetadata?.dshBuildCommit && config.extraMetadata.dshBuildCommit !== required.head)) {
+            if (
+              !required.version.startsWith("0.2.") ||
+              (config.extraMetadata?.dshBuildCommit &&
+                config.extraMetadata.dshBuildCommit !== required.head)
+            ) {
               if (!corePredecessors) throw Error("GEA_CORE_PREDECESSOR_REQUIRED");
               await checkDesktopCorePredecessors({
                 seed: companySeed,
@@ -171,8 +198,11 @@ export function officialGeaBranding(config, { companySeed, brandedMain, corePred
                 .digest("hex");
             await writeFile(path, JSON.stringify(manifest, null, 2) + "\n");
             const required = windowsScripts ? windows04 : ciCores("required")[0];
-            if (required.head !== manifest.core.head || required.version !== manifest.core.version ||
-                metadata.dshBuildCommit !== required.head)
+            if (
+              required.head !== manifest.core.head ||
+              required.version !== manifest.core.version ||
+              metadata.dshBuildCommit !== required.head
+            )
               throw Error("GEA_SEED_CORE_MISMATCH");
             if (!required.version.startsWith("0.2."))
               await registerDesktopCoreRefresh({

@@ -16,14 +16,11 @@ async function legacyDraftRoutes(app, legacyHome, environment) {
   const pins = draftPath(app.getPath("exe"), "../../draft-recovery");
   const evidence = draftPath(profile, "gea/feedback-evidence");
   const owners = hasDraftFile(evidence)
-    ? (await draftFiles.readdir(evidence, { withFileTypes: true })).filter(
-        (entry) => entry.isDirectory(),
+    ? (await draftFiles.readdir(evidence, { withFileTypes: true })).filter((entry) =>
+        entry.isDirectory(),
       )
     : [];
-  if (
-    !hasDraftFile(file) ||
-    (!owners.length && !hasDraftFile(ledger) && !hasDraftFile(records))
-  )
+  if (!hasDraftFile(file) || (!owners.length && !hasDraftFile(ledger) && !hasDraftFile(records)))
     return [];
   const workspace = JSON.parse(await draftFiles.readFile(file, "utf8"));
   const bindings = new Map();
@@ -39,22 +36,13 @@ async function legacyDraftRoutes(app, legacyHome, environment) {
       sessions.set(sessionId, sessions.has(sessionId) ? null : id);
   const routes = [];
   for (const [sessionId, workspaceId] of sessions) {
-    if (
-      !workspaceId ||
-      workspace.global.archivedSessionIds?.includes(sessionId)
-    )
-      continue;
+    if (!workspaceId || workspace.global.archivedSessionIds?.includes(sessionId)) continue;
     const name = draftDigest(sessionId);
     const record = draftPath(records, name + ".json");
     let scope = bindings.get(sessionId);
     const sessionHash = draftDigest(JSON.stringify(sessionId));
     for (const owner of owners) {
-      const capture = draftPath(
-        evidence,
-        owner.name,
-        sessionHash,
-        "capture.json",
-      );
+      const capture = draftPath(evidence, owner.name, sessionHash, "capture.json");
       if (!hasDraftFile(capture)) continue;
       const record = JSON.parse(await draftFiles.readFile(capture, "utf8"));
       const identity = record.identity;
@@ -77,16 +65,14 @@ async function legacyDraftRoutes(app, legacyHome, environment) {
       }
       scope ??= identity;
     }
-    if (scope === null || (bindings.has(sessionId) && !bindings.get(sessionId)))
-      continue;
+    if (scope === null || (bindings.has(sessionId) && !bindings.get(sessionId))) continue;
     let sourceDigest;
     let fileReferences;
     if (hasDraftFile(record)) {
       const pin = draftPath(pins, name + ".approved-sha256");
       if (!hasDraftFile(pin)) continue;
       const text = await draftFiles.readFile(record, "utf8");
-      if (draftDigest(text) !== (await draftFiles.readFile(pin, "utf8")).trim())
-        continue;
+      if (draftDigest(text) !== (await draftFiles.readFile(pin, "utf8")).trim()) continue;
       const manifest = JSON.parse(text);
       if (
         manifest.version !== 1 ||
@@ -101,13 +87,7 @@ async function legacyDraftRoutes(app, legacyHome, environment) {
       fileReferences = manifest.fileReferences ?? [];
     }
     if (!scope || scope.environment !== environment) continue;
-    const owner = [
-      scope.environment,
-      scope.tenantId,
-      scope.userId,
-      workspaceId,
-      sessionId,
-    ];
+    const owner = [scope.environment, scope.tenantId, scope.userId, workspaceId, sessionId];
     if (owner.every((part) => typeof part === "string" && part.length))
       routes.push({
         sessionId,
@@ -122,8 +102,7 @@ async function legacyDraftRoutes(app, legacyHome, environment) {
 
 function readLegacyDrafts(ids) {
   return ids.map((id) =>
-    localStorage.getItem("dsh.composer-draft-attachments-unloaded." + id) ===
-    null
+    localStorage.getItem("dsh.composer-draft-attachments-unloaded." + id) === null
       ? localStorage.getItem("dsh.conversation." + id)
       : null,
   );
@@ -157,10 +136,7 @@ async function legacyFileReferences(text, positions, cwd) {
     )
       continue;
     const file = absolute ? path : draftWindowsPath.join(cwd, path);
-    if (
-      (!positions || !absolute) &&
-      !(await draftFiles.stat(file).catch(() => null))?.isFile()
-    )
+    if ((!positions || !absolute) && !(await draftFiles.stat(file).catch(() => null))?.isFile())
       continue;
     references.push({
       source: "reference",
@@ -178,13 +154,9 @@ async function legacyFileReferences(text, positions, cwd) {
 
 async function draftCopies(routes, values) {
   const drafts = [];
-  for (const [
-    index,
-    { key, sourceDigest, fileReferences, cwd },
-  ] of routes.entries()) {
+  for (const [index, { key, sourceDigest, fileReferences, cwd }] of routes.entries()) {
     const raw = values[index];
-    if (raw === null || (sourceDigest && draftDigest(raw) !== sourceDigest))
-      continue;
+    if (raw === null || (sourceDigest && draftDigest(raw) !== sourceDigest)) continue;
     let text;
     try {
       text = JSON.parse(raw)?.draft;
@@ -218,10 +190,7 @@ function writeUpgradedDrafts(drafts) {
     }
     completed.add(key);
     try {
-      localStorage.setItem(
-        receipt,
-        JSON.stringify({ count, completed: [...completed] }),
-      );
+      localStorage.setItem(receipt, JSON.stringify({ count, completed: [...completed] }));
     } catch (error) {
       if (missing) localStorage.removeItem(key);
       throw error;

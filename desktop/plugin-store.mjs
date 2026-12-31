@@ -38,7 +38,12 @@ async function publishPrepared(from, to, signal) {
     try {
       return await rename(from, to);
     } catch (error) {
-      if (process.platform !== "win32" || !["EACCES", "EBUSY", "EPERM"].includes(error.code) || retry >= 8) throw error;
+      if (
+        process.platform !== "win32" ||
+        !["EACCES", "EBUSY", "EPERM"].includes(error.code) ||
+        retry >= 8
+      )
+        throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.min(20 * 2 ** retry, 200)));
     }
   }

@@ -141,11 +141,16 @@ export async function startCompanyDesktop({
     }
   }
   if (process.platform === "win32" && workspace)
-    await upgradeCompanyDrafts({ app, BrowserWindow, workspace, home: process.env.DSH_HOME, session })
-      .catch(() => console.error("GEA_DRAFT_UPGRADE_DEFERRED"));
+    await upgradeCompanyDrafts({
+      app,
+      BrowserWindow,
+      workspace,
+      home: process.env.DSH_HOME,
+      session,
+    }).catch(() => console.error("GEA_DRAFT_UPGRADE_DEFERRED"));
   clearPreparation();
   const installation = new CompanyInstallation(boot.profile, boot.coreHead);
-  app.geaPluginReady = id => readyForPluginRestart(installation, id);
+  app.geaPluginReady = (id) => readyForPluginRestart(installation, id);
   app.geaControlledRestart = controlledPluginRestart;
   const stages = startupStages(boot, started, hostReminderMs, confirmationReminderMs);
   const reclaim = () => {

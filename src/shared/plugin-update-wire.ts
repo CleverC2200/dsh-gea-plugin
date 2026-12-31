@@ -75,7 +75,8 @@ export function parseUpdateClientReport(value: unknown): UpdateClientReport {
   const report = updateObject(value);
   if (
     Object.keys(report).some(
-      (key) => !["hostProcessIdentity", "pageIdentity", "nonce", "modules", "genuiIdle"].includes(key),
+      (key) =>
+        !["hostProcessIdentity", "pageIdentity", "nonce", "modules", "genuiIdle"].includes(key),
     )
   )
     throw Error("UPDATE_REQUEST_INVALID");

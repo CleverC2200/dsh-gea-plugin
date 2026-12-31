@@ -38,8 +38,13 @@ function readRunningPlugins(ctx: Context) {
     )
       continue;
     try {
-      const active = records.filter(record => record.id === name && record.ownerId === name &&
-        ctx.registry.resolve(ctx.loader.unwrapExports(updateObject(record.exports))) === fiber.runtime?.callback);
+      const active = records.filter(
+        (record) =>
+          record.id === name &&
+          record.ownerId === name &&
+          ctx.registry.resolve(ctx.loader.unwrapExports(updateObject(record.exports))) ===
+            fiber.runtime?.callback,
+      );
       if (active.length !== 1) continue;
       const namespace = updateObject(active[0]!.exports);
       const revision = modules.manifest.modules.find((row) => row.id === name)?.rev;
@@ -124,7 +129,10 @@ export function createPluginDetailUpdates(
   ctx: Context,
   desktop?: {
     checkTarget?: () => Promise<RestartUpdateRequest | undefined>;
-    restartUpdate?: (request: RestartUpdateRequest, operationId?: string | null) => Promise<unknown>;
+    restartUpdate?: (
+      request: RestartUpdateRequest,
+      operationId?: string | null,
+    ) => Promise<unknown>;
   },
 ) {
   const rendererId = "renderer-" + performance.timeOrigin;
@@ -237,9 +245,17 @@ export function createPluginDetailUpdates(
   const restart = async (request: RestartUpdateRequest = { kind: "plugins-restart" }) => {
     if (
       disposed ||
-      (snapshot.restartReady !== true && !(request.kind === "plugins-restart" && status?.operationId &&
-        snapshot.items.some(row => row.packageName === "@changfenhuang/dsh-genui" &&
-          row.state === "unknown" && row.diagnostic === "GENUI_RECOVERY_UNCONFIRMED"))) ||
+      (snapshot.restartReady !== true &&
+        !(
+          request.kind === "plugins-restart" &&
+          status?.operationId &&
+          snapshot.items.some(
+            (row) =>
+              row.packageName === "@changfenhuang/dsh-genui" &&
+              row.state === "unknown" &&
+              row.diagnostic === "GENUI_RECOVERY_UNCONFIRMED",
+          )
+        )) ||
       snapshot.restart === "restarting" ||
       snapshot.restart === "requested"
     )
@@ -353,11 +369,25 @@ export function createPluginDetailUpdates(
       );
       owner.awaitingClient = confirming.length > 0;
       const { observed: modules, genui } = readRunningPlugins(ctx);
-      const service = ctx.get("sessions") as unknown as { list: { getSnapshot(): { phase: string; ids: string[]; byId: Record<string,{running: boolean}> } } } | undefined;
+      const service = ctx.get("sessions") as unknown as
+        | {
+            list: {
+              getSnapshot(): {
+                phase: string;
+                ids: string[];
+                byId: Record<string, { running: boolean }>;
+              };
+            };
+          }
+        | undefined;
       const sessions = service?.list.getSnapshot();
-      const genuiIdle = companionsReady(next.items, modules) && genui?.idleForUpdate?.() === true && sessions?.phase === "ready" &&
-        sessions.ids.every(id => sessions.byId[id]?.running === false);
-      if (genuiIdle && !modules.some(row => row.stamp.name === "@changfenhuang/dsh-genui")) throw Error("GENUI_PAGE_UNVERIFIED");
+      const genuiIdle =
+        companionsReady(next.items, modules) &&
+        genui?.idleForUpdate?.() === true &&
+        sessions?.phase === "ready" &&
+        sessions.ids.every((id) => sessions.byId[id]?.running === false);
+      if (genuiIdle && !modules.some((row) => row.stamp.name === "@changfenhuang/dsh-genui"))
+        throw Error("GENUI_PAGE_UNVERIFIED");
       let acknowledged = false;
       if (modules.length && next.items.some((row) => row.runningHostVersion !== null)) {
         await request(
@@ -467,8 +497,16 @@ export function createPluginDetailUpdates(
           Number(right.packageName === requestedName) - Number(left.packageName === requestedName),
       );
     const names = selected.map((row) => row.packageName);
-    if (liveOnly && (pending || snapshot.testPluginRestart || snapshot.managedOffer || restartRequest ||
-        names.length !== 1 || names[0] !== "@changfenhuang/dsh-genui")) return Promise.resolve();
+    if (
+      liveOnly &&
+      (pending ||
+        snapshot.testPluginRestart ||
+        snapshot.managedOffer ||
+        restartRequest ||
+        names.length !== 1 ||
+        names[0] !== "@changfenhuang/dsh-genui")
+    )
+      return Promise.resolve();
     if (!liveOnly && !desktop?.restartUpdate) {
       publish({ restart: "unsupported" });
       return Promise.resolve();
@@ -507,7 +545,9 @@ export function createPluginDetailUpdates(
         if (accepted.current === true) {
           endObservation(owner);
           if (
-            !liveOnly && desktop?.restartUpdate && restartRequest?.kind === "desktop" &&
+            !liveOnly &&
+            desktop?.restartUpdate &&
+            restartRequest?.kind === "desktop" &&
             page === owner &&
             status?.hostProcessIdentity === hostProcessIdentity
           ) {

@@ -16,17 +16,25 @@ export async function switchGenui(
   engine: GenuiEngine,
   read: () => Promise<Proofs>,
   check: () => void,
-  finish: (result: "completed" | "restored" | "unknown" | "failed", code: string | null, proofs: Proofs, handoff?: PluginUpdateOperation["handoff"]) => Promise<void>,
+  finish: (
+    result: "completed" | "restored" | "unknown" | "failed",
+    code: string | null,
+    proofs: Proofs,
+    handoff?: PluginUpdateOperation["handoff"],
+  ) => Promise<void>,
 ) {
   const trace = (step: string) => console.info("GEA_GENUI_STEP", operation.id, step, Date.now());
-  const before = (await read()).find(row => row.name === name);
+  const before = (await read()).find((row) => row.name === name);
   if (before?.host.kind !== "active" || before.client.kind !== "observed") {
     await installation.cancelGenui(operation.id);
     throw Error("GENUI_NOT_READY");
   }
   const oldVersion = before.host.stamp.version;
-  if (oldVersion !== before.client.stamp.version || before.client.binding.hostProcessIdentity !== operation.processIdentity ||
-      oldVersion === operation.targetVersion) {
+  if (
+    oldVersion !== before.client.stamp.version ||
+    before.client.binding.hostProcessIdentity !== operation.processIdentity ||
+    oldVersion === operation.targetVersion
+  ) {
     await installation.cancelGenui(operation.id);
     throw Error("GENUI_BASELINE_MISMATCH");
   }
@@ -40,21 +48,27 @@ export async function switchGenui(
     do {
       signal.throwIfAborted();
       const proofs = await read();
-      const row = proofs.find(item => item.name === name);
+      const row = proofs.find((item) => item.name === name);
       if (row?.host.kind !== "active" || row.host.stamp.version !== expected) waiting = "host";
-      else if (row.client.kind !== "observed" || row.client.stamp.version !== expected) waiting = "client";
-      else if (row.client.binding.hostProcessIdentity !== owner.hostProcessIdentity ||
-               row.client.binding.pageIdentity !== owner.pageIdentity || row.client.binding.nonce !== owner.nonce) waiting = "binding";
+      else if (row.client.kind !== "observed" || row.client.stamp.version !== expected)
+        waiting = "client";
+      else if (
+        row.client.binding.hostProcessIdentity !== owner.hostProcessIdentity ||
+        row.client.binding.pageIdentity !== owner.pageIdentity ||
+        row.client.binding.nonce !== owner.nonce
+      )
+        waiting = "binding";
       else if (!engine.observedSince(owner.pageIdentity, since)) waiting = "heartbeat";
-      else if (!restoring && (row.host.identity === host || row.client.identity === client)) waiting = "identity";
+      else if (!restoring && (row.host.identity === host || row.client.identity === client))
+        waiting = "identity";
       else {
         waiting = "installation";
         if (!restoring) check();
         signal.throwIfAborted();
         if (await installation.confirmRuntime(proofs, signal)) return proofs;
       }
-      await delay(250, undefined, {signal});
-    } while(Date.now() < limit);
+      await delay(250, undefined, { signal });
+    } while (Date.now() < limit);
     trace((restoring ? "restore-timeout-" : "activate-timeout-") + waiting);
     throw Error("GENUI_RUNTIME_TIMEOUT");
   };
@@ -63,8 +77,8 @@ export async function switchGenui(
   let confirmed: Proofs;
   try {
     while (!engine.idle(since)) {
-      if (Date.now()-since > 90000) throw Error("GENUI_BUSY");
-      await delay(200, undefined, {signal});
+      if (Date.now() - since > 90000) throw Error("GENUI_BUSY");
+      await delay(200, undefined, { signal });
     }
     signal.throwIfAborted();
     check();
@@ -79,9 +93,9 @@ export async function switchGenui(
     });
     trace("activate-proof");
     confirmed = await verify(operation.targetVersion);
-  } catch(error) {
+  } catch (error) {
     const diagnostic = error instanceof Error ? error.message : "GENUI_ACTIVATION_FAILED";
-    if (await installation.activationState(id) === "pending") {
+    if ((await installation.activationState(id)) === "pending") {
       await installation.cancelGenui(id);
       throw error;
     }
@@ -104,7 +118,7 @@ export async function switchGenui(
       signal.throwIfAborted();
     } catch {
       trace("unconfirmed-" + step);
-      await finish("unknown","GENUI_RECOVERY_UNCONFIRMED",[]);
+      await finish("unknown", "GENUI_RECOVERY_UNCONFIRMED", []);
       return;
     }
     trace("restore-receipt");
@@ -112,9 +126,12 @@ export async function switchGenui(
     trace("restored");
     return;
   }
-  if (signal.aborted) return finish("unknown","GENUI_RECOVERY_UNCONFIRMED",[]);
-  await finish("completed",null,confirmed,{
-    version: oldVersion, hostIdentity: host, clientIdentity: client,
-    pageIdentity: owner.pageIdentity, nonce: owner.nonce,
+  if (signal.aborted) return finish("unknown", "GENUI_RECOVERY_UNCONFIRMED", []);
+  await finish("completed", null, confirmed, {
+    version: oldVersion,
+    hostIdentity: host,
+    clientIdentity: client,
+    pageIdentity: owner.pageIdentity,
+    nonce: owner.nonce,
   });
 }

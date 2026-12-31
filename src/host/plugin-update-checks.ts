@@ -40,19 +40,37 @@ export function startupReadinessCheck() {
       first = false;
       waiting = false;
       return (items: readonly StartupRow[]) => {
-        waiting = startup && items.some(item => item.diagnostic === "UPDATE_PACKAGE_INACTIVE");
+        waiting = startup && items.some((item) => item.diagnostic === "UPDATE_PACKAGE_INACTIVE");
       };
     },
-    confirmed(items: readonly StartupRow[], modules: readonly { stamp: { name: string; version: string } }[]) {
+    confirmed(
+      items: readonly StartupRow[],
+      modules: readonly { stamp: { name: string; version: string } }[],
+    ) {
       if (!waiting) return false;
-      const inactive = items.filter(item => item.diagnostic === "UPDATE_PACKAGE_INACTIVE");
-      if (!inactive.length || items.some(item => item.state !== "blocked" ||
-          (item.diagnostic !== "UPDATE_PACKAGE_INACTIVE" && item.diagnostic !== "UPDATE_SUITE_BLOCKED"))) {
+      const inactive = items.filter((item) => item.diagnostic === "UPDATE_PACKAGE_INACTIVE");
+      if (
+        !inactive.length ||
+        items.some(
+          (item) =>
+            item.state !== "blocked" ||
+            (item.diagnostic !== "UPDATE_PACKAGE_INACTIVE" &&
+              item.diagnostic !== "UPDATE_SUITE_BLOCKED"),
+        )
+      ) {
         waiting = false;
         return false;
       }
-      if (!inactive.every(item => modules.some(module => module.stamp.name === item.packageName &&
-        module.stamp.version === item.installedVersion))) return false;
+      if (
+        !inactive.every((item) =>
+          modules.some(
+            (module) =>
+              module.stamp.name === item.packageName &&
+              module.stamp.version === item.installedVersion,
+          ),
+        )
+      )
+        return false;
       waiting = false;
       return true;
     },

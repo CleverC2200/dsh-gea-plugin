@@ -29,12 +29,7 @@ async function fixture(sessionIds = ["S"], workspaceName = "test") {
   const legacyHome = join(appData, "Synear GEA" + suffix, "DSH");
   const profile = join(legacyHome, "profiles/desktop");
   const userData = join(appData, "new-profile");
-  const level = join(
-    appData,
-    "GEA Desktop" + suffix,
-    "Local Storage",
-    "leveldb",
-  );
+  const level = join(appData, "GEA Desktop" + suffix, "Local Storage", "leveldb");
   await mkdir(level, { recursive: true });
   await writeFile(join(level, "CURRENT"), "fixture");
   const original = storage();
@@ -72,10 +67,7 @@ async function fixture(sessionIds = ["S"], workspaceName = "test") {
   for (const dir of [home, legacyHome]) {
     await mkdir(join(dir, "storages"), { recursive: true });
     await mkdir(join(dir, "profiles/desktop/gea"), { recursive: true });
-    await writeFile(
-      join(dir, "storages/workspace.json"),
-      JSON.stringify(workspace),
-    );
+    await writeFile(join(dir, "storages/workspace.json"), JSON.stringify(workspace));
   }
   const ledger = join(profile, "personal-memory-sessions.json");
   await writeFile(
@@ -151,10 +143,7 @@ async function approve(fixture, raw, owner = scope, fileReferences) {
   await mkdir(directory);
   await mkdir(approvals, { recursive: true });
   await writeFile(join(directory, digest("S") + ".json"), manifest);
-  await writeFile(
-    join(approvals, digest("S") + ".approved-sha256"),
-    digest(manifest),
-  );
+  await writeFile(join(approvals, digest("S") + ".approved-sha256"), digest(manifest));
 }
 
 test("an independently attributed unsent draft is imported without a memory binding", async () => {
@@ -191,9 +180,7 @@ test("an interrupted receipt cannot resurrect a draft the user cleared", async (
   const input = await fixture();
   input.original.setItem(source, JSON.stringify({ draft: "first" }));
   await input.upgrade();
-  await unlink(
-    join(input.appData, "new/profiles/desktop/gea/draft-upgrade-02.json"),
-  );
+  await unlink(join(input.appData, "new/profiles/desktop/gea/draft-upgrade-02.json"));
   input.target.removeItem(key);
   await input.upgrade();
   assert.equal(input.target.getItem(key), null);
@@ -205,20 +192,12 @@ async function recordCapture(input, owner) {
     input.profile,
     "gea/feedback-evidence",
     digest(
-      JSON.stringify([
-        identity.environment,
-        identity.userId,
-        identity.tenantId,
-        identity.base,
-      ]),
+      JSON.stringify([identity.environment, identity.userId, identity.tenantId, identity.base]),
     ),
     digest(JSON.stringify("S")),
   );
   await mkdir(directory, { recursive: true });
-  await writeFile(
-    join(directory, "capture.json"),
-    JSON.stringify({ sessionId: "S", identity }),
-  );
+  await writeFile(join(directory, "capture.json"), JSON.stringify({ sessionId: "S", identity }));
 }
 
 test("an original request identifies the owner of the next unsent draft", async () => {
@@ -261,10 +240,7 @@ test("retry imports only the unfinished session after a storage write fails", as
   await upgrade();
   assert.equal(target.getItem(key), null);
   assert.equal(JSON.parse(target.getItem(second)).text, "second");
-  const receipt = join(
-    appData,
-    "new/profiles/desktop/gea/draft-upgrade-02.json",
-  );
+  const receipt = join(appData, "new/profiles/desktop/gea/draft-upgrade-02.json");
   assert.deepEqual(JSON.parse(await readFile(receipt, "utf8")), { count: 2 });
 });
 
@@ -288,8 +264,7 @@ test("retry keeps a cleared draft empty after the final count fails to save", as
   original.setItem(source, JSON.stringify({ draft: "first" }));
   const write = target.setItem;
   target.setItem = (name, value) => {
-    if (name === "gea.draft-upgrade-02.v1" && value === "1")
-      throw new Error("count unavailable");
+    if (name === "gea.draft-upgrade-02.v1" && value === "1") throw new Error("count unavailable");
     write(name, value);
   };
   await assert.rejects(upgrade(), /count unavailable/);
@@ -304,8 +279,7 @@ test("retry keeps a cleared draft empty after the final count fails to save", as
 test("only witnessed file selections reopen as references in the original text", async () => {
   const input = await fixture();
   await unlink(input.ledger);
-  const text =
-    "Doc-A-Unsent @C:\\Doc\\Doc-legacy.txt, @C:\\Doc\\Doc-legacy.txt ";
+  const text = "Doc-A-Unsent @C:\\Doc\\Doc-legacy.txt, @C:\\Doc\\Doc-legacy.txt ";
   const raw = JSON.stringify({ draft: text, view: null, viewRequest: null });
   await approve(input, raw, scope, [{ offset: 13, length: 22 }]);
   input.original.setItem(source, raw);
@@ -342,9 +316,7 @@ test("a non-integer reference position leaves the draft readable as text", async
 
 const productionKey = 'dsh.scoped-draft.v1.["production","7","lab-a","W","S"]';
 
-async function productionFixture(
-  owner = { ...scope, environment: "production" },
-) {
+async function productionFixture(owner = { ...scope, environment: "production" }) {
   const input = await fixture(["S"], "production");
   await unlink(input.ledger);
   await recordCapture(input, owner);
@@ -356,10 +328,7 @@ test("production upgrades the original request owner's draft from the production
   const raw = JSON.stringify({ draft: "production follow-up" });
   input.original.setItem(source, raw);
   await input.upgrade();
-  assert.equal(
-    JSON.parse(input.target.getItem(productionKey)).text,
-    "production follow-up",
-  );
+  assert.equal(JSON.parse(input.target.getItem(productionKey)).text, "production follow-up");
   assert.equal(input.target.getItem(key), null);
   assert.equal(input.original.getItem(source), raw);
 });
@@ -378,10 +347,7 @@ test("an ordinary production launch upgrades in place once without reopening liv
   const raw = JSON.stringify({ draft: "in-place draft" });
   original.setItem(source, raw);
   await upgrade();
-  assert.equal(
-    JSON.parse(original.getItem(productionKey)).text,
-    "in-place draft",
-  );
+  assert.equal(JSON.parse(original.getItem(productionKey)).text, "in-place draft");
   const edited = JSON.stringify({ text: "edited", references: [] });
   original.setItem(productionKey, edited);
   await upgrade();
@@ -424,9 +390,7 @@ test(
         trial: false,
       }),
       loadOfficial() {
-        available = app.geaCompanyStartup.then(() =>
-          original.getItem(productionKey),
-        );
+        available = app.geaCompanyStartup.then(() => original.getItem(productionKey));
       },
     });
     assert.equal(JSON.parse(await available)?.text, "pending");
@@ -444,15 +408,7 @@ test(
     await writeFile(second, "two");
     const plain = "@" + first;
     const quoted = '@"' + second + '"';
-    const text =
-      "\u{1F4CE} " +
-      plain +
-      " " +
-      quoted +
-      " @" +
-      first +
-      ".missing embedded" +
-      plain;
+    const text = "\u{1F4CE} " + plain + " " + quoted + " @" + first + ".missing embedded" + plain;
     const raw = JSON.stringify({ draft: text, view: null, viewRequest: null });
     input.original.setItem(source, raw);
     await input.upgrade();
@@ -508,8 +464,7 @@ test(
     const records = JSON.parse(await readFile(workspace, "utf8"));
     records.tables.workspaces.W.path = cwd;
     await writeFile(workspace, JSON.stringify(records));
-    const text =
-      'See @sample.txt @"sub folder\\a.txt" @missing @..\\outside.txt';
+    const text = 'See @sample.txt @"sub folder\\a.txt" @missing @..\\outside.txt';
     const raw = JSON.stringify({ draft: text, view: null, viewRequest: null });
     input.original.setItem(source, raw);
     await input.upgrade();

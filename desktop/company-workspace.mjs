@@ -6,12 +6,15 @@ export function isCompanySourceUpgrade(previous, next) {
   const test = previous?.channel === "plugin-detail-test";
   const source = (pathPrefix) => ({
     channel: test ? "plugin-detail-test" : "stable",
-    channelUrl: origin + pathPrefix + "channels/plugin-detail-" + (test ? "test" : "stable") + ".json",
+    channelUrl:
+      origin + pathPrefix + "channels/plugin-detail-" + (test ? "test" : "stable") + ".json",
     authenticationRef: "anonymous",
     allowed: [{ origin, pathPrefix }],
   });
-  return isDeepStrictEqual(previous, source("/plugin-release/")) &&
-    isDeepStrictEqual(next, source("/plugin-release/0.4/"));
+  return (
+    isDeepStrictEqual(previous, source("/plugin-release/")) &&
+    isDeepStrictEqual(next, source("/plugin-release/0.4/"))
+  );
 }
 
 export const previousWorkspaceBindings = ["geaEnvironments", "testPluginDistribution"];

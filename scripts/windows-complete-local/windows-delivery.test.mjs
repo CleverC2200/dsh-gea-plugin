@@ -95,19 +95,25 @@ test("the Windows 0.4 desktop carries the two verified repair modules", async ()
 test("Windows 0.4 builds the Desktop native addons before runtime signing", () => {
   const source = readFileSync(new URL("./build.mjs", import.meta.url), "utf8");
   const compiled = source.indexOf("await prepareWindows(root, output, run)");
-  const native = source.indexOf('await run("build-native-desktop", ["run", "build:native", "--arch", "x64"], desktop)');
-  assert.ok(compiled > 0 && native > compiled && native < source.indexOf('await run("sign-company-runtime"'));
+  const native = source.indexOf(
+    'await run("build-native-desktop", ["run", "build:native", "--arch", "x64"], desktop)',
+  );
+  assert.ok(
+    compiled > 0 &&
+      native > compiled &&
+      native < source.indexOf('await run("sign-company-runtime"'),
+  );
   assert.match(source.slice(compiled, native), /if \(windowsScripts\)\s*$/);
 });
 
 test("Windows 0.4 uses the frozen Core and native inputs before signing, with the old checkout intact", () => {
-  const restored = steps.find(s => s.with?.name === "windows-04-predecessors")
-  const checkout = steps.find(s => s.with?.repository === "CleverC2200/deepseek-harness")
-  const source = steps.find(s => s.run?.includes("restore-windows-input.ps1"))
-  assert.equal(checkout.if, "steps.desktop-core.outputs.predecessors == ''")
-  assert.equal(source.if, "steps.desktop-core.outputs.predecessors != ''")
-  assert.ok(steps.indexOf(restored) < steps.indexOf(source))
-  assert.ok(steps.indexOf(source) < steps.findIndex(s => s.uses?.endsWith("/windows-certum")))
-  assert.match(source.run, /windows-04-predecessors/)
-  assert.match(source.run, /DSH_DESKTOP_BUILD_COMMIT/)
-})
+  const restored = steps.find((s) => s.with?.name === "windows-04-predecessors");
+  const checkout = steps.find((s) => s.with?.repository === "CleverC2200/deepseek-harness");
+  const source = steps.find((s) => s.run?.includes("restore-windows-input.ps1"));
+  assert.equal(checkout.if, "steps.desktop-core.outputs.predecessors == ''");
+  assert.equal(source.if, "steps.desktop-core.outputs.predecessors != ''");
+  assert.ok(steps.indexOf(restored) < steps.indexOf(source));
+  assert.ok(steps.indexOf(source) < steps.findIndex((s) => s.uses?.endsWith("/windows-certum")));
+  assert.match(source.run, /windows-04-predecessors/);
+  assert.match(source.run, /DSH_DESKTOP_BUILD_COMMIT/);
+});

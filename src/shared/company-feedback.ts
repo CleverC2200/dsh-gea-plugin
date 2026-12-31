@@ -4,7 +4,9 @@ export type CompanyFeedbackResult =
   | { ok: true; value: { reportId: string; receivedAt: string } }
   | { ok: false; error: { code: string; message: string } };
 
-export function isFeedbackReceipt(value: unknown): value is { reportId: string; receivedAt: string } {
+export function isFeedbackReceipt(
+  value: unknown,
+): value is { reportId: string; receivedAt: string } {
   return (
     !!value &&
     typeof value === "object" &&

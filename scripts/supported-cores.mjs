@@ -6,7 +6,8 @@ import { join } from "node:path";
 export const supportedCores = registry;
 const legacyCores = registry.filter((core) => core.version.startsWith("0.2."));
 const rc = registry.find(
-  (core) => core.version === "0.4.0-rc.1" && core.head === "8f9cd993bccded99b4b01fe517f3823dfc61a1f5",
+  (core) =>
+    core.version === "0.4.0-rc.1" && core.head === "8f9cd993bccded99b4b01fe517f3823dfc61a1f5",
 );
 export const coreIdentity = ({ head, version }) => ({ head, version });
 export function findSupportedCore(identity) {
@@ -27,7 +28,9 @@ export function sdkVersion(core, name) {
 export function sdkPeerRange(name, identity) {
   const targets = identity === undefined ? legacyCores : deliveryCores(identity);
   const versions = targets.map((core) => sdkVersion(core, name));
-  return versions.length && versions.every(Boolean) ? [...new Set(versions)].join(" || ") : undefined;
+  return versions.length && versions.every(Boolean)
+    ? [...new Set(versions)].join(" || ")
+    : undefined;
 }
 export function validSdkPeers(manifest, identity) {
   const peers = manifest.peerDependencies ?? {};

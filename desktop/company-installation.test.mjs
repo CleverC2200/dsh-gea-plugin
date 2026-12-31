@@ -2006,10 +2006,20 @@ test("Windows offline repair keeps ordinary modules and reads the populated stor
   const stage = join(home, "repair-stage");
   const store = join(profile, ".pnpm-store");
   const pnpm = join(dirname(require.resolve("pnpm")), "bin/pnpm.mjs");
-  for (const path of [profile, modules, archives, stage, join(home, "app/runtime/primary-runtime/dependencies")])
+  for (const path of [
+    profile,
+    modules,
+    archives,
+    stage,
+    join(home, "app/runtime/primary-runtime/dependencies"),
+  ])
     await mkdir(path, { recursive: true });
   await fs.symlink(dirname(require.resolve("yaml/package.json")), join(modules, "yaml"), "dir");
-  await fs.symlink(dirname(dirname(pnpm)), join(home, "app/runtime/primary-runtime/dependencies/pnpm"), "dir");
+  await fs.symlink(
+    dirname(dirname(pnpm)),
+    join(home, "app/runtime/primary-runtime/dependencies/pnpm"),
+    "dir",
+  );
   const operations = join(modules, "@deepseek-ai/dsh-plugin-manager");
   await mkdir(operations, { recursive: true });
   await writeFile(

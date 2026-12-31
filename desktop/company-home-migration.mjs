@@ -12,7 +12,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { companyPackageNames } from "./company-archives.mjs";
 import { assertProfileWritersStopped } from "./company-gea-refresh.mjs";
@@ -78,8 +78,11 @@ async function memoryRecords(home) {
   if (!(await stat(path))?.isFile()) throw Error("GEA_HOME_MIGRATION_MEMORY_CONFLICT");
   await physical(home, path);
   const ledger = await readJson(path);
-  if (ledger?.version !== 1 || !Array.isArray(ledger.bindings) ||
-      (ledger.forks !== undefined && !Array.isArray(ledger.forks)))
+  if (
+    ledger?.version !== 1 ||
+    !Array.isArray(ledger.bindings) ||
+    (ledger.forks !== undefined && !Array.isArray(ledger.forks))
+  )
     throw Error("GEA_HOME_MIGRATION_MEMORY_CONFLICT");
   const records = new Map();
   const add = (kind, key, entry) => {
@@ -94,8 +97,12 @@ async function memoryRecords(home) {
 }
 
 async function verifyExistingMemory(legacyHome, home) {
-  if (resolve(home) === resolve(legacyHome) || !(await stat(join(home, "sessions"))) ||
-      !(await stat(join(legacyHome, memoryLedger)))) return;
+  if (
+    resolve(home) === resolve(legacyHome) ||
+    !(await stat(join(home, "sessions"))) ||
+    !(await stat(join(legacyHome, memoryLedger)))
+  )
+    return;
   await physical(resolve(legacyHome), legacyHome);
   if (!(await companyInstallation(legacyHome))) return;
   const source = await memoryRecords(legacyHome);
@@ -177,19 +184,35 @@ const eventColumns = "seq, type, time, surface_op, source_seqs, ignorable, codec
 
 async function coldHistory(home, db) {
   const cold = new Map();
-  if (db.prepare("SELECT 1 FROM events e LEFT JOIN cold_segments c USING(segment_id) WHERE e.codec = 254 AND c.segment_id IS NULL").get())
+  if (
+    db
+      .prepare(
+        "SELECT 1 FROM events e LEFT JOIN cold_segments c USING(segment_id) WHERE e.codec = 254 AND c.segment_id IS NULL",
+      )
+      .get()
+  )
     throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
-  const archived = db.prepare("SELECT c.*, s.session_id, s.header, s.inherited_count, g.parent_id, g.base_seq FROM cold_segments c LEFT JOIN sessions s ON s.head_segment_id = c.segment_id JOIN segments g ON g.segment_id = c.segment_id");
-  const events = db.prepare("SELECT " + eventColumns + " FROM events WHERE segment_id = ? ORDER BY seq");
+  const archived = db.prepare(
+    "SELECT c.*, s.session_id, s.header, s.inherited_count, g.parent_id, g.base_seq FROM cold_segments c LEFT JOIN sessions s ON s.head_segment_id = c.segment_id JOIN segments g ON g.segment_id = c.segment_id",
+  );
+  const events = db.prepare(
+    "SELECT " + eventColumns + " FROM events WHERE segment_id = ? ORDER BY seq",
+  );
   for (const row of archived.iterate()) {
     const { archive, sha256, bytes, segment_id, session_id } = row;
-    if (!session_id || row.parent_id !== null || row.base_seq !== 0 ||
-        db.prepare("SELECT 1 FROM segments WHERE parent_id = ?").get(segment_id) ||
-        !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(archive) ||
-        bytes < 1 || bytes > archiveLimit + 1024 * 1024)
+    if (
+      !session_id ||
+      row.parent_id !== null ||
+      row.base_seq !== 0 ||
+      db.prepare("SELECT 1 FROM segments WHERE parent_id = ?").get(segment_id) ||
+      !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(archive) ||
+      bytes < 1 ||
+      bytes > archiveLimit + 1024 * 1024
+    )
       throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
     const path = join(home, database + ".cold", archive + ".jsonl.zst");
-    if ((await stat(path))?.size !== BigInt(bytes)) throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
+    if ((await stat(path))?.size !== BigInt(bytes))
+      throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
     const data = await readFile(path);
     if (data.length !== bytes || digest(data) !== sha256)
       throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
@@ -197,19 +220,29 @@ async function coldHistory(home, db) {
     const body = zstdDecompressSync(data, { maxOutputLength: archiveLimit });
     const lines = new TextDecoder("utf-8", { fatal: true }).decode(body).split("\n");
     const { inheritedEventCount = 0, ...header } = JSON.parse(lines[0]);
-    if (lines.pop() !== "" || header.version !== 4 || inheritedEventCount !== row.inherited_count ||
-        !isDeepStrictEqual(header, JSON.parse(row.header)))
+    if (
+      lines.pop() !== "" ||
+      header.version !== 4 ||
+      inheritedEventCount !== row.inherited_count ||
+      !isDeepStrictEqual(header, JSON.parse(row.header))
+    )
       throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
     const payloads = [];
     for (const event of events.iterate(segment_id)) {
       const { data: payload, ...envelope } = JSON.parse(lines[payloads.length + 1]);
       const expected = { seq: event.seq, type: event.type, time: event.time };
       if (event.surface_op !== null)
-        expected.surfaceOp = event.surface_op === "append" ? "append" : JSON.parse(event.surface_op);
+        expected.surfaceOp =
+          event.surface_op === "append" ? "append" : JSON.parse(event.surface_op);
       if (event.source_seqs !== null) expected.sourceEventSeqs = JSON.parse(event.source_seqs);
       if (event.ignorable) expected.ignorable = true;
-      if (event.codec !== 254 || event.data.length || payload === undefined ||
-          event.seq !== payloads.length || !isDeepStrictEqual(envelope, expected))
+      if (
+        event.codec !== 254 ||
+        event.data.length ||
+        payload === undefined ||
+        event.seq !== payloads.length ||
+        !isDeepStrictEqual(envelope, expected)
+      )
         throw Error("GEA_HOME_MIGRATION_SEGMENT_ARCHIVE");
       payloads.push(digest(JSON.stringify(payload)));
     }
@@ -220,36 +253,56 @@ async function coldHistory(home, db) {
 }
 
 async function segmentRoutes(home, db, destination = home) {
-  if (db.prepare("PRAGMA application_id").get().application_id !== 0x44535043 ||
-      db.prepare("PRAGMA user_version").get().user_version !== 3 ||
-      db.prepare("PRAGMA integrity_check").get().integrity_check !== "ok" ||
-      db.prepare("PRAGMA foreign_key_check").get())
+  if (
+    db.prepare("PRAGMA application_id").get().application_id !== 0x44535043 ||
+    db.prepare("PRAGMA user_version").get().user_version !== 3 ||
+    db.prepare("PRAGMA integrity_check").get().integrity_check !== "ok" ||
+    db.prepare("PRAGMA foreign_key_check").get()
+  )
     throw Error("GEA_HOME_MIGRATION_SEGMENT_DATABASE");
   const cold = await coldHistory(home, db);
   const ledger = await memoryRecords(home);
   const lookup = db.prepare("SELECT created_at FROM sessions WHERE session_id = ?");
-  const shared = db.prepare("SELECT count(*) AS n FROM session_events a JOIN session_events b ON a.event_no = b.event_no WHERE a.session_id = ? AND b.session_id = ? AND a.seq < ?");
+  const shared = db.prepare(
+    "SELECT count(*) AS n FROM session_events a JOIN session_events b ON a.event_no = b.event_no WHERE a.session_id = ? AND b.session_id = ? AND a.seq < ?",
+  );
   for (const row of db.prepare("SELECT * FROM session_summary").iterate()) {
     const binding = ledger.get("binding/" + row.session_id);
     const fork = ledger.get("fork/" + row.session_id);
-    if (binding && (binding.createdAt !== undefined && binding.createdAt !== row.created_at ||
-        !binding.scope?.tenantId || !binding.scope.userId ||
-        !["production", "test"].includes(binding.scope.environment)))
+    if (
+      binding &&
+      ((binding.createdAt !== undefined && binding.createdAt !== row.created_at) ||
+        !binding.scope?.tenantId ||
+        !binding.scope.userId ||
+        !["production", "test"].includes(binding.scope.environment))
+    )
       throw Error("GEA_HOME_MIGRATION_MEMORY_CONFLICT");
     if (row.inherited_count || fork) {
-      if (!fork || fork.parent === fork.child || fork.endSeq !== row.inherited_count ||
-          shared.get(fork.child, fork.parent, fork.endSeq).n !== fork.endSeq ||
-          fork.createdAt !== row.created_at || fork.parentCreatedAt !== lookup.get(fork.parent)?.created_at ||
-          (fork.inheritedScope && !isDeepStrictEqual(fork.inheritedScope, binding?.scope)))
+      if (
+        !fork ||
+        fork.parent === fork.child ||
+        fork.endSeq !== row.inherited_count ||
+        shared.get(fork.child, fork.parent, fork.endSeq).n !== fork.endSeq ||
+        fork.createdAt !== row.created_at ||
+        fork.parentCreatedAt !== lookup.get(fork.parent)?.created_at ||
+        (fork.inheritedScope && !isDeepStrictEqual(fork.inheritedScope, binding?.scope))
+      )
         throw Error("GEA_HOME_MIGRATION_MEMORY_CONFLICT");
     }
   }
   const routes = new Map();
-  for (const {session_id: id, header} of db.prepare("SELECT session_id, header FROM sessions").all()) {
+  for (const { session_id: id, header } of db
+    .prepare("SELECT session_id, header FROM sessions")
+    .all()) {
     if (!id || JSON.parse(header).id !== id) throw Error("GEA_HOME_MIGRATION_SEGMENT_DATABASE");
     const path = join(segments, digest(id) + ".json");
-    if (!(await stat(join(home, path)))?.isFile() ||
-        !isDeepStrictEqual(await readJson(join(home, path)), { id, database: join(destination, database) }))
+    if (
+      !(await stat(join(home, path)))?.isFile() ||
+      !isDeepStrictEqual(await readJson(join(home, path)), {
+        id,
+        database: join(destination, database),
+      })
+    )
       throw Error("GEA_HOME_MIGRATION_SEGMENT_ROUTE");
     routes.set(path, id);
   }
@@ -272,12 +325,18 @@ async function assertSegmentProfile(home, YAML) {
   const provider = inserted[0];
   const config = provider?.get("config");
   const root = config?.get("root", true);
-  if (overrides.length !== 1 || overrides[0].get("id") !== "session-persistence-jsonl" ||
-      overrides[0].get("disabled") !== true || inserted.length !== 1 ||
-      provider.get("id") !== "session-persistence-sqlite" || provider.get("disabled") ||
-      provider.get("name") !== "@deepseek-ai/dsh-session-persistence-sqlite" ||
-      root?.tag !== "tag:yaml.org,2002:js" || root.value !== "dshHomePath('sessions')" ||
-      config.get("recovery") !== "report")
+  if (
+    overrides.length !== 1 ||
+    overrides[0].get("id") !== "session-persistence-jsonl" ||
+    overrides[0].get("disabled") !== true ||
+    inserted.length !== 1 ||
+    provider.get("id") !== "session-persistence-sqlite" ||
+    provider.get("disabled") ||
+    provider.get("name") !== "@deepseek-ai/dsh-session-persistence-sqlite" ||
+    root?.tag !== "tag:yaml.org,2002:js" ||
+    root.value !== "dshHomePath('sessions')" ||
+    config.get("recovery") !== "report"
+  )
     throw Error("GEA_HOME_MIGRATION_SEGMENT_PROFILE");
 }
 
@@ -317,7 +376,8 @@ async function withSegmentSnapshot(home, YAML, action) {
 function assertPrefix({ reader: source, cold: oldCold }, { reader: target, cold: newCold }) {
   const header = "SELECT session_id, header, inherited_count FROM sessions";
   const lookup = target.prepare(header + " WHERE session_id = ?");
-  const events = "SELECT " + eventColumns + " FROM session_events WHERE session_id = ? ORDER BY seq";
+  const events =
+    "SELECT " + eventColumns + " FROM session_events WHERE session_id = ? ORDER BY seq";
   const previous = source.prepare(events);
   const current = target.prepare(events);
   for (const row of source.prepare(header).iterate()) {
@@ -326,8 +386,10 @@ function assertPrefix({ reader: source, cold: oldCold }, { reader: target, cold:
     const next = current.iterate(id);
     try {
       for (const event of previous.iterate(id)) {
-        if (!isDeepStrictEqual(event, next.next().value) ||
-            oldCold.get(id)?.[event.seq] !== newCold.get(id)?.[event.seq])
+        if (
+          !isDeepStrictEqual(event, next.next().value) ||
+          oldCold.get(id)?.[event.seq] !== newCold.get(id)?.[event.seq]
+        )
           throw Error("GEA_HOME_MIGRATION_SEGMENT_CONFLICT");
       }
     } finally {
@@ -343,7 +405,8 @@ async function verifyCopy(snapshot, stage, home, YAML) {
     copy.exec("BEGIN");
     await assertSegmentProfile(stage, YAML);
     const { routes, cold } = await segmentRoutes(stage, copy, home);
-    if (!isDeepStrictEqual(routes, snapshot.routes)) throw Error("GEA_HOME_MIGRATION_SEGMENT_CONFLICT");
+    if (!isDeepStrictEqual(routes, snapshot.routes))
+      throw Error("GEA_HOME_MIGRATION_SEGMENT_CONFLICT");
     assertPrefix(snapshot, { reader: copy, cold });
   } finally {
     copy.close();
@@ -352,7 +415,7 @@ async function verifyCopy(snapshot, stage, home, YAML) {
 
 async function verifyExistingSegments(legacyHome, home, YAML) {
   const same = resolve(home) === resolve(legacyHome);
-  const source = !same && await companyInstallation(legacyHome);
+  const source = !same && (await companyInstallation(legacyHome));
   if (!source && !(await stat(join(home, segments))) && !(await stat(join(home, patch)))) return;
   if (source) {
     await physical(resolve(legacyHome), legacyHome);
@@ -387,7 +450,9 @@ export async function migrateCompanyHome({ legacyHome, home, YAML }) {
   await assertProfileWritersStopped(join(legacyHome, profile));
   if (await stat(join(legacyHome, memoryLedger))) await memoryRecords(legacyHome);
   await inventory(legacyHome);
-  return withSegmentSnapshot(legacyHome, YAML, (snapshot) => copyHome(legacyHome, home, YAML, snapshot));
+  return withSegmentSnapshot(legacyHome, YAML, (snapshot) =>
+    copyHome(legacyHome, home, YAML, snapshot),
+  );
 }
 
 async function copyHome(legacyHome, home, YAML, snapshot) {
@@ -417,7 +482,10 @@ async function copyHome(legacyHome, home, YAML, snapshot) {
           if (entry.path === "settings.yaml")
             assertPortableConfig(await readFile(source, "utf8"), legacyHome);
           await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-          if (entry.path === memoryLedger && !(await readFile(source)).equals(await readFile(target)))
+          if (
+            entry.path === memoryLedger &&
+            !(await readFile(source)).equals(await readFile(target))
+          )
             throw Error("GEA_HOME_MIGRATION_MEMORY_CONFLICT");
         }
       }

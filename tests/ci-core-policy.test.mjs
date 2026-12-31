@@ -133,15 +133,32 @@ test("the Windows source review selects its pinned Core without changing default
     repository: repo,
     pull_request: {
       number: 791,
-      base: { repo, ref: "codex/windows-04-base-344", sha: "50e652c1f95d17e75c4a56738c970f80f6b2389f" },
+      base: {
+        repo,
+        ref: "codex/windows-04-base-344",
+        sha: "50e652c1f95d17e75c4a56738c970f80f6b2389f",
+      },
       head: { repo, ref: "codex/windows-04-953-344" },
     },
   };
   const check = async () => {
     await writeFile(file, JSON.stringify(event));
-    return spawnSync(process.execPath, ["--input-type=module", "-e",
-      "import { ciCores } from './scripts/ci-core-policy.mjs'; console.log(ciCores('required', {sourceReview:true})[0].head, ciCores('required')[0].head);",
-    ], { encoding: "utf8", env: { ...process.env, GITHUB_BASE_REF: event.pull_request.base.ref, GITHUB_EVENT_PATH: file } });
+    return spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "import { ciCores } from './scripts/ci-core-policy.mjs'; console.log(ciCores('required', {sourceReview:true})[0].head, ciCores('required')[0].head);",
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_BASE_REF: event.pull_request.base.ref,
+          GITHUB_EVENT_PATH: file,
+        },
+      },
+    );
   };
   const result = await check();
   assert.equal(result.status, 0, result.stderr);

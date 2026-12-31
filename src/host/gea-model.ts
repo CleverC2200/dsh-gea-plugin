@@ -373,7 +373,8 @@ export class GeaModelAdapter extends LlmAdapter {
       );
       if (!route.models.includes(options.model))
         throw LlmError.fromFailure({
-          message: "GEA_MODEL_NOT_FOUND: 当前Agent不支持所选模型，请按当前Agent重新发现并选择模型；不能借用其它Agent的模型身份。",
+          message:
+            "GEA_MODEL_NOT_FOUND: 当前Agent不支持所选模型，请按当前Agent重新发现并选择模型；不能借用其它Agent的模型身份。",
           code: "MODEL_NOT_FOUND",
         });
       const images = await prepareImages(options, route, readImage, signal);
@@ -548,7 +549,10 @@ export class GeaModelAdapter extends LlmAdapter {
       const code = (error as { code?: string })?.code;
       const toolText = code === "GEA_MODEL_TOOL_TEXT";
       if (toolText && !unavailableMpsTools.length && !answerWithoutTools)
-        throw LlmError.fromFailure({ message: (error as Error).message, code: "PROVIDER_PROTOCOL" });
+        throw LlmError.fromFailure({
+          message: (error as Error).message,
+          code: "PROVIDER_PROTOCOL",
+        });
       const converted = networkError(
         idle ? new DOMException(idle.message, "TimeoutError") : error,
         {
@@ -608,13 +612,16 @@ export class GeaModelAdapter extends LlmAdapter {
         yield { type: "finish", reason: { kind: "stop" } };
         return;
       }
-      throw LlmError.fromFailure({
-        message: `${converted.message} requestId=${serverRequestId ?? requestId} clientRequestId=${requestId} traceId=${traceId}`,
-        code: failure.code,
-        ...(correlation ? { requestId: ProviderRequestId(correlation) } : {}),
-        status: details.httpStatus,
-        providerRetryAfterMs: details.providerRetryAfterMs,
-      }, { cause: converted });
+      throw LlmError.fromFailure(
+        {
+          message: `${converted.message} requestId=${serverRequestId ?? requestId} clientRequestId=${requestId} traceId=${traceId}`,
+          code: failure.code,
+          ...(correlation ? { requestId: ProviderRequestId(correlation) } : {}),
+          status: details.httpStatus,
+          providerRetryAfterMs: details.providerRetryAfterMs,
+        },
+        { cause: converted },
+      );
     } finally {
       releaseSource?.();
       cancellation.abort();

@@ -37,13 +37,24 @@ function FeedbackForm({ sessionId, scope }: { sessionId: string; scope: string |
       const result: unknown = await response.json();
       if (operation.signal.aborted) return;
       if (result && typeof result === "object" && "ok" in result) {
-        if (response.ok && result.ok === true && "value" in result && isFeedbackReceipt(result.value)) {
+        if (
+          response.ok &&
+          result.ok === true &&
+          "value" in result &&
+          isFeedbackReceipt(result.value)
+        ) {
           setReportId(result.value.reportId);
           edit("");
           return;
         }
-        if (result.ok === false && "error" in result && result.error && typeof result.error === "object" &&
-            "message" in result.error && typeof result.error.message === "string") {
+        if (
+          result.ok === false &&
+          "error" in result &&
+          result.error &&
+          typeof result.error === "object" &&
+          "message" in result.error &&
+          typeof result.error.message === "string"
+        ) {
           setFailure(result.error.message);
           return;
         }
@@ -60,7 +71,9 @@ function FeedbackForm({ sessionId, scope }: { sessionId: string; scope: string |
   };
   return (
     <>
-      <button type="button" onClick={() => dialog.current?.showModal()}>公司反馈</button>
+      <button type="button" onClick={() => dialog.current?.showModal()}>
+        公司反馈
+      </button>
       <dialog ref={dialog} aria-label="公司反馈" onCancel={close}>
         <h3>公司反馈</h3>
         {reportId ? (
@@ -68,25 +81,45 @@ function FeedbackForm({ sessionId, scope }: { sessionId: string; scope: string |
         ) : (
           <>
             <p>提交后将向公司发送本会话日志、请求清单及可用诊断材料。</p>
-            <textarea aria-label="问题描述" rows={5} style={{ width: "100%" }} value={description}
-              disabled={sending} onChange={event => edit(event.currentTarget.value)} />
+            <textarea
+              aria-label="问题描述"
+              rows={5}
+              style={{ width: "100%" }}
+              value={description}
+              disabled={sending}
+              onChange={(event) => edit(event.currentTarget.value)}
+            />
             {!scope && <p>请先登录 GEA。</p>}
             {failure && <p role="alert">{failure}</p>}
-            <button type="button" disabled={sending || !scope || !description.trim()} onClick={submit}>
+            <button
+              type="button"
+              disabled={sending || !scope || !description.trim()}
+              onClick={submit}
+            >
               {sending ? "提交中…" : "提交"}
             </button>
           </>
         )}
-        <button type="button" onClick={close}>{sending ? "取消" : "关闭"}</button>
+        <button type="button" onClick={close}>
+          {sending ? "取消" : "关闭"}
+        </button>
       </dialog>
     </>
   );
 }
 
-function CompanyFeedback({ sessionId, identity }: { sessionId: string; identity: BusinessIdentityProjection }) {
+function CompanyFeedback({
+  sessionId,
+  identity,
+}: {
+  sessionId: string;
+  identity: BusinessIdentityProjection;
+}) {
   const snapshot = useSyncExternalStore(identity.subscribe, identity.getSnapshot);
   const scope = snapshot.state === "confirmed" ? snapshot.scope : null;
-  return <FeedbackForm key={JSON.stringify([sessionId, scope])} sessionId={sessionId} scope={scope} />;
+  return (
+    <FeedbackForm key={JSON.stringify([sessionId, scope])} sessionId={sessionId} scope={scope} />
+  );
 }
 
 export function mountCompanyFeedback(ctx: Context): void {

@@ -44,7 +44,9 @@ async function until(action, timeout = 60000) {
 if (process.argv[2] === "initialize-worker") {
   const installation = new CompanyInstallation(process.argv[3], windowsCompanyInput.coreHead);
   const resources = join(app, "resources");
-  const { bootstrapCompanyProfile } = await import(pathToFileURL(join(root, "company-bootstrap.mjs")));
+  const { bootstrapCompanyProfile } = await import(
+    pathToFileURL(join(root, "company-bootstrap.mjs"))
+  );
   await bootstrapCompanyProfile({
     root,
     support: join(resources, "runtime"),

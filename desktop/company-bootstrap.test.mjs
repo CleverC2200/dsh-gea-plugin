@@ -1125,10 +1125,7 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
       join(moduleRoot, "dsh-official-bundles/index.mjs"),
       "export const PROFILE_TEMPLATES={web:{bundles:[]}};",
     );
-    await writeFile(
-      join(moduleRoot, "dsh-app-boot/index.mjs"),
-      "export function initProfile(){}",
-    );
+    await writeFile(join(moduleRoot, "dsh-app-boot/index.mjs"), "export function initProfile(){}");
     const result = {
       exitCode: mode === "failure" ? 3 : 0,
       ...(mode === "timeout" ? { timedOut: true } : {}),
@@ -1707,7 +1704,11 @@ test("the 0.2 workspace still initializes the proof for an existing update sourc
   );
   const patch = join(f.profile, "cordis.patch.yml");
   const YAML = createRequire(import.meta.url)("yaml");
-  const pluginUpdates = { source: f.manifest.source, installationProtocol: 1, pollIntervalMs: 1700 };
+  const pluginUpdates = {
+    source: f.manifest.source,
+    installationProtocol: 1,
+    pollIntervalMs: 1700,
+  };
   await writeFile(patch, YAML.stringify([{ id: "gea-proof", config: { pluginUpdates } }]));
   await prepareCompanyBoot({ ...f, workspace: "test" });
   const [row] = YAML.parse(await readFile(patch, "utf8"));

@@ -554,7 +554,8 @@ export function mountBusinessPrompts(
         ? [
             ...assembled.sections,
             {
-              name: "gea-current-shortage", order: ++order,
+              name: "gea-current-shortage",
+              order: ++order,
               text:
                 CURRENT_SHORTAGE_ROUTING +
                 (profile.consumerCode === "base-safety-stock"
@@ -577,14 +578,18 @@ export function mountBusinessPrompts(
           : baseSections;
       const answerPolicy = moduleAnswerPolicy(presetOf(agent) ?? undefined);
       const answerSections = answerPolicy
-        ? [...metricSections, { name: "module-answer-evidence", order: ++order, text: answerPolicy }]
+        ? [
+            ...metricSections,
+            { name: "module-answer-evidence", order: ++order, text: answerPolicy },
+          ]
         : metricSections;
       const policySections =
         presetOf(agent) === AGED_INVENTORY_AGENT_CODE
           ? [
               ...answerSections,
               {
-                name: "gea-aged-openbkn", order: ++order,
+                name: "gea-aged-openbkn",
+                order: ++order,
                 text: `需要实时大日期库存数据时，使用 ${AGED_OPENBKN_TOOL} 获取当前 GEA 账号和 Agent 获准的 OpenBKN 工具清单。用返回的实际工具定义执行大日期库存筛选 Skill。本会话使用 GEA 网关，忽略技能中的本地 MCP 连接步骤。问答使用获准的对象查询。完整报告直接调用 gea_aged_prepare_report，固定工具内部独立检查 run_cypher 并管理交互，不依据问答工具列表判断报告是否可用。准备成功后按 Skill 并行取证，四个分支核验通过后调用 gea_aged_finish_report。每条链路按实际可用工具和回执交付，保留权限错误和证据缺口。`,
               },
             ]

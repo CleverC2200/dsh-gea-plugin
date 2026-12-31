@@ -864,20 +864,30 @@ export async function apply(
                 let value: unknown;
                 switch (endpoint) {
                   case "pending-input/read": {
-                    keys(payload, ["sessionId","scope"]);
-                    if(pageOwner || typeof payload.sessionId!=="string" || typeof payload.scope!=="string" ||
-                       !payload.scope || business.pageSessionScope()!==payload.scope) throw Error("GEA_RECOVERY_UNAVAILABLE");
-                    const id=payload.sessionId as SessionId;
-                    const signal=AbortSignal.any([request.signal,business.identitySignal()]);
-                    await assertSessionResourceAvailable(ctx,id,signal);
-                    business.assertExecutionAllowed(sessionConsumer(ctx,business,id),"view",id);
+                    keys(payload, ["sessionId", "scope"]);
+                    if (
+                      pageOwner ||
+                      typeof payload.sessionId !== "string" ||
+                      typeof payload.scope !== "string" ||
+                      !payload.scope ||
+                      business.pageSessionScope() !== payload.scope
+                    )
+                      throw Error("GEA_RECOVERY_UNAVAILABLE");
+                    const id = payload.sessionId as SessionId;
+                    const signal = AbortSignal.any([request.signal, business.identitySignal()]);
+                    await assertSessionResourceAvailable(ctx, id, signal);
+                    business.assertExecutionAllowed(sessionConsumer(ctx, business, id), "view", id);
                     await desktopLogin.flush();
                     await webLogin.flush();
-                    const messages=await pendingRecovery.read(id,payload.scope,signal);
+                    const messages = await pendingRecovery.read(id, payload.scope, signal);
                     signal.throwIfAborted();
-                    if(business.pageSessionScope()!==payload.scope)throw Error("GEA_RECOVERY_UNAVAILABLE");
-                    business.assertExecutionAllowed(sessionConsumer(ctx,business,id),"view",id);
-                    return Response.json({ok:true,value:messages},{headers:{"Cache-Control":"no-store"}});
+                    if (business.pageSessionScope() !== payload.scope)
+                      throw Error("GEA_RECOVERY_UNAVAILABLE");
+                    business.assertExecutionAllowed(sessionConsumer(ctx, business, id), "view", id);
+                    return Response.json(
+                      { ok: true, value: messages },
+                      { headers: { "Cache-Control": "no-store" } },
+                    );
                   }
                   case "memory/state":
                     keys(payload, []);

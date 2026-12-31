@@ -264,10 +264,7 @@
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^tests/fixtures/windows-02-startup\\.mjs$",
-      "tests": [
-        "scripts/ci-windows-update.test.mjs",
-        "desktop/official-branding.test.mjs"
-      ]
+      "tests": ["scripts/ci-windows-update.test.mjs", "desktop/official-branding.test.mjs"]
     },
     {
       "repo": "dsh-gea-plugin",

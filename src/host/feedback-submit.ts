@@ -76,7 +76,11 @@ export class FeedbackSubmitter {
     const operation = this.perform(sessionId, request.description, cancellation).finally(() =>
       this.active.delete(sessionId),
     );
-    this.active.set(sessionId, { description: request.description, scope: request.scope, operation });
+    this.active.set(sessionId, {
+      description: request.description,
+      scope: request.scope,
+      operation,
+    });
     return operation;
   }
 

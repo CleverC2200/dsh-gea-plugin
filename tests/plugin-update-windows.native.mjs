@@ -15,9 +15,8 @@ if (
   !process.env.GEA_WINDOWS_CONTROLLER
 )
   throw Error("WINDOWS_NATIVE_INPUTS_REQUIRED");
-const { createPluginUpdateController, mountDesktopUpdateOperations, prepareWindowsFileCommit } = await import(
-  pathToFileURL(process.env.GEA_WINDOWS_CONTROLLER)
-);
+const { createPluginUpdateController, mountDesktopUpdateOperations, prepareWindowsFileCommit } =
+  await import(pathToFileURL(process.env.GEA_WINDOWS_CONTROLLER));
 const anchor = join(process.env.GEA_WINDOWS_RUNTIME, "dsh/package.json");
 
 if (process.env.GEA_WINDOWS_RESTART_UPDATE)

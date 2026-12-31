@@ -66,38 +66,56 @@ function pluginSummary(
   unconfirmed: boolean,
 ) {
   if (transportError) return "checkError";
-  if (unconfirmed || items.some(row => row.state === "unknown")) return "unavailable";
-  const active = items.find(row => row.state !== "pending-restart" && pluginUpdateBusy([row]));
+  if (unconfirmed || items.some((row) => row.state === "unknown")) return "unavailable";
+  const active = items.find((row) => row.state !== "pending-restart" && pluginUpdateBusy([row]));
   if (active) return active.state;
   if (checking) return "checking";
   if (pending) return "pending-restart";
-  if (items.some(row => row.state === "check-failed")) return "checkError";
-  if (items.some(row => row.state === "failed")) return "failed";
-  if (items.some(row => row.state === "restored")) return "restored";
-  if (items.some(row => row.state === "blocked")) return "blocked";
+  if (items.some((row) => row.state === "check-failed")) return "checkError";
+  if (items.some((row) => row.state === "failed")) return "failed";
+  if (items.some((row) => row.state === "restored")) return "restored";
+  if (items.some((row) => row.state === "blocked")) return "blocked";
   if (available) return "available";
-  if (!items.length || items.some(row => row.state !== "current" && row.state !== "completed")) return "unavailable";
-  const completed = items.filter(row => row.state === "completed");
+  if (!items.length || items.some((row) => row.state !== "current" && row.state !== "completed"))
+    return "unavailable";
+  const completed = items.filter((row) => row.state === "completed");
   if (!completed.length) return "current";
-  return completed.every(row => row.candidateVersion && row.installedVersion === row.candidateVersion &&
-    row.runningClientVersion === row.candidateVersion && row.runningHostVersion === row.candidateVersion)
+  return completed.every(
+    (row) =>
+      row.candidateVersion &&
+      row.installedVersion === row.candidateVersion &&
+      row.runningClientVersion === row.candidateVersion &&
+      row.runningHostVersion === row.candidateVersion,
+  )
     ? "completed"
     : "unavailable";
 }
 
 function detailPresentation(row: PluginUpdateRow | undefined, inventory?: string) {
   if (!inventory) return { pending: false, inconsistent: false };
-  const versionsMatch = row?.installedVersion === inventory &&
-    row.runningHostVersion === inventory && row.runningClientVersion === inventory;
-  const inconsistent = row?.state === "completed" &&
-    (!versionsMatch || row.candidateVersion !== inventory);
-  const pending = !row || (row.state !== "pending-restart" && row.installedVersion !== inventory) ||
-    (row.state === "verifying" || row.state === "restoring" || row.state === "confirming") && !versionsMatch;
+  const versionsMatch =
+    row?.installedVersion === inventory &&
+    row.runningHostVersion === inventory &&
+    row.runningClientVersion === inventory;
+  const inconsistent =
+    row?.state === "completed" && (!versionsMatch || row.candidateVersion !== inventory);
+  const pending =
+    !row ||
+    (row.state !== "pending-restart" && row.installedVersion !== inventory) ||
+    ((row.state === "verifying" || row.state === "restoring" || row.state === "confirming") &&
+      !versionsMatch);
   return { pending, inconsistent };
 }
 function UpdateBadge({ subject, updates, t }: Props): ReactNode {
   const name = targetName(subject);
-  return name ? <DetailBadge name={name} inventory={subject.kind === "bundle" ? subject.pkg.version : undefined} updates={updates} t={t} /> : null;
+  return name ? (
+    <DetailBadge
+      name={name}
+      inventory={subject.kind === "bundle" ? subject.pkg.version : undefined}
+      updates={updates}
+      t={t}
+    />
+  ) : null;
 }
 function tone(state: PluginUpdateRow["state"] | "submitting"): TagTone {
   if (["failed", "check-failed", "unknown"].includes(state)) return "danger";
@@ -110,18 +128,23 @@ function DetailBadge({
   inventory,
   updates,
   t,
-}: { name: string; inventory?: string; updates: Owner } & PropsLocale<typeof pluginUpdateLocale>): ReactNode {
+}: { name: string; inventory?: string; updates: Owner } & PropsLocale<
+  typeof pluginUpdateLocale
+>): ReactNode {
   const state = useDetail(updates),
     row = state.items.find((row) => row.packageName === name);
   const detail = detailPresentation(row, inventory);
   const stage =
-    detail.inconsistent || inventory && state.transportError ? "unknown"
-      : detail.pending && (!row || row.state === "current" || row.state === "available" || row.state === "restored") ? "confirming"
-      : state.submitting?.split(",").includes(name) && (!row || row.state === "available")
-      ? "submitting"
-      : state.checking
-        ? "checking"
-        : (row?.state ?? "idle");
+    detail.inconsistent || (inventory && state.transportError)
+      ? "unknown"
+      : detail.pending &&
+          (!row || row.state === "current" || row.state === "available" || row.state === "restored")
+        ? "confirming"
+        : state.submitting?.split(",").includes(name) && (!row || row.state === "available")
+          ? "submitting"
+          : state.checking
+            ? "checking"
+            : (row?.state ?? "idle");
   return (
     <span role="status">
       <Tag tone={tone(stage)}>{t(stage)}</Tag>
@@ -183,8 +206,14 @@ function DetailSection({
     row = state.items.find((row) => row.packageName === name);
   const detail = detailPresentation(row, installedVersion);
   const problem = problemText(row?.problem, t);
-  const verifying = detail.pending && !detail.inconsistent && !state.transportError &&
-    (!row || row.state === "current" || row.state === "available" || pluginUpdateBusy([row]) && row.state !== "unknown" && row.state !== "pending-restart");
+  const verifying =
+    detail.pending &&
+    !detail.inconsistent &&
+    !state.transportError &&
+    (!row ||
+      row.state === "current" ||
+      row.state === "available" ||
+      (pluginUpdateBusy([row]) && row.state !== "unknown" && row.state !== "pending-restart"));
   const runtimeLabel = verifying ? t("confirming") : t("unavailable");
   const error =
     row?.state === "blocked" && problem
@@ -205,9 +234,17 @@ function DetailSection({
         <dt>{t("installed")}</dt>
         <dd>{installedVersion ?? row?.installedVersion ?? t("unavailable")}</dd>
         <dt>{t("host")}</dt>
-        <dd>{detail.pending || detail.inconsistent ? runtimeLabel : row?.runningHostVersion ?? t("unavailable")}</dd>
+        <dd>
+          {detail.pending || detail.inconsistent
+            ? runtimeLabel
+            : (row?.runningHostVersion ?? t("unavailable"))}
+        </dd>
         <dt>{t("client")}</dt>
-        <dd>{detail.pending || detail.inconsistent ? runtimeLabel : row?.runningClientVersion ?? t("unavailable")}</dd>
+        <dd>
+          {detail.pending || detail.inconsistent
+            ? runtimeLabel
+            : (row?.runningClientVersion ?? t("unavailable"))}
+        </dd>
         <dt>{t("candidate")}</dt>
         <dd>{row?.candidateVersion ?? t("unavailable")}</dd>
       </dl>
@@ -316,18 +353,35 @@ function updateView(
         !["pending-restart", "unknown", "checking"].includes(row.state) && pluginUpdateBusy([row]),
     );
   const hasUpdate = Boolean(desktopTarget || pending || pluginAvailable);
-  const liveOnly = client.supported && !desktopTarget && !pending && !plugins.managedOffer &&
-    pluginAvailable && available.length === 1 && available[0]?.packageName === "@changfenhuang/dsh-genui";
+  const liveOnly =
+    client.supported &&
+    !desktopTarget &&
+    !pending &&
+    !plugins.managedOffer &&
+    pluginAvailable &&
+    available.length === 1 &&
+    available[0]?.packageName === "@changfenhuang/dsh-genui";
   const canUpdate =
     !busy &&
     !checking &&
     (client.canRestartUpdate && pending
       ? plugins.restartReady === true
-      : Boolean(liveOnly || (desktopTarget && client.canOpen) || (pluginAvailable && client.canRestartUpdate)));
+      : Boolean(
+          liveOnly ||
+          (desktopTarget && client.canOpen) ||
+          (pluginAvailable && client.canRestartUpdate),
+        ));
   return {
     liveOnly,
-    live: !desktopTarget && !pending && !plugins.managedOffer && (available.length === 1 && available[0]?.packageName === "@changfenhuang/dsh-genui" ||
-      busy && plugins.items.some(row => row.packageName === "@changfenhuang/dsh-genui" && pluginUpdateBusy([row]))),
+    live:
+      !desktopTarget &&
+      !pending &&
+      !plugins.managedOffer &&
+      ((available.length === 1 && available[0]?.packageName === "@changfenhuang/dsh-genui") ||
+        (busy &&
+          plugins.items.some(
+            (row) => row.packageName === "@changfenhuang/dsh-genui" && pluginUpdateBusy([row]),
+          ))),
     desktopTarget,
     pending,
     pluginAvailable,
@@ -341,14 +395,18 @@ function updateView(
 function startAvailableUpdates(updates: Owner, desktop: DesktopOwner) {
   const client = desktop.getSnapshot();
   const plugins = updates.getSnapshot();
-  const { canUpdate, desktopTarget, pending, pluginAvailable, liveOnly } = updateView(plugins, client);
+  const { canUpdate, desktopTarget, pending, pluginAvailable, liveOnly } = updateView(
+    plugins,
+    client,
+  );
   if (!canUpdate) return;
   if (liveOnly) {
     void updates.updateGenui();
     return;
   }
   if (
-    client.canRestartUpdate && (!desktopTarget || client.canRestartDesktop) &&
+    client.canRestartUpdate &&
+    (!desktopTarget || client.canRestartDesktop) &&
     (pending || pluginAvailable || (desktopTarget && pluginSuiteReady(plugins.items)))
   ) {
     void updates.updateAll(desktopTarget ? { kind: "desktop", version: desktopTarget } : undefined);
@@ -381,7 +439,15 @@ function UpdateButton({
         if (!disabled) onClick();
       }}
     >
-      {t(view.busy ? "updatingAll" : retryInstall ? "retryInstallation" : view.live ? "liveButton" : "updateAll")}
+      {t(
+        view.busy
+          ? "updatingAll"
+          : retryInstall
+            ? "retryInstallation"
+            : view.live
+              ? "liveButton"
+              : "updateAll",
+      )}
     </Button>
   );
 }
@@ -407,11 +473,7 @@ function PluginUpdatesTab({ updates, desktop, t }: UpdateProps): ReactNode {
     </section>
   );
 }
-function SettingsUpdate({
-  updates,
-  desktop,
-  t,
-}: UpdateProps): ReactNode {
+function SettingsUpdate({ updates, desktop, t }: UpdateProps): ReactNode {
   const plugins = useDetail(updates);
   const client = useSyncExternalStore(desktop.subscribe, desktop.getSnapshot);
   const view = updateView(plugins, client);
@@ -503,11 +565,25 @@ function UpdateCard({
           : client.checked && state?.phase === "idle"
             ? t("desktopIdle")
             : t("idle");
-  const genui = plugins.items.find(row => row.packageName === "@changfenhuang/dsh-genui");
-  const recovery = genui?.state === "restored" ? t("genuiBack")
-    : genui?.state === "unknown" ? t("genuiUnknown")
-    : genui?.state === "failed" ? t(genui.diagnostic === "GENUI_BUSY" ? "genuiBusy" : "failedReason") : null;
-  const pluginStatus = t(pluginSummary(plugins.items, checking, pending, pluginAvailable, !!plugins.transportError, plugins.confirmationUnconfirmed))
+  const genui = plugins.items.find((row) => row.packageName === "@changfenhuang/dsh-genui");
+  const recovery =
+    genui?.state === "restored"
+      ? t("genuiBack")
+      : genui?.state === "unknown"
+        ? t("genuiUnknown")
+        : genui?.state === "failed"
+          ? t(genui.diagnostic === "GENUI_BUSY" ? "genuiBusy" : "failedReason")
+          : null;
+  const pluginStatus = t(
+    pluginSummary(
+      plugins.items,
+      checking,
+      pending,
+      pluginAvailable,
+      !!plugins.transportError,
+      plugins.confirmationUnconfirmed,
+    ),
+  );
   if (!wide || (manual === "closed" && !newVersion)) return null;
   return (
     <article
@@ -570,12 +646,18 @@ function UpdateCard({
               </span>
             )}
           </section>
-          {genui?.state === "unknown" && genui.diagnostic === "GENUI_RECOVERY_UNCONFIRMED" &&
-            client.canRestartUpdate && !busy && (
-            <Button size="sm" variant="outline" onClick={() => void updates.restart()}>{t("restart")}</Button>
-          )}
+          {genui?.state === "unknown" &&
+            genui.diagnostic === "GENUI_RECOVERY_UNCONFIRMED" &&
+            client.canRestartUpdate &&
+            !busy && (
+              <Button size="sm" variant="outline" onClick={() => void updates.restart()}>
+                {t("restart")}
+              </Button>
+            )}
           {recovery && !busy && genui?.state !== "unknown" && (
-            <Button size="sm" variant="outline" onClick={check}>{t("retryCheck")}</Button>
+            <Button size="sm" variant="outline" onClick={check}>
+              {t("retryCheck")}
+            </Button>
           )}
           <UpdateButton
             view={view}

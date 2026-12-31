@@ -79,7 +79,7 @@ export function mountPluginUpdates(
   const lifetime = new AbortController(),
     routes: (() => void)[] = [];
   const startupReadiness = startupReadinessCheck();
-  const livePages = new Map<string,{time:number; idle:boolean}>();
+  const livePages = new Map<string, { time: number; idle: boolean }>();
   const pages = new Map<string, { nonce: string; expires: number }>();
   const observations = new Map<string, Extract<ClientModuleObservation, { kind: "observed" }>>();
   const readRuntimeProofs = async () => {
@@ -175,21 +175,27 @@ export function mountPluginUpdates(
         controller = createPluginUpdateController({
           live: {
             pollIntervalMs: pollInterval,
-            repairRoot: updateObject(config.core).kind === "desktop" ? String(updateObject(config.core).root) : "",
+            repairRoot:
+              updateObject(config.core).kind === "desktop"
+                ? String(updateObject(config.core).root)
+                : "",
             async replace(mount) {
               const hmr = ctx.get("hmr");
               if (!hmr) throw Error("GENUI_RESTART_REQUIRED");
               return hmr.runExclusive(async () => {
                 await mount();
                 const result = await hmr.reconcileProfile(["genui"]);
-                if (result.restartReason || result.pending.length || result.warnings.length) throw Error("GENUI_RESTART_REQUIRED");
+                if (result.restartReason || result.pending.length || result.warnings.length)
+                  throw Error("GENUI_RESTART_REQUIRED");
               });
             },
             changed: () => ctx.emit("plugin-manager/changed", { reason: "plugin" }),
             enabled: () => !!ctx.get("hmr"),
             observedSince: (id, since) => (livePages.get(id)?.time ?? 0) > since,
             idle: (since) => {
-              const fresh = [...livePages.values()].filter(page => Date.now()-page.time <= Math.max(8000,pollInterval*3));
+              const fresh = [...livePages.values()].filter(
+                (page) => Date.now() - page.time <= Math.max(8000, pollInterval * 3),
+              );
               return fresh.length === 1 && fresh[0]!.idle && fresh[0]!.time > since;
             },
           },
@@ -276,7 +282,11 @@ export function mountPluginUpdates(
                 payload.pageIdentity.length > 200
               )
                 throw Error("UPDATE_REQUEST_INVALID");
-              for (const [id, page] of pages) if (page.expires <= Date.now()) { pages.delete(id); livePages.delete(id); }
+              for (const [id, page] of pages)
+                if (page.expires <= Date.now()) {
+                  pages.delete(id);
+                  livePages.delete(id);
+                }
               let page = pages.get(payload.pageIdentity);
               if (!page) {
                 page = { nonce: randomUUID(), expires: 0 };
@@ -426,11 +436,17 @@ export function mountPluginUpdates(
                     nonce: report.nonce,
                   },
                 });
-              const idle = report.genuiIdle === true && report.modules.some(mod => mod.stamp.name === "@changfenhuang/dsh-genui");
-              livePages.set(report.pageIdentity, {time: receivedAt, idle});
+              const idle =
+                report.genuiIdle === true &&
+                report.modules.some((mod) => mod.stamp.name === "@changfenhuang/dsh-genui");
+              livePages.set(report.pageIdentity, { time: receivedAt, idle });
               await controller.reconcileRuntime();
               await controller.confirmDesktop();
-              if (!stopped && startupReadiness.confirmed(controller.snapshot().items, report.modules)) void checks?.check();
+              if (
+                !stopped &&
+                startupReadiness.confirmed(controller.snapshot().items, report.modules)
+              )
+                void checks?.check();
             }
             revision++;
             return Response.json({ ok: true, value: null });
@@ -452,7 +468,9 @@ export function mountPluginUpdates(
       await ready();
       if (controllerReady && !stopped && controller) {
         const finish = startupReadiness.begin();
-        const snapshot = await controller.check(AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]));
+        const snapshot = await controller.check(
+          AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]),
+        );
         finish(snapshot.items);
       }
     });

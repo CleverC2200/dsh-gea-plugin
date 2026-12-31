@@ -41,5 +41,5 @@ test("frozen runtime inventory reflects only receipted client bytes", async () =
     files[1],
     files[2],
   ]);
-  await assert.rejects(project("forged"), /lib[\/]client.js/);
+  await assert.rejects(project("forged"), /lib[/]client.js/);
 });
