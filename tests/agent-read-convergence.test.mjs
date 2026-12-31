@@ -37,6 +37,7 @@ function fixture(t) {
   };
   const ctx = {
     agents: { get: agentFor },
+    agentPresets: { presetForSession: (session) => session.preset },
     sessionProjections: { stateOf: (session) => session.preset },
     effect: (f) => f(),
     tools: {

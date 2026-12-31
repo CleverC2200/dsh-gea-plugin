@@ -52,6 +52,7 @@ test("business section policy preserves native UI protocol and leaves ordinary c
       get: () => undefined,
     },
     agents: { get: () => agent },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     on: (name, fn) => {
       hooks.set(name, fn);

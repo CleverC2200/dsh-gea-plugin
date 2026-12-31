@@ -174,6 +174,7 @@ async function fixture(
       ],
     },
     agentPresets: {
+      presetForSession: (session) => session.preset,
       readDocument: async () => ({
         agentPreset: "standard",
         content: JSON.stringify([{ name: "@deepseek-ai/dsh-persona" }]),

@@ -59,6 +59,7 @@ async function fixture(t) {
   const ctx = {
     tools,
     agents: { get: () => agent, list: () => [agent] },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       list: async () => {

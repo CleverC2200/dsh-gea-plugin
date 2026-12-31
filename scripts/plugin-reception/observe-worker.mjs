@@ -82,7 +82,7 @@ try {
     home: v.home,
     cwd: v.home,
     startedBundles: profile.layers.map((layer) => layer.packageName),
-    overlays: [],
+    overlayPaths: [],
     telemetryDisabledEnv: "1",
   };
   checkpoint("resolution");

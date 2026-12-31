@@ -40,6 +40,7 @@ test("aged inventory opens a chat preset with its packaged persona and all eight
     agentResources,
     effect: (setup) => releases.push(setup()),
     agents: { get: () => ({ session: {} }) },
+    agentPresets: { presetForSession: () => "aged-inventory" },
     sessionProjections: { stateOf: () => "aged-inventory" },
   };
   const contract = await mountAgedInventoryAgent(ctx);
@@ -97,6 +98,7 @@ test("aged inventory reports an unregistered Agent before accessing the MCP", as
       agentResources: {
         list: async () => [{ id: preset, kind: "prompt", installed: true, enabled: true }],
       },
+      agentPresets: { presetForSession: () => preset },
       sessionProjections: { stateOf: () => preset },
       tools: {
         register: (definition) => {
@@ -149,6 +151,7 @@ test("大日期问答和固定报告工具分别发现网关权限并执行随�
         return () => tools.delete(tool.name);
       },
     },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       list: async () => [{ id: preset, kind: "prompt", installed: true, enabled }],

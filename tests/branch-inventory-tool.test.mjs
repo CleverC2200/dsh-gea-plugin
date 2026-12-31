@@ -26,6 +26,7 @@ const fixture = (execute, readySummary = false) => {
       },
     },
     agents: { get: () => agent },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       cubeSource: (id) =>

@@ -29,10 +29,8 @@ const graph = [
     peerDependencies: { [W]: "1.0.0", [M]: "2.0.0" },
   },
 ];
-test("the candidate upgrades the published GEA and is accepted by the desktop version reader", async () => {
-  const { version } = JSON.parse(
-    await readFile(new URL("../package.json", import.meta.url), "utf8"),
-  );
+test("the 0.2 update is accepted by the legacy desktop version reader", async () => {
+  const version = "0.0.544";
   const online = [
     { name: W, version: "0.1.178" },
     { name: M, version: "0.6.3-company.92" },
@@ -131,6 +129,33 @@ test("personal memory is an optional update alongside the unchanged three-packag
     parsePluginChannel({ ...old, optionalReleases: [ref(memory.name), ref(memory.name)] }),
   );
 });
+test("the Windows 0.4 suite updates the bundled Workbench and GEA while keeping Manage", async () => {
+  const source = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  const rc = { head: "8f9cd993bccded99b4b01fe517f3823dfc61a1f5", version: "0.4.0-rc.1", sdk: {} };
+  assert.equal(source.engines.dsh, rc.version);
+  const installed = [
+    { name: W, version: "0.1.327-r17.1" },
+    { name: M, version: "0.6.3-company.120.r17.1" },
+    { name: G, version: "0.0.543-r17.1" },
+  ];
+  const releases = installed.map(({ name, version }) => ({
+    name,
+    version: name === G ? source.version : name === W ? "0.1.328-r17.1" : version,
+    supportedCores: [rc],
+    dataCompatibility: { kind: "preserve" },
+  }));
+  const plan = planPluginSuiteVersions({ core: rc, releases, installed });
+  assert.equal(plan.kind, "ready");
+  assert.deepEqual(
+    plan.releases.map(({ name }) => name),
+    [W, G],
+  );
+  assert.throws(
+    () => companyReleaseIndex(G, source.version),
+    /GEA_LEGACY_ARCHIVE_VERSION_UNSUPPORTED/,
+  );
+});
+
 test("the production declaration accepts published Workbench versions and retains explicit boundaries", async () => {
   const source = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const manifest = productionManifest(source, {
@@ -150,6 +175,12 @@ test("the production declaration accepts published Workbench versions and retain
         },
       ],
     });
+  if (source.engines?.dsh === "0.4.0-rc.1") {
+    for (const valid of ["0.1.327-r17.1", "0.1.328-r17.1"]) assert.deepEqual(issues(valid), []);
+    for (const invalid of ["0.1.72", "0.1.327", "0.1.328", "0.1.329-r17.1", "0.999.0"])
+      assert.ok(issues(invalid).some((issue) => issue.code === "PEER_INCOMPATIBLE"));
+    return;
+  }
   assert.deepEqual(issues("0.1.72"), []);
   assert.deepEqual(issues("0.1.73"), []);
   assert.deepEqual(issues("0.1.76"), []);

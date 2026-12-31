@@ -243,6 +243,7 @@ function serviceFixture() {
       get: (id) => (profiles.has(id) ? { id, session: { id } } : undefined),
       list: () => [...profiles.keys()].map((id) => ({ id, session: { id } })),
     },
+    agentPresets: { presetForSession: (session) => profiles.get(session.id) },
     sessionProjections: { stateOf: (session) => profiles.get(session.id) },
     agentResources: {
       cubeSource: (id) =>

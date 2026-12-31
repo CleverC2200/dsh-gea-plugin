@@ -40,6 +40,7 @@ function fixture(t) {
   const registered = new Map();
   const ctx = {
     agents: { get: () => ({ session: {} }) },
+    agentPresets: { presetForSession: () => "gea-readonly" },
     sessionProjections: { stateOf: () => "gea-readonly" },
     effect: (fn) => {
       const off = fn();

@@ -32,7 +32,7 @@ async function start(home, config = {}) {
         patchPath: join(dir, "cordis.patch.yml"),
         installAnchor: join(home, "package.json"),
         startedBundles: [],
-        overlays: [],
+        overlayPaths: [],
         telemetryDisabledEnv: undefined,
       });
       ctx.provide("connection", {

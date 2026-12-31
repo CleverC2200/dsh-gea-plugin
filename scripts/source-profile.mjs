@@ -253,7 +253,7 @@ async function preparePlugins(core, runtime, deployment, { sources, id = randomU
         {
           home,
           patchPath,
-          overlays: [],
+          overlayPaths: [],
         },
         {
           layers,

@@ -165,6 +165,7 @@ test("repeated catalog, query and evidence calls retain business and standard to
   const ctx = {
     tools: toolService,
     agents: { get: () => agent, list: () => [agent] },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       cubeSource: (id) =>

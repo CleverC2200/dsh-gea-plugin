@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import semver from "semver";
 import { createRequire } from "node:module";
 import { validateServiceAccounts } from "../src/shared/service-accounts.js";
 import { resolveEnvironments } from "../src/shared/environments.js";
@@ -114,7 +115,15 @@ export function resolveWorkbench(anchor = import.meta.url) {
     const manifest = JSON.parse(
       readFileSync(dependency.resolve("@cleverc2200/dsh-agent-workbench/package.json"), "utf8"),
     );
-    if (!/^0\.1\.\d+$/.test(manifest.version))
+    if (
+      !/^0\.1\.\d+$/.test(manifest.version) &&
+      !semver.satisfies(
+        manifest.version,
+        createRequire(import.meta.url)("../package.json").peerDependencies[
+          "@cleverc2200/dsh-agent-workbench"
+        ],
+      )
+    )
       throw new Error("WORKBENCH_INCOMPATIBLE: expected 0.1.x");
     return dependency.resolve("@cleverc2200/dsh-agent-workbench");
   } catch (error) {

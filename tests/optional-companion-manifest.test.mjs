@@ -5,10 +5,11 @@ import { readFile } from "node:fs/promises";
 import { validatePluginCombination } from "../src/shared/plugin-release.mjs";
 import { productionManifest } from "../scripts/production-manifest.mjs";
 const source = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+const rc = source.engines?.dsh === "0.4.0-rc.1";
 const versions = {
-  "@cleverc2200/dsh-agent-workbench": "0.1.10",
+  "@cleverc2200/dsh-agent-workbench": rc ? "0.1.327-r17.1" : "0.1.10",
   "dsh-agent-manage": source.peerDependencies["dsh-agent-manage"],
-  "@changfenhuang/dsh-genui": "0.11.3",
+  "@changfenhuang/dsh-genui": rc ? "0.18.0-company.2.r17.1" : "0.11.3",
 };
 test("ordinary three-package manifest keeps required companions and exact optional enhancement peers", () => {
   const manifest = productionManifest(source, versions);
@@ -26,7 +27,10 @@ test("ordinary three-package manifest keeps required companions and exact option
   assert.equal(manifest.peerDependencies[name], source.peerDependencies?.[name] ?? versions[name]);
   assert.equal(manifest.peerDependenciesMeta?.[name]?.optional, true);
   assert.equal(manifest.dependencies[name], undefined);
-  assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], "4.0.4 || 4.0.5-alpha.1");
+  assert.equal(
+    manifest.peerDependencies["@deepseek-ai/cordis"],
+    rc ? "4.3.0" : "4.0.4 || 4.0.5-alpha.1",
+  );
 });
 test("production manifest preserves an existing exact peer when another package gets an independent version", () => {
   const manifest = productionManifest(source, {
@@ -53,8 +57,8 @@ test("production manifest preserves an existing exact peer when another package 
 
 test("production release accepts the integrated inventory companion versions", () => {
   const targets = {
-    "@cleverc2200/dsh-agent-workbench": "0.1.46",
-    "dsh-agent-manage": "0.6.3-company.42",
+    "@cleverc2200/dsh-agent-workbench": rc ? "0.1.328-r17.1" : "0.1.46",
+    "dsh-agent-manage": rc ? "0.6.3-company.120.r17.1" : "0.6.3-company.42",
   };
   const manifest = productionManifest(source, { ...versions, ...targets });
   for (const [name, version] of Object.entries(targets))
@@ -68,9 +72,12 @@ test("production release accepts the integrated inventory companion versions", (
 test("GenUI source update preserves installed optional companion compatibility", () => {
   const manifest = productionManifest(source, {
     ...versions,
-    "@changfenhuang/dsh-genui": "0.16.0-company.1",
+    "@changfenhuang/dsh-genui": rc ? "0.18.0-company.2.r17.2" : "0.16.0-company.1",
   });
-  for (const version of [undefined, "0.11.3", "0.16.0-company.1"]) {
+  for (const version of [
+    undefined,
+    ...(rc ? ["0.18.0-company.2.r17.1", "0.18.0-company.2.r17.2"] : ["0.11.3", "0.16.0-company.1"]),
+  ]) {
     const peers = Object.entries(manifest.peerDependencies)
       .filter(([name]) => name !== "@changfenhuang/dsh-genui")
       .map(([name, range]) => ({

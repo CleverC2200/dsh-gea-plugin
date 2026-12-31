@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
 const builder = fileURLToPath(new URL("./build.mjs", import.meta.url));
-const outputs = ["lib/host.js", "lib/client.js"];
+const outputs = ["lib/host.js", "lib/client.js", "lib/memory-session-data.js"];
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "gea-build-test-"));
@@ -24,6 +24,7 @@ async function fixture(t) {
   );
   const inputs = {
     "src/host.ts": "export const value = 'host-original';",
+    "src/memory-session-data.ts": "export const value = 'memory';",
     "src/client.tsx": "export const value = 'client';",
   };
   for (const [file, content] of Object.entries(inputs)) {

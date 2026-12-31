@@ -25,6 +25,7 @@ async function bundled(entryPoint) {
 test("a generic Skill session can use ordinary model routing but cannot claim a business Consumer", () => {
   const ctx = {
     agents: { get: () => ({ session: {} }) },
+    agentPresets: { presetForSession: () => "agent-resource-skill" },
     sessionProjections: { stateOf: () => "agent-resource-skill" },
   };
   const business = {
@@ -149,6 +150,7 @@ test("business masks deny unavailable GEA tools while preserving official preset
   const ctx = {
     tools,
     agents: { get: () => agent, list: () => [agent] },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       cubeSource: (id) =>
