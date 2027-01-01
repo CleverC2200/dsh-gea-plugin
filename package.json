@@ -1,6 +1,6 @@
 {
   "name": "@cleverc2200/gea-dsh-prototype",
-  "version": "0.0.543-r17.2",
+  "version": "0.0.543-r17.3",
   "private": true,
   "geaPluginUpdateStrategy": "managed-suite",
   "packageManager": "pnpm@11.27.0",
@@ -239,7 +239,7 @@
   ],
   "peerDependencies": {
     "@changfenhuang/dsh-genui": ">=0.18.0-company.2.r17.1 <0.18.0",
-    "@cleverc2200/dsh-agent-workbench": ">=0.1.327-r17.1 <0.1.327-r18 || 0.1.328-r17.1",
+    "@cleverc2200/dsh-agent-workbench": ">=0.1.327-r17.1 <0.1.327-r18 || 0.1.328-r17.1 || 0.1.328-r17.2",
     "@deepseek-ai/cordis": "4.3.0",
     "@deepseek-ai/dsh-api-session-controller": "0.4.0-rc.1",
     "@deepseek-ai/dsh-app-boot": "0.4.0-rc.1",
