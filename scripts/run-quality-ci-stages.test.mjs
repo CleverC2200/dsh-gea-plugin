@@ -151,6 +151,7 @@ function fixture(
   json(join(gea, "scripts/supported-cores.json"), [
     {
       head: coreHead,
+      version: "0.4.0-rc.1",
       nodeMajor: 24,
       lockSha256: hash(readFileSync(join(core, "pnpm-lock.yaml"))),
       packageManager: "pnpm@11.11.0",

@@ -3,7 +3,7 @@
   "repositories": [
     {
       "repo": "dsh-agent-workbench",
-      "head": "da50db21d65774c51659161e80ed6d49a4efac82"
+      "head": "d03a2df7906300aa441d3395aa6b8dafd758f1a0"
     },
     {
       "repo": "dsh-agent-manage",

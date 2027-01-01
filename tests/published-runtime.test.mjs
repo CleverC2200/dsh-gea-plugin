@@ -60,7 +60,9 @@ test("fixed Core and workbench resolve while ordinary patches preserve the offic
   assert.equal(core.id, undefined, "a private adaptation cannot pass as an official Core axis");
   assert.deepEqual(
     await readFile(resolve(coreRoot, "pnpm-lock.yaml")),
-    execFileSync("git", ["-C", coreRoot, "show", core.head + ":pnpm-lock.yaml"]),
+    execFileSync("git", ["-C", coreRoot, "show", core.head + ":pnpm-lock.yaml"], {
+      maxBuffer: 32 * 1024 * 1024,
+    }),
   );
   for (const [section, name, link, version] of [
     [
@@ -159,7 +161,7 @@ test("bundle overlays keep the data workspace independent of the installed versi
   });
   assert.equal(
     patch.find((row) => row.id === "agent-workbench").config.cwd,
-    "/user-data/workspace",
+    resolve("/user-data", "workspace"),
   );
   assert.equal(patch.find((row) => row.id === "gea-proof").config.runtimeDir, "/user-data");
   assert.equal(
