@@ -47,7 +47,7 @@ test("orchestration exposes fixed inventory reads while ordinary sessions remain
   });
   assert.ok(assembled.tools.some((tool) => tool.name === "gea_branch_inventory"));
   assert.ok(assembled.tools.some((tool) => tool.name === "gea_current_shortage"));
-  assert.deepEqual(assembled.sections, [{ name: original.name, text: original.text }]);
+  assert.deepEqual(assembled.sections, [original]);
   f.setEnabled(false);
   for (const name of ["gea_branch_inventory", "gea_current_shortage"])
     assert.equal((await f.execute(name, {}, "orchestration")).isError, true);

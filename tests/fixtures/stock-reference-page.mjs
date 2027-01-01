@@ -41,14 +41,18 @@ export async function stockReferencePage(
     state,
     (body) => {
       const reference = /dsh-page:(R[a-f0-9]{12})/;
-      const index = body.messages.findLastIndex(
-        (message) =>
-          message.role === "user" &&
-          typeof message.content === "string" &&
-          reference.test(message.content),
-      );
+      const userText = (message) =>
+        message.role !== "user"
+          ? ""
+          : typeof message.content === "string"
+            ? message.content
+            : message.content
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("");
+      const index = body.messages.findLastIndex((message) => reference.test(userText(message)));
       assert.notEqual(index, -1, "the fixture must receive a referenced user question");
-      const id = reference.exec(body.messages[index].content)[1];
+      const id = reference.exec(userText(body.messages[index]))[1];
       return body.messages.slice(index + 1).some((message) => message.role === "tool")
         ? { content: "引用读取结束" }
         : {

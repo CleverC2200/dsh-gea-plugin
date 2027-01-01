@@ -332,18 +332,15 @@ test(
         60000,
       );
       const receipts = readToolResults(rows);
-      if (expected === "MENU_WITHDRAWN") {
+      if (expected === "OWNER_RELEASED") {
         const currentRequests = modelRequests.slice(modelRequestStart);
-        assert.equal(currentRequests.length, 1);
-        assert.ok(
-          currentRequests.every(
-            (request) => !request.tools.some((entry) => entry.function.name === "gea_page"),
-          ),
-        );
+        assert.equal(currentRequests.length, 0, "released page owner must not reach the model");
         const currentRows = rows.slice(priorRows.length);
         assert.equal(currentRows.filter((row) => row.type === "tool/call").length, 0);
-        assert.ok(currentRows.some((row) => row.type === "turn/end"));
-        assert.match(JSON.stringify(currentRows), /fixture closed-page turn completed/);
+        assert.equal(
+          currentRows.find((row) => row.type === "turn/end")?.data.reason.kind,
+          "blocked",
+        );
         assert.doesNotMatch(
           JSON.stringify(currentRows),
           /USER_PAGE_REFERENCE|FC001|gea-html-inventory-fc/,
@@ -399,7 +396,7 @@ test(
       "REFERENCE_UNAVAILABLE",
       `请解释 @[FC001](dsh-page:${referenceId})`,
     );
-    await promptPage(branchSession, "MENU_WITHDRAWN");
+    await promptPage(branchSession, "OWNER_RELEASED");
     const currentAuthority = await page.evaluate(() =>
       fetch("/api/gea-html/identity")
         .then((response) => response.json())
@@ -495,11 +492,7 @@ test(
     );
     assert.equal(crossIdentity.status, 400);
     assert.equal(crossIdentity.value.error, "PAGE_SESSION_IDENTITY_MISMATCH");
-    await promptPage(
-      branchSession,
-      "REFERENCE_UNAVAILABLE",
-      `请解释 @[FC001](dsh-page:${referenceId})`,
-    );
+    await promptPage(branchSession, "OWNER_RELEASED", `请解释 @[旧引用](dsh-page:${referenceId})`);
     await app.rpc("logout");
     userId = "9007199254740994";
     tenantId = "0";

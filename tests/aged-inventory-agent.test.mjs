@@ -176,7 +176,11 @@ test("大日期问答和固定报告工具分别发现网关权限并执行随�
                 "query_object_instance",
                 ...(cypher ? ["run_cypher"] : []),
                 "get_object_types",
-              ].map((name) => ({ name, inputSchema: { type: "object" } })),
+              ].map((name) => ({
+                name,
+                inputSchema: { type: "object" },
+                _meta: { sourceType: "MCP", sourceCode: "openbkn" },
+              })),
             };
           if (method === "tools/call") {
             const { name, arguments: args } = params;
