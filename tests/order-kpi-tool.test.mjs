@@ -463,6 +463,11 @@ test("generic KPI route preserves authorized Cube and knowledge tools for other 
     prompts: true,
     extraTools: [
       {
+        name: "weknora_list_knowledge_bases",
+        inputSchema: { type: "object" },
+        _meta: { sourceType: "MCP", sourceCode: "mcp.weknora" },
+      },
+      {
         name: "weknora_ask",
         inputSchema: { type: "object" },
         _meta: { sourceType: "MCP", sourceCode: "mcp.weknora" },
