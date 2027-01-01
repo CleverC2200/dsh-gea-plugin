@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { registerHtmlPlugins } from "../src/html-plugins.ts";
 import { compiledSource } from "./fixtures/compiled-source.mjs";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { readSupportedCore } from "../scripts/supported-cores.mjs";
 async function managedResources(t) {
@@ -22,20 +21,18 @@ async function managedResources(t) {
   });
   const core = resolve("../../official-latest-standard");
   await readSupportedCore(core);
-  const { entryListSchema } = await import(
+  const { parseEntryYaml, stringifyEntryYaml } = await import(
     pathToFileURL(join(core, "vendor/include/lib/index.js"))
   );
-  const { load, dump } = createRequire(join(core, "vendor/include/package.json"))("js-yaml");
-  const standard = load(
+  const standard = parseEntryYaml(
     await readFile(join(core, "packages/bundle/web-app/presets/standard.patch.yml"), "utf8"),
-    { schema: entryListSchema },
   )[0].insert[0].config;
   assert.equal(standard.id, "standard");
   return {
     BusinessResources: module.BusinessResources,
     standardDocument: {
       agentPreset: standard.id,
-      content: dump(standard.plugins, { schema: entryListSchema, noRefs: true, lineWidth: -1 }),
+      content: stringifyEntryYaml(standard.plugins, { lineWidth: 0 }),
     },
   };
 }

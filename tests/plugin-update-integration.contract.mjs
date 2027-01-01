@@ -234,6 +234,7 @@ test("client observations read materialized exports rather than the newer desire
     id: name,
     url: "plugins/example?rev=first",
     initialUrl: "plugins/example?rev=first",
+    isolation: { script: false, style: false },
     rev: "first",
     inject: [],
     external: [],
@@ -244,7 +245,7 @@ test("client observations read materialized exports rather than the newer desire
       modules: [row],
       plugins: [{ id: name, inject: [], immediately: false }],
     },
-    staticModules: {},
+    staticModules: [],
     registrationTarget: {
       mode: "queue",
       pendingQueue: [
@@ -623,6 +624,7 @@ test("new Host recovery waits for client Loader proof and reads status after the
         id: name,
         url: "plugins/gea?rev=target",
         initialUrl: "plugins/gea?rev=target",
+        isolation: { script: false, style: false },
         rev: "target",
         inject: [],
         external: [],
@@ -633,7 +635,7 @@ test("new Host recovery waits for client Loader proof and reads status after the
           modules: [module],
           plugins: [{ id: name, inject: [], immediately: false }],
         },
-        staticModules: {},
+        staticModules: [],
         registrationTarget: {
           mode: "queue",
           pendingQueue: [

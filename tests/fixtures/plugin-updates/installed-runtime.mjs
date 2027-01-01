@@ -158,7 +158,7 @@ async function clientObservations(input, host) {
   const graph = host.ctx.clientModules.graph(),
     modules = new ModuleSystem({
       manifest: parseBootManifest(graph),
-      staticModules: {},
+      staticModules: [],
       registrationTarget: { mode: "queue", pendingQueue: registrations },
       bootstrapModule: { id: "@deepseek-ai/dsh-client-modules", exports: {} },
     });

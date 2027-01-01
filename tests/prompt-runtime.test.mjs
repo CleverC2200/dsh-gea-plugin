@@ -142,11 +142,11 @@ test("repeated catalog, query and evidence calls retain business and standard to
       masks.add(mask);
       return () => masks.delete(mask);
     },
-    schemas: (scope) =>
+    getAll: (scope) =>
       names
         .filter((n) => scope === undefined || [...masks].every((m) => m.has(n)))
         .map((name) => ({ name })),
-    get: (name, scope) =>
+    getRegistration: (name, scope) =>
       (scope === undefined || [...masks].every((m) => m.has(name))) && names.includes(name)
         ? { name }
         : undefined,
@@ -231,7 +231,7 @@ test("repeated catalog, query and evidence calls retain business and standard to
       kind: "accept",
       messages: [],
     }));
-    return toolService.schemas(agent).map((x) => x.name);
+    return toolService.getAll(agent).map((x) => x.name);
   };
   const assembly = {
     sections: [{ name: "native", text: "native policy survives" }],

@@ -7,6 +7,7 @@ import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BusinessResources } from "dsh-agent-manage/business-resources";
 import { Context } from "@deepseek-ai/cordis";
+import { NativeToolRegistry } from "@deepseek-ai/dsh-tools/pipeline";
 import { ToolRuntime, validateJsonSchemaValue } from "@deepseek-ai/dsh-tools";
 import { LlmRuntime, LlmAdapter } from "@deepseek-ai/dsh-llm";
 import { fixtureEnvironment } from "./fixtures/business-session.mjs";
@@ -117,22 +118,31 @@ async function fixture(
     cleanups = [],
     guards = [];
   const preset = "gea-html-inventory-dealer";
+  const skillRoot = join(root, "inventory-dealer");
+  await mkdir(skillRoot);
+  await writeFile(
+    join(skillRoot, "SKILL.md"),
+    "---\nname: inventory-dealer\ndescription: Dealer fixture rules\n---\nDealer fixture rules",
+  );
 
   const agent = {
+    inbox: { nextStep: [], nextTurn: [] },
     id: "session-11111111-1111-4111-8111-111111111111",
     session: {
       id: "session-11111111-1111-4111-8111-111111111111",
       preset,
       header: { cwd: root },
       snapshotEvents: () => [],
+      readEvents: async () => [],
+      surface: { nodes: [] },
     },
   };
   const ctx = {
     sessionFeedback: { registerSubmit: () => () => {} },
     profileContext: { dir: root },
-    sessionController: {
-      inspect: async (id) => ({
-        meta: { id, isSeeded: false },
+    sessionQuery: {
+      readSession: async (id) => ({
+        session: { id, isSeeded: false },
         inheritedEventCount: 0,
         events: [],
       }),
@@ -162,6 +172,7 @@ async function fixture(
               name,
               provider: "fixture",
               content: "Dealer fixture rules",
+              resourceBase: { kind: "directory", path: skillRoot },
               invocation: { userInvocable: true },
             }
           : undefined,
@@ -208,7 +219,8 @@ async function fixture(
         guards.push(guard);
         return () => {};
       },
-      schemas: () => [],
+      getAll: () => [],
+      getRegistration: () => undefined,
       get: () => undefined,
     },
     llm: {
@@ -227,7 +239,7 @@ async function fixture(
   if (ui)
     for (const tool of [createRenderUiTool(), createValidateDshUiTool()])
       tools.set(tool.name, tool);
-  agent.ctx = { effect: ctx.effect };
+  agent.ctx = { effect: ctx.effect, tools: { restrict: () => () => {} } };
   ctx.agentResources = new BusinessResources(ctx, join(root, "selected.json"));
   const register = ctx.agentResources.register.bind(ctx.agentResources);
   let definition, releaseDealer;
@@ -326,7 +338,7 @@ async function fixture(
     claimQuestion: async (scope, text) => {
       for (const handler of handlers.get("agent/inbox/claimed") ?? [])
         await handler({
-          agent: { id: scope },
+          agent: { ...agent, id: scope },
           message: {
             role: "user",
             source: { kind: "user" },
@@ -371,6 +383,7 @@ async function fixture(
       const core = new Context();
       core.provide("systemPrompt", { tools: () => () => {} });
       const runtime = new ToolRuntime(core);
+      runtime.setRoot(new NativeToolRegistry());
       const definition =
         name === "mcp__gea-gateway__query_business_data"
           ? {
@@ -391,13 +404,12 @@ async function fixture(
         (handlers.get(event) ?? []).map((handler) => core.on(event, handler)),
       );
       try {
-        return await runtime.execute({
-          name,
+        const batch = await runtime.execute({
+          calls: [{ type: "tool-call", name, id: "fixture-call", arguments: JSON.stringify(args) }],
           agent,
-          callId: "fixture-call",
-          arguments: args,
           signal: new AbortController().signal,
         });
+        return batch.results[0].result;
       } finally {
         detaches.forEach((detach) => detach());
         guardOffs.forEach((dispose) => dispose());
