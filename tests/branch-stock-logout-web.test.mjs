@@ -97,7 +97,7 @@ test(
     timeout: 180000,
   },
   async (t) => {
-    const { app, page } = await stockReferencePage(t);
+    const { app, page, session } = await stockReferencePage(t);
     const oldFrame = await htmlFrameElement(page, "inventory-fc").elementHandle();
     assert.ok(oldFrame);
     const oldBrowsingFrame = await oldFrame.contentFrame();
@@ -122,7 +122,12 @@ test(
       if (heldOpen) return route.continue();
       heldOpen = true;
       const response = await route.fetch();
-      openHeld.resolve({ status: response.status(), value: await response.json() });
+      openHeld.resolve({
+        sessionId: input.sessionId,
+        resourceId: input.resourceId,
+        status: response.status(),
+        value: await response.json(),
+      });
       await release.promise;
       await route.fulfill({ response }).catch(() => {});
     });
@@ -135,7 +140,9 @@ test(
       ),
     );
     const heldOpenReply = await openHeld.promise;
-    assert.equal(heldOpenReply.status, 200);
+    assert.equal(heldOpenReply.sessionId, session);
+    assert.equal(heldOpenReply.resourceId, "gea-html-inventory-fc");
+    assert.equal(heldOpenReply.status, 200, JSON.stringify(heldOpenReply.value));
     const owner = heldOpenReply.value.owner;
     assert.match(owner, /^[0-9a-f-]{36}$/);
     await app.rpc("logout");
@@ -144,7 +151,7 @@ test(
         page.evaluate(() =>
           (
             JSON.parse(localStorage.getItem("agent-workbench.presentation.v2"))?.selections ?? []
-          ).some((row) => row.page === "inventory-fc"),
+          ).some((row) => row.page === "inventory-fc" && (row.active || row.ownerScope !== null)),
         ),
       )
       .toBe(false);

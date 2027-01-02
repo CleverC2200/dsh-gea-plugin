@@ -25,6 +25,7 @@ export async function stockReferencePage(
     environments = false,
     preparePage,
     prepareProfile,
+    modelReply,
   } = {},
 ) {
   const identity = { userId: "9007199254740993", tenantId: "0" };
@@ -40,6 +41,7 @@ export async function stockReferencePage(
     },
     state,
     (body) => {
+      if (modelReply) return modelReply(body);
       const reference = /dsh-page:(R[a-f0-9]{12})/;
       const userText = (message) =>
         message.role !== "user"

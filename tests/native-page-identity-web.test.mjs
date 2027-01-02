@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import { readSession, until } from "./profile.mjs";
-import { openBusinessPage } from "./fixtures/business-page.mjs";
+import { openBusinessPage, openReadySalesPlan } from "./fixtures/business-page.mjs";
 import { nativeAssociation } from "./fixtures/native-page.mjs";
 import { stockReferencePage } from "./fixtures/stock-reference-page.mjs";
 
@@ -18,10 +18,19 @@ for (const transition of ["user", "tenant", "environment"])
     async (t) => {
       const { app, page, identity } = await stockReferencePage(t, {
         configured: true,
+        modelReply: () => ({ content: "测试会话完成" }),
         environments: transition === "environment",
       });
       const binding = () => nativeAssociation(page, "gea-proof");
-      await openBusinessPage(page, "gea-proof");
+      const ready = page.waitForResponse((response) => {
+        if (!response.url().endsWith("/api/agent-workbench/page") || !response.ok()) return false;
+        const input = response.request().postDataJSON();
+        return (
+          input?.operation === "catalog" &&
+          input.parameters?.catalog?.tool === "gea_workbench_apply"
+        );
+      });
+      await Promise.all([openReadySalesPlan(page), ready]);
       await expect.poll(binding).toBeTruthy();
       const before = await binding(),
         session = before.sessionId;
@@ -157,5 +166,11 @@ for (const transition of ["user", "tenant", "environment"])
       await expect(page.getByText(marker, { exact: true }).filter({ visible: true })).toHaveCount(
         0,
       );
+      if (transition === "user") {
+        await app.rpc("logout");
+        identity.userId = "9007199254740993";
+        await app.login();
+        await expect(page.getByRole("treeitem").filter({ hasText: marker })).toBeVisible();
+      }
     },
   );

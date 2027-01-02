@@ -15,6 +15,7 @@ import {
 } from "@deepseek-ai/dsh-llm";
 import { idleWatchdog, timeoutOf } from "@deepseek-ai/dsh-timeout";
 import type { Business, GeaModelRoute } from "./business.ts";
+import { businessToolDisplay } from "./business-tool-display.ts";
 import { toGeaMessages, type GeaMessage, type ImageRef } from "./gea-messages.ts";
 import { appendOrderCardModelContext } from "./module-page-scope.ts";
 import { networkError } from "../shared/net-error.ts";
@@ -379,6 +380,13 @@ export class GeaModelAdapter extends LlmAdapter {
         });
       const images = await prepareImages(options, route, readImage, signal);
       const requestBody = toGeaRequest(options, images);
+      const pageReader = requestBody.tools?.find((tool) => tool.function.name === "gea_page");
+      if (
+        pageReader &&
+        options.sessionId &&
+        business.currentPageIdentity(options.sessionId)?.pageTool === "gea_workbench_apply"
+      )
+        pageReader.function = businessToolDisplay(pageReader.function, true);
       if (access?.personalAgent && options.purpose === undefined && !answerWithoutTools)
         personal = personalToolStatus(options, requestBody.messages);
       if (answerWithoutTools)
