@@ -1,3 +1,5 @@
+import { prepareWindowsClients, verifyWindowsClients } from "./windows-clients.mjs";
+import { windows04, windowsStrings, prepareWindowsPolicy } from "./desktop-core.mjs";
 import { execFileSync } from "node:child_process";
 import { withWindowsUpdateTrust } from "./update-trust.mjs";
 import { withWindowsRestartFeedback } from "../../desktop/windows-restart-feedback.mjs";
@@ -6,7 +8,6 @@ import {
   readDesktopInput,
   bindCandidatePlugin,
   readDesktopPluginSource,
-  desktopCoreHead,
   personalMemoryPackage,
   verifyDesktopPluginArchive,
 } from "./input.mjs";
@@ -34,6 +35,7 @@ import {
   companyCertificateInstaller,
   resolveCompanyWindowsSigning,
   resolveCompanyWindowsUpdate,
+  resolveWindowsFactoryChannel,
 } from "./signing.mjs";
 
 const root = resolve(process.argv[2]);
@@ -42,15 +44,13 @@ const desktop = join(root, "apps/desktop");
 const target = join(desktop, ".desktop-build/targets/win-x64");
 const output = join(target, "gea-local");
 const signed = process.env.GEA_WINDOWS_SIGNED === "1";
-const signing = signed ? resolveCompanyWindowsSigning() : undefined;
-if (signing) process.env.DSH_DESKTOP_WINDOWS_CER_FILE = signing.certificateFile;
-const signedUpdate = signed ? resolveCompanyWindowsUpdate(process.env) : undefined;
+if (process.argv[5] === "--windows-isolated") throw Error("DESKTOP_BUILD_ENV_MISMATCH");
 const artifactDirectory = join(target, signed ? "artifacts" : "unsigned-artifacts");
-const packagedDsh = signed ? join(target, "gea-signed-dsh") : join(target, "dsh");
 const packagedSupport = join(target, signed ? "gea-signed-runtime" : "runtime");
-const coreSha = desktopCoreHead;
-const geaSha = process.env.GITHUB_SHA;
+
+const geaSha = process.env.GEA_CANDIDATE_SOURCE ?? process.env.GITHUB_SHA;
 let input = await readDesktopInput(process.argv[4], geaSha);
+const coreSha = input.seed.core.head;
 if (
   process.env.DSH_DESKTOP_BUILD_VERSION !== input.desktopVersion ||
   process.env.DSH_DESKTOP_BUILD_COMMIT !== coreSha ||
@@ -79,6 +79,14 @@ for (const [cwd, sha] of [
   )
     throw Error("SOURCE_DIRTY");
 }
+if (input.frozenRuntime) {
+  const { buildFrozenWindows } = await import("./frozen-runtime.mjs");
+  await buildFrozenWindows(root, gea, input, process.argv[4]);
+  process.exit(0);
+}
+const signing = signed ? resolveCompanyWindowsSigning() : undefined;
+if (signing) process.env.DSH_DESKTOP_WINDOWS_CER_FILE = signing.certificateFile;
+const signedUpdate = signed ? resolveCompanyWindowsUpdate(process.env) : undefined;
 let candidatePlugin;
 const singleNsis =
   process.env.GITHUB_JOB === "windows-candidate" && process.env.GEA_CANDIDATE_FORMAT === "nsis-b";
@@ -115,10 +123,17 @@ if (
   input = candidatePlugin.input;
 }
 const pluginSource = readDesktopPluginSource(input, gea);
+let clientBuild;
+const windowsScripts = coreSha === windows04.head ? join(output, "windows-scripts") : undefined;
+const packagedDsh = join(
+  target,
+  signed ? "gea-signed-dsh" : windowsScripts ? "gea-client-dsh" : "dsh",
+);
 const { prepareOfficialGeaMain, companyWindowsExecutableName } = await import(
   pathToFileURL(join(gea, "desktop/official-branding.mjs"))
 );
 await mkdir(output, { recursive: true });
+if (windowsScripts) await prepareWindowsPolicy(windowsScripts);
 await writeFile(join(output, "fixed-input.json"), JSON.stringify(input, null, 2));
 if (signing)
   await writeFile(
@@ -185,8 +200,9 @@ const withHelper =
 let factory =
   `import {stampWindowsFile,windowsFileProperties} from ${JSON.stringify(filePropertiesUrl)};\n` +
   relocate(withHelper.replace(prepareAnchor, JSON.stringify(nativeScript)), factoryPath);
-const policy = "const policy = resolveDesktopPolicyEnvironment(env)";
-if (factory.split(policy).length !== 2) throw Error("LOCAL_CONFIG_ADAPTER_DRIFT");
+const policy =
+  /const policy = (?:!packagesWindows && unsigned \? undefined : )?resolveDesktopPolicyEnvironment\(env\)/g;
+if (factory.match(policy)?.length !== 1) throw Error("LOCAL_CONFIG_ADAPTER_DRIFT");
 factory = factory.replace(policy, "const policy = undefined");
 if (signed) factory = adaptSignedWindowsFactory(factory, desktop, packagedSupport);
 await writeFile(join(output, "builder-factory.mjs"), factory);
@@ -221,10 +237,7 @@ for (const asset of ["brand", "brand-2x", "brand-dark", "brand-dark-2x", "uninst
     .png()
     .toFile(join(output, `${asset}.png`));
 }
-const strings = (await readFile(join(desktop, "installer/strings.nsh"), "utf8")).replaceAll(
-  "DeepSeek Harness",
-  "Synear GEA",
-);
+const strings = await windowsStrings(desktop, coreSha);
 await writeFile(join(output, "gea-strings.nsh"), strings);
 const installerDirectories = join(output, "gea-installer-directories.nsh");
 const installerManifest = join(output, "gea-application-manifest.txt");
@@ -258,12 +271,12 @@ import { installNativeInstallerExtraction } from ${JSON.stringify(new URL("./ins
 import { officialGeaBranding } from ${JSON.stringify(pathToFileURL(join(gea, "desktop/official-branding.mjs")).href)};
 import { execFileSync } from 'node:child_process';
 installNativeInstallerExtraction(${JSON.stringify(desktop)}, ${JSON.stringify(installerManifest)});
-const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { companySeed: ${JSON.stringify(join(target, "company-seed"))}, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
+const config = officialGeaBranding(createElectronBuilderConfig(process.env, undefined, undefined, ${JSON.stringify(packagedDsh)}), { windowsScripts: ${JSON.stringify(windowsScripts)}, companySeed: ${JSON.stringify(join(target, "company-seed"))}, corePredecessors: process.env.GEA_DESKTOP_CORE_PREDECESSORS, brandedMain: ${JSON.stringify(join(output, "company-main/main.js"))} });
 if (config.extraMetadata.dshMandatoryUpdatePolicy !== undefined || ${signedUpdate ? "config.publish?.[0]?.url !== " + JSON.stringify(signedUpdate.publicUrl) : "config.publish !== null"}) throw Error('COMPANY_DESKTOP_ADAPTER_DRIFT');
 config.files.push({from: ${JSON.stringify(join(gea, "desktop"))},to: ".",filter:["windows-update-trust.mjs"]});
 config.artifactName = ${JSON.stringify(installerName)};
 configureWindowsProperties(config, ${JSON.stringify(desktop)}, ${JSON.stringify(version)}, ${JSON.stringify(phaseOutput)});
-config.extraMetadata = { ...config.extraMetadata, dshLocalTestBuild: ${!signed}, geaBrandingCommit: process.env.GEA_COMPLETE_SOURCE_SHA, dshLocalPackaging: '${signed ? "official-layout-gea-windows-signed-no-publish" : "official-layout-gea-windows-unsigned-no-publish"}' };
+config.extraMetadata = { ...config.extraMetadata, ...${JSON.stringify(clientBuild ? { dshClientBuild: clientBuild } : {})}, dshLocalTestBuild: ${!signed}, geaBrandingCommit: process.env.GEA_COMPLETE_SOURCE_SHA, dshLocalPackaging: '${signed ? "official-layout-gea-windows-signed-no-publish" : "official-layout-gea-windows-unsigned-no-publish"}' };
 config.win = { ...config.win, icon: ${JSON.stringify(iconPath)}, target: [{ target: 'nsis', arch: ['x64'] }] };
 config.extraResources = config.extraResources.map(item => item.to === 'tray.ico' ? { ...item, from: ${JSON.stringify(trayIconPath)} } : item);
 config.nsis = { ...config.nsis, deleteAppDataOnUninstall: false, include: ${JSON.stringify(join(output, "gea-installer.nsh"))} };
@@ -298,6 +311,10 @@ const smokePath = join(desktop, "scripts/smoke-packaged-runtime.ts");
 const smoke = relocate(
   (await readFile(smokePath, "utf8"))
     .replaceAll("'DeepSeek Harness.exe'", JSON.stringify(companyWindowsExecutableName + ".exe"))
+    .replace(
+      "const { executable, resources } = unpackedDesktopPaths(artifacts, target)",
+      'const { resources } = unpackedDesktopPaths(artifacts, target)\nconst executable = join(dirname(resources), "GEA Desktop.exe")',
+    )
     .replaceAll("paths.dsh", JSON.stringify(packagedDsh)),
   smokePath,
 );
@@ -348,14 +365,25 @@ for (const row of seedInput.packages) {
 }
 await writeFile(join(output, "input-three.json"), JSON.stringify(seedInput));
 const { coreReuse, runtimeReuse, skipped } = await prepareWindows(root, output, run);
-if (signed) {
-  process.env.DSH_DESKTOP_PACKAGING_RUN_DIR = join(output, "windows-signature-audit");
-  await mkdir(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, { recursive: true });
+if (windowsScripts)
+  await run("build-native-desktop", ["run", "build:native", "--arch", "x64"], desktop);
+if (signed || windowsScripts) {
   await cp(join(target, "dsh"), packagedDsh, {
     recursive: true,
     force: false,
     errorOnExist: true,
   });
+}
+if (windowsScripts) {
+  clientBuild = await prepareWindowsClients(
+    desktop,
+    packagedDsh,
+    process.env.GEA_DESKTOP_CORE_PREDECESSORS,
+  );
+}
+if (signed) {
+  process.env.DSH_DESKTOP_PACKAGING_RUN_DIR = join(output, "windows-signature-audit");
+  await mkdir(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, { recursive: true });
   await cp(join(target, "runtime"), packagedSupport, {
     recursive: true,
     force: false,
@@ -511,21 +539,35 @@ async function buildVersion(input, output, stages, run) {
     seconds: (Date.now() - firstInstallStarted) / 1000,
   });
   await writeFile(join(output, "first-install-receipt.json"), JSON.stringify(receipt, null, 2));
-  execFileSync(
-    executable,
-    [
-      "--expose-internals",
-      join(gea, "scripts/windows-complete-local/legacy-bootstrap.mjs"),
-      appRoot,
-      supportRoot,
-      seed,
-      join(output, "legacy-bootstrap"),
-    ],
-    {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-      stdio: "inherit",
-    },
-  );
+  if (windowsScripts) {
+    const { desktopRefresh } = JSON.parse(
+      await readFile(join(resources, "scripts/ci-core-policy.json")),
+    );
+    if (
+      desktopRefresh?.scope !== "windows-candidate" ||
+      desktopRefresh.signedInstallers?.length !== 2
+    )
+      throw Error("GEA_CORE_PREDECESSOR_REQUIRED");
+    await writeFile(
+      join(output, "core-predecessors.json"),
+      JSON.stringify({ status: "predecessors-verified", desktopRefresh }, null, 2),
+    );
+  } else
+    execFileSync(
+      executable,
+      [
+        "--expose-internals",
+        join(gea, "scripts/windows-complete-local/legacy-bootstrap.mjs"),
+        appRoot,
+        supportRoot,
+        seed,
+        join(output, "legacy-bootstrap"),
+      ],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: "inherit",
+      },
+    );
   const installerName = installerNameFor(input.desktopVersion);
   const windowsProperties = verifyWindowsProperties(
     {
@@ -573,20 +615,26 @@ async function buildVersion(input, output, stages, run) {
     );
     const yaml = createRequire(require.resolve("electron-updater/package.json"))("js-yaml");
     const update = yaml.load(await readFile(join(resources, "app-update.yml"), "utf8"));
+    const channel = resolveWindowsFactoryChannel(originalFactory, require, process.env);
     const publishers = Array.isArray(update.publisherName)
       ? update.publisherName
       : [update.publisherName];
     if (
       update.provider !== "generic" ||
       update.url !== signedUpdate.publicUrl ||
-      update.channel !== "nightly" ||
+      update.channel !== channel ||
       update.useMultipleRangeRequest !== false ||
       publishers.length !== 1 ||
       publishers[0] !== resolveWindowsUpdatePublisher(signedUpdate.publisherCertificate)
     )
       throw Error("DESKTOP_SIGNED_UPDATE_CONFIG_MISMATCH");
-    const metadata = yaml.load(await readFile(join(artifactDirectory, "nightly.yml"), "utf8"));
+    const metadata = yaml.load(await readFile(join(artifactDirectory, `${channel}.yml`), "utf8"));
     await verifySetupFeed(metadata, input.desktopVersion, artifact);
+    if (input.fromNightly && channel === "stable")
+      await cp(join(artifactDirectory, "stable.yml"), join(artifactDirectory, "nightly.yml"), {
+        force: false,
+        errorOnExist: true,
+      });
     const { inspectWindowsRuntimeSignature } = await import(
       pathToFileURL(join(desktop, "scripts/windows-runtime-signature.mjs")).href
     );
@@ -640,6 +688,10 @@ async function buildVersion(input, output, stages, run) {
     packaged.main !== "official-main.cjs"
   )
     throw Error("DESKTOP_PACKAGED_SOURCE_MISMATCH");
+  if (clientBuild)
+    verifyWindowsClients(clientBuild, packaged, (path) =>
+      asar.extractFile(appRoot, join(...path.split("/"))),
+    );
   const actualSeed = JSON.parse(await readFile(join(seed, "manifest.json"), "utf8"));
   if (
     JSON.stringify(
@@ -709,6 +761,7 @@ async function buildVersion(input, output, stages, run) {
           : { reason: "unknown" },
         skipped,
         geaSha,
+        workflowSha: process.env.GITHUB_SHA,
         geaPluginSourceSha: pluginSource.head,
         coreRoot: root,
         geaRoot: gea,
@@ -730,6 +783,7 @@ async function buildVersion(input, output, stages, run) {
           : null,
         publish: false,
         localCandidate: Boolean(candidatePlugin),
+        ...(input.fromNightly ? { fromNightly: true } : {}),
         freshCompanyProfileProvisioning: receipt,
         pluginUpdateSubmit: "no real business or user update submitted",
         nativeDeviceAcceptance: "not performed",

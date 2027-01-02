@@ -35,7 +35,6 @@ test(
     await page
       .getByRole("complementary", { name: "业务导航", exact: true })
       .getByRole("button", { name: "新会话", exact: true })
-      .filter({ hasText: "AI工作台" })
       .click();
     await expect(warning).toHaveCount(1);
     await expect(warning).toBeVisible();

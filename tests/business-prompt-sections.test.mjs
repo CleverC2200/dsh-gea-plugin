@@ -48,10 +48,11 @@ test("business section policy preserves native UI protocol and leaves ordinary c
     tools: {
       register: () => () => {},
       guard: () => () => {},
-      schemas: () => [],
-      get: () => undefined,
+      getAll: () => [],
+      getRegistration: () => undefined,
     },
-    agents: { get: () => agent },
+    agents: { get: () => agent, list: () => [agent] },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     on: (name, fn) => {
       hooks.set(name, fn);
@@ -74,7 +75,7 @@ test("business section policy preserves native UI protocol and leaves ordinary c
   const nativeSections = [];
   const nativeLifetimes = [];
   const { apply } = await import(
-    pathToFileURL(join(core, "packages/client/ui-deliverables/lib/index.js"))
+    pathToFileURL(join(core, "packages/deliverables/deliverable-file-references/lib/index.js"))
   );
   apply({
     connection: { fetch: { register: () => () => {} } },
@@ -130,15 +131,15 @@ test("business section policy preserves native UI protocol and leaves ordinary c
   assert.equal(files, nativeFiles.text, "GEA must preserve Core's file-reference protocol");
   assert.match(
     files,
-    /!\[Description\]\(<path\/to\/image.png>\).*\[Description\]\(<path\/to\/image.png>\)/,
+    /!\[Description\]\(<\/absolute\/path\/to\/image.png>\).*\[Description\]\(<\/absolute\/path\/to\/image.png>\)/,
   );
   assert.match(
     files,
-    /every mention of an existing file.*repeats and tables.*relative to the working directory or absolute/,
+    /every mention of an existing file.*repeats and tables.*to its absolute path/,
   );
   assert.match(files, /#L24.*#L24-L30/);
   assert.match(files, /image supports an explanation or comparison/);
-  assert.match(files, /present when a separate file card.*complete deliverable/);
+  assert.match(files, /present to publish complete deliverables.*separate access/);
   assert.match(
     files,
     /Do not call present just to list edited source files.*run commands to check whether a diff view/,

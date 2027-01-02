@@ -8,7 +8,10 @@ export function resolveCubeAccess(ctx: Context, business: Business, sessionId: s
   if (!business.status().authenticated) throw Error("GEA_IDENTITY_REQUIRED");
   const agent = ctx.agents.get(sessionId as Parameters<typeof ctx.agents.get>[0]);
   if (!agent) throw Error("GEA_BUSINESS_PROFILE_REQUIRED: CALLING_AGENT_MISSING");
-  const preset = ctx.sessionProjections.stateOf(agent.session, "agentPreset") ?? undefined;
+  const selected = ctx.sessionProjections.stateOf(agent.session, "agentPreset");
+  if (selected != null && typeof selected !== "string")
+    throw Error("GEA_BUSINESS_PROFILE_REQUIRED");
+  const preset = selected ?? undefined;
   const profile = profileFor(preset);
   const association = profile ? undefined : ctx.userAgents?.cubeFor(agent);
   association?.signal.throwIfAborted();

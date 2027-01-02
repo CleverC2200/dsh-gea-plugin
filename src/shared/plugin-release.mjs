@@ -9,6 +9,7 @@ export const personalMemoryPackageName = "@cleverc2200/dsh-personal-memory";
 export const updatablePackageNames = Object.freeze([
   ...companyPackageNames,
   personalMemoryPackageName,
+  "@changfenhuang/dsh-genui",
 ]);
 export const testPluginChannel = "plugin-detail-test";
 
@@ -21,7 +22,7 @@ export function isManagedPluginName(name) {
     typeof name === "string" &&
     /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/.test(name) &&
     !name.startsWith("@deepseek-ai/") &&
-    !updatablePackageNames.includes(name)
+    (!updatablePackageNames.includes(name) || name === "@changfenhuang/dsh-genui")
   );
 }
 
@@ -432,12 +433,30 @@ export function parsePluginChannel(value, { readManagedReleases = true } = {}) {
     throw Error("SOURCE_CHANNEL_INVALID");
   let optionalReleases;
   if (value.optionalReleases !== undefined) {
-    if (!Array.isArray(value.optionalReleases) || value.optionalReleases.length !== 1)
+    if (
+      !Array.isArray(value.optionalReleases) ||
+      !value.optionalReleases.length ||
+      value.optionalReleases.length > 2
+    )
       throw Error("SOURCE_CHANNEL_INVALID");
     optionalReleases = value.optionalReleases.map((reference) =>
-      parseReference(reference, (name) => name === personalMemoryPackageName),
+      parseReference(
+        reference,
+        (name) => name === personalMemoryPackageName || name === "@changfenhuang/dsh-genui",
+      ),
     );
   }
+  if (
+    optionalReleases &&
+    new Set(optionalReleases.map((row) => row.name)).size !== optionalReleases.length
+  )
+    throw Error("SOURCE_CHANNEL_INVALID");
+  if (
+    optionalReleases?.some((row) => row.name === "@changfenhuang/dsh-genui") &&
+    Array.isArray(value.managedReleases) &&
+    value.managedReleases.some((row) => row?.name === "@changfenhuang/dsh-genui")
+  )
+    throw Error("SOURCE_CHANNEL_INVALID");
   let managedReleases;
   if (
     readManagedReleases &&

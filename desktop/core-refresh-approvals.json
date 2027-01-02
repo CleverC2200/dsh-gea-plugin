@@ -1,0 +1,41 @@
+[
+  {
+    "scope": "windows-candidate",
+    "head": "8f9cd993bccded99b4b01fe517f3823dfc61a1f5",
+    "version": "0.4.0-rc.1",
+    "predecessors": [
+      {
+        "head": "8f9cd993bccded99b4b01fe517f3823dfc61a1f5",
+        "desktopVersion": "0.4.0-rc.1.20261230.948",
+        "receiptSha256": "5ac96b12701935f9036b437a5cd23cdd1bbb505ca240af0e7bec71d108b60a6d",
+        "artifactsSha256": "13e5c5dafd06c512d1b09dbf4a73f5b639ad32c3ece244320015d19faf52afec"
+      },
+      {
+        "head": "8f9cd993bccded99b4b01fe517f3823dfc61a1f5",
+        "desktopVersion": "0.4.0-rc.1.20261231.951",
+        "receiptSha256": "c97380fa00dcf1cb166604c35bf2bdd28a365c1f0b6ddf6e821b4cde86b97a1d",
+        "artifactsSha256": "53b30aa9a493bb6a8c9e0e215b364986a9e0fd41736df7a3ee5438d38d5f9685"
+      }
+    ],
+    "signedPredecessors": [
+      {
+        "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",
+        "coreVersion": "0.2.0-rc.2",
+        "desktopVersion": "0.2.0-rc.2.20261222.2",
+        "installerSha256": "912ccf514618ebe863e8da4a6f94e5d39a4588947a2d518f5d97b245f95dd33b",
+        "asarSha256": "eb27fd135066c3333d858d01477b45d3450818f6a887455113dc1de4dc03e2a5",
+        "manifestSha256": "b0c1a31cb213488ac0bc24c5e6ae58de264e31defc17d2b15b8f4bfbe9a2d2cb",
+        "artifactsSha256": "076ebb01ed0a11b9c554c1b3e4695caf21b07339ba6368ea7086979a2eb2752f"
+      },
+      {
+        "head": "17746ac35c8fa08e2da98f2127b05f421132cb16",
+        "coreVersion": "0.2.0-rc.2",
+        "desktopVersion": "0.2.0-rc.2.20261224.1",
+        "installerSha256": "be47c54e3f929749deee33037e192f14607c7ecceec25fe6dd96cc3354c98ec5",
+        "asarSha256": "825231f91e0b7226936869afb3264dc8ed1007e99a9feb964722e0236e4cbf15",
+        "manifestSha256": "e88901fc9a115401a9f5309f4c603cd4ec73d7635717b6937fa918b9d3ed04ea",
+        "artifactsSha256": "1c79b207b245da9b79796a75d71d3448ab5175fadde2422af2826ab7a270a658"
+      }
+    ]
+  }
+]

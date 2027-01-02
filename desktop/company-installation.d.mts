@@ -22,6 +22,14 @@ export class CompanyInstallation {
       commitActivation?: (commit: () => Promise<void>) => Promise<void>;
     },
   ): Promise<unknown>;
+  prepareGenuiRepair(
+    id: string,
+    root: string,
+    recovery?: { processIdentity: string; confirm: () => Promise<boolean> },
+  ): Promise<() => Promise<void>>;
+  cancelGenui(id: string): Promise<void>;
+  beginGenui(id: string): Promise<void>;
+  restoreGenui(id: string, diagnostic: string): Promise<string>;
   preparationIdle(): Promise<boolean>;
   hasPendingActivation(): Promise<boolean>;
   pendingTestPluginActivation(): Promise<string | null>;
@@ -29,10 +37,13 @@ export class CompanyInstallation {
   activationState(id: string): Promise<"pending" | "active" | "rolled-back" | "unavailable">;
   recoverRollback(id: string): Promise<boolean>;
   recoverSelection(): Promise<void>;
-  beginBoot(options?: { activatePending?: boolean }): Promise<{ id: string; path: string }>;
+  beginBoot(options?: {
+    activatePending?: boolean;
+    activateNewBundles?: string[];
+  }): Promise<{ id: string; path: string }>;
   restoreBaselineSelection(): Promise<{ id: string; path: string }>;
   verifiedMounted(): Promise<{ id: string; path: string } | null>;
-  confirmRuntime(proofs: RuntimePackageProof[]): Promise<boolean>;
+  confirmRuntime(proofs: RuntimePackageProof[], signal?: AbortSignal): Promise<boolean>;
   collectGarbage(): Promise<{ skipped?: string }>;
   failOperation(id: string, diagnostic: string): Promise<void>;
   ownsModules(path: string): Promise<boolean>;

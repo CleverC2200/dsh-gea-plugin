@@ -30,31 +30,47 @@ async function paths(root) {
 }
 
 export async function prepareDesktopRelease(directory, sourceSha, receiptPath) {
+  return prepareArtifacts(directory, sourceSha, receiptPath, false);
+}
+
+async function prepareArtifacts(directory, sourceSha, receiptPath, local) {
   assert.match(sourceSha, /^[a-f0-9]{40}$/, "DESKTOP_RELEASE_SOURCE_REQUIRED");
   const entries = await paths(resolve(directory));
   const receipts = [];
+  const status = local ? "packaged-windows-candidate" : "packaged-and-runtime-smoke-passed";
   for (const path of receiptPath
     ? [receiptPath]
     : entries.filter((path) => basename(path) === "result.json")) {
     const receipt = JSON.parse(await readFile(path, "utf8"));
-    if (receipt.status === "packaged-and-runtime-smoke-passed") receipts.push(receipt);
+    if (receipt.status === status) receipts.push(receipt);
   }
   assert.equal(receipts.length, 1, "DESKTOP_RELEASE_BUILD_RECEIPT_REQUIRED");
   const receipt = receipts[0];
   assert.equal(receipt.geaSha, sourceSha, "DESKTOP_RELEASE_SOURCE_MISMATCH");
   const mac = receipt.platform === "darwin-arm64";
   assert.ok(mac || receipt.windowsHost === "win32-x64", "DESKTOP_RELEASE_PLATFORM_INVALID");
-  assert.ok(
-    mac
-      ? typeof receipt.localCandidate === "boolean" &&
-          receipt.signing?.includes("notarized and stapled")
-      : receipt.unsigned === false && receipt.windowsSigning?.publisher,
-    "DESKTOP_RELEASE_SIGNED_BUILD_REQUIRED",
-  );
+  if (local) {
+    assert.ok(
+      !mac &&
+        receipt.localCandidate === true &&
+        receipt.unsigned === true &&
+        receipt.publish === false &&
+        receipt.release === false &&
+        receipt.desktopVersion?.startsWith("0.4."),
+      "DESKTOP_RELEASE_LOCAL_CANDIDATE_REQUIRED",
+    );
+  } else
+    assert.ok(
+      mac
+        ? typeof receipt.localCandidate === "boolean" &&
+            receipt.signing?.includes("notarized and stapled")
+        : receipt.unsigned === false && receipt.windowsSigning?.publisher,
+      "DESKTOP_RELEASE_SIGNED_BUILD_REQUIRED",
+    );
   const version = receipt.desktopVersion ?? receipt.packaged?.version;
   assert.ok(semver.valid(version), "DESKTOP_RELEASE_VERSION_INVALID");
   const platform = mac ? "mac-arm64" : "win-x64";
-  const { provider, fingerprint, updateUrl } = mac ? {} : receipt.windowsSigning;
+  const { provider, fingerprint, updateUrl } = mac || local ? {} : receipt.windowsSigning;
   const certum = provider === "windows-store";
   const bridge = provider === "company-pfx" && updateUrl === certumWindowsUpdateUrl;
   if (certum || bridge) {
@@ -68,11 +84,22 @@ export async function prepareDesktopRelease(directory, sourceSha, receiptPath) {
   } else if (!mac && updateUrl !== undefined) {
     assert.equal(updateUrl, companyWindowsUpdateUrl, "DESKTOP_RELEASE_WINDOWS_FEED_MISMATCH");
   }
-  const stem = `Synear-GEA-${version}-${platform}-signed`;
-  const feed = mac ? "nightly-mac.yml" : "nightly.yml";
+  const stem =
+    `Synear-GEA-${version}-${platform}-` + (local ? "complete-local-unsigned" : "signed");
+  const windows04 = !mac && version.startsWith("0.4.");
+  if (windows04 && !local) assert.ok(certum, "DESKTOP_RELEASE_WINDOWS_FEED_MISMATCH");
+  const fromNightly = windows04 && receipt.fromNightly === true;
+  const feeds = mac
+    ? ["nightly-mac.yml"]
+    : !windows04
+      ? ["nightly.yml"]
+      : fromNightly
+        ? ["stable.yml", "nightly.yml"]
+        : ["stable.yml"];
+  const feed = feeds.at(-1);
   const names = mac
     ? [stem + ".dmg", stem + ".zip", stem + ".zip.blockmap", feed]
-    : [stem + ".exe", stem + ".exe.blockmap", feed];
+    : [stem + ".exe", stem + ".exe.blockmap", ...feeds];
   assert.ok(
     receipt.artifact === names[0] &&
       Number.isSafeInteger(receipt.size) &&
@@ -95,9 +122,9 @@ export async function prepareDesktopRelease(directory, sourceSha, receiptPath) {
       sha512: digest(bytes, "sha512", "base64"),
     };
     const recorded = receipt.files?.find((row) => row.name === name);
-    if (recorded)
+    if (local || recorded)
       assert.ok(
-        file.size === recorded.size && file.sha256 === recorded.sha256,
+        file.size === recorded?.size && file.sha256 === recorded.sha256,
         "DESKTOP_RELEASE_BUILD_HASH_MISMATCH",
       );
     if (name === receipt.artifact)
@@ -107,6 +134,12 @@ export async function prepareDesktopRelease(directory, sourceSha, receiptPath) {
       );
     files.push(file);
   }
+  if (fromNightly)
+    assert.equal(
+      files.at(-2).sha256,
+      files.at(-1).sha256,
+      "DESKTOP_RELEASE_TRANSITION_FEED_MISMATCH",
+    );
   const manifest = YAML.parse(await readFile(files.at(-1).path, "utf8"));
   const payloads = files.filter((file) => /\.(zip|dmg|exe)$/.test(file.name));
   const primary = files.find((file) => file.name.endsWith(mac ? ".zip" : ".exe"));
@@ -133,8 +166,9 @@ export async function prepareDesktopRelease(directory, sourceSha, receiptPath) {
     platform,
     feed,
     localCandidate: receipt.localCandidate === true,
-    prefix: certum ? certumPrefix : `client-release/electron/${platform}/`,
+    prefix: certum || local ? certumPrefix : `client-release/electron/${platform}/`,
     ...(bridge ? { bridge } : {}),
+    ...(fromNightly ? { fromNightly } : {}),
     files,
   };
 }
@@ -159,21 +193,25 @@ export async function publishDesktopRelease(
       "DESKTOP_RELEASE_CERTUM_FEED_NOT_READY",
     );
   }
-  const feedKey = plan.prefix + plan.feed;
-  const previous = await store.read(feedKey, true);
-  const feedBytes = await readFile(plan.files.at(-1).path);
-  assert.equal(digest(feedBytes), plan.files.at(-1).sha256, "DESKTOP_RELEASE_LOCAL_FILE_CHANGED");
-  if (previous !== null) {
-    const current = YAML.parse(previous.toString("utf8"));
-    assert.ok(
-      semver.valid(current.version) && semver.lte(current.version, plan.version),
-      "DESKTOP_RELEASE_DOWNGRADE_REJECTED",
-    );
-    if (current.version === plan.version)
-      assert.ok(previous.equals(feedBytes), "DESKTOP_RELEASE_SAME_VERSION_CHANGED");
+  const feeds = [];
+  for (const feed of plan.files.filter((file) => file.name.endsWith(".yml"))) {
+    const feedKey = plan.prefix + feed.name;
+    const previous = await store.read(feedKey, true);
+    const feedBytes = await readFile(feed.path);
+    assert.equal(digest(feedBytes), feed.sha256, "DESKTOP_RELEASE_LOCAL_FILE_CHANGED");
+    if (previous !== null) {
+      const current = YAML.parse(previous.toString("utf8"));
+      assert.ok(
+        semver.valid(current.version) && semver.lte(current.version, plan.version),
+        "DESKTOP_RELEASE_DOWNGRADE_REJECTED",
+      );
+      if (current.version === plan.version)
+        assert.ok(previous.equals(feedBytes), "DESKTOP_RELEASE_SAME_VERSION_CHANGED");
+    }
+    feeds.push({ feedKey, feedBytes, previous });
   }
   const uploaded = [];
-  for (const file of plan.files.slice(0, -1)) {
+  for (const file of plan.files.slice(0, -feeds.length)) {
     const bytes = await readFile(file.path);
     assert.equal(digest(bytes), file.sha256, "DESKTOP_RELEASE_LOCAL_FILE_CHANGED");
     const keys = [plan.prefix + file.name];
@@ -194,12 +232,14 @@ export async function publishDesktopRelease(
       uploaded.push({ url: origin + "/" + key, sha256: file.sha256, size: file.size });
     }
   }
-  assert.ok(equal(previous, await store.read(feedKey, true)), "DESKTOP_RELEASE_FEED_CHANGED");
-  if (!equal(previous, feedBytes)) await store.put(feedKey, feedBytes, previous === null);
-  assert.ok(
-    equal(feedBytes, await store.read(feedKey, false)),
-    "DESKTOP_RELEASE_PUBLIC_FEED_FAILED",
-  );
+  for (const { feedKey, feedBytes, previous } of feeds) {
+    assert.ok(equal(previous, await store.read(feedKey, true)), "DESKTOP_RELEASE_FEED_CHANGED");
+    if (!equal(previous, feedBytes)) await store.put(feedKey, feedBytes, previous === null);
+    assert.ok(
+      equal(feedBytes, await store.read(feedKey, false)),
+      "DESKTOP_RELEASE_PUBLIC_FEED_FAILED",
+    );
+  }
   return {
     status: "published-and-anonymously-verified",
     version: plan.version,
@@ -207,7 +247,8 @@ export async function publishDesktopRelease(
     sourceSha: plan.sourceSha,
     updateAcceptance: acceptance.status,
     acceptanceScope: singlePlatform ? "single-platform" : "dual-platform",
-    feed: origin + "/" + feedKey,
+    feed: origin + "/" + plan.prefix + plan.feed,
+    ...(plan.fromNightly ? { stableFeed: origin + "/" + plan.prefix + "stable.yml" } : {}),
     files: uploaded,
   };
 }
@@ -262,13 +303,14 @@ function verifyNativeUpgrade(row, version) {
   verifyUpgradeData(row.data, row.fromVersion, version);
 }
 
-function verifyControlledFeed(row) {
+function verifyControlledFeed(row, expectedFile) {
   const feed = typeof row.candidateFeedUrl === "string" && URL.parse(row.candidateFeedUrl);
   assert.ok(
     row.controlledSource === true &&
       feed &&
       ["http:", "https:"].includes(feed.protocol) &&
       feed.hostname.replace(/\.$/, "") !== new URL(origin).hostname &&
+      (!expectedFile || feed.pathname.endsWith("/" + expectedFile)) &&
       !feed.username &&
       !feed.password,
     "DESKTOP_UPDATE_CONTROLLED_SOURCE_REQUIRED",
@@ -286,7 +328,7 @@ function verifyUpdateContinuity(plan, row, installer) {
       ),
     "DESKTOP_UPDATE_NEXT_SIGNED_CANDIDATE_REQUIRED",
   );
-  verifyControlledFeed(next);
+  verifyControlledFeed(next, plan.fromNightly ? "stable.yml" : undefined);
   verifyNativeUpgrade(next, next.toVersion);
   const recovery = row.recovery;
   assert.ok(
@@ -336,7 +378,8 @@ export function verifyDesktopUpdateRegression(
       "DESKTOP_UPDATE_CHAIN_CLASSIFICATION_REQUIRED",
     );
   }
-  const verifyContinuity = receipt.updateChainChanged || plans.some((plan) => plan.bridge);
+  const verifyContinuity =
+    receipt.updateChainChanged || plans.some((plan) => plan.bridge || plan.fromNightly);
   const platforms = {};
   for (const plan of plans) {
     assert.ok(
@@ -349,7 +392,10 @@ export function verifyDesktopUpdateRegression(
     assert.ok(row, "DESKTOP_UPDATE_PLATFORM_RECEIPT_REQUIRED: " + plan.platform);
     const installer = plan.files.find((file) => /\.(dmg|exe)$/.test(file.name));
     if (receipt.schema === 2) {
-      verifyControlledFeed(row);
+      verifyControlledFeed(
+        row,
+        plan.fromNightly || plan.feed === "stable.yml" ? plan.feed : undefined,
+      );
       assert.deepEqual(
         row.fileSha256,
         Object.fromEntries(plan.files.map((file) => [file.name, file.sha256])),
@@ -432,6 +478,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     options: {
       artifacts: { type: "string" },
       "source-sha": { type: "string" },
+      "local-candidate": { type: "boolean", default: false },
       publish: { type: "boolean", default: false },
       "verify-update": { type: "boolean", default: false },
       "mac-artifacts": { type: "string" },
@@ -446,6 +493,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const singlePlatform = values["single-platform"];
   const readAcceptance = async () =>
     JSON.parse((await readFile(values.acceptance, "utf8")).replace(/^\uFEFF/, ""));
+  const local = values["local-candidate"];
+  if (local)
+    assert.ok(!values.publish && !values["verify-update"], "DESKTOP_RELEASE_READ_ONLY_REQUIRED");
   if (values.publish) {
     assert.ok(
       !values["verify-update"] &&
@@ -490,8 +540,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         !singlePlatform,
       "DESKTOP_UPDATE_VERIFY_MODE_REQUIRED",
     );
-    const plan = await prepareDesktopRelease(values.artifacts, values["source-sha"]);
-    result = { status: "validated-only", ...plan };
+    const plan = await prepareArtifacts(values.artifacts, values["source-sha"], undefined, local);
+    result = { status: local ? "validated-unsigned-candidate" : "validated-only", ...plan };
   }
   if (values.output)
     await writeFile(values.output, JSON.stringify(result, null, 2) + "\n", {

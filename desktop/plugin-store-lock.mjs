@@ -173,13 +173,13 @@ export async function withPluginStoreLock(
         throw Error("PLUGIN_UPDATE_BUSY");
       }
     }
+    try {
+      return await operation(owner, path);
+    } finally {
+      const current = await readRecord(path);
+      if (current?.owner?.token === owner.token) await rm(path, { force: true });
+    }
   } finally {
     await rm(claim, { force: true });
-  }
-  try {
-    return await operation(owner, path);
-  } finally {
-    const current = await readRecord(path);
-    if (current?.owner?.token === owner.token) await rm(path, { force: true });
   }
 }

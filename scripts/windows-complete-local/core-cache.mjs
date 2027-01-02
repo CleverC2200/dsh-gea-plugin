@@ -116,7 +116,9 @@ async function inventory(root, roots, profile) {
       ? [
           `${target}/electron/electron.exe`,
           `${target}/runtime/versions.json`,
-          `${target}/runtime/pnpm/bin/pnpm.mjs`,
+          JSON.parse(await readFile(join(root, "apps/cli/package.json"))).version === "0.4.0-rc.1"
+            ? `${target}/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs`
+            : `${target}/runtime/pnpm/bin/pnpm.mjs`,
           `${target}/runtime/cli/command-manager.js`,
           `${target}/dsh/package.json`,
           `${target}/dsh/desktop-runtime.json`,

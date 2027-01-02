@@ -206,6 +206,7 @@ async function fixture(t, options = {}) {
     authenticated = options.authenticated ?? !options.mock;
   const ctx = {
     agents: { get: (id) => (id === session ? { session: {} } : undefined) },
+    agentPresets: { presetForSession: () => selected },
     sessionProjections: { stateOf: () => selected },
     get: () => ({ resolve: async (id) => ({ id }) }),
     effect(fn) {

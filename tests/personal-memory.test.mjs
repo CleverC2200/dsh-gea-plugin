@@ -219,10 +219,11 @@ test("Host authorizes a current memory source using a durable trusted session bi
   let inspections = 0;
   let messages = [{ type: "user/message", data: { id: "message-1", source: { kind: "user" } } }];
   const sessions = {
-    inspect: async () => {
+    readSession: async () => {
       inspections++;
       return {
-        meta: { id: "session-1" },
+        session: { id: "session-1" },
+        inheritedEventCount: 0,
         events: messages,
       };
     },

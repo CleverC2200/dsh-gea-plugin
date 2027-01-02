@@ -1,0 +1,51 @@
+{
+  "compilerOptions": {
+    "paths": {
+      "@deepseek-ai/cordis": [
+        "../../official-latest-standard/vendor/cordis/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/cosmokit": [
+        "../../official-latest-standard/vendor/cosmokit/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-agent-preset-registry": [
+        "../../official-latest-standard/packages/preset/agent-preset-registry/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-api-session-controller": [
+        "../../official-latest-standard/packages/api/session-controller/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-api-workspace-controller/client": [
+        "../../official-latest-standard/packages/api/workspace-controller/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-connection": [
+        "../../official-latest-standard/packages/client/connection/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-file-upload": [
+        "../../official-latest-standard/packages/client/file-upload/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-ui-conversation/client": [
+        "../../official-latest-standard/packages/client/ui-conversation/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-ui-slots": [
+        "../../official-latest-standard/packages/client/ui-slots/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-client-ui-slots/client": [
+        "../../official-latest-standard/packages/client/ui-slots/lib/types/client/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-error": [
+        "../../official-latest-standard/packages/util/error/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-session-projection": [
+        "../../official-latest-standard/packages/session/session-projection/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-skill": [
+        "../../official-latest-standard/packages/skill/skill/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-system-prompt": [
+        "../../official-latest-standard/packages/core/system-prompt/lib/types/index.d.ts"
+      ],
+      "@deepseek-ai/dsh-workspace": [
+        "../../official-latest-standard/packages/workspace/workspace/lib/types/index.d.ts"
+      ]
+    }
+  }
+}

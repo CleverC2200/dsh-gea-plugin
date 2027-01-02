@@ -16,7 +16,14 @@ export async function readDesktopAcceptanceInput(
   try {
     let contract;
     try {
+      const selector = "scripts/windows-complete-local/desktop-core.mjs";
+      const archived = execFileSync("git", ["ls-tree", "--name-only", source, "--", selector], {
+        cwd: checkout,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      }).trim();
       for (const name of [
+        ...(archived === selector ? [selector] : []),
         "package.json",
         "scripts/windows-complete-local/input.mjs",
         "scripts/ci-core-policy.mjs",

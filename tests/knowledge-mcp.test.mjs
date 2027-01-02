@@ -153,7 +153,7 @@ test("Manage exposes actual knowledge schemas and a dynamic ASK catalog for the 
       }),
   });
   assert.deepEqual(
-    f.ctx.tools.schemas(f.agents.get("sales")).find((tool) => tool.name === ask).parameters,
+    f.ctx.tools.getAll(f.agents.get("sales")).find((tool) => tool.name === ask).parameters,
     askSchema,
   );
   assert.deepEqual(
@@ -464,7 +464,7 @@ test("production prompt guards allow knowledge calls, preserve long citations wi
     prompts: true,
     handler: (_wire, _init, reply) => reply({ structuredContent: payload }),
   });
-  assert.ok(f.ctx.tools.schemas(f.agents.get("sales")).some((tool) => tool.name === ask));
+  assert.ok(f.ctx.tools.getAll(f.agents.get("sales")).some((tool) => tool.name === ask));
   assert.deepEqual(successful(await invoke(f, ask, args)), delivered(payload));
 
   for (let i = 1; i < 64; i++) await invoke(f, ask, args);
@@ -516,7 +516,7 @@ test("switching to another enabled business Agent rejects the previous Consumer'
 
 test("current personal Agent exposes knowledge tools under shared workbench and its own source lifetime", async (t) => {
   const f = await fixture(t, { personal: true, prompts: true });
-  const names = f.ctx.tools.schemas(f.agents.get("personal")).map((tool) => tool.name);
+  const names = f.ctx.tools.getAll(f.agents.get("personal")).map((tool) => tool.name);
   assert.ok(names.includes(catalog));
   assert.ok(names.includes(ask));
   const assembled = await f.ctx.systemPrompt.assemble({

@@ -118,8 +118,8 @@ test(
     await expect(page.getByRole("menu")).toHaveCount(0);
 
     await page
+      .locator(".gea-ai-workbench-entry")
       .getByRole("button", { name: "新会话", exact: true })
-      .filter({ hasText: "AI工作台" })
       .click();
 
     try {
@@ -131,7 +131,9 @@ test(
       });
     }
     await expect(
-      page.getByRole("heading", { name: "AI不止于对话，更融入工作", exact: true }),
+      page
+        .locator(".gea-conversation-welcome > span:first-child")
+        .filter({ hasText: /^AI不止于对话，更融入工作$/ }),
     ).toBeVisible();
     await page.getByRole("button", { name: "账户菜单", exact: true }).focus();
     await page.keyboard.press("Enter");

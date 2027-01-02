@@ -171,7 +171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   };
   requireValue(values.prepare || values.cache, "consumer cache required");
   const { ciCores } = await import("./ci-core-policy.mjs");
-  const expected = ciCores("required")[0];
+  const expected = ciCores("required", { sourceReview: true })[0];
   requireValue(
     git(values.core, "rev-parse", "HEAD") === expected.head &&
       hash(await fs.readFile(join(values.core, "pnpm-lock.yaml"))) === expected.lockSha256,

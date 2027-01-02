@@ -1,10 +1,11 @@
 import type { Context } from "@deepseek-ai/cordis";
-import type {} from "@deepseek-ai/dsh-command-feedback";
-import type {
-  SessionFeedbackSubmitRequest,
-  SessionFeedbackSubmitResult,
-  SessionFeedbackReportId,
-} from "@deepseek-ai/dsh-command-feedback/types";
+import type {} from "@deepseek-ai/dsh-client-connection";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import {
+  companyFeedbackPath,
+  isFeedbackReceipt,
+  type CompanyFeedbackResult,
+} from "../shared/company-feedback.ts";
 import { brandString } from "@deepseek-ai/dsh-brand";
 import {
   flushLiveSessionLog,
@@ -13,7 +14,7 @@ import {
 } from "@deepseek-ai/dsh-session-log-export";
 import { zipSync } from "fflate";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { pluginPackageVersion } from "../plugin-package-version.ts";
 import type { Business } from "./business.ts";
@@ -45,7 +46,7 @@ export class FeedbackSubmitter {
   private readonly pending = new Map<string, PendingFeedback>();
   private readonly active = new Map<
     string,
-    { description: string; operation: Promise<SessionFeedbackSubmitResult> }
+    { description: string; scope?: string; operation: Promise<CompanyFeedbackResult> }
   >();
 
   constructor(
@@ -55,12 +56,15 @@ export class FeedbackSubmitter {
     private readonly maxZipBytes = 20 * 1024 * 1024,
   ) {}
 
-  submit(request: SessionFeedbackSubmitRequest): Promise<SessionFeedbackSubmitResult> {
+  submit(
+    request: { sessionId: SessionId; description: string; scope?: string },
+    cancellation: AbortSignal = new AbortController().signal,
+  ): Promise<CompanyFeedbackResult> {
     const sessionId =
       this.business.capture.session(request.sessionId)?.rootSessionId ?? request.sessionId;
     const existing = this.active.get(sessionId);
     if (existing)
-      return existing.description === request.description
+      return existing.scope === request.scope && existing.description === request.description
         ? existing.operation
         : Promise.resolve({
             ok: false,
@@ -69,10 +73,14 @@ export class FeedbackSubmitter {
               message: "此会话已有反馈正在提交，请等待完成后再修改描述",
             },
           });
-    const operation = this.perform(sessionId, request.description).finally(() =>
+    const operation = this.perform(sessionId, request.description, cancellation).finally(() =>
       this.active.delete(sessionId),
     );
-    this.active.set(sessionId, { description: request.description, operation });
+    this.active.set(sessionId, {
+      description: request.description,
+      scope: request.scope,
+      operation,
+    });
     return operation;
   }
 
@@ -80,6 +88,7 @@ export class FeedbackSubmitter {
     sessionId: string,
     description: string,
     identity: CaptureIdentity,
+    signal: AbortSignal,
   ): Promise<PendingFeedback> {
     const captureStartedAt = new Date().toISOString();
     const deps = sessionLogExportDeps(this.ctx);
@@ -88,9 +97,9 @@ export class FeedbackSubmitter {
         "GEA_FEEDBACK_SESSION_LOG_UNAVAILABLE",
         "官方会话日志服务不可用，请稍后重试",
       );
-    const id = brandString<SessionFeedbackSubmitRequest["sessionId"]>(sessionId);
-    await flushLiveSessionLog(deps, id);
-    const official = await readSessionLogText(deps.sessionPersistence, id);
+    const id = brandString<SessionId>(sessionId);
+    await flushLiveSessionLog(deps, id, signal);
+    const official = await readSessionLogText(deps.sessionPersistence, id, signal);
     if (!official)
       throw new FeedbackFailure(
         "GEA_FEEDBACK_SESSION_LOG_UNAVAILABLE",
@@ -100,6 +109,7 @@ export class FeedbackSubmitter {
     if (!isRecord(header) || header.version !== 4 || header.id !== sessionId)
       throw new FeedbackFailure("GEA_FEEDBACK_SESSION_FORMAT", "官方会话日志格式与反馈接口不匹配");
     const snapshot = await this.business.capture.snapshot(sessionId);
+    signal.throwIfAborted();
     const files: Record<string, Uint8Array> = {
       ...snapshot.files,
       "session.v4.jsonl": Buffer.from(official),
@@ -169,16 +179,34 @@ export class FeedbackSubmitter {
     const directory = join(this.business.config.runtimeDir, "feedback-submissions");
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const path = join(directory, submissionId + ".zip");
-    await writeFile(path, archive.zip, { mode: 0o600, flag: "wx" });
-    return { description, submissionId, path, owner: { ...identity } };
+    signal.throwIfAborted();
+    const file = await open(path, "wx", 0o600);
+    try {
+      try {
+        signal.throwIfAborted();
+        await file.writeFile(archive.zip, { signal });
+      } finally {
+        await file.close();
+      }
+      signal.throwIfAborted();
+      const pending = { description, submissionId, path, owner: { ...identity } };
+      this.pending.set(sessionId, pending);
+      return pending;
+    } catch (error) {
+      await unlink(path);
+      throw error;
+    }
   }
 
   private async perform(
     sessionId: string,
     description: string,
-  ): Promise<SessionFeedbackSubmitResult> {
+    cancellation: AbortSignal,
+  ): Promise<CompanyFeedbackResult> {
     try {
       const owner = this.business.feedbackOwner();
+      const signal = AbortSignal.any([owner.signal, cancellation]);
+      signal.throwIfAborted();
       let pending = this.pending.get(sessionId);
       if (
         !pending ||
@@ -186,9 +214,7 @@ export class FeedbackSubmitter {
         !sameOwner(pending.owner, owner.identity)
       ) {
         const previous = pending;
-        pending = await this.freeze(sessionId, description, owner.identity);
-        owner.signal.throwIfAborted();
-        this.pending.set(sessionId, pending);
+        pending = await this.freeze(sessionId, description, owner.identity, signal);
         if (previous) await unlink(previous.path).catch(() => {});
       }
       const bytes = await readFile(pending.path);
@@ -200,7 +226,8 @@ export class FeedbackSubmitter {
         new Blob([new Uint8Array(bytes)], { type: "application/zip" }),
         "feedback.zip",
       );
-      const response = await owner.send(body, this.uploadTimeoutMs);
+      signal.throwIfAborted();
+      const response = await owner.send(body, this.uploadTimeoutMs, signal);
       let value: unknown;
       try {
         value = await response.json();
@@ -210,18 +237,14 @@ export class FeedbackSubmitter {
           "反馈服务未返回有效回执，请保留原内容重试",
         );
       }
-      owner.signal.throwIfAborted();
+      signal.throwIfAborted();
       const result = isRecord(value) && isRecord(value.result) ? value.result : undefined;
       if (
         !response.ok ||
         !isRecord(value) ||
         value.success !== true ||
         value.code !== 200 ||
-        !result ||
-        typeof result.reportId !== "string" ||
-        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(result.reportId) ||
-        typeof result.receivedAt !== "string" ||
-        !Number.isFinite(Date.parse(result.receivedAt))
+        !isFeedbackReceipt(result)
       ) {
         const code =
           isRecord(value) &&
@@ -255,7 +278,7 @@ export class FeedbackSubmitter {
       return {
         ok: true,
         value: {
-          reportId: brandString<SessionFeedbackReportId>(result.reportId),
+          reportId: result.reportId,
           receivedAt: result.receivedAt,
         },
       };
@@ -297,7 +320,43 @@ export function mountFeedbackSubmit(
   timeoutMs: number,
   maxZipBytes: number,
 ): void {
-  if (typeof ctx.sessionFeedback.registerSubmit !== "function") return;
   const submitter = new FeedbackSubmitter(ctx, business, timeoutMs, maxZipBytes);
-  ctx.effect(() => ctx.sessionFeedback.registerSubmit((request) => submitter.submit(request)));
+  ctx.effect(() => {
+    const lifetime = new AbortController();
+    const dispose = ctx.connection.fetch.register({
+      path: companyFeedbackPath,
+      methods: ["POST"],
+      requestBody: "buffered",
+      async fetch(request) {
+        const headers = { "Cache-Control": "no-store" };
+        const reject = (status: number) => new Response(null, { status, headers });
+        if (request.headers.get("content-type")?.split(";")[0] !== "application/json")
+          return reject(415);
+        const input: unknown = await request.json().catch(() => undefined);
+        if (
+          !isRecord(input) ||
+          typeof input.sessionId !== "string" ||
+          !input.sessionId ||
+          typeof input.description !== "string" ||
+          !input.description.trim()
+        )
+          return reject(400);
+        const scope = business.pageSessionScope();
+        if (!scope || scope !== input.scope) return reject(403);
+        const session = ctx.get("sessions")?.get(brandString<SessionId>(input.sessionId));
+        if (!session) return reject(404);
+        const signal = AbortSignal.any([request.signal, lifetime.signal]);
+        const result = await submitter.submit(
+          { sessionId: session.id, description: input.description.trim(), scope },
+          signal,
+        );
+        if (signal.aborted || scope !== business.pageSessionScope()) return reject(409);
+        return Response.json(result, { status: result.ok ? 200 : 422, headers });
+      },
+    });
+    return () => {
+      lifetime.abort();
+      return dispose();
+    };
+  });
 }

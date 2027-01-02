@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 export async function preservedSession(sdk, home) {
   const { Context } = await import(pathToFileURL(join(sdk, "vendor/cordis/lib/index.js")));
-  const { default: Persistence } = await import(
+  const Persistence = await import(
     pathToFileURL(join(sdk, "packages/session/session-persistence-jsonl/lib/index.js"))
   );
   const { SESSION_FORMAT_VERSION } = await import(

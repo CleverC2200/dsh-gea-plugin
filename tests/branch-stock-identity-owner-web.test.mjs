@@ -64,14 +64,15 @@ test(
       assert.equal(deniedOwner.status, 400);
       assert.equal(deniedOwner.value.error, "PAGE_OWNER_RELEASED");
       const deniedReference = await readReference(reference.id);
-      assert.match(deniedReference.text, /REFERENCE_UNAVAILABLE/);
+      if (changed.kind === "tenant") assert.match(deniedReference.text, /REFERENCE_UNAVAILABLE/);
+      else assert.deepEqual(deniedReference, { blocked: true });
       observations.push({
         kind: changed.kind,
         subject: current.subject,
         scope: current.scope,
         deniedSession,
         deniedOwner,
-        reference: deniedReference.text,
+        reference: deniedReference,
       });
     }
     await mkdir(".runtime", { recursive: true });

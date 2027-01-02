@@ -1,6 +1,14 @@
 # 官方布局 Windows 公司包
 
-`Delivery fixture checks` 的 `workflow_dispatch` 接受 `windows_complete_input` JSON。双端完整包的 Core 由 `scripts/ci-core-policy.json` 的 required 项统一选择，采用当前 workflow GEA HEAD、已发布三包和固定来源的 `@cleverc2200/dsh-personal-memory` 归档。个人记忆是桌面必需输入，不改变公司三包更新组合。GEA `package:desktop:win` 是旧壳入口，不产生此完整客户端。
+`Delivery fixture checks` 的 `workflow_dispatch` 接受 `windows_complete_input` JSON。0.2 完整包的 Core 由 `scripts/ci-core-policy.json` 的 required 项统一选择，采用当前 workflow GEA HEAD、已发布三包和固定来源的 `@cleverc2200/dsh-personal-memory` 归档。个人记忆是桌面必需输入，不改变公司三包更新组合。GEA `package:desktop:win` 是旧壳入口，不产生此完整客户端。
+
+Windows 0.4 用登记的 0.4.0-rc.1 Core，五份归档和插件来源均在 `plugin-release/0.4/` 下。正式输入的 `predecessorRun` 指定同仓已有 Actions 运行编号。该运行应有 `windows-04-predecessors` 工件。安装器从固定的 0.4 OSS 地址下载插件原件，按输入摘要验收。该作业不发布安装包或更新频道。前版工件根目录含以下文件。
+
+- `core.bundle` 保存登记的完整 0.4 Core 提交，`native/` 保留同版 Windows 原生文件的相对目录，按仓内 `windows-04-native.json` 装配。0.2 和缓存任务仍使用原仓库检出。
+- `predecessors.json` 为四项数组。前两项按 .948、.951 排列，`receipt`、`core` 和 `archive` 分别指向对应版本原始回执、Core 清单与 GEA 归档。后两项分别指向 20261222.2 和 20261224.1 的原始 `installer` 和 `resources` 目录。相对路径以清单所在目录为准。每版保留 app.asar、scripts 中的 Core 清单、策略及 company-seed 清单和原归档。
+- `client-input/receipt.json` 使用已核准原件，同目录按回执相对路径保留 `packages/client/ui-conversation`、`packages/client/ui-workspace` 的来源与编译产物。构建在独立副本上装配，使用官方入口重新登记并核对运行时，之后才执行原签名步骤。
+
+本机非冻结构建用 `GEA_DESKTOP_CORE_PREDECESSORS` 指定同一份 predecessors.json。`gea-local/core-predecessors.json` 只证明前版材料核对通过。真实迁移仍需安装验收。未签候选的 `frozenRuntime` 只能用于本机。
 
 先用公开输入检查，不执行构建：
 
@@ -50,7 +58,7 @@ Native 检查通过 Core 公开只读插件清单及两条业务路由取样，�
 
 GitHub 构建从仓库 secrets `GEA_WINDOWS_SIGNING_PFX_BASE64`、`GEA_WINDOWS_SIGNING_PASSWORD` 读取私钥材料，写入 runner 临时目录，结束后删除。仓库不包含这些 secret；配置这些值和正式发布由发行负责人办理。手工 Windows 构建可直接设置本地路径，无需上传私钥。
 
-公司包装层复用 required Core 的官方更新入口、版本比较、下载、发布者校验、差分下载和安装重启。构建产物为签名 EXE、对应 `.blockmap` 和 `nightly.yml`，签名构建另核完整交付 `release-plan.json`。正式分发使用[统一交付入口](../desktop-release.md)，同时发布安装包和更新文件，保留旧版本供差分下载。构建始终使用 `--publish never`。
+公司包装层复用对应 Core 的官方更新入口、版本比较、下载、发布者校验、差分下载和安装重启。构建产物为签名 EXE、配套的 `.blockmap` 和更新清单。0.2 收集 `nightly.yml`，Windows 0.4 收集 `stable.yml`，跨代首包显式传 `fromNightly: true` 同时保留两份同字节清单。签名构建另核完整交付 `release-plan.json`。正式分发使用[统一交付入口](../desktop-release.md)，同时发布安装包和更新文件，保留旧版本供差分下载。构建始终使用 `--publish never`。
 
 已安装版在 `win-x64/` 按旧发布者验签。换证时用 `windows_certum_bridge=true` 生成沿用旧签名的过渡安装包，安装后通过官方更新器从 `win-x64-certum/` 按 Certum 证书发布者校验后续版本。新证书安装包绑定新频道。过渡版发布前，使用实际已发布的旧版验证两次自动升级和数据保留，并先发布、读回版本号更高的新证书安装包。旧频道保留过渡版供延迟更新的客户端取得。
 

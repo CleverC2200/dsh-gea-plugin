@@ -11,7 +11,7 @@ import { Context } from "@deepseek-ai/cordis";
 const built = await build({
   stdin: {
     contents:
-      "export {Business} from './src/host/business.ts';export {mountBusinessPrompts} from './src/host/prompt-runtime.ts';export {createGatewayMcpService} from './src/host/gateway-mcp-service.ts';export {mountGeaMcp} from '../dsh-agent-manage/src/runtime/gea-mcp.ts';export {createCapabilityRegistry} from './src/capability/registry.ts';",
+      "export {Business} from './src/host/business.ts';export {mountBusinessPrompts} from './src/host/prompt-runtime.ts';export {createGatewayMcpService, mountGatewayMcp} from './src/host/gateway-mcp-service.ts';export {mountGeaMcp} from '../dsh-agent-manage/src/runtime/gea-mcp.ts';export {createCapabilityRegistry} from './src/capability/registry.ts';",
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -40,6 +40,7 @@ const {
   Business,
   mountBusinessPrompts,
   createGatewayMcpService,
+  mountGatewayMcp,
   mountGeaMcp,
   createCapabilityRegistry,
 } = module.exports;
@@ -49,6 +50,7 @@ const official = (part) =>
   );
 const { default: SystemPrompt } = await official("system-prompt");
 const { default: Tools } = await official("tools");
+const NativeTools = await official("tool-registry-native");
 const { createScope } = await official("scope");
 
 export const inspectTool = "mcp__gea-gateway__inspect_cube_model";
@@ -97,10 +99,19 @@ export async function currentMcp(t, options = {}) {
           .join(" "),
       ),
   });
+  const agents = new Map();
+  const presetForSession = (session) =>
+    [...agents.values()].find((agent) => agent.session === session)?.preset;
+  ctx.provide("sessionProjections", {
+    register: async (definition) => ({ stateOf: () => definition.init() }),
+    stateOf: presetForSession,
+  });
   const system = ctx.plugin(SystemPrompt, {});
   await system;
-  const tools = ctx.plugin(Tools, { mode: "native" });
+  const tools = ctx.plugin(Tools);
   await tools;
+  const native = ctx.plugin(NativeTools);
+  await native;
   const runtime = options.prompts ? await mkdtemp(join(tmpdir(), "knowledge-runtime-")) : undefined;
   const business = new Business({
     runtimeDir: runtime ?? tmpdir(),
@@ -148,12 +159,12 @@ export async function currentMcp(t, options = {}) {
         })),
       ]),
     );
-  const agents = new Map();
   const scopes = [];
   for (const [id, preset] of [
     ["sales", "gea-readonly"],
     ["ordinary", "standard"],
     ...modules,
+    ...(options.historyGuard ? [["fresh", "gea-readonly"]] : []),
     ...(options.personal ? [["personal", "personal-knowledge"]] : []),
     ...(options.orchestration ? [["orchestration", "auto-negotiation"]] : []),
   ]) {
@@ -182,10 +193,7 @@ export async function currentMcp(t, options = {}) {
     get: (id) => agents.get(id),
     list: () => [...agents.values()],
   });
-  ctx.provide("agentPresets", { composedPreset: () => undefined });
-  ctx.provide("sessionProjections", {
-    stateOf: (session) => [...agents.values()].find((agent) => agent.session === session)?.preset,
-  });
+  ctx.provide("agentPresets", { composedPreset: () => undefined, presetForSession });
   let enabled = true;
   const sourceSignal = new AbortController().signal;
   const consumers = new Map([
@@ -303,7 +311,8 @@ export async function currentMcp(t, options = {}) {
   const stopPrompts = options.prompts
     ? mountBusinessPrompts(ctx, business, { readModules: () => [] })
     : undefined;
-  ctx.provide("geaMcp", createGatewayMcpService(ctx, business));
+  if (options.historyGuard) mountGatewayMcp(ctx, business);
+  else ctx.provide("geaMcp", createGatewayMcpService(ctx, business));
   const mount = ctx.plugin(mountGeaMcp);
   await mount;
   const deadline = Date.now() + 1000;
@@ -321,7 +330,7 @@ export async function currentMcp(t, options = {}) {
         JSON.stringify({
           warnings,
           calls,
-          names: ctx.tools.schemas().map((x) => x.name),
+          names: ctx.tools.getAll().map((x) => x.name),
         }),
     );
   t.after(async () => {
@@ -329,6 +338,7 @@ export async function currentMcp(t, options = {}) {
     stopPrompts?.();
     business.dispose();
     for (const scope of scopes) await scope.dispose();
+    await native.dispose();
     await tools.dispose();
     await system.dispose();
     if (runtime) await rm(runtime, { recursive: true, force: true });
@@ -345,18 +355,26 @@ export async function currentMcp(t, options = {}) {
     setEnabled: (value) => {
       enabled = value;
     },
-    execute: (
+    async prepareStep(agent) {
+      const signal = new AbortController().signal;
+      await ctx.waterfall("agent/pre-step", { agent, signal, messages: [] }, async () => ({
+        kind: "enter",
+        messages: [],
+      }));
+      return ctx.systemPrompt.assemble({ agent, scope: agent, signal });
+    },
+    execute: async (
       name = queryTool,
       args = query,
       id = "sales",
       signal = new AbortController().signal,
-    ) =>
-      ctx.tools.execute({
-        callId: randomUUID(),
-        name,
-        arguments: args,
+    ) => {
+      const batch = await ctx.tools.execute({
+        calls: [{ type: "tool-call", id: randomUUID(), name, arguments: JSON.stringify(args) }],
         agent: agents.get(id),
         signal,
-      }),
+      });
+      return batch.results[0].result;
+    },
   };
 }

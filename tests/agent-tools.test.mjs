@@ -1672,16 +1672,12 @@ test(
         mode: "queue",
         content: [{ type: "text", text: "现在这一屏有什么" }],
       });
-      await until(() => modelRequests.length > 0, Boolean);
-      assert.equal(
-        modelRequests[0].tools.some((tool) => tool.function.name === "gea_workbench_apply"),
-        false,
-        "页面撤走后不能再把上一屏的元素留给模型",
-      );
-      await until(
+      const rows = await until(
         () => readSession(app.runtime, id),
         (entries) => entries.filter((entry) => entry.type === "turn/end").length === 2,
       );
+      assert.equal(rows.findLast((row) => row.type === "turn/end")?.data.reason.kind, "blocked");
+      assert.equal(modelRequests.length, 0, "撤销页面归属后不能将上一屏交给模型");
     });
     await t.test("元素目录：只读元素改不动，只有可编辑字段才下发到页面", async () => {
       outcome = "success";

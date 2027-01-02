@@ -56,6 +56,13 @@ export type PluginUpdateOperation = {
   archivePath: string;
   directory: string;
   diagnostic: string | null;
+  handoff?: {
+    version: string;
+    hostIdentity: string;
+    clientIdentity: string;
+    pageIdentity: string;
+    nonce: string;
+  };
   completionProof: {
     processIdentity: string;
     host: Extract<CompiledModuleProof, { kind: "active" }>;

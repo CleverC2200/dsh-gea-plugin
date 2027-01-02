@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { controllerFixture, waitForStage } from "./fixtures/plugin-updates/profile.mjs";
-import { prepareWindowsFileCommit } from "../src/host/plugin-update-windows.ts";
 import { configureStalledPnpmRegistry } from "./fixtures/plugin-updates/stalled-registry.mjs";
 import { downloadRegistry } from "./fixtures/plugin-updates/download-registry.mjs";
 if (
@@ -16,9 +15,8 @@ if (
   !process.env.GEA_WINDOWS_CONTROLLER
 )
   throw Error("WINDOWS_NATIVE_INPUTS_REQUIRED");
-const { createPluginUpdateController, mountDesktopUpdateOperations } = await import(
-  pathToFileURL(process.env.GEA_WINDOWS_CONTROLLER)
-);
+const { createPluginUpdateController, mountDesktopUpdateOperations, prepareWindowsFileCommit } =
+  await import(pathToFileURL(process.env.GEA_WINDOWS_CONTROLLER));
 const anchor = join(process.env.GEA_WINDOWS_RUNTIME, "dsh/package.json");
 
 if (process.env.GEA_WINDOWS_RESTART_UPDATE)

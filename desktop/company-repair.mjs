@@ -19,7 +19,12 @@ import {
 } from "./company-archives.mjs";
 import { relocateVirtualStore } from "./copy-graph.mjs";
 
-const managed = new Set([...companyPackageNames, "@cleverc2200/dsh-personal-memory"]);
+const managed = new Set([
+  ...companyPackageNames,
+  "@cleverc2200/dsh-personal-memory",
+  "@changfenhuang/dsh-genui",
+]);
+export const repairablePackage = (name) => managed.has(name);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const companyRepairInputs = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"];
 const normalized = (path) => path.replaceAll("\\", "/");
@@ -64,7 +69,7 @@ export async function companyRepairFiles(profile, directory, saved) {
   const dependencies = current.dependencies;
   if (
     !companyPackageNames.every((name) => typeof dependencies?.[name] === "string") ||
-    Object.keys(dependencies).some((name) => !managed.has(name)) ||
+    Object.keys(dependencies).some((name) => !repairablePackage(name)) ||
     [
       "devDependencies",
       "optionalDependencies",
@@ -195,7 +200,10 @@ export async function installCompanyRepair({
         execution: "service",
         activateNewBundles: false,
         command: process.execPath,
-        args: ["--expose-internals", join(dirname(root), "runtime/pnpm/bin/pnpm.mjs")],
+        args: [
+          "--expose-internals",
+          join(dirname(root), "runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs"),
+        ],
         env: { ELECTRON_RUN_AS_NODE: "1", DSH_HOME: files.home },
         idleTimeoutMs: 30000,
       },

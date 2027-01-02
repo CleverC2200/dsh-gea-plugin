@@ -226,19 +226,35 @@ export const publish = [{ provider: 'generic', url: update.publicUrl, channel: '
 export const signer = () => createWindowsTokenSigner({});
 export const publisher = () => resolveWindowsUpdatePublisher(env.DSH_DESKTOP_WINDOWS_CER_FILE);
 `;
-  const output = join(directory, "builder-factory.mjs");
-  await writeFile(output, adaptSignedWindowsFactory(original, directory, "signed-support"));
-  const { paths, publish } = await import(pathToFileURL(output).href);
-  assert.deepEqual(paths, { dsh: "signed-dsh", runtime: "signed-support" });
-  assert.deepEqual(publish, [
-    {
-      provider: "generic",
-      url: companyWindowsUpdateUrl,
-      channel: "nightly",
-      useMultipleRangeRequest: false,
-    },
-    { provider: "github", owner: "example", repo: "desktop" },
-  ]);
+  const current = original.replace("channel: 'nightly'", "channel: update.channel");
+  for (const [source, channel] of [
+    [original, "nightly"],
+    [current, "stable"],
+    [current, "develop"],
+  ]) {
+    const output = join(directory, channel + ".mjs");
+    const resolver = `function resolveDesktopUpdateChannel() { return "${channel}" }\n`;
+    await writeFile(
+      output,
+      resolver + adaptSignedWindowsFactory(source, directory, "signed-support"),
+    );
+    const { paths, publish } = await import(pathToFileURL(output).href);
+    assert.deepEqual(paths, { dsh: "signed-dsh", runtime: "signed-support" });
+    assert.deepEqual(publish, [
+      {
+        provider: "generic",
+        url: companyWindowsUpdateUrl,
+        channel,
+        useMultipleRangeRequest: false,
+      },
+      { provider: "github", owner: "example", repo: "desktop" },
+    ]);
+  }
+  for (const changed of [
+    current.replace("channel: update.channel", "channel: other"),
+    current + "{ provider: 'generic', url: update.publicUrl, channel: 'nightly' }",
+  ])
+    assert.throws(() => adaptSignedWindowsFactory(changed, directory, "signed-support"), /DRIFT/);
 });
 
 test("certificate import runs before extraction and preserves upstream installer behavior", () => {

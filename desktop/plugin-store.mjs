@@ -32,6 +32,22 @@ function compatibleReceipt(receipt, schema) {
     ? receipt.coreDataSchema === schema && receipt.dataSchema === `layered-v1:${schema}`
     : (receipt.dataSchema ?? 1) === schema;
 }
+async function publishPrepared(from, to, signal) {
+  for (let retry = 0; ; retry++) {
+    signal?.throwIfAborted();
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (
+        process.platform !== "win32" ||
+        !["EACCES", "EBUSY", "EPERM"].includes(error.code) ||
+        retry >= 8
+      )
+        throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(20 * 2 ** retry, 200)));
+    }
+  }
+}
 export async function writePluginStoreJson(path, value) {
   const temporary = path + "." + randomUUID() + ".tmp";
   const file = await open(temporary, "wx", 0o600);
@@ -41,7 +57,7 @@ export async function writePluginStoreJson(path, value) {
   } finally {
     await file.close();
   }
-  await rename(temporary, path);
+  await publishPrepared(temporary, path);
 }
 export class PluginStore {
   constructor({ data, baseline, dataSchema = 1, companyCoreHead, companyProfile }) {
@@ -229,7 +245,7 @@ export class PluginStore {
         }
         const commit = async () => {
           signal?.throwIfAborted();
-          await rename(stage, destination);
+          await publishPrepared(stage, destination, signal);
           if (queueActivation) await this.queueActivation(id, signal, replacePending);
         };
         if (commitActivation) await commitActivation(commit);

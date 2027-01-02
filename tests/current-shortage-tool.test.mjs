@@ -260,6 +260,7 @@ function fixture(
       },
     },
     agents: { get: () => coreAgent },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       cubeSource: (id) =>

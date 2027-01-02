@@ -381,11 +381,27 @@ test("compatible Consumer tool subsets and property order keep the server schema
   assert.deepEqual(tools, [inspect, query]);
 });
 
+async function discoverCube(f) {
+  f.module.tools = () => [
+    { name: "query_business_data", inputSchema: schema },
+    { name: "inspect_cube_model", inputSchema: schema },
+  ];
+  await f.service.listTools(new AbortController().signal);
+  f.calls.length = 0;
+  return f;
+}
+
 test("direct MCP derives sales and dealer Consumers from real Session presets and rejects unprofiled callers", async () => {
   const f = serviceFixture(),
     signal = new AbortController().signal;
   assert.equal(f.service.allows("code"), false);
   assert.equal(f.service.allows("dealer"), true);
+  await assert.rejects(
+    f.service.call("sales", "query_business_data", query, signal),
+    /GEA_MCP_TOOL_UNAVAILABLE/,
+  );
+  assert.equal(f.calls.length, 0);
+  await discoverCube(f);
   await f.service.call("sales", "query_business_data", query, signal);
   await f.service.call("dealer", "query_business_data", query, signal);
   assert.deepEqual(
@@ -394,13 +410,14 @@ test("direct MCP derives sales and dealer Consumers from real Session presets an
   );
   await assert.rejects(
     f.service.call("code", "query_business_data", query, signal),
-    /BUSINESS_PROFILE_REQUIRED/,
+    /GEA_MCP_TOOL_UNAVAILABLE/,
   );
 });
 
 test("a changed preset cannot receive a late direct MCP result; publication failure stays local", async () => {
   const f = serviceFixture(),
     signal = new AbortController().signal;
+  await discoverCube(f);
   f.module.call = async () => {
     f.profiles.set("sales", "gea-html-inventory-dealer");
     return "old result";
@@ -585,7 +602,7 @@ test("ambiguous and unsupported query responses fail without resource fallback o
     ],
   ]) {
     const client = await clientFixture({ inline: JSON.stringify(result) });
-    const service = serviceFixture();
+    const service = await discoverCube(serviceFixture());
     service.module.call = (name, args, signal) => client.client.call(name, args, signal);
     await assert.rejects(
       service.service.call("sales", "query_business_data", query, client.signal),
@@ -750,7 +767,7 @@ test("deployed direct pages without artifact flags preserve raw data and remain 
         ? inlineResult(direct)
         : JSON.stringify({ content: [{ type: "text", text: direct }] });
     const client = await clientFixture({ inline: result });
-    const service = serviceFixture();
+    const service = await discoverCube(serviceFixture());
     service.module.call = (name, args, signal) => client.client.call(name, args, signal);
     assert.equal(
       await service.service.call("sales", "query_business_data", query, client.signal),
@@ -821,7 +838,7 @@ test("direct metadata with contradictory pagination fails with actionable fields
   delete payload.datasets[0].hasMore;
   payload.datasets[0].hasMorePages = true;
   const client = await clientFixture({ inline: inlineResult(JSON.stringify(payload)) });
-  const service = serviceFixture();
+  const service = await discoverCube(serviceFixture());
   service.module.call = (name, args, signal) => client.client.call(name, args, signal);
   await assert.rejects(
     service.service.call("sales", "query_business_data", query, client.signal),
@@ -843,7 +860,7 @@ test("direct metadata with contradictory pagination fails with actionable fields
 });
 
 test("response-contract failure permits independent queries in the same and another session", async () => {
-  const f = serviceFixture();
+  const f = await discoverCube(serviceFixture());
   f.module.call = async () => {
     throw Object.assign(Error("contract mismatch"), {
       category: "RESPONSE_CONTRACT",
@@ -876,7 +893,7 @@ test("a corrected member can proceed without changing identity or rewriting argu
 });
 
 test("a late response-contract error after cancellation cannot stop the next call", async () => {
-  const f = serviceFixture();
+  const f = await discoverCube(serviceFixture());
   const controller = new AbortController();
   f.module.call = async () => {
     controller.abort();
@@ -917,6 +934,7 @@ test("personal Cube resolves a trusted owner and rejects same-Consumer replaceme
         }
       : undefined;
   assert.equal(f.service.allows("personal"), true);
+  await discoverCube(f);
   await f.service.call("personal", "inspect_cube_model", {}, new AbortController().signal);
   assert.equal(f.calls[0].consumer, "workbench");
   f.module.call = async () => {
@@ -927,6 +945,7 @@ test("personal Cube resolves a trusted owner and rejects same-Consumer replaceme
     f.service.call("personal", "inspect_cube_model", {}, new AbortController().signal),
     /OWNER_CHANGED/,
   );
+  await discoverCube(f);
   f.module.call = async (_name, _args, signal) => {
     association.abort();
     assert.equal(signal.aborted, true);
@@ -945,7 +964,7 @@ test("Cube business failures and timeouts stop further transport calls in the sa
     "GEA_NETWORK_TIMEOUT",
     "AI_GATEWAY_MCP_RESULT_TOO_LARGE",
   ]) {
-    const f = serviceFixture();
+    const f = await discoverCube(serviceFixture());
     let requests = 0;
     f.module.call = async () => {
       requests++;
@@ -976,7 +995,7 @@ test("Cube business failures and timeouts stop further transport calls in the sa
 });
 
 test("simple KPI calls reject expanded queries before transport and preserve authorized summary arguments", async () => {
-  const f = serviceFixture();
+  const f = await discoverCube(serviceFixture());
   const originalGet = f.ctx.agents.get;
   f.ctx.agents.get = (id) => {
     const agent = originalGet(id);
@@ -1029,7 +1048,7 @@ test("simple KPI calls reject expanded queries before transport and preserve aut
 });
 
 test("Cube connection setup failure also prevents repeated initialization in the same turn", async () => {
-  const f = serviceFixture();
+  const f = await discoverCube(serviceFixture());
   let attempts = 0;
   f.business.moduleMcp = async () => {
     attempts++;
@@ -1047,7 +1066,7 @@ test("Cube connection setup failure also prevents repeated initialization in the
 });
 
 test("a Cube model-inspection timeout also stops later data-query retries", async () => {
-  const f = serviceFixture();
+  const f = await discoverCube(serviceFixture());
   let calls = 0;
   f.module.call = async () => {
     calls++;

@@ -33,37 +33,51 @@ const { outputFiles } = await build({
 const { FeedbackSubmitter, mountFeedbackSubmit } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
-test("legacy feedback service keeps the host available without submission support", () => {
-  const ctx = {
-    sessionFeedback: { record() {} },
-    effect(register) {
-      register();
-    },
-  };
-  assert.doesNotThrow(() => mountFeedbackSubmit(ctx, {}, 120000, 20 * 1024 * 1024));
-});
-
-test("submission-capable feedback service registers and releases its provider", () => {
-  let provider;
-  let released = false;
+function feedbackHost() {
   let dispose;
-  const ctx = {
-    sessionFeedback: {
-      registerSubmit(callback) {
-        provider = callback;
-        return () => {
-          released = true;
-        };
+  const routes = new Map();
+  mountFeedbackSubmit(
+    {
+      connection: {
+        fetch: {
+          register(route) {
+            routes.set(route.path, route);
+            return () => routes.delete(route.path);
+          },
+        },
+      },
+      effect(register) {
+        dispose = register();
       },
     },
-    effect(register) {
-      dispose = register();
-    },
-  };
-  mountFeedbackSubmit(ctx, {}, 120000, 20 * 1024 * 1024);
-  assert.equal(typeof provider, "function");
+    {},
+    120000,
+    20 * 1024 * 1024,
+  );
+  return { routes, dispose };
+}
+
+test("the host mounts the feedback route without the legacy feedback service", async () => {
+  const { routes, dispose } = feedbackHost();
+  const route = routes.get("/api/gea/session-feedback");
+  assert.deepEqual(route.methods, ["POST"]);
+  assert.equal(route.requestBody, "buffered");
+  const result = await route.fetch(
+    new Request("http://localhost" + route.path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    }),
+  );
+  assert.equal(result.status, 400);
   dispose();
-  assert.equal(released, true);
+});
+
+test("the feedback route is released on unmount", () => {
+  const { routes, dispose } = feedbackHost();
+  assert.equal(routes.size, 1);
+  dispose();
+  assert.equal(routes.size, 0);
 });
 async function bench(t) {
   const root = await mkdtemp(join(tmpdir(), "gea-submit-"));

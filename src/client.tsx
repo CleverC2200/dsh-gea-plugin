@@ -1,3 +1,5 @@
+import { mountPendingRecovery } from "./pending-input-client.tsx";
+import { mountCompanyFeedback } from "./company-feedback-client.tsx";
 import { mountAnswerVisibility } from "./ai-answer-visibility-client.tsx";
 import { mountPluginUpdatesClient } from "./plugin-detail-updates.tsx";
 import { mountAnswerFeedbackStatus } from "./ai-answer-feedback-client.tsx";
@@ -7,6 +9,7 @@ import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
+import { provideDraftOwners } from "./draft-owners.ts";
 import { createBusinessIdentityReader } from "./business-identity-client.ts";
 import { IDENTITY_DIAGNOSTICS_PATH } from "./shared/identity-diagnostics.ts";
 
@@ -29,8 +32,11 @@ export function apply(ctx: Context): void {
     subscribe: identity.subscribe,
     readScope: identity.readScope,
   });
+  ctx.inject(["geaIdentity", "workspaces"], provideDraftOwners);
   ctx.effect(() => identity.start());
   ctx.effect(() => mountAnswerFeedbackStatus(ctx));
+  ctx.inject(["slots", "geaIdentity"], mountCompanyFeedback);
+  ctx.inject(["slots", "geaIdentity", "workspaces"], mountPendingRecovery);
   ctx.effect(() => mountAnswerVisibility(ctx));
   ctx.provide("businessNavigation", {
     read: async (signal) => {

@@ -22,7 +22,7 @@ const bodyCanary = "RECEIPT_SKILL_BODY_MUST_NOT_AUTOLOAD_R39_6d341cbf";
 export async function receiptProfile(t) {
   const { core } = JSON.parse(await readFile(process.env.GEA_TEST_CANDIDATE, "utf8"));
   assert.ok(
-    core === alpha || findSupportedCore({ head: core, version: "0.2.0-rc.2" }),
+    hasTimeContext(core) || findSupportedCore({ head: core, version: "0.2.0-rc.2" }),
     "Unsupported receipt Core input",
   );
   const env = { GEA_WEB_LOGIN_PERSIST: "0" };
@@ -76,6 +76,16 @@ export function assertReceiptCatalog(rows) {
 
 const alpha = "5badb15009ae1756c3afe0ae0cef1faafc290ccc";
 
+function hasTimeContext(head) {
+  return (
+    head === alpha ||
+    Boolean(
+      head === "8f9cd993bccded99b4b01fe517f3823dfc61a1f5" &&
+      findSupportedCore({ head, version: "0.4.0-rc.1" }),
+    )
+  );
+}
+
 function assertSnapshot(source, names) {
   assert.deepEqual(Object.keys(source).sort(), ["form", "kind", "sections"]);
   assert.equal(source.form, "snapshot");
@@ -92,7 +102,7 @@ function assertSnapshot(source, names) {
 
 export function assertReceiptMessages(rows, core) {
   assert.ok(
-    core === alpha || findSupportedCore({ head: core, version: "0.2.0-rc.2" }),
+    hasTimeContext(core) || findSupportedCore({ head: core, version: "0.2.0-rc.2" }),
     "Unsupported receipt Core input",
   );
   assertReceiptCatalog(rows);
@@ -110,7 +120,11 @@ export function assertReceiptMessages(rows, core) {
         contexts.push(row);
         break;
       case "time-context":
-        assert.equal(core, alpha, "time-context is declared only by alpha standard");
+        assert.equal(
+          hasTimeContext(core),
+          true,
+          "time-context must be declared by the selected Core",
+        );
         assertSnapshot(source, ["time-context"]);
         times.push(row);
         break;
@@ -129,7 +143,7 @@ export function assertReceiptMessages(rows, core) {
   assert.equal(contexts.length, 0, "Company receipts do not inject runtime-context snapshots");
   assert.equal(
     times.length,
-    core === alpha ? 1 : 0,
+    hasTimeContext(core) ? 1 : 0,
     "Receipt time metadata must match its Core declaration",
   );
   assert.equal(proofs.length, 1, "Receipt must retain exactly one business proof");

@@ -1,3 +1,5 @@
+import { windows04 } from "./desktop-core.mjs";
+import { ciCores } from "../ci-core-policy.mjs";
 import { compileWindowsCore } from "./compile.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
@@ -5,6 +7,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const coreCache = fileURLToPath(new URL("./core-cache.mjs", import.meta.url));
+export function windowsRuntimeVersion(head) {
+  const current = ciCores("required")[0];
+  if (head === current.head) return current.version;
+  if (head === windows04.head) return windows04.version;
+  throw Error("DESKTOP_CORE_POLICY_MISMATCH");
+}
 export function stageRunner(root, output, stages) {
   const corepack = join(dirname(process.execPath), "node_modules/corepack/dist/corepack.js");
   return async function run(name, args, cwd = root) {
@@ -94,6 +102,7 @@ export async function prepareWindows(root, output, run) {
     });
   } else {
     const smoke = join(output, "reused-runtime-smoke.mts");
+    const version = windowsRuntimeVersion(process.env.DSH_DESKTOP_BUILD_COMMIT);
     await writeFile(
       smoke,
       `import { verifyDesktopRuntime } from ${JSON.stringify(pathToFileURL(join(desktop, "src/runtime-tree.ts")).href)};
@@ -101,10 +110,10 @@ import { smokePreparedRuntime } from ${JSON.stringify(pathToFileURL(join(desktop
 import { smokePrimaryRuntime } from ${JSON.stringify(pathToFileURL(join(desktop, "scripts/prepare-primary-runtime.ts")).href)};
 const root = ${JSON.stringify(join(target, "dsh"))};
 const runtime = ${JSON.stringify(join(target, "runtime"))};
-const descriptor = await verifyDesktopRuntime(root, '0.2.0-rc.2', { platform: 'win32', arch: 'x64' });
+const descriptor = await verifyDesktopRuntime(root, ${JSON.stringify(version)}, { platform: 'win32', arch: 'x64' });
 await smokePrimaryRuntime(${JSON.stringify(join(target, "runtime/primary-runtime"))});
 await smokePreparedRuntime(root, ${JSON.stringify(join(target, "electron/electron.exe"))}, runtime, descriptor);
-await verifyDesktopRuntime(root, '0.2.0-rc.2', { platform: 'win32', arch: 'x64' });
+await verifyDesktopRuntime(root, ${JSON.stringify(version)}, { platform: 'win32', arch: 'x64' });
 `,
     );
     await run("reused-runtime-smoke", ["exec", "tsx", smoke]);

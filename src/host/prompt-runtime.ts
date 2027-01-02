@@ -35,7 +35,27 @@ const fixedInventoryMethod = (name: string) =>
   name === "gea_base_inventory" ||
   name === "gea_current_shortage";
 
-const gatewayMethod = (name: string) => name.startsWith("mcp__gea-gateway__");
+const gatewayMethod = (name: string) => /^mcp__gea[-_]gateway__/.test(name);
+const scopedTools = [
+  "gea_capabilities",
+  "gea_evidence_read",
+  "gea_visible_workbench_context",
+  "gea_sales_plan_read",
+  "gea_plugin_read",
+  "gea_warning_read",
+  "gea_current_shortage",
+  "gea_base_inventory",
+  "gea_branch_inventory",
+  "gea_order_kpi",
+  "gea_order_amendment",
+  "gea_order_ontime",
+  "gea_page",
+  "gea_workbench_apply",
+  "gea_plugin_page_apply",
+  "plan_daily_report",
+  AGED_OPENBKN_TOOL,
+  ...evidenceTools,
+];
 const businessMethod = (name: string) =>
   name === "plan_daily_report" ||
   (name.startsWith("gea_") && name !== "gea_runtime_diagnose") ||
@@ -45,6 +65,7 @@ const businessSourceRecovery =
 
 type AdmissionState = {
   pageReferences?: boolean;
+  attachment?: boolean;
   preset: string;
   dispose?: () => void;
   mask: string;
@@ -56,7 +77,10 @@ export function mountBusinessPrompts(
   capability: CapabilityRegistry,
 ): () => void {
   const states = new Map<Agent, AdmissionState>();
-  const presetOf = (agent: Agent) => ctx.sessionProjections.stateOf(agent.session, "agentPreset");
+  const presetOf = (agent: Agent) => {
+    const preset = ctx.sessionProjections.stateOf(agent.session, "agentPreset");
+    return typeof preset === "string" ? preset : undefined;
+  };
   const profileOf = (agent: Agent | undefined) =>
     agent ? profileFor(presetOf(agent) ?? undefined) : undefined;
   const pageBound = (agent: Agent) =>
@@ -112,13 +136,8 @@ export function mountBusinessPrompts(
       names.add("gea_base_inventory");
       names.add("gea_current_shortage");
     }
-    const gateway = cubeAllowed(ctx, business, agent.id);
-    const deny = ctx.tools
-      .schemas()
-      .map((tool) => tool.name)
-      .filter((name) =>
-        gatewayMethod(name) ? !gateway : businessMethod(name) && !names.has(name),
-      );
+    const deny = scopedTools.filter((name) => !names.has(name));
+    if (!state.attachment && !uploadedFiles(agent).length) deny.push("read_uploaded_file");
     const signature = deny.sort().join("|");
     if (signature === state.mask) return;
 
@@ -135,6 +154,16 @@ export function mountBusinessPrompts(
   };
   const offs: Array<() => void> = [
     registerAgedOpenBkn(ctx, business),
+    ctx.on("agent/created", ({ agent }) => {
+      refreshMask(agent);
+      return undefined;
+    }),
+    ctx.on("agent/inbox/claimed", ({ agent, message }) => {
+      if (message.source.kind === "user" && message.content.some((part) => part.type === "file"))
+        stateOf(agent).attachment = true;
+      refreshMask(agent);
+    }),
+    ctx.on("agent-preset/selected", refreshAll),
     business.watchIdentity(() => {
       clean();
       refreshAll();
@@ -146,7 +175,10 @@ export function mountBusinessPrompts(
     ctx.on("session/event", (session, event) => {
       if (event.type !== "turn/start") return;
       const agent = ctx.agents.get(session.id);
-      if (!agent || (!profileOf(agent) && !cubeAllowed(ctx, business, agent.id))) return;
+      if (!agent) return;
+      stateOf(agent).attachment = false;
+      refreshMask(agent);
+      if (!profileOf(agent) && !cubeAllowed(ctx, business, agent.id)) return;
       executionState.startTurn(agent);
     }),
   );
@@ -164,8 +196,10 @@ export function mountBusinessPrompts(
         )
       )
         stateOf(agent).pageReferences = true;
+      const before = stateOf(agent).mask;
       refreshMask(agent);
       const decision = await next();
+      if (before !== stateOf(agent).mask) return { kind: "reject" };
       if (decision.kind === "reject" || !cubeAllowed(ctx, business, agent.id)) return decision;
       const current = decision.messages ?? messages;
       const question = lastUserQuestion(current) ?? "";
@@ -199,6 +233,8 @@ export function mountBusinessPrompts(
   offs.push(
     ctx.tools.guard((exec) => {
       const agent = exec.agent;
+      if (exec.name === "read_uploaded_file" && !uploadedFiles(agent).length)
+        return "GEA_ATTACHMENT_REQUIRED";
       if (evidenceTools.includes(exec.name))
         return agent && agedSalesAllowed(agent) ? undefined : "GEA_AGED_SALES_MCP_REQUIRED";
       const independentTool =
@@ -399,7 +435,7 @@ export function mountBusinessPrompts(
             pageBound: agent ? pageBound(agent) : false,
             authenticated: business.status().authenticated === true,
             businessAuthorization: "not-checked",
-            toolNames: agent ? ctx.tools.schemas(agent).map((tool) => tool.name) : [],
+            toolNames: agent ? ctx.tools.getAll(agent).map((tool) => tool.name) : [],
             recentToolErrors,
           });
         },
@@ -489,50 +525,37 @@ export function mountBusinessPrompts(
 
   offs.push(ctx.tools.register(readUploadedFileTool(ctx)));
 
+  refreshAll();
   ctx.inject(["systemPrompt"], (promptCtx) => {
     promptCtx.on("system-prompt/assemble", async (_assembly, context, next) => {
       const assembled = await next();
       const agent = context.agent as Agent | undefined;
       const profile = profileOf(agent);
-      if (!agent) return assembled;
-      const toolsForTurn = uploadedFiles(agent).length
-        ? assembled.tools
-        : assembled.tools.filter((tool) => tool.name !== "read_uploaded_file");
-      if (!profile) {
-        const inventory = orchestrationInventoryAllowed(ctx, business, agent.id);
-        refreshMask(agent);
-        return {
-          ...assembled,
-          tools: toolsForTurn.filter(
-            (tool) =>
-              !businessMethod(tool.name) ||
-              (evidenceTools.includes(tool.name) && agedSalesAllowed(agent)) ||
-              (gatewayMethod(tool.name) && cubeAllowed(ctx, business, agent.id)) ||
-              (fixedInventoryMethod(tool.name) && inventory),
-          ),
-        };
-      }
+      if (!agent || !profile) return assembled;
       const state = executionState.snapshot(agent);
-      refreshMask(agent);
-      const visible = new Set(ctx.tools.schemas(agent).map((tool) => tool.name));
       const nativePage =
         business.currentPageIdentity?.(agent.id)?.pageTool === "gea_workbench_apply";
-      const tools = toolsForTurn
-        .filter((tool) => visible.has(tool.name))
-        .map((tool) =>
-          businessToolDisplay(
-            {
-              ...tool,
-              description: TOOL_DESCRIPTIONS[tool.name] ?? tool.description,
-            },
+      const tools = (context.toolStep?.declarations ?? ctx.tools.getAll(agent)).map(
+        ({ name, description, parameters }) => ({ name, description, parameters }),
+      );
+      const guidance = [...Object.keys(TOOL_DESCRIPTIONS), "render_ui", "validate_dsh_ui"]
+        .flatMap((name) => {
+          const tool = ctx.tools.getRegistration(name, agent);
+          if (!tool) return [];
+          const display = businessToolDisplay(
+            { ...tool, description: TOOL_DESCRIPTIONS[name] ?? tool.description },
             nativePage,
-          ),
-        );
+          );
+          return [name + "：" + display.description];
+        })
+        .join("\n");
+      let order = Math.max(0, ...assembled.sections.map((section) => section.order));
       const baseSections = currentShortageResource(profile.consumerCode)
         ? [
             ...assembled.sections,
             {
               name: "gea-current-shortage",
+              order: ++order,
               text:
                 CURRENT_SHORTAGE_ROUTING +
                 (profile.consumerCode === "base-safety-stock"
@@ -548,25 +571,32 @@ export function mountBusinessPrompts(
         profile.consumerCode === "order"
           ? [
               ...baseSections,
-              { name: "gea-order-kpi", text: ORDER_KPI_ROUTING },
-              { name: "gea-order-amendment", text: ORDER_AMENDMENT_ROUTING },
-              { name: "gea-order-ontime", text: ORDER_ONTIME_ROUTING },
+              { name: "gea-order-kpi", order: ++order, text: ORDER_KPI_ROUTING },
+              { name: "gea-order-amendment", order: ++order, text: ORDER_AMENDMENT_ROUTING },
+              { name: "gea-order-ontime", order: ++order, text: ORDER_ONTIME_ROUTING },
             ]
           : baseSections;
       const answerPolicy = moduleAnswerPolicy(presetOf(agent) ?? undefined);
       const answerSections = answerPolicy
-        ? [...metricSections, { name: "module-answer-evidence", text: answerPolicy }]
+        ? [
+            ...metricSections,
+            { name: "module-answer-evidence", order: ++order, text: answerPolicy },
+          ]
         : metricSections;
-      const sections =
+      const policySections =
         presetOf(agent) === AGED_INVENTORY_AGENT_CODE
           ? [
               ...answerSections,
               {
                 name: "gea-aged-openbkn",
+                order: ++order,
                 text: `需要实时大日期库存数据时，使用 ${AGED_OPENBKN_TOOL} 获取当前 GEA 账号和 Agent 获准的 OpenBKN 工具清单。用返回的实际工具定义执行大日期库存筛选 Skill。本会话使用 GEA 网关，忽略技能中的本地 MCP 连接步骤。问答使用获准的对象查询。完整报告直接调用 gea_aged_prepare_report，固定工具内部独立检查 run_cypher 并管理交互，不依据问答工具列表判断报告是否可用。准备成功后按 Skill 并行取证，四个分支核验通过后调用 gea_aged_finish_report。每条链路按实际可用工具和回执交付，保留权限错误和证据缺口。`,
               },
             ]
           : answerSections;
+      const sections = guidance
+        ? [...policySections, { name: "gea-tool-guidance", order: ++order, text: guidance }]
+        : policySections;
       const measurement = promptMeasurement(
         sections.map((section) => section.text).join("\n\n"),
         tools,
@@ -582,9 +612,8 @@ export function mountBusinessPrompts(
       const pageContext = modulePagePrompt(business, agent.id);
       return {
         ...assembled,
-        tools,
         sections: pageContext
-          ? [...sections, { name: "current-module-page", text: pageContext }]
+          ? [...sections, { name: "current-module-page", order: ++order, text: pageContext }]
           : sections,
       };
     });

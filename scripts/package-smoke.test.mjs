@@ -19,9 +19,9 @@ test(
     const source = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     const versions = {
       "@cleverc2200/gea-dsh-prototype": source.version,
-      "@cleverc2200/dsh-agent-workbench": "0.1.10",
-      "dsh-agent-manage": "0.6.3-company.6",
-      "@changfenhuang/dsh-genui": "0.11.3",
+      "@cleverc2200/dsh-agent-workbench": "0.1.328-r17.2",
+      "dsh-agent-manage": "0.6.3-company.120.r17.3",
+      "@changfenhuang/dsh-genui": "0.18.0-company.2.r17.1",
     };
     const input = join(work, "input"),
       output = join(work, "packages"),
@@ -61,15 +61,16 @@ test(
       "1.32.0",
       "the actual Host import is a shipped runtime dependency",
     );
-    assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], "4.0.4 || 4.0.5-alpha.1");
-    assert.equal(
-      manifest.peerDependencies["@deepseek-ai/dsh-timeout"],
-      "0.2.0-rc.2 || 0.2.1-alpha.1",
-    );
+    assert.equal(manifest.peerDependencies["@deepseek-ai/cordis"], "4.3.0");
+    assert.equal(manifest.peerDependencies["@deepseek-ai/dsh-timeout"], "0.4.0-rc.1");
     assert.equal(
       manifest.peerDependencies["@cleverc2200/dsh-agent-workbench"],
       source.peerDependencies["@cleverc2200/dsh-agent-workbench"] ??
         versions["@cleverc2200/dsh-agent-workbench"],
+    );
+    assert.equal(
+      manifest.peerDependencies["dsh-agent-manage"],
+      "0.6.3-company.120.r17.1 || 0.6.3-company.120.r17.2 || 0.6.3-company.120.r17.3",
     );
     assert.equal(manifest.devDependencies, undefined);
     assert.ok(

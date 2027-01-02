@@ -72,6 +72,12 @@ export async function receiveDelivery(input) {
     "RECEPTION_DELIVERY_CORE_INVALID",
   );
   const actualCore = await readSupportedCore(core);
+  assert(
+    manifest.supportedCores.some(
+      (target) => target.head === actualCore.head && target.version === actualCore.version,
+    ),
+    "RECEPTION_DELIVERY_CORE_INVALID",
+  );
   verifyRuntimeModules({ core });
   assert(
     manifest.packages?.length === 3 &&
@@ -104,7 +110,7 @@ export async function receiveDelivery(input) {
       pkg.name === row.name && pkg.version === row.version,
       "RECEPTION_ARCHIVE_IDENTITY_MISMATCH",
     );
-    assert(validSdkPeers(pkg), "RECEPTION_SDK_PEER_INCOMPATIBLE");
+    assert(validSdkPeers(pkg, actualCore), "RECEPTION_SDK_PEER_INCOMPATIBLE");
     artifacts.push({ ...row, file });
     packageManifests.push(pkg);
   }

@@ -25,6 +25,7 @@ export async function stockReferencePage(
     environments = false,
     preparePage,
     prepareProfile,
+    modelReply,
   } = {},
 ) {
   const identity = { userId: "9007199254740993", tenantId: "0" };
@@ -40,15 +41,20 @@ export async function stockReferencePage(
     },
     state,
     (body) => {
+      if (modelReply) return modelReply(body);
       const reference = /dsh-page:(R[a-f0-9]{12})/;
-      const index = body.messages.findLastIndex(
-        (message) =>
-          message.role === "user" &&
-          typeof message.content === "string" &&
-          reference.test(message.content),
-      );
+      const userText = (message) =>
+        message.role !== "user"
+          ? ""
+          : typeof message.content === "string"
+            ? message.content
+            : message.content
+                .filter((part) => part.type === "text")
+                .map((part) => part.text)
+                .join("");
+      const index = body.messages.findLastIndex((message) => reference.test(userText(message)));
       assert.notEqual(index, -1, "the fixture must receive a referenced user question");
-      const id = reference.exec(body.messages[index].content)[1];
+      const id = reference.exec(userText(body.messages[index]))[1];
       return body.messages.slice(index + 1).some((message) => message.role === "tool")
         ? { content: "引用读取结束" }
         : {
@@ -230,9 +236,8 @@ export async function stockReferencePage(
       model: "fixture",
     });
     if (!selected.ok) throw Error(JSON.stringify(selected));
-    const before = (await readSession(app.runtime, session)).filter(
-      (row) => row.type === "turn/end",
-    ).length;
+    const history = await readSession(app.runtime, session);
+    const before = history.filter((row) => row.type === "turn/end").length;
     const sent = await app.remote("session/prompt", {
       requestId: randomUUID(),
       sessionId: session,
@@ -245,7 +250,17 @@ export async function stockReferencePage(
       (rows) => rows.filter((row) => row.type === "turn/end").length > before,
       60000,
     );
-    const receipt = readToolResults(rows).at(-1);
+    const current = rows.slice(history.length);
+    const receipt = readToolResults(current).at(-1);
+    const end = current.find((row) => row.type === "turn/end");
+    if (end?.data.reason.kind === "blocked") {
+      assert.equal(
+        current.some((row) => row.type === "tool/call"),
+        false,
+      );
+      assert.equal(receipt, undefined);
+      return { blocked: true };
+    }
     assert.ok(
       receipt,
       JSON.stringify({

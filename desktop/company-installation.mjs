@@ -11,6 +11,7 @@ import { companyPackageNames } from "./company-archives.mjs";
 import { companyUpdatePath, readCompanyUpdate } from "./company-update.mjs";
 import {
   companyRepairFiles,
+  repairablePackage,
   companyRepairInputs,
   installCompanyRepair,
   installedRepairFiles,
@@ -91,6 +92,12 @@ const inside = (root, path) => {
 };
 
 let lastTrialStatus;
+const genuiActivationFailures = new Set([
+  "GENUI_ACTIVATION_FAILED",
+  "GENUI_RUNTIME_TIMEOUT",
+  "GENUI_RESTART_REQUIRED",
+]);
+
 export class CompanyInstallation {
   constructor(profile, coreHead) {
     if (!isAbsolute(profile) || !/^[a-f0-9]{40}$/.test(coreHead))
@@ -145,6 +152,7 @@ export class CompanyInstallation {
         if (lock) await writeFile(join(stage, "pnpm-lock.yaml"), lock);
       }
       const preparation = await prepare?.(stage);
+      await relocateVirtualStore(stage);
       await this.validate(stage);
       await writePluginStoreJson(join(stage, "baseline.json"), {
         schema: 1,
@@ -351,14 +359,14 @@ export class CompanyInstallation {
       throw Error("GEA_INSTALLATION_RECOVERY_UNAVAILABLE");
     });
   }
-  async beginBoot({ activatePending = true } = {}) {
+  async beginBoot({ activatePending = true, activateNewBundles = [] } = {}) {
     await this.preparationIdle();
     await this.recoverSelection();
     const before = await this.store.status();
     const selected = await this.store.beginBoot({ activatePending });
     if (before.booting && before.active !== selected.id)
       await this.failOperation(before.active, "PREVIOUS_BOOT_INTERRUPTED");
-    await this.mount(selected);
+    await this.mount(selected, { activateNewBundles });
     return selected;
   }
   async restoreBaselineSelection() {
@@ -436,7 +444,12 @@ export class CompanyInstallation {
     if (process.platform !== "win32" || !marker.modules) return true;
     try {
       await this.validate(this.profile);
-      for (const name of companyPackageNames)
+      for (const name of [
+        ...companyPackageNames,
+        ...((await optional(join(target, "@changfenhuang/dsh-genui/package.json")))
+          ? ["@changfenhuang/dsh-genui"]
+          : []),
+      ])
         if (
           (await json(join(modules, name, "package.json"))).version !==
           (await json(join(target, name, "package.json"))).version
@@ -448,7 +461,37 @@ export class CompanyInstallation {
     }
     return true;
   }
-  async mount(selected, { restoreModules = false } = {}) {
+  async cancelGenui(id) {
+    await this.store.withSelectionLock(async () => {
+      const state = await this.store.status();
+      if (state.pending !== id || state.booting || state.active !== state.verified)
+        throw Error("GENUI_SELECTION_CHANGED");
+      await writePluginStoreJson(join(this.store.root, "selection.json"), {
+        ...state,
+        pending: null,
+      });
+    });
+  }
+  async beginGenui(id) {
+    const state = await this.store.status();
+    if (state.pending !== id || state.active !== state.verified || state.booting)
+      throw Error("GENUI_SELECTION_CHANGED");
+    await this.validateSelection(id);
+    const selected = await this.store.beginBoot({ activatePending: true });
+    if (selected.id !== id) throw Error("GENUI_SELECTION_CHANGED");
+    await this.mount(selected, { genuiOnly: true });
+  }
+  async restoreGenui(id, diagnostic) {
+    const reason = genuiActivationFailures.has(diagnostic) ? diagnostic : "GENUI_ACTIVATION_FAILED";
+    const fallback = await this.store.failBoot(reason, id);
+    if (fallback === null || fallback === id) throw Error("GENUI_RECOVERY_UNCONFIRMED");
+    await this.mount(await this.validateSelection(fallback), { genuiOnly: true });
+    return reason;
+  }
+  async mount(
+    selected,
+    { restoreModules = false, genuiOnly = false, activateNewBundles = [] } = {},
+  ) {
     const directory = await realpath(selected.path);
     if (!inside(await realpath(this.directory), directory))
       throw Error("GEA_INSTALLATION_PATH_INVALID");
@@ -467,7 +510,7 @@ export class CompanyInstallation {
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
-    if (!restoreModules && (await this.mountedModules(selected, mounted))) return;
+    if (!genuiOnly && !restoreModules && (await this.mountedModules(selected, mounted))) return;
     const current = await optional(join(this.profile, "package.json"));
     const previousLock = await optional(join(this.profile, "pnpm-lock.yaml"));
     const mountId = randomUUID();
@@ -520,6 +563,16 @@ export class CompanyInstallation {
       else delete merged[key];
     }
     if (!current) merged.dsh = graph.dsh;
+    for (const name of activateNewBundles) {
+      const bundles = merged.dsh?.profile?.bundles;
+      if (
+        graph.dependencies?.[name] &&
+        !manifest.dependencies?.[name] &&
+        Array.isArray(bundles) &&
+        !bundles.includes(name)
+      )
+        bundles.push(name);
+    }
     const lock = await optional(join(directory, "pnpm-lock.yaml"));
     const undo = [];
     const restoreFiles = [];
@@ -537,7 +590,49 @@ export class CompanyInstallation {
       });
     };
     try {
-      if (switchModules) {
+      if (genuiOnly) {
+        if (!windows || !replacedOwned || entry?.isSymbolicLink())
+          throw Error("GENUI_GRAPH_NOT_OWNED");
+        const name = "@changfenhuang/dsh-genui";
+        const live = join(modules, name);
+        const source = join(target, name);
+        const saved = join(recovery, "previous-genui");
+        const next = join(recovery, "candidate-genui");
+        for (const dir of [live, source]) {
+          if (
+            (await realpath(dir)).toLowerCase() !== dir.toLowerCase() ||
+            !(await lstat(dir)).isDirectory()
+          )
+            throw Error("GENUI_PATH_INVALID");
+        }
+        const allowed = (pkg) => {
+          const copy = graphValues(pkg);
+          copy.dependencies = { ...copy.dependencies };
+          delete copy.dependencies[name];
+          return copy;
+        };
+        if (
+          !isDeepStrictEqual(allowed(manifest), allowed(graph)) ||
+          !manifest.dsh.profile.bundles.includes(name)
+        )
+          throw Error("GENUI_GRAPH_CHANGED");
+        const from = await json(join(live, "package.json"));
+        const to = await json(join(source, "package.json"));
+        if (
+          from.name !== name ||
+          to.name !== name ||
+          Object.keys(to.dependencies ?? {}).length ||
+          !isDeepStrictEqual(from.dependencies, to.dependencies) ||
+          !isDeepStrictEqual(from.dsh, to.dsh) ||
+          !isDeepStrictEqual(from.peerDependencies, to.peerDependencies)
+        )
+          throw Error("GENUI_RESTART_REQUIRED");
+        await copyGraphEntry(source, next);
+        await rename(live, saved);
+        undo.push(() => rename(saved, live));
+        await rename(next, live);
+        undo.push(() => rename(live, next));
+      } else if (switchModules) {
         const next = join(recovery, "candidate-node_modules");
         if (windows) await copyGraphEntry(target, next);
         else await symlink(target, next, "dir");
@@ -583,7 +678,8 @@ export class CompanyInstallation {
     for (const file of restoreFiles) await rm(file);
     if (replaced && replacedOwned) await rm(replaced, { recursive: true, force: true });
   }
-  async confirmRuntime(proofs) {
+  async confirmRuntime(proofs, signal) {
+    signal?.throwIfAborted();
     const selected = await this.store.selected();
     const pending = async (stage, packageName) => {
       if (selected.id === process.env.GEA_TRIAL_GRAPH) {
@@ -612,8 +708,12 @@ export class CompanyInstallation {
     if (!(await this.mountedModules(selected, marker))) return pending("mount-mismatch");
     const profile = await json(join(this.profile, "package.json"));
     const memory = "@cleverc2200/dsh-personal-memory";
+    const genui = "@changfenhuang/dsh-genui";
     const required = [
       ...companyPackageNames,
+      ...(profile.dependencies?.[genui] && profile.dsh?.profile?.bundles?.includes(genui)
+        ? [genui]
+        : []),
       ...(profile.dependencies?.[memory] && profile.dsh?.profile?.bundles?.includes(memory)
         ? [memory]
         : []),
@@ -633,6 +733,7 @@ export class CompanyInstallation {
     }
     const state = await this.store.status();
     if (state.active !== selected.id) return false;
+    signal?.throwIfAborted();
     if (state.booting === selected.id) return this.store.confirmBoot(selected.id);
     return state.verified === selected.id && !state.booting;
   }
@@ -674,9 +775,9 @@ export class CompanyInstallation {
           this.store.dataSchema,
         )) ||
       !companyPackageNames.every((name) => typeof repair.versions?.[name] === "string") ||
-      Object.keys(repair.versions).some(
-        (name) =>
-          !companyPackageNames.includes(name) && name !== "@cleverc2200/dsh-personal-memory",
+      Object.entries(repair.versions).some(
+        ([name, version]) =>
+          !repairablePackage(name) || typeof version !== "string" || !version.trim(),
       )
     )
       throw Error("GEA_REPAIR_RECORD_INVALID");
@@ -699,16 +800,100 @@ export class CompanyInstallation {
       return result;
     }, lockOptions);
   }
-  async verifyOfflineRepair(root, install = installCompanyRepair) {
-    const selected = await this.verifiedMounted();
+  async prepareGenuiRepair(id, root, recovery) {
+    if (!root || !id) throw Error("GENUI_REPAIR_UNAVAILABLE");
+    const repair = await this.verifyOfflineRepair(root, installCompanyRepair, id, recovery);
+    if (!repair || repair.id !== id || !repair.versionReceipt)
+      throw Error("GENUI_REPAIR_UNAVAILABLE");
+    return async () => {
+      const selected = await this.verifiedMounted();
+      if (selected?.id !== id || !isDeepStrictEqual(selected.receipt, repair.versionReceipt))
+        throw Error("GENUI_SELECTION_CHANGED");
+      const files = await companyRepairFiles(this.profile, selected.path);
+      if (!isDeepStrictEqual(files.hashes, repair.hashes))
+        throw Error("GEA_REPAIR_VERSION_CHANGED");
+      await this.store.withSelectionLock(async () => {
+        const state = await this.store.status();
+        if (state.pending || state.booting || state.active !== id || state.verified !== id)
+          throw Error("GENUI_SELECTION_CHANGED");
+        await writePluginStoreJson(join(this.directory, "repair.json"), repair);
+      });
+    };
+  }
+  async settledGenuiRollback(state, candidate, recovery) {
+    const previous = state.rollback?.operationId;
+    if (
+      !candidate ||
+      !previous ||
+      previous !== state.previous ||
+      previous === candidate ||
+      previous === state.active ||
+      state.active !== state.verified ||
+      state.rollback.diagnostic !== state.error
+    )
+      return false;
+    const receipt = await json(
+      join(this.profile, "gea/plugin-updates/operations", previous, "receipt.json"),
+    );
+    if (receipt.stage === "failed" && genuiActivationFailures.has(state.error)) {
+      if (
+        !recovery?.processIdentity ||
+        !receipt.processIdentity ||
+        receipt.processIdentity === recovery.processIdentity ||
+        receipt.id !== previous ||
+        receipt.installationId !== previous ||
+        receipt.diagnostic !== state.error ||
+        receipt.packageName !== "@changfenhuang/dsh-genui" ||
+        receipt.completionProof ||
+        receipt.targets?.length ||
+        receipt.managedTargets?.length ||
+        state.booting ||
+        state.referencesUncertain ||
+        state.pending !== candidate
+      )
+        return false;
+      const mounted = await this.verifiedMounted();
+      if (!mounted || mounted.id !== state.active) return false;
+      const repair = await this.readRepair();
+      if (
+        !repair ||
+        repair.id !== mounted.id ||
+        !repair.versions[receipt.packageName] ||
+        repair.versions[receipt.packageName] === receipt.targetVersion
+      )
+        return false;
+      const files = await companyRepairFiles(this.profile, mounted.path);
+      if (!isDeepStrictEqual(files.hashes, repair.hashes)) return false;
+      const current = await json(
+        join(mounted.path, "node_modules", receipt.packageName, "package.json"),
+      );
+      if (current.version !== repair.versions[receipt.packageName] || !(await recovery.confirm()))
+        return false;
+      return isDeepStrictEqual(state, await this.store.status());
+    }
+    return (
+      receipt.id === previous &&
+      receipt.packageName === "@changfenhuang/dsh-genui" &&
+      receipt.diagnostic === state.error &&
+      (receipt.stage === "restored" ||
+        (receipt.stage === "failed" && state.error === "PREVIOUS_BOOT_INTERRUPTED")) &&
+      (await this.verifiedMounted())?.id === state.active
+    );
+  }
+  async verifyOfflineRepair(root, install = installCompanyRepair, candidate = null, recovery) {
+    const selected = candidate
+      ? await this.validateSelection(candidate)
+      : await this.verifiedMounted();
     const state = await this.store.status();
     if (
       !selected ||
-      state.pending ||
+      (candidate
+        ? state.pending !== candidate || state.active !== state.verified
+        : state.pending) ||
       state.booting ||
-      state.error ||
       state.referencesUncertain ||
-      state.rollback ||
+      ((state.error || state.rollback) &&
+        !(await this.settledGenuiRollback(state, candidate, recovery))) ||
       selected.core ||
       selected.receipt?.testPlugin
     )
@@ -767,7 +952,7 @@ export class CompanyInstallation {
               ? { versionReceipt: selected.receipt }
               : {}),
           };
-          await writePluginStoreJson(join(this.directory, "repair.json"), repair);
+          if (!candidate) await writePluginStoreJson(join(this.directory, "repair.json"), repair);
           return repair;
         });
       },

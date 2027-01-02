@@ -29,7 +29,8 @@ export function productionManifest(source, versions) {
   manifest.version = versions[source.name] ?? source.version;
   manifest.files = source.files.filter(
     (file) =>
-      !file.startsWith("scripts/") &&
+      (!file.startsWith("scripts/") ||
+        (source.engines?.dsh === "0.4.0-rc.1" && file === "scripts/supported-cores.json")) &&
       !file.startsWith("src/") &&
       !["gea.direct.example.json", "gea.config.example.json"].includes(file),
   );

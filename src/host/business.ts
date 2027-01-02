@@ -1009,7 +1009,7 @@ export class Business {
     return {
       identity: { ...identity, userId: identity.userId },
       signal,
-      send: async (body: FormData, timeoutMs: number) => {
+      send: async (body: FormData, timeoutMs: number, cancellation: AbortSignal) => {
         signal.throwIfAborted();
         if (this.auth !== auth) throw Error("GEA_FEEDBACK_IDENTITY_MISMATCH");
         const response = await this.apiLog.metadataFetch(identity.base + "/ai/feedback/reports", {
@@ -1021,7 +1021,7 @@ export class Business {
           },
           body,
           redirect: "error",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+          signal: AbortSignal.any([signal, cancellation, AbortSignal.timeout(timeoutMs)]),
         });
         signal.throwIfAborted();
         return response;

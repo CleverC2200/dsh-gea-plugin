@@ -246,6 +246,7 @@ function fixture(
   const registry = [
     {
       head: coreHead,
+      version: "0.4.0-rc.1",
       nodeMajor: 24,
       lockSha256: hash(readFileSync(join(coreSource, "pnpm-lock.yaml"))),
       packageManager: coreManager,

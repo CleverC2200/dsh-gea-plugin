@@ -70,7 +70,7 @@ import { mountBusinessPrompts } from "./host/prompt-runtime.ts";
 import { registerHtmlPlugins } from "./html-plugins.ts";
 import { createSalesPlanDashboardRead } from "./host/sales-plan-dashboard.ts";
 import { registerGeaTools } from "./host/agent-tools.ts";
-import { createGatewayMcpService } from "./host/gateway-mcp-service.ts";
+import { mountGatewayMcp } from "./host/gateway-mcp-service.ts";
 import {
   sharedAgentCapability,
   WORKBENCH_AGENT_CODE,
@@ -93,7 +93,6 @@ export { pluginPackageVersion } from "./plugin-package-version.ts";
 
 export const inject = [
   "profileContext",
-  "sessionFeedback",
   "workbenchPages",
   "agentResources",
   "userAgents",
@@ -103,6 +102,9 @@ export const inject = [
   "skills",
   "llm",
   "sessionController",
+  "fileUploads",
+  "sessionQuery",
+  "sessions",
   "sessionProjections",
   "agentDefaultModel",
   "agentPresets",
@@ -455,6 +457,7 @@ export async function apply(
       const preset = agent
         ? ctx.sessionProjections.stateOf(agent.session, "agentPreset")
         : undefined;
+      if (preset != null && typeof preset !== "string") throw Error("GEA_INVALID_AGENT_PRESET");
       if (
         options.provider !== "gea-proof" &&
         (options.provider === "gea-analysis" || profileFor(preset ?? undefined))
@@ -531,11 +534,11 @@ export async function apply(
   ctx.effect(() => () => desktopNavigation.dispose());
   const memory = createGeaMemoryService(business, {
     ledger: new MemorySessionLedger(ctx.profileContext.dir),
-    sessions: ctx.sessionController,
+    sessions: ctx.sessionQuery,
   });
   ctx.provide("geaMemory", memory);
-  mountMemorySessionGuard(ctx, business, memory);
-  ctx.provide("geaMcp", createGatewayMcpService(ctx, business));
+  const pendingRecovery = mountMemorySessionGuard(ctx, business, memory);
+  mountGatewayMcp(ctx, business);
   registerGeaTools(ctx, business, capability, htmlPackages);
   ctx.effect(() => mountBusinessPrompts(ctx, business, capability));
   const resetReadTurn = (scope: string) => {
@@ -754,6 +757,7 @@ export async function apply(
     return attempt.result;
   }
   registerEndpoints([
+    "pending-input/read",
     "memory/state",
     "memory/profile",
     "memory/profile-save",
@@ -859,6 +863,32 @@ export async function apply(
                   : request.signal;
                 let value: unknown;
                 switch (endpoint) {
+                  case "pending-input/read": {
+                    keys(payload, ["sessionId", "scope"]);
+                    if (
+                      pageOwner ||
+                      typeof payload.sessionId !== "string" ||
+                      typeof payload.scope !== "string" ||
+                      !payload.scope ||
+                      business.pageSessionScope() !== payload.scope
+                    )
+                      throw Error("GEA_RECOVERY_UNAVAILABLE");
+                    const id = payload.sessionId as SessionId;
+                    const signal = AbortSignal.any([request.signal, business.identitySignal()]);
+                    await assertSessionResourceAvailable(ctx, id, signal);
+                    business.assertExecutionAllowed(sessionConsumer(ctx, business, id), "view", id);
+                    await desktopLogin.flush();
+                    await webLogin.flush();
+                    const messages = await pendingRecovery.read(id, payload.scope, signal);
+                    signal.throwIfAborted();
+                    if (business.pageSessionScope() !== payload.scope)
+                      throw Error("GEA_RECOVERY_UNAVAILABLE");
+                    business.assertExecutionAllowed(sessionConsumer(ctx, business, id), "view", id);
+                    return Response.json(
+                      { ok: true, value: messages },
+                      { headers: { "Cache-Control": "no-store" } },
+                    );
+                  }
                   case "memory/state":
                     keys(payload, []);
                     value = await business.memory.state(request.signal);

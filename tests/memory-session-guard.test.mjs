@@ -28,10 +28,16 @@ test("Host inherits trusted scope across real Core forks and refuses other ident
   original.session.append("user/message", message("plugin:gea-personal-memory", "Alice 的记忆"), {
     surfaceOp: "append",
   });
-  const fork = f.ctx.sessions.fork(original.session, undefined, SessionId("owned-fork"));
+  const fork = (
+    await f.ctx.agents.createFromData(
+      await original.session
+        .readonlyView()
+        .fork(SessionId("owned-fork"), { at: (await original.session.readEvents()).length - 1 }),
+    )
+  ).agent;
   f.swap(bob);
   await assert.rejects(f.service().assertSession(fork.id, signal), /MEMORY_SESSION_SCOPE_MISMATCH/);
-  assert.equal(await f.ledger.scope(fork.id, signal), undefined);
+  assert.deepEqual(await f.ledger.scope(fork.id, signal), alice);
   f.swap(alice);
   await f.service().assertSession(fork.id, signal);
   assert.deepEqual(await new MemorySessionLedger(f.dir).scope(fork.id, signal), alice);
@@ -169,19 +175,21 @@ test("legacy memory, missing parent and cyclic lineage cannot acquire current sc
     surfaceOp: "append",
   });
   await assert.rejects(f.service().bindSession(old.id, signal), /MEMORY_SESSION_UNVERIFIED/);
-  const fork = (id, parentSession) =>
-    f.ctx.sessions.create(SessionId(id), {
-      seed: [],
-      inheritedEventCount: 0,
-      meta: { isSeeded: true, parentSession: SessionId(parentSession) },
-    });
-  fork("missing-child", "absent");
+  const fork = async (id, parentSession) =>
+    f.ctx.agents.createFromData(
+      await f.ctx.sessionData.create(
+        SessionId(id),
+        { cwd: f.dir, isSeeded: true, parentSession: SessionId(parentSession) },
+        { seed: [], inheritedEventCount: 0 },
+      ),
+    );
+  await fork("missing-child", "absent");
   await assert.rejects(
     f.service().bindSession("missing-child", signal),
     /MEMORY_SESSION_UNVERIFIED/,
   );
-  fork("cycle-a", "cycle-b");
-  fork("cycle-b", "cycle-a");
+  await fork("cycle-a", "cycle-b");
+  await fork("cycle-b", "cycle-a");
   await assert.rejects(f.service().bindSession("cycle-a", signal), /MEMORY_SESSION_UNVERIFIED/);
 });
 
@@ -277,6 +285,7 @@ test("manual and automatic Core compaction are guarded and the durable binding s
     { prepend: true },
   );
   new BasicCompactionEngine(auto.ctx, {
+    auto: true,
     thresholdRatio: 0.00001,
     retainTokens: 0,
     headroomTokens: 0,
@@ -286,21 +295,28 @@ test("manual and automatic Core compaction are guarded and the durable binding s
   });
   autoAgent.followup(message());
   await autoAgent.whenIdle();
-  assert.ok(
-    attempts > 0,
-    "the real automatic pressure hook attempted a summary before the conversation",
+  assert.equal(attempts, 0, "wrong identity is blocked before compaction begins");
+  assert.equal(
+    (await autoAgent.session.readEvents()).filter((e) => e.type === "turn/end").at(-1).data.reason
+      .kind,
+    "blocked",
   );
   assert.equal(
     autoAdapter.calls.length,
     1,
     "automatic pressure compaction and the following conversation are both denied",
   );
+  auto.swap(alice);
+  autoAgent.followup(message("user", "authorized followup"));
+  await autoAgent.whenIdle();
+  assert.ok(attempts > 0, "the same pressure configuration runs for the owner");
+  assert.ok(autoAdapter.calls.some((call) => call.purpose === "compaction"));
 });
 
 test("restoring a real persisted Core session preserves local history and its Host ledger restriction", async (t) => {
-  const f = await fixture(t, { persist: true });
+  const f = await fixture(t);
   const id = SessionId("restored-memory-session");
-  const handle = await f.ctx.agentLoop.createAgent(f.ctx, {
+  const handle = await f.ctx.agents.create({
     sessionId: id,
     agentOptions: { provider: "direct", model: "fixture" },
     meta: { cwd: f.dir },
@@ -316,10 +332,10 @@ test("restoring a real persisted Core session preserves local history and its Ho
   await handle.dispose();
   assert.equal(f.ctx.sessions.get(id), undefined);
   f.swap(bob);
-  const local = await f.controller.inspect(id, signal);
+  const local = await f.ctx.sessionQuery.readSession(id);
   assert.ok(local.events.some((event) => event.type === "user/message"));
   await assert.rejects(f.service().bindSession(id, signal), /MEMORY_SESSION_SCOPE_MISMATCH/);
-  const resumed = await f.ctx.agentLoop.resume(f.ctx, {
+  const resumed = await f.ctx.agents.resume({
     resumeSessionId: id,
     agentOptions: { provider: "direct", model: "fixture" },
   });
@@ -330,18 +346,43 @@ test("restoring a real persisted Core session preserves local history and its Ho
     async resolveModel(provider, model) {
       return { provider, id: model, name: model };
     }
-    async *stream() {
+    async *stream(options) {
       calls++;
+      assert.doesNotMatch(JSON.stringify(options.messages), /foreign-B-session/);
+      assert.match(JSON.stringify(options.messages), /owner-A-session/);
       yield { type: "finish", reason: { kind: "stop" } };
     }
   }
   f.ctx.llm.registerAdapter(["direct"], new Adapter());
-  resumed.agent.followup(message());
+  resumed.agent.followup(message("user", "foreign-B-session"));
+  resumed.agent.followup(message("user", "foreign-B-session-2"));
   await resumed.agent.whenIdle();
   assert.equal(calls, 0);
+  assert.deepEqual(resumed.agent.inbox.nextTurn, []);
+  assert.deepEqual(resumed.agent.inbox.nextStep, []);
+  assert.equal(
+    (await resumed.agent.session.readEvents()).filter((e) => e.type === "turn/end").at(-1).data
+      .reason.kind,
+    "blocked",
+  );
   f.swap(alice);
-  resumed.agent.followup(message());
-  await resumed.agent.whenIdle();
-  assert.equal(calls, 1);
   await resumed.dispose();
+  const recovered = await f.ctx.agents.resume({
+    resumeSessionId: id,
+    agentOptions: { provider: "direct", model: "fixture" },
+  });
+  await recovered.agent.whenIdle();
+  assert.equal(calls, 0);
+  assert.deepEqual(recovered.agent.inbox.nextTurn, []);
+  recovered.agent.followup(message("user", "owner-A-session"));
+  await recovered.agent.whenIdle();
+  assert.equal(calls, 1);
+  const history = await recovered.agent.session.readEvents();
+  assert.equal(history.filter((e) => e.type === "turn/end").at(-1).data.reason.kind, "completed");
+  assert.doesNotMatch(
+    JSON.stringify(history.filter((e) => e.type === "user/message")),
+    /foreign-B-session/,
+  );
+  assert.match(JSON.stringify(history.filter((e) => e.type === "user/message")), /owner-A-session/);
+  await recovered.dispose();
 });

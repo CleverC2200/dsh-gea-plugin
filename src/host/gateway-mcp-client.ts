@@ -18,10 +18,16 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
     : undefined;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"];
 export type GatewayMcpTool = {
+  sourceCode: string;
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
 };
+
+export function gatewayToolDefinition({ name, description, inputSchema }: GatewayMcpTool) {
+  return { name, description, inputSchema };
+}
+
 export type GatewayMcpClient = {
   tools(): GatewayMcpTool[];
   refresh(signal: AbortSignal): Promise<void>;
@@ -207,7 +213,11 @@ export async function openGatewayMcp(
         const name = tool?.name;
         if (typeof name !== "string" || !name.trim()) continue;
         if (dedicatedMethods && !dedicatedMethods.includes(name)) continue;
-        if (!dedicatedMethods && record(tool?._meta)?.sourceType !== "MCP") continue;
+        const metadata = record(tool?._meta);
+        if (!dedicatedMethods && metadata?.sourceType !== "MCP") continue;
+        const sourceCode = metadata?.sourceCode;
+        if (typeof sourceCode !== "string" || !sourceCode.trim())
+          throw Error("GEA_MCP_TOOL_ROUTE_INVALID");
         const annotations = record(tool?.annotations);
         if (
           annotations?.destructiveHint === true ||
@@ -223,6 +233,7 @@ export async function openGatewayMcp(
         if (!schema || schema.type !== "object" || listedTools.some((t) => t.name === name))
           throw Error("GEA_MCP_TOOLS_INVALID");
         listedTools.push({
+          sourceCode,
           name,
           description: typeof tool?.description === "string" ? tool.description : name,
           inputSchema: schema,

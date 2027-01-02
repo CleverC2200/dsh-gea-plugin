@@ -90,7 +90,7 @@ function fixture(t, { dotfile = false, suiteManifests = false, repo = "dsh-agent
   const compile = () => {
     const files =
       repo === "dsh-gea-plugin"
-        ? ["lib/host.js", "lib/client.js"]
+        ? ["lib/host.js", "lib/client.js", "lib/memory-session-data.js"]
         : ["lib/host.js", "client/index.js"];
     for (const file of files) {
       fs.mkdirSync(join(path, file, ".."), { recursive: true });

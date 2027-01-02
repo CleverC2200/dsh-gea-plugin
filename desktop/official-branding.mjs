@@ -1,4 +1,10 @@
 import { companyStartupIntegration } from "./company-main-integration.mjs";
+import {
+  checkDesktopCorePredecessors,
+  registerDesktopCoreRefresh,
+} from "./prepare-core-refresh.mjs";
+import { windows04 } from "../scripts/windows-complete-local/desktop-core.mjs";
+import { ciCores } from "../scripts/ci-core-policy.mjs";
 import { fileURLToPath } from "node:url";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, basename, join } from "node:path";
@@ -20,10 +26,33 @@ export async function prepareOfficialGeaMain(desktop, output) {
       .replaceAll(/(setAsDefaultProtocolClient\(\s*["'])dsh(["']\s*\))/g, "$1synear-gea$2")
       .replaceAll("dsh://open", "synear-gea://open"),
   );
+  const preload = await readFile(join(desktop, "lib/preload-app.cjs"), "utf8");
+  const open = "open: () => electron.ipcRenderer.invoke(DESKTOP_IPC.updatesOpen),";
+  if (
+    preload.split("protocolVersion: 1,").length !== 2 ||
+    preload.split(open).length !== 2 ||
+    preload.includes("restartPlugins:")
+  )
+    throw Error("GEA_DESKTOP_PRELOAD_CONTRACT_DRIFT");
+  await writeFile(
+    join(directory, "preload-app.cjs"),
+    preload
+      .replace("protocolVersion: 1,", "protocolVersion: 1,\n\t\tscopedDrafts: true,")
+      .replace(
+        open,
+        'restartPlugins: id => electron.ipcRenderer.invoke("gea:restart-plugins", id),\n\t\t\t' +
+          open,
+      ),
+  );
   return main;
 }
 
-export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
+export function officialGeaBranding(
+  config,
+  { companySeed, brandedMain, corePredecessors, windowsScripts } = {},
+) {
+  const scripts = windowsScripts ?? fileURLToPath(new URL("../scripts", import.meta.url));
+  const scope = windowsScripts ? "windows-candidate" : "desktop";
   const icon = fileURLToPath(new URL("./build/icon.png", import.meta.url));
   const welcome = fileURLToPath(new URL("./official-welcome", import.meta.url));
   return {
@@ -53,9 +82,17 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
       schemes: protocol.schemes?.map((scheme) => (scheme === "dsh" ? "synear-gea" : scheme)),
     })),
     files: [
-      ...config.files.filter((file) => !brandedMain || file !== "lib/main.js"),
+      ...config.files.filter(
+        (file) => !brandedMain || (file !== "lib/main.js" && file !== "lib/preload-app.cjs"),
+      ),
       ...(brandedMain
-        ? [{ from: dirname(brandedMain), to: "lib", filter: [basename(brandedMain)] }]
+        ? [
+            {
+              from: dirname(brandedMain),
+              to: "lib",
+              filter: [basename(brandedMain), "preload-app.cjs"],
+            },
+          ]
         : []),
       "!renderer/welcome.html",
       { from: welcome, to: "renderer", filter: ["**/*"] },
@@ -73,6 +110,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "official-main.cjs",
                 "installation-readiness.cjs",
                 "company-desktop.mjs",
+                "controlled-restart.mjs",
                 "company-startup.mjs",
                 "company-trial-window.mjs",
                 "company-trial-preload.cjs",
@@ -82,8 +120,10 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 "company-pnpm.mjs",
                 "windows-job.mjs",
                 "company-bootstrap.mjs",
+                "core-refresh-approvals.json",
                 "company.config.json",
                 "company-home-migration.mjs",
+                "company-draft-upgrade.mjs",
                 "company-workspace.mjs",
                 "company-gea-refresh.mjs",
                 "company-update.mjs",
@@ -109,7 +149,7 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
       ...(companySeed
         ? [
             {
-              from: fileURLToPath(new URL("../scripts", import.meta.url)),
+              from: scripts,
               to: "scripts",
               filter: ["ci-core-policy.mjs", "ci-core-policy.json", "supported-cores.json"],
             },
@@ -119,6 +159,21 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
     ...(companySeed
       ? {
           beforePack: async (context) => {
+            const required = windowsScripts ? windows04 : ciCores("required")[0];
+            if (
+              !required.version.startsWith("0.2.") ||
+              (config.extraMetadata?.dshBuildCommit &&
+                config.extraMetadata.dshBuildCommit !== required.head)
+            ) {
+              if (!corePredecessors) throw Error("GEA_CORE_PREDECESSOR_REQUIRED");
+              await checkDesktopCorePredecessors({
+                seed: companySeed,
+                scripts,
+                coreRepository: join(context.packager.projectDir, "../.."),
+                evidence: corePredecessors,
+                scope,
+              });
+            }
             await config.beforePack?.(context);
             Object.defineProperty(context.packager.appInfo, "updaterCacheDirName", {
               value: "synear-gea-desktop-updater",
@@ -142,6 +197,21 @@ export function officialGeaBranding(config, { companySeed, brandedMain } = {}) {
                 .update(asar.extractFile(root, join(...artifact.path.split("/"))))
                 .digest("hex");
             await writeFile(path, JSON.stringify(manifest, null, 2) + "\n");
+            const required = windowsScripts ? windows04 : ciCores("required")[0];
+            if (
+              required.head !== manifest.core.head ||
+              required.version !== manifest.core.version ||
+              metadata.dshBuildCommit !== required.head
+            )
+              throw Error("GEA_SEED_CORE_MISMATCH");
+            if (!required.version.startsWith("0.2."))
+              await registerDesktopCoreRefresh({
+                resources,
+                coreRepository: join(context.packager.projectDir, "../.."),
+                evidence: corePredecessors,
+                scope,
+                asar,
+              });
           },
         }
       : {}),

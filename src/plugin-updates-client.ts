@@ -1,3 +1,4 @@
+import { companionsReady } from "./genui-dependencies.ts";
 import type { RestartUpdateRequest } from "./desktop-updates-client.ts";
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/cordis-plugin-loader";
@@ -14,37 +15,50 @@ import {
 import type { PluginUpdateRow } from "./shared/plugin-update-state.ts";
 
 export function readClientPluginModules(ctx: Context): UpdateClientReport["modules"] {
+  return readRunningPlugins(ctx).observed;
+}
+
+function readRunningPlugins(ctx: Context) {
   const modules = ctx.get("modules");
-  if (!modules || modules.entries.state.getSnapshot().syncing) return [];
   const observed: UpdateClientReport["modules"] = [];
+  let genui: { idleForUpdate?: () => boolean } | undefined;
+  if (!modules || modules.entries.state.getSnapshot().syncing) return { observed, genui };
+  const records = [...modules.activeRecords()];
   for (const name of updatablePackageNames) {
     const matches = [...ctx.loader.entries()].filter(
       (entry) => entry.options.name === name && !entry.disabled,
     );
     const entry = matches.length === 1 ? matches[0] : undefined,
-      fiber = entry?.fiber,
-      record = modules.loadCache.get(name);
+      fiber = entry?.fiber;
     if (
       !entry ||
       fiber?.state !== 2 ||
-      !record ||
+      !fiber.runtime?.callback ||
       modules.entries.state.getSnapshot().failures.some((failure) => failure.id === name)
     )
       continue;
     try {
-      const namespace = updateObject(record.exports);
-      if (ctx.registry.resolve(ctx.loader.unwrapExports(namespace)) !== fiber.runtime?.callback)
-        continue;
+      const active = records.filter(
+        (record) =>
+          record.id === name &&
+          record.ownerId === name &&
+          ctx.registry.resolve(ctx.loader.unwrapExports(updateObject(record.exports))) ===
+            fiber.runtime?.callback,
+      );
+      if (active.length !== 1) continue;
+      const namespace = updateObject(active[0]!.exports);
       const revision = modules.manifest.modules.find((row) => row.id === name)?.rev;
-      if (revision)
+      if (revision) {
         observed.push({
           stamp: compiledPackageStamp(namespace.pluginPackageVersion, name),
           identity: `${entry.id}:${fiber.uid}`,
           desiredArtifactRevision: revision,
         });
+        if (name === "@changfenhuang/dsh-genui") genui = namespace;
+      }
     } catch {}
   }
-  return observed;
+  return { observed, genui };
 }
 
 export type PluginDetailUpdateSnapshot = {
@@ -115,9 +129,13 @@ export function createPluginDetailUpdates(
   ctx: Context,
   desktop?: {
     checkTarget?: () => Promise<RestartUpdateRequest | undefined>;
-    restartUpdate?: (request: RestartUpdateRequest) => Promise<unknown>;
+    restartUpdate?: (
+      request: RestartUpdateRequest,
+      operationId?: string | null,
+    ) => Promise<unknown>;
   },
 ) {
+  const rendererId = "renderer-" + performance.timeOrigin;
   const listeners = new Set<() => void>();
   let snapshot: PluginDetailUpdateSnapshot = {
     items: [],
@@ -227,7 +245,17 @@ export function createPluginDetailUpdates(
   const restart = async (request: RestartUpdateRequest = { kind: "plugins-restart" }) => {
     if (
       disposed ||
-      snapshot.restartReady !== true ||
+      (snapshot.restartReady !== true &&
+        !(
+          request.kind === "plugins-restart" &&
+          status?.operationId &&
+          snapshot.items.some(
+            (row) =>
+              row.packageName === "@changfenhuang/dsh-genui" &&
+              row.state === "unknown" &&
+              row.diagnostic === "GENUI_RECOVERY_UNCONFIRMED",
+          )
+        )) ||
       snapshot.restart === "restarting" ||
       snapshot.restart === "requested"
     )
@@ -238,8 +266,8 @@ export function createPluginDetailUpdates(
     }
     publish({ restart: "restarting" });
     try {
-      await desktop.restartUpdate(request);
-      publish({ restart: "requested" });
+      const result = await desktop.restartUpdate(request, status?.operationId);
+      publish({ restart: result === "deferred" ? "idle" : "requested" });
     } catch {
       publish({ restart: "failed" });
     }
@@ -340,7 +368,26 @@ export function createPluginDetailUpdates(
           row.runningHostVersion === row.candidateVersion,
       );
       owner.awaitingClient = confirming.length > 0;
-      const modules = readClientPluginModules(ctx);
+      const { observed: modules, genui } = readRunningPlugins(ctx);
+      const service = ctx.get("sessions") as unknown as
+        | {
+            list: {
+              getSnapshot(): {
+                phase: string;
+                ids: string[];
+                byId: Record<string, { running: boolean }>;
+              };
+            };
+          }
+        | undefined;
+      const sessions = service?.list.getSnapshot();
+      const genuiIdle =
+        companionsReady(next.items, modules) &&
+        genui?.idleForUpdate?.() === true &&
+        sessions?.phase === "ready" &&
+        sessions.ids.every((id) => sessions.byId[id]?.running === false);
+      if (genuiIdle && !modules.some((row) => row.stamp.name === "@changfenhuang/dsh-genui"))
+        throw Error("GENUI_PAGE_UNVERIFIED");
       let acknowledged = false;
       if (modules.length && next.items.some((row) => row.runningHostVersion !== null)) {
         await request(
@@ -349,6 +396,7 @@ export function createPluginDetailUpdates(
             hostProcessIdentity: next.hostProcessIdentity,
             pageIdentity: owner.identity,
             nonce: next.challenge,
+            genuiIdle,
             modules,
           },
           signal,
@@ -421,6 +469,7 @@ export function createPluginDetailUpdates(
   const submitRows = (
     requestedName?: string,
     restartRequest?: RestartUpdateRequest,
+    liveOnly = false,
   ): Promise<void> => {
     if (submitting) return submitting;
     const pending = snapshot.restartReady === true;
@@ -448,7 +497,17 @@ export function createPluginDetailUpdates(
           Number(right.packageName === requestedName) - Number(left.packageName === requestedName),
       );
     const names = selected.map((row) => row.packageName);
-    if (!desktop?.restartUpdate) {
+    if (
+      liveOnly &&
+      (pending ||
+        snapshot.testPluginRestart ||
+        snapshot.managedOffer ||
+        restartRequest ||
+        names.length !== 1 ||
+        names[0] !== "@changfenhuang/dsh-genui")
+    )
+      return Promise.resolve();
+    if (!liveOnly && !desktop?.restartUpdate) {
       publish({ restart: "unsupported" });
       return Promise.resolve();
     }
@@ -464,7 +523,7 @@ export function createPluginDetailUpdates(
     const hostProcessIdentity = status?.hostProcessIdentity;
     const run = async () => {
       try {
-        if (desktop.checkTarget) {
+        if (!liveOnly && desktop?.checkTarget) {
           restartRequest = await desktop.checkTarget();
           if (owner.observation) owner.observation.restartRequest = restartRequest;
         }
@@ -473,6 +532,7 @@ export function createPluginDetailUpdates(
             "update-all",
             selected.length
               ? {
+                  ...(liveOnly ? { liveOnly: true } : {}),
                   plans: selected.map((row) => ({
                     packageName: row.packageName,
                     planId: row.planId,
@@ -485,6 +545,8 @@ export function createPluginDetailUpdates(
         if (accepted.current === true) {
           endObservation(owner);
           if (
+            !liveOnly &&
+            desktop?.restartUpdate &&
             restartRequest?.kind === "desktop" &&
             page === owner &&
             status?.hostProcessIdentity === hostProcessIdentity
@@ -495,6 +557,7 @@ export function createPluginDetailUpdates(
           return;
         }
         if (accepted.ready === true) {
+          if (liveOnly) throw Error("GENUI_RESTART_REQUIRED");
           await refresh(owner);
           endObservation(owner);
           if (
@@ -590,7 +653,7 @@ export function createPluginDetailUpdates(
       resumed = true;
       page ??= {
         lifetime: new AbortController(),
-        identity: crypto.randomUUID(),
+        identity: rendererId,
         refs: 0,
         recovering: true,
       };
@@ -608,7 +671,7 @@ export function createPluginDetailUpdates(
       if (!page) {
         page = {
           lifetime: new AbortController(),
-          identity: crypto.randomUUID(),
+          identity: rendererId,
           refs: 0,
           recovering: false,
         };
@@ -626,6 +689,7 @@ export function createPluginDetailUpdates(
     check,
     restart,
     update: (name: string) => submitRows(name),
+    updateGenui: () => submitRows("@changfenhuang/dsh-genui", undefined, true),
     updateAll: (restartRequest?: RestartUpdateRequest) => submitRows(undefined, restartRequest),
     async dispose() {
       disposed = true;

@@ -49,6 +49,7 @@ test("trusted business identity wins over a mismatched page; generic model routi
   let preset = "gea-html-inventory-fc";
   const ctx = {
     agents: { get: () => ({ session: {} }) },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
   };
   const business = {
@@ -562,6 +563,7 @@ test("explicit cross-domain calls require trusted profile routes", () => {
   let preset = "gea-html-inventory-fc";
   const ctx = {
     agents: { get: () => ({ session: {} }) },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
   };
   const business = {

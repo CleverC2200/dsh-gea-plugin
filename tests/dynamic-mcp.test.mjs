@@ -11,7 +11,7 @@ const tool = (name, code = "mcp.new") => ({
 });
 const name = "mcp__gea-gateway__regional_lookup";
 const args = { region: "North" };
-const schemas = (f, id) => f.ctx.tools.schemas(f.agents.get(id));
+const schemas = (f, id) => f.ctx.tools.getAll(f.agents.get(id));
 const visible = (f, id, key) => schemas(f, id).some((entry) => entry.name === key);
 const sent = (f) => f.calls.filter(({ wire }) => wire.method === "tools/call");
 
@@ -77,7 +77,7 @@ test("a new question refreshes only the caller's grants and revokes old schemas 
   enabled = false;
   const agent = f.agents.get("sales");
   f.ctx.emit("agent/inbox/inserted", { agent });
-  const assembled = await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+  const assembled = await f.prepareStep(agent);
   const replacement = "mcp__gea-gateway__replacement";
   assert.ok(assembled.tools.some((entry) => entry.name === replacement));
   assert.equal(
@@ -120,7 +120,7 @@ test("conflicting Consumer schemas revoke only the shared name until the next co
   const original = f.ctx.tools.get(name);
   for (conflict of [true, false]) {
     f.ctx.emit("agent/inbox/inserted", { agent });
-    await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+    await f.prepareStep(agent);
     for (const id of ["sales", "dealer"]) {
       assert.equal(visible(f, id, name), !conflict);
       assert.equal(visible(f, id, safe), true);
@@ -172,7 +172,7 @@ test("personal Agent refresh rejects a late response after server revocation", a
   await started.promise;
   active = false;
   f.ctx.emit("agent/inbox/inserted", { agent });
-  await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+  await f.prepareStep(agent);
   release.resolve();
   const result = await pending;
   assert.equal(result.isError, true);
@@ -200,7 +200,7 @@ test("unchanged global schemas still withdraw a single Consumer's grant without 
   const agent = f.agents.get("sales");
   for (sales of [false, true]) {
     f.ctx.emit("agent/inbox/inserted", { agent });
-    await f.ctx.systemPrompt.assemble({ agent, scope: agent });
+    await f.prepareStep(agent);
     assert.equal(f.ctx.tools.get(name), registration);
     assert.equal(visible(f, "sales", name), sales);
     assert.equal(visible(f, "dealer", name), true);

@@ -44,9 +44,10 @@ async function fixture(t) {
       guard = fn;
       return () => {};
     },
-    schemas: () => names.map((name) => ({ name })),
-    get: (name) => (names.includes(name) ? { name } : undefined),
+    getAll: () => names.map((name) => ({ name })),
+    getRegistration: (name) => (names.includes(name) ? { name } : undefined),
   };
+  const restrictions = new Set();
   const agent = {
     id: "actual-scope",
     session: {
@@ -54,11 +55,20 @@ async function fixture(t) {
       snapshotEvents: () => [],
       deriveMessages: () => messages,
     },
-    ctx: { effect: (fn) => fn(), tools: { restrict: () => () => {} } },
+    ctx: {
+      effect: (fn) => fn(),
+      tools: {
+        restrict: ({ deny }) => {
+          restrictions.add(deny);
+          return () => restrictions.delete(deny);
+        },
+      },
+    },
   };
   const ctx = {
     tools,
     agents: { get: () => agent, list: () => [agent] },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       list: async () => {
@@ -116,7 +126,15 @@ async function fixture(t) {
     handlers,
     registered,
     guard: (exec) => guard(exec),
-    assemble: (assembled) => assemble({}, { agent }, async () => assembled),
+    assemble: (assembled) => {
+      const declarations = assembled.tools.filter(
+        ({ name }) => ![...restrictions].some((deny) => deny.includes(name)),
+      );
+      return assemble({}, { agent, toolStep: { declarations } }, async () => ({
+        ...assembled,
+        tools: declarations,
+      }));
+    },
     setPreset: (value) => {
       preset = value;
     },

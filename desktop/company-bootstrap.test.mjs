@@ -1111,7 +1111,7 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
     });
     const f = await interruptedProfile(t);
     const moduleRoot = join(f.root, "dsh/node_modules/@deepseek-ai");
-    for (const name of ["dsh-app-boot", "dsh-plugin-manager"]) {
+    for (const name of ["dsh-app-boot", "dsh-plugin-manager", "dsh-official-bundles"]) {
       await mkdir(join(moduleRoot, name), { recursive: true });
       await writeFile(
         join(moduleRoot, name, "package.json"),
@@ -1122,9 +1122,10 @@ test("bundled installation aligns company locks and keeps Windows seed dependenc
       );
     }
     await writeFile(
-      join(moduleRoot, "dsh-app-boot/index.mjs"),
-      "export const PROFILE_TEMPLATES={web:{bundles:[]}};export function initProfile(){}",
+      join(moduleRoot, "dsh-official-bundles/index.mjs"),
+      "export const PROFILE_TEMPLATES={web:{bundles:[]}};",
     );
+    await writeFile(join(moduleRoot, "dsh-app-boot/index.mjs"), "export function initProfile(){}");
     const result = {
       exitCode: mode === "failure" ? 3 : 0,
       ...(mode === "timeout" ? { timedOut: true } : {}),
@@ -1312,12 +1313,13 @@ async function bootInterruptedProfile(t, configureSeed = async () => {}) {
     await complete?.({ writeFileAtomic: writeFile });
   };
   const installation = new CompanyInstallation(f.profile, manifest.core.head);
+  const mounted = createRequire(join(f.profile, "package.json"));
   const confirm = async () =>
     installation.confirmRuntime(
       await Promise.all(
         manifest.packages.map(async ({ name, version }) => ({
           name,
-          resolvedDir: join((await installation.store.selected()).path, "node_modules", name),
+          resolvedDir: join(mounted.resolve(name), ".."),
           host: { kind: "active", stamp: { name, version } },
           client: { kind: "observed", stamp: { name, version } },
         })),
@@ -1687,6 +1689,31 @@ test("startup recovers a damaged first-install receipt only when its previous pr
   assert.equal(JSON.parse(await readFile(join(f.record, "receipt.json"))).status, "installed");
   assert.ok((await readdir(f.record)).some((name) => name.startsWith("receipt.before-recovery-")));
   assert.equal(await f.confirm(), true);
+});
+
+test("the 0.2 workspace still initializes the proof for an existing update source at boot", async (t) => {
+  const f = await bootInterruptedProfile(t, async (seed) => {
+    const target = join(seed, "manifest.json");
+    const manifest = JSON.parse(await readFile(target, "utf8"));
+    manifest.source.channelUrl = "https://example.test/plugin-detail-test.json";
+    await writeFile(target, JSON.stringify(manifest));
+  });
+  await writeFile(
+    join(f.root, "company.config.json"),
+    JSON.stringify({ geaEnvironments: { test: "https://example.test" } }),
+  );
+  const patch = join(f.profile, "cordis.patch.yml");
+  const YAML = createRequire(import.meta.url)("yaml");
+  const pluginUpdates = {
+    source: f.manifest.source,
+    installationProtocol: 1,
+    pollIntervalMs: 1700,
+  };
+  await writeFile(patch, YAML.stringify([{ id: "gea-proof", config: { pluginUpdates } }]));
+  await prepareCompanyBoot({ ...f, workspace: "test" });
+  const [row] = YAML.parse(await readFile(patch, "utf8"));
+  assert.match(row.config.pluginUpdates.core.version, /^0\.2\./);
+  assert.equal(row.config.pluginUpdates.pollIntervalMs, 1700);
 });
 
 test("startup restores absent update configuration and keeps an installed user's disabled bundles and custom source", async (t) => {

@@ -1,3 +1,4 @@
+import { writeFileAtomic } from "@deepseek-ai/dsh-atomic-write";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -16,21 +17,27 @@ async function main(){
  if(manifest.name!=='@deepseek-ai/dsh-win32-process'||manifest.version!==expected)throw Error('WINDOWS_JOB_SDK_MISMATCH');
  const api=await import(pathToFileURL(load.resolve('@deepseek-ai/dsh-win32-process')).href),bindings=api.loadWin32ProcessBindings();
  const io=api.extendWin32ProcessBindings(({kernel32,bind})=>({move:bind(kernel32,'MoveFileExW','int',['str16','str16','uint32'])}));
- const commit=(from,to)=>{if(!io.move(from,to,9))throw Error('WINDOWS_WRITE_THROUGH_FAILED');};
- if(replace){commit(process.argv[5],process.argv[6]);return;}
+ const commit=async(from,to)=>{
+  for(let retry=0;!io.move(from,to,9);retry++){
+   const code=bindings.getLastError();
+   if(![5,32,33].includes(code)||retry>=8)throw Error('WINDOWS_WRITE_THROUGH_'+code);
+   await new Promise(resolve=>setTimeout(resolve,Math.min(20*2**retry,200)));
+  }
+ };
+ if(replace){await commit(process.argv[5],process.argv[6]);return;}
  api.probeCurrentTokenJobSupport(bindings);
  if(probe)return;
  const directory=path.dirname(process.argv[2]),proof=path.join(directory,'windows-job.json'),ack=path.join(directory,'windows-job-ack.json'),cancel=path.join(directory,'windows-job-cancel.json');
- const publish=value=>{const tmp=proof+'.tmp',fd=fs.openSync(tmp,'w',0o600);try{fs.writeFileSync(fd,JSON.stringify({nonce:request.nonce,pid:process.pid,...value}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}commit(tmp,proof);};
+ const publish=async value=>{const tmp=proof+'.tmp',fd=fs.openSync(tmp,'w',0o600);try{fs.writeFileSync(fd,JSON.stringify({nonce:request.nonce,pid:process.pid,...value}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}await commit(tmp,proof);};
  const sleep=()=>new Promise(resolve=>setTimeout(resolve,10));
- publish({stage:'ready'});
+ await publish({stage:'ready'});
  const deadline=Date.now()+10000;
  while(true){try{if(JSON.parse(fs.readFileSync(ack,'utf8')).nonce===request.nonce)break;}catch(error){if(error.code!=='ENOENT')throw error;}if(Date.now()>deadline)throw Error('WINDOWS_JOB_NOT_OBSERVED');await sleep();}
  const env=Object.fromEntries(Object.entries(process.env).filter(([,value])=>typeof value==='string'));
  let child,code,terminated=false;
  try{
   child=api.spawnCurrentTokenJobProcess(bindings,{command:request.command,applicationName:request.command,args:[...request.args,...process.argv.slice(3)],cwd:process.cwd(),env,stdio:{stdin:0,stdout:1,stderr:2}});
-  publish({stage:'running',targetPid:child.pid});
+  await publish({stage:'running',targetPid:child.pid});
   while(true){
    if(!terminated&&fs.existsSync(cancel)){const value=JSON.parse(fs.readFileSync(cancel,'utf8'));if(value.nonce===request.nonce){api.terminateJob(bindings,child.job,1);terminated=true;}}
    if(code===undefined)code=api.pollProcessExit(bindings,child.process);
@@ -39,7 +46,7 @@ async function main(){
   }
   api.closeHandleChecked(bindings,child.process,'plugin package process');child.process=null;
   api.closeHandleChecked(bindings,child.job,'plugin package job');child.job=null;
-  publish({stage:'empty',targetPid:child.pid,exitCode:code});
+  await publish({stage:'empty',targetPid:child.pid,exitCode:code});
   process.exitCode=code;
  }finally{
   if(child?.job){try{api.terminateJob(bindings,child.job,1);}finally{api.closeHandleChecked(bindings,child.job,'plugin package failed job');}}
@@ -126,6 +133,7 @@ export async function prepareWindowsPackageRun(
   async function capture() {
     if (capturing || unreliable) return;
     capturing = true;
+    let reading = true;
     try {
       const value: unknown = JSON.parse(readFileSync(proofPath, "utf8"));
       if (
@@ -156,6 +164,7 @@ export async function prepareWindowsPackageRun(
           value.stage !== "ready"
         )
           throw Error("WINDOWS_JOB_RUN_RECORD_MISMATCH");
+        reading = false;
         process.kill(value.pid, 0);
         const observation = {
           pid: value.pid,
@@ -170,18 +179,16 @@ export async function prepareWindowsPackageRun(
           return;
         }
         observed = observation;
-        writeFileSync(acknowledgement + ".tmp", JSON.stringify({ nonce }), {
-          flag: "wx",
-          mode: 0o600,
-        });
-        renameSync(acknowledgement + ".tmp", acknowledgement);
+        await writeFileAtomic(acknowledgement, JSON.stringify({ nonce }), { mode: 0o600 });
       }
       if (value.stage === "empty" && (!("exitCode" in value) || !Number.isInteger(value.exitCode)))
         throw Error("WINDOWS_JOB_EXIT_INVALID");
       empty = windowsJobStopped(value, observed);
     } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-        unreliable = true;
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === "ENOENT") return;
+      if (reading && ["EBUSY", "EACCES", "EPERM"].includes(code ?? "")) return;
+      unreliable = true;
     } finally {
       capturing = false;
     }

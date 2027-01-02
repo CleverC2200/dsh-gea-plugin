@@ -22,6 +22,11 @@
     "tests/plugin-release-preflight.test.mjs"
   ],
   "tests": [
+    "desktop/company-draft-upgrade.test.mjs",
+    "desktop/controlled-restart.test.mjs",
+    "desktop/core-refresh.test.mjs",
+    "scripts/windows-complete-local/frozen-runtime.test.mjs",
+    "scripts/windows-complete-local/windows-delivery.test.mjs",
     "desktop/windows-restart-feedback.test.mjs",
     "scripts/windows-complete-local/update-trust.test.mjs",
     "scripts/windows-complete-local/restart-first-frame.test.mjs",
@@ -234,6 +239,42 @@
     }
   },
   "rules": [
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/windows-complete-local/(?:acceptance-input\\.mjs|desktop-core\\.mjs|frozen-runtime\\.mjs|isolated-(?:clients|nsis)\\.mjs|windows-clients\\.mjs|restore-windows-input\\.ps1|windows-04-native\\.json)$",
+      "tests": [
+        "scripts/windows-complete-local/frozen-runtime.test.mjs",
+        "scripts/windows-complete-local/windows-delivery.test.mjs",
+        "scripts/windows-complete-local/input.test.mjs",
+        "scripts/windows-complete-local/windows-update.test.mjs",
+        "scripts/rc-sdk.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^desktop/(?:company-draft-upgrade|controlled-restart|prepare-core-refresh|company-main-integration)\\.mjs$|^desktop/core-refresh-approvals\\.json$",
+      "tests": [
+        "desktop/company-draft-upgrade.test.mjs",
+        "desktop/controlled-restart.test.mjs",
+        "desktop/core-refresh.test.mjs",
+        "desktop/official-branding.test.mjs",
+        "desktop/company-bootstrap.test.mjs"
+      ]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^tests/fixtures/windows-02-startup\\.mjs$",
+      "tests": ["scripts/ci-windows-update.test.mjs", "desktop/official-branding.test.mjs"]
+    },
+    {
+      "repo": "dsh-gea-plugin",
+      "pattern": "^scripts/(?:production-manifest|supported-cores|plugin-reception|plugin-reception/contract)\\.mjs$|^(?:npm-shrinkwrap\\.json|pnpm-workspace\\.yaml|cordis\\.patch\\.yml)$",
+      "tests": [
+        "scripts/rc-sdk.test.mjs",
+        "scripts/plugin-reception.test.mjs",
+        "tests/plugin-release-preflight.test.mjs"
+      ]
+    },
     {
       "repo": "dsh-gea-plugin",
       "pattern": "^(?:desktop/windows-(?:restart-feedback|update-trust)(?:\\.test)?\\.mjs|scripts/windows-complete-local/(?:restart-first-frame|360-progress|update-trust|build)(?:\\.test)?\\.mjs)$",

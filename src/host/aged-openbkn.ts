@@ -2,7 +2,11 @@ import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { Context } from "@deepseek-ai/cordis";
 import { assertBusinessResourceAvailable } from "./business-identity.ts";
 import type { Business } from "./business.ts";
-import { openGatewayMcp, type GatewayMcpClient } from "./gateway-mcp-client.ts";
+import {
+  gatewayToolDefinition,
+  openGatewayMcp,
+  type GatewayMcpClient,
+} from "./gateway-mcp-client.ts";
 import {
   AGED_INVENTORY_AGENT_CODE,
   AGED_OPENBKN_TOOL,
@@ -76,7 +80,7 @@ export function registerAgedOpenBkn(ctx: Context, business: Business): () => voi
             );
           current.set(session, module);
         }
-        if (!toolName) return JSON.stringify({ tools: module.tools() });
+        if (!toolName) return JSON.stringify({ tools: module.tools().map(gatewayToolDefinition) });
         const result = await module.call(toolName, args as Record<string, unknown>, exec.signal);
         verifySession();
         return result;

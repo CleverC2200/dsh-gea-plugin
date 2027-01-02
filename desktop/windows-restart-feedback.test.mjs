@@ -90,3 +90,26 @@ test("an unknown or duplicated confirmation path fails the Windows build", () =>
   ])
     assert.throws(() => withWindowsRestartFeedback(other), /FEEDBACK_DRIFT/);
 });
+
+test("native confirmation and restart progress remain owned by the desktop", () => {
+  const native = `async () => {
+    const parent = currentDialogWindow();
+    if (isMandatory()) {
+      if (!await mandatoryUI?.confirm(updates.state.version ?? "", warning)) return false;
+    } else if ((await updateDialog.show(parent, confirmation)).response !== 0 || isMandatory()) return false;
+    await track("desktop_upgrade_install_restart_click", {});
+    const stillActive = await host.updateTasks("lock");
+    mandatoryUI?.preparingRestart(stillActive !== null);
+    return true;
+  }`;
+  assert.equal(withWindowsRestartFeedback(native), native);
+  for (const changed of [
+    native + native,
+    input + native,
+    native.replace("preparingRestart", "other"),
+    native.replace("(await updateDialog.show(parent, confirmation)).response", "result.response"),
+    native.replace("|| isMandatory()", ""),
+    native.replace("mandatoryUI?.confirm", "other"),
+  ])
+    assert.throws(() => withWindowsRestartFeedback(changed), /FEEDBACK_DRIFT/);
+});

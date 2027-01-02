@@ -51,7 +51,10 @@ test("official plugin detail keeps diagnostics without a separate update window"
             path: require.resolve(args.path),
           }));
           const sources = {
-            "@deepseek-ai/dsh-client-ui-primitives": "packages/client/ui-primitives/src/index.ts",
+            "@deepseek-ai/dsh-client-ui-primitives/client":
+              "packages/client/ui-primitives/src/client/index.ts",
+            "@deepseek-ai/dsh-client-ui-primitives":
+              "packages/client/ui-primitives/src/client/index.ts",
             "@deepseek-ai/dsh-client-ui-renderer/client":
               "packages/client/ui-renderer/src/client/index.ts",
             "@deepseek-ai/dsh-client-locale/client": "packages/client/locale/src/client/index.ts",

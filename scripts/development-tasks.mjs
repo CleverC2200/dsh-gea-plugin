@@ -28,8 +28,11 @@ function walk(root, prefix = "") {
   });
 }
 function outputPaths(owner, target) {
-  if (owner.repo === "dsh-gea-plugin")
-    return (target === "plugin" ? ["host", "client"] : [target]).map((name) => `lib/${name}.js`);
+  if (owner.repo === "dsh-gea-plugin") {
+    const host = ["lib/host.js", "lib/memory-session-data.js"];
+    if (target === "host") return host;
+    return target === "client" ? ["lib/client.js"] : [...host, "lib/client.js"];
+  }
   if (owner.repo === "dsh-agent-manage")
     return target === "client" ? ["client"] : ["lib", "client"];
   return ["lib"];

@@ -25,6 +25,7 @@ async function bundled(entryPoint) {
 test("a generic Skill session can use ordinary model routing but cannot claim a business Consumer", () => {
   const ctx = {
     agents: { get: () => ({ session: {} }) },
+    agentPresets: { presetForSession: () => "agent-resource-skill" },
     sessionProjections: { stateOf: () => "agent-resource-skill" },
   };
   const business = {
@@ -126,7 +127,7 @@ test("business masks deny unavailable GEA tools while preserving official preset
         "skill_reference_read",
         "mcp__gea-gateway__query_business_data",
         "run_code",
-        "gea_unselected_fixture",
+        "gea_order_amendment",
       ].map((name) => ({ name })),
     get: (name, selectedAgent) => {
       assert.equal(selectedAgent, agent, "native loader lookup uses the selected Agent ancestry");
@@ -149,6 +150,7 @@ test("business masks deny unavailable GEA tools while preserving official preset
   const ctx = {
     tools,
     agents: { get: () => agent, list: () => [agent] },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       cubeSource: (id) =>
@@ -186,7 +188,28 @@ test("business masks deny unavailable GEA tools while preserving official preset
     messages: [],
   }));
   assert.equal(mask.allow, undefined);
-  assert.deepEqual(mask.deny, ["gea_unselected_fixture"]);
+  assert.deepEqual(mask.deny, [
+    "gea_aged_base_evidence",
+    "gea_aged_finish_report",
+    "gea_aged_openbkn",
+    "gea_aged_prepare_report",
+    "gea_aged_product_evidence",
+    "gea_aged_sales_evidence",
+    "gea_aged_warehouse_evidence",
+    "gea_base_inventory",
+    "gea_branch_inventory",
+    "gea_current_shortage",
+    "gea_order_amendment",
+    "gea_order_kpi",
+    "gea_order_ontime",
+    "gea_page",
+    "gea_plugin_page_apply",
+    "gea_plugin_read",
+    "gea_warning_read",
+    "gea_workbench_apply",
+    "plan_daily_report",
+    "read_uploaded_file",
+  ]);
   for (const nativeName of ["skill", "skill_reference_read", "run_code"]) {
     assert.equal(mask.deny.includes(nativeName), false);
     assert.equal(guard({ name: nativeName, agent, arguments: {} }), undefined);

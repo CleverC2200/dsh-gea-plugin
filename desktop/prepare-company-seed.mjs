@@ -20,6 +20,7 @@ await writeFile(
   JSON.stringify({ schema: 1, packages, core: config.core, source: config.source }, null, 2) + "\n",
 );
 await installCompanyPackages({
+  coreVersion: config.core.version,
   root,
   support,
   home,
@@ -41,6 +42,7 @@ await cp(join(output, "metadata"), join(verificationHome, "desktop-company-cache
   recursive: true,
 });
 await installCompanyPackages({
+  coreVersion: config.core.version,
   root,
   support,
   seed: output,

@@ -56,6 +56,7 @@ function fixture(
       },
     },
     agents: { get: () => agent },
+    agentPresets: { presetForSession: () => preset },
     sessionProjections: { stateOf: () => preset },
     agentResources: {
       list: async () => [{ id: preset, kind: "prompt", installed: true, enabled }],
