@@ -79,8 +79,9 @@ for (const mode of ["logout", "new-user"])
             2,
           ),
         );
-        assert.match(receipt.text, /REFERENCE_UNAVAILABLE/);
-        assert.notEqual(outcome.status, 200);
+        assert.deepEqual(receipt, { blocked: true });
+        assert.equal(outcome.status, 400);
+        assert.equal(outcome.value.error, "PAGE_OWNER_RELEASED");
 
         const currentBinding = await (
           await fetch(app.origin + "/api/page-interaction/binding", {

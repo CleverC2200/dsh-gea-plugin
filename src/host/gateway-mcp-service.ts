@@ -307,9 +307,8 @@ export function mountGatewayMcp(ctx: Context, business: Business) {
         .snapshotEvents()
         .some(
           (event) =>
-            ["request/header", "system/message", "tool/call", "tool/ptc-dispatch"].includes(
-              event.type,
-            ) && /mcp__gea[-_]gateway__/.test(JSON.stringify(event.data)),
+            ["system/message", "tool/call", "tool/ptc-dispatch"].includes(event.type) &&
+            /mcp__gea[-_]gateway__/.test(JSON.stringify(event.data)),
         );
       if (prior && !grant) return false;
       if (

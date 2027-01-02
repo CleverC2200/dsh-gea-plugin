@@ -118,8 +118,8 @@ test(
     await expect(page.getByRole("menu")).toHaveCount(0);
 
     await page
+      .locator(".gea-ai-workbench-entry")
       .getByRole("button", { name: "新会话", exact: true })
-      .filter({ hasText: "AI工作台" })
       .click();
 
     try {

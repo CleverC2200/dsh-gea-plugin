@@ -236,9 +236,8 @@ export async function stockReferencePage(
       model: "fixture",
     });
     if (!selected.ok) throw Error(JSON.stringify(selected));
-    const before = (await readSession(app.runtime, session)).filter(
-      (row) => row.type === "turn/end",
-    ).length;
+    const history = await readSession(app.runtime, session);
+    const before = history.filter((row) => row.type === "turn/end").length;
     const sent = await app.remote("session/prompt", {
       requestId: randomUUID(),
       sessionId: session,
@@ -251,7 +250,17 @@ export async function stockReferencePage(
       (rows) => rows.filter((row) => row.type === "turn/end").length > before,
       60000,
     );
-    const receipt = readToolResults(rows).at(-1);
+    const current = rows.slice(history.length);
+    const receipt = readToolResults(current).at(-1);
+    const end = current.find((row) => row.type === "turn/end");
+    if (end?.data.reason.kind === "blocked") {
+      assert.equal(
+        current.some((row) => row.type === "tool/call"),
+        false,
+      );
+      assert.equal(receipt, undefined);
+      return { blocked: true };
+    }
     assert.ok(
       receipt,
       JSON.stringify({

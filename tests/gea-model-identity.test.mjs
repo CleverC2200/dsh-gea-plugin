@@ -46,13 +46,13 @@ test(
       return true;
     });
     const catalog = async () => {
-      const response = await fetch(app.origin + "/api/session/modelCatalog", {
+      const response = await fetch(app.origin + "/api/models/catalog", {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: app.cookie, Origin: app.origin },
         body: JSON.stringify({
           type: "client-request",
           rpcId: randomUUID(),
-          method: "session/modelCatalog",
+          method: "models/catalog",
           payload: { args: {} },
         }),
       });

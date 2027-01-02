@@ -58,7 +58,9 @@ async function start(home, config = {}) {
         list: () => [],
         currentInitiator: () => undefined,
       });
-      ctx.provide("sessionFeedback", { registerSubmit: () => dispose });
+      ctx.provide("fileUploads", {});
+      ctx.provide("sessionQuery", {});
+      ctx.provide("sessions", { get: () => undefined });
       ctx.plugin((scope) => {
         scope.provide("userAgents", {
           watch: (listener) => {
@@ -140,7 +142,10 @@ test("ordinary Loader mounts GEA with empty settings and a profile-owned runtime
   assert.equal(identity.status.environment, "production");
   assert.deepEqual(identity.status.environments, ["production", "test"]);
   assert.equal(requests, 0);
-  assert.match(f.guards[0]({ name: "gea_evidence_read" }), /GEA_BUSINESS_PROFILE_REQUIRED/);
+  assert.match(
+    f.guards.map((guard) => guard({ name: "gea_evidence_read" })).find(Boolean),
+    /GEA_BUSINESS_PROFILE_REQUIRED/,
+  );
   await f.ctx.fiber.dispose();
   assert.equal(f.agentWatchers.size, 0, "unloading GEA releases Agent subscriptions");
   const restarted = await start(home);

@@ -424,8 +424,8 @@ test(
 
       await page
         .getByRole("complementary", { name: "业务导航", exact: true })
+        .locator(".gea-ai-workbench-entry")
         .getByRole("button", { name: "新会话", exact: true })
-        .filter({ hasText: "AI工作台" })
         .click();
       const nativeComposer = page.locator('[contenteditable="true"], textarea').first();
       await page.getByRole("button", { name: /^选择模型，当前/ }).click();

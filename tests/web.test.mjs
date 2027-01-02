@@ -279,27 +279,28 @@ test(
         JSON.stringify(navRows),
       );
 
-      const newSession = await page
-        .getByRole("button")
-        .filter({ hasText: "AI工作台" })
-        .evaluate((button) => {
-          const icon = button.querySelector(".gea-ai-entry-icon svg");
-          const plus = button.querySelector(".gea-ai-entry-plus");
-          const bounds = button.getBoundingClientRect();
-          return {
-            display: getComputedStyle(button).display,
-            align: getComputedStyle(button).alignItems,
-            iconWidth: icon?.getBoundingClientRect().width,
-            plusWidth: plus?.getBoundingClientRect().width,
-            contained: Boolean(
-              icon &&
-              plus &&
-              icon.getBoundingClientRect().left > bounds.left &&
-              plus.getBoundingClientRect().right < bounds.right &&
-              icon.getBoundingClientRect().right < plus.getBoundingClientRect().left,
-            ),
-          };
-        });
+      const entry = page.locator(".gea-ai-workbench-entry");
+      await expect(entry.getByRole("button", { name: "AI工作台", exact: true })).toBeVisible();
+      await expect(entry.getByRole("button", { name: "新会话", exact: true })).toBeVisible();
+      const newSession = await entry.evaluate((container) => {
+        const button = container.querySelector(".gea-ai-entry-home");
+        const icon = button.querySelector(".gea-ai-entry-icon svg");
+        const plus = container.querySelector(".gea-ai-entry-plus");
+        const bounds = container.getBoundingClientRect();
+        return {
+          display: getComputedStyle(button).display,
+          align: getComputedStyle(button).alignItems,
+          iconWidth: icon?.getBoundingClientRect().width,
+          plusWidth: plus?.getBoundingClientRect().width,
+          contained: Boolean(
+            icon &&
+            plus &&
+            icon.getBoundingClientRect().left > bounds.left &&
+            plus.getBoundingClientRect().right < bounds.right &&
+            icon.getBoundingClientRect().right < plus.getBoundingClientRect().left,
+          ),
+        };
+      });
       assert.deepEqual(newSession, {
         display: "flex",
         align: "center",

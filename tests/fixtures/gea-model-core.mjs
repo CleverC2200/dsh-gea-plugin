@@ -107,7 +107,7 @@ it.each(["http", "dns", "partial"])(
     const logs = vi.spyOn(console, "info").mockImplementation(() => {});
     onTestFinished(() => logs.mockRestore());
     const f = await model((body) => {
-      if (JSON.stringify(body.messages).includes("acting as a compaction engine")) {
+      if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION")) {
         if (++summaries === 1) {
           if (failure === "dns")
             throw Object.assign(new TypeError("fetch failed"), {
@@ -268,7 +268,7 @@ it.each(["catalog", "official-metadata", "recovered-metadata"])(
     onTestFinished(() => vi.restoreAllMocks());
     const f = await model(
       (body) => {
-        if (JSON.stringify(body.messages).includes("acting as a compaction engine")) {
+        if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION")) {
           order.push("summary");
           return answer("CHECKPOINT: original oversized task");
         }
@@ -326,7 +326,7 @@ it.each(["catalog", "official-metadata"])(
     const f = await model(
       (body) => {
         requests.push(body);
-        if (JSON.stringify(body.messages).includes("acting as a compaction engine"))
+        if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION"))
           return answer("CHECKPOINT: preserve original task");
         if (requests.length === 1)
           return new Response(
@@ -383,12 +383,19 @@ it.each(["catalog", "official-metadata"])(
   },
 );
 it.each(["catalog", "official-metadata"])(
-  "GEA %s capacity lets auto-negotiation prune an oversized tool result before continuing",
+  "GEA %s capacity preserves the original tool result through overflow pruning and summary",
   async (source) => {
     const requests = [];
     const f = await model(
       (body) => {
         requests.push(body);
+        if (requests.length === 1)
+          return Response.json(
+            { error: { code: "context_length_exceeded", message: "maximum context length" } },
+            { status: 400 },
+          );
+        if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION"))
+          return answer("CHECKPOINT: preserve original inventory task");
         return answer("continued after pruning");
       },
       source === "catalog" ? 1000000 : null,
@@ -434,7 +441,7 @@ it.each(["catalog", "official-metadata"])(
       name: "read",
       arguments: "{}",
     });
-    const original = "INVENTORY HEAD " + "inventory-detail ".repeat(240000) + " INVENTORY TAIL";
+    const original = "INVENTORY HEAD " + "inventory-detail ".repeat(4000) + " INVENTORY TAIL";
     seed.append(
       "tool/result",
       {
@@ -456,9 +463,16 @@ it.each(["catalog", "official-metadata"])(
     expect(agent.session.requestContext()).toMatchObject({
       contextWindow: 1000000,
     });
-    expect(events.some((row) => row.type === "compaction/prune")).toBe(true);
-    expect(events.some((row) => row.type === "compaction/summary")).toBe(false);
-    const output = requests.at(-1).messages.find((row) => row.role === "tool").content;
+    expect(requests).toHaveLength(3);
+    expect(requests[0].messages.find((row) => row.role === "tool").content).toContain(original);
+    expect(events.filter((row) => row.type === "compaction/prune")).toHaveLength(1);
+    expect(events.filter((row) => row.type === "compaction/summary")).toHaveLength(1);
+    expect(JSON.stringify(requests[1].messages)).toContain("tool result middle pruned");
+    expect(JSON.stringify(requests[2].messages)).toContain(
+      "CHECKPOINT: preserve original inventory task",
+    );
+    const output = events.filter((row) => row.type === "tool/result").at(-1).data.message
+      .content[0].text;
     expect(output).toContain("INVENTORY HEAD");
     expect(output).toContain("INVENTORY TAIL");
     expect(output).toContain("tool result middle pruned");
@@ -482,7 +496,7 @@ it("real Core Session recovers once from HTTP context overflow using a replaceme
   const conversation = [];
   const summaries = [];
   const f = await model((body) => {
-    if (JSON.stringify(body.messages).includes("acting as a compaction engine")) {
+    if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION")) {
       summaries.push(body);
       return answer("RECOVERY CHECKPOINT");
     }
@@ -583,7 +597,7 @@ it("Core applies its single overflow recovery budget to repeated SSE rejections"
   const conversation = [];
   const summaries = [];
   const f = await model((body) => {
-    if (JSON.stringify(body.messages).includes("acting as a compaction engine")) {
+    if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION")) {
       summaries.push(body);
       return answer("RECOVERY CHECKPOINT");
     }
@@ -676,7 +690,7 @@ it("cancelling Core during overflow compaction closes the summary stream without
   let conversationRequests = 0;
   let cancelled = 0;
   const f = await model((body) => {
-    if (JSON.stringify(body.messages).includes("acting as a compaction engine"))
+    if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION"))
       return new Response(
         new ReadableStream({
           start(controller) {
@@ -821,7 +835,7 @@ it.each([502, 200])(
 it("Core recognizes an explicit overflow code even with the gateway's generic server_error type", async () => {
   let calls = 0;
   const f = await model((body) => {
-    if (JSON.stringify(body.messages).includes("acting as a compaction engine"))
+    if (JSON.stringify(body.messages).includes("CONTEXT CHECKPOINT COMPACTION"))
       return answer("EXPLICIT OVERFLOW CHECKPOINT");
     if (++calls === 1)
       return new Response(

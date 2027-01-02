@@ -133,7 +133,7 @@ test(
 
     await t.test("模型目录只声明高/最高两档，默认档位是 high", async () => {
       await app.rpc("model/discover");
-      const catalog = await remoteNoArgs("session/modelCatalog");
+      const catalog = await remoteNoArgs("models/catalog");
       const group = catalog.groups.find((entry) => entry.id === "gea-analysis");
       assert.ok(group, JSON.stringify(catalog));
       const model = group.models.find((entry) => entry.id === "fixture-gea-model");

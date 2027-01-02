@@ -34,6 +34,7 @@ const official = (part) =>
   );
 const { default: SystemPrompt } = await official("system-prompt");
 const { default: Tools } = await official("tools");
+const NativeTools = await official("tool-registry-native");
 const { createScope } = await official("scope");
 
 const input = {
@@ -68,10 +69,16 @@ const input = {
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "gea-owned-tools-"));
   const ctx = new Context();
+  ctx.provide("sessionProjections", {
+    register: async (definition) => ({ stateOf: () => definition.init() }),
+    stateOf: () => "gea-readonly",
+  });
   const system = ctx.plugin(SystemPrompt, {});
   await system;
-  const tools = ctx.plugin(Tools, { mode: "native" });
+  const tools = ctx.plugin(Tools);
   await tools;
+  const native = ctx.plugin(NativeTools);
+  await native;
   let events = [
     {
       type: "user/message",
@@ -101,8 +108,11 @@ async function fixture(t) {
       { inject: ["tools", "systemPrompt"] },
     ),
   );
-  ctx.provide("agents", { get: () => agent });
-  ctx.provide("sessionProjections", { stateOf: () => "gea-readonly" });
+  ctx.provide("agents", { get: () => agent, list: () => [agent] });
+  ctx.provide("agentPresets", {
+    composedPreset: () => undefined,
+    presetForSession: () => "gea-readonly",
+  });
   ctx.provide("agentResources", {
     list: async () => [{ id: "gea-readonly", kind: "prompt", installed: true, enabled }],
   });
@@ -119,18 +129,19 @@ async function fixture(t) {
     unregister();
     business.dispose();
     await scope.dispose();
+    await native.dispose();
     await tools.dispose();
     await system.dispose();
     await rm(root, { recursive: true, force: true });
   });
-  const execute = (name, args) =>
-    ctx.tools.execute({
-      callId: randomUUID(),
-      name,
-      arguments: args,
+  const execute = async (name, args) => {
+    const batch = await ctx.tools.execute({
+      calls: [{ type: "tool-call", id: randomUUID(), name, arguments: JSON.stringify(args) }],
       agent,
       signal: new AbortController().signal,
     });
+    return batch.results[0].result;
+  };
   const text = (result) =>
     result.content
       .filter((block) => block.type === "text")
