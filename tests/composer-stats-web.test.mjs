@@ -53,8 +53,7 @@ test(
 
     const conversation = page.getByRole("complementary", { name: "AI对话", exact: true });
     await expect(conversation).toBeVisible();
-    await page.getByRole("button", { name: /^选择模型，当前/ }).click();
-    await page.getByRole("menuitem", { name: /^模型/ }).click();
+    await page.getByRole("button", { name: /^(请选择模型$|选择模型，当前)/ }).click();
     await page.getByRole("menuitemradio", { name: /Local receipt \/ 本地验证回执/ }).click();
     const composer = conversation.locator('[contenteditable="true"], textarea').first();
     await composer.waitFor();

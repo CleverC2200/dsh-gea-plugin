@@ -649,7 +649,9 @@ test(
       const homeBrand = page.locator(".gea-conversation-welcome");
       await expect(homeBrand).toBeVisible();
       await expect(
-        homeBrand.getByRole("heading", { name: "AI不止于对话，更融入工作", exact: true }),
+        homeBrand
+          .locator(":scope > span:first-child")
+          .filter({ hasText: /^AI不止于对话，更融入工作$/ }),
       ).toBeVisible();
       const heroCentered = await homeBrand.evaluate((el) => {
         const row = el.getBoundingClientRect();

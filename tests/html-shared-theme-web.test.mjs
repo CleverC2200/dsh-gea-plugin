@@ -428,8 +428,7 @@ test(
         .getByRole("button", { name: "新会话", exact: true })
         .click();
       const nativeComposer = page.locator('[contenteditable="true"], textarea').first();
-      await page.getByRole("button", { name: /^选择模型，当前/ }).click();
-      await page.getByRole("menuitem", { name: /^模型/ }).click();
+      await page.getByRole("button", { name: /^(请选择模型$|选择模型，当前)/ }).click();
       await page.getByRole("menuitemradio", { name: /Local receipt \/ 本地验证回执/ }).click();
       await nativeComposer.fill("日志返回会话与栏宽验收");
       await nativeComposer.press("Enter");
